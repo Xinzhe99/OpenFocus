@@ -53,6 +53,13 @@ def acquire_single_instance(
                 "request_path": shell_request, "ai_runtime": ai_runtime_flag,
             }, ensure_ascii=False) + "\n").encode("utf-8")
             sent, reply_deadline = probe.write(wire) == len(wire), time.monotonic() + 60
+            if sent:
+                probe.flush()
+                while probe.bytesToWrite() > 0:
+                    remaining = int((reply_deadline - time.monotonic()) * 1000)
+                    if remaining <= 0 or not probe.waitForBytesWritten(remaining):
+                        sent = False
+                        break
             while sent and not probe.canReadLine():
                 remaining = int((reply_deadline - time.monotonic()) * 1000)
                 if remaining <= 0 or not probe.waitForReadyRead(remaining):

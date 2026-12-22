@@ -74,6 +74,47 @@ def test_running_instance_keeps_reply_readable_until_client_disconnects(qapp):
         server.close()
 
 
+def test_serve_instance_request_survives_gc_before_client_writes(qapp):
+    import gc
+    from uuid import uuid4
+
+    from PyQt6.QtNetwork import QLocalServer, QLocalSocket
+
+    from ui.app import _ACTIVE_INSTANCE_CONNECTIONS, _serve_instance_request
+    from tests._support import wait_until
+
+    name = f'of-startup-gc-{uuid4().hex}'
+    server = QLocalServer()
+    assert server.listen(f'/tmp/{name}' if os.name == 'posix' else name)
+    client = QLocalSocket()
+    requests = []
+    accepted = []
+
+    def accept():
+        # Deliberately do NOT keep any external reference to connection.
+        _serve_instance_request(server.nextPendingConnection(), lambda req: (requests.append(req), True)[1])
+        accepted.append(True)
+
+    before = len(_ACTIVE_INSTANCE_CONNECTIONS)
+    server.newConnection.connect(accept)
+    try:
+        client.connectToServer(server.fullServerName())
+        assert client.waitForConnected(1000)
+        assert wait_until(lambda: bool(accepted), qapp=qapp)
+        gc.collect()
+        assert len(_ACTIVE_INSTANCE_CONNECTIONS) == before + 1
+        client.write(b'["gc-frame.png"]\n')
+        client.flush()
+        assert wait_until(client.canReadLine, qapp=qapp, timeout=3.0)
+        assert requests == ['["gc-frame.png"]\n']
+        assert bytes(client.readLine()) == b'OK\n'
+        client.disconnectFromServer()
+        assert wait_until(lambda: len(_ACTIVE_INSTANCE_CONNECTIONS) == before, qapp=qapp, timeout=3.0)
+    finally:
+        client.abort()
+        server.close()
+
+
 def test_explorer_combines_folders_and_images_in_selection_order(tmp_path, monkeypatch):
     folder = tmp_path / "folder"
     folder.mkdir()

@@ -307,24 +307,49 @@ class OpenFocusApplication(QApplication):
                 and hasattr(self.main_window, 'source_manager')):
             _dispatch_external_import(self.main_window, paths)
 
+_ACTIVE_INSTANCE_CONNECTIONS: dict[int, tuple] = {}
+
+
 def _serve_instance_request(connection, handle_request):
+    if connection is None:
+        return
+    key = id(connection)
+
+    def cleanup(_obj=None):
+        if _ACTIVE_INSTANCE_CONNECTIONS.pop(key, None) is not None and not sip.isdeleted(connection):
+            connection.deleteLater()
+
+    def release(_obj=None):
+        _ACTIVE_INSTANCE_CONNECTIONS.pop(key, None)
+
     def receive():
-        if not connection.canReadLine():
+        if sip.isdeleted(connection) or not connection.canReadLine():
             return
-        connection.readyRead.disconnect(receive)
+        try:
+            connection.readyRead.disconnect(receive)
+        except TypeError:
+            pass
         try:
             request = bytes(connection.readLine()).decode('utf-8', 'strict')
         except UnicodeDecodeError:
             connection.disconnectFromServer()
             return
-        connection.write(b'OK\n') if handle_request(request) else connection.disconnectFromServer()
+        if handle_request(request):
+            connection.write(b'OK\n')
+            connection.flush()
+        else:
+            connection.disconnectFromServer()
 
     timeout = QTimer(connection, singleShot=True, interval=60_000)
     timeout.timeout.connect(connection.abort)
-    connection.disconnected.connect(connection.deleteLater)
+    _ACTIVE_INSTANCE_CONNECTIONS[key] = (connection, receive, cleanup, release, timeout)
+    connection.disconnected.connect(cleanup)
+    connection.destroyed.connect(release)
     connection.readyRead.connect(receive)
     timeout.start()
     receive()
+    if not sip.isdeleted(connection) and connection.state() == connection.LocalSocketState.UnconnectedState:
+        cleanup()
 
 def process_command_line_args(main_window, args: List[str]):
     """Handle files passed via command-line (drag-to-EXE, desktop file %U, etc.)."""

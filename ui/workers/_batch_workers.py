@@ -193,7 +193,11 @@ class BatchWorker(_BaseWorker):
                     source = os.path.dirname(stacks[0][0][0]) if stacks and stacks[0] else ''
                     tasks = [(f'{os.path.basename(source)}_{i + 1:03d}', stack) for i, stack in enumerate(stacks)]
                 else:
-                    self.folder_paths = expand_batch_video_folders(self.folder_paths, exclude_paths=self._excluded_frame_paths)
+                    self.folder_paths = expand_batch_video_folders(
+                        self.folder_paths,
+                        exclude_paths=self._excluded_frame_paths,
+                        listing_errors=listing_errors,
+                    )
                     tasks = [(os.path.splitext(os.path.basename(p))[0] if os.path.isfile(p) and is_video_file(p)
                               else os.path.basename(os.path.normpath(p)), p) for p in self.folder_paths]
                 if not ome and not (split and self._retry_tasks is not None):
