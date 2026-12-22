@@ -32,17 +32,24 @@ _ENTRY_SUFFIX = ".bin"
 _TMP_PREFIX = ".openfocus-cache-"
 _ENTRY_NAME = re.compile(rf"{re.escape(_ENTRY_PREFIX)}[0-9a-f]{{64}}{re.escape(_ENTRY_SUFFIX)}")
 
+_standard_location_resolver: Optional[Callable[[str], Optional[Path]]] = None
+
+
+def register_standard_location_resolver(resolver: Optional[Callable[[str], Optional[Path]]]) -> None:
+    """Register a desktop standard-location resolver (e.g. Qt QStandardPaths)."""
+    global _standard_location_resolver
+    _standard_location_resolver = resolver
+
+
 def _qt_standard_location(name: str) -> Optional[Path]:
-    """Query QStandardPaths.writableLocation safely even without a QApplication."""
-    try:
-        from PyQt6.QtCore import QStandardPaths
-        loc_enum = getattr(QStandardPaths.StandardLocation, name, None)
-        raw = QStandardPaths.writableLocation(loc_enum) if loc_enum is not None else ""
-        if raw and str(raw).strip():
-            return Path(str(raw).strip()).expanduser()
-    except (ImportError, AttributeError, RuntimeError, OSError, TypeError, ValueError):
+    """Query the registered desktop standard-location resolver when present."""
+    resolver = _standard_location_resolver
+    if resolver is None:
         return None
-    return None
+    try:
+        return resolver(name)
+    except (AttributeError, RuntimeError, OSError, TypeError, ValueError):
+        return None
 
 def _install_root_paths() -> tuple[Path, ...]:
     roots = []

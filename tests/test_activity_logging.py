@@ -22,7 +22,7 @@ def _exercise():
     from PyQt6.QtTest import QTest
     from PyQt6.QtWidgets import (QCheckBox, QComboBox, QLineEdit, QListWidget, QMainWindow,
                                  QPushButton, QSlider, QSpinBox, QTabWidget, QVBoxLayout, QWidget)
-    from core.app import OpenFocusApplication
+    from ui.app import OpenFocusApplication
     import ui.activity as activity
     from widgets.wipe_compare import WipeCompareWidget
 

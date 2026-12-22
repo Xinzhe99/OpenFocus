@@ -13,7 +13,7 @@ from tests.test_depth_dialog import (
     _click_and_finish, _output_context, _ramp, _select, _wait, depth_dialog as depth_dialog,
 )
 from tests.test_depth_map import _synthetic_thirds
-from utils.file_dialogs import FileDialog
+from ui.file_dialogs import FileDialog
 
 
 class TestDepthOverlayBitDepth:

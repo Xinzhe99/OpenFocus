@@ -20,8 +20,9 @@ from ui._qt_builders import make_button, make_group, make_hbox, make_vbox
 from ui.context_help import register_help_target
 from utils import watermark
 from utils.design_tokens import SPACE
-from utils.frame_pixels import BoundedPreviewWorker, PREVIEW_MAX_SIDE
-from utils.image_utils import cv2_to_pixmap, to_display_uint8
+from ui.frame_pixels import BoundedPreviewWorker, PREVIEW_MAX_SIDE
+from utils.image_utils import to_display_uint8
+from ui.qt_image_utils import cv2_to_pixmap
 from utils.logging_setup import get_logger
 from widgets.annotation_editor import InteractiveAnnotationPreview, apply_buttons, editor_form, editor_page
 from widgets.preview_frame_slider import PreviewFrameSlider
@@ -560,7 +561,7 @@ class WatermarkDialog(QDialog):
             else:
                 self._region_pending[request[0]] = (key, request)
             return
-        from core.source_previews import SourceRegionWorker
+        from ui.source_preview_workers import SourceRegionWorker
 
         _, image, metadata, cfg = self._region_source
         self._region_worker = worker = SourceRegionWorker(image, key, metadata=metadata, watermark_cfg=cfg)

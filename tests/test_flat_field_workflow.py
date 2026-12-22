@@ -73,7 +73,7 @@ def test_project_rejects_changed_scale(tmp_path):
 
 
 def _run_batch(sources, out_dir, settings, **kwargs):
-    from core.workers import BatchWorker
+    from ui.workers import BatchWorker
 
     worker = BatchWorker(sources, 'custom', str(out_dir), settings, **kwargs)
     outcome = {}
@@ -129,7 +129,7 @@ def test_split_batch_uses_same_flat_field(qapp, tmp_path, monkeypatch):
 
 def test_batch_cancels_between_corrected_frames(qapp, tmp_path, monkeypatch):
     import utils.dust_map as dust_map
-    from core.workers import BatchWorker
+    from ui.workers import BatchWorker
 
     path, white = _reference(tmp_path)
     source = tmp_path / 'stack'
@@ -156,7 +156,7 @@ def test_batch_cancels_between_corrected_frames(qapp, tmp_path, monkeypatch):
 
 @pytest.mark.parametrize('grouped', [False, True])
 def test_batch_excludes_white_reference_from_folder(qapp, tmp_path, monkeypatch, grouped):
-    from core.workers import BatchWorker
+    from ui.workers import BatchWorker
 
     source = tmp_path / 'stack'
     source.mkdir()

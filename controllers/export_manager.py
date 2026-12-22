@@ -13,17 +13,17 @@ from PyQt6.QtWidgets import QInputDialog, QMessageBox, QProgressDialog
 from locales import trans
 from ui import styles as ui_styles
 from ui.progress import show_waiting
-from utils import show_error_box, show_message_box, show_warning_box
+from ui.ui_utils import show_error_box, show_message_box, show_warning_box
 from utils.export_paths import create_stack_directory, frame_export_name
-from utils.file_dialogs import FileDialog
-from utils.frame_pixels import PixelProgress, is_qobject_alive, run_pixel_worker, window_unavailable
+from ui.file_dialogs import FileDialog
+from ui.frame_pixels import PixelProgress, is_qobject_alive, run_pixel_worker, window_unavailable
 from utils.image_utils import ImageWriteError, get_imwrite_params, imwrite_auto  # noqa: F401
 from utils.platform_utils import configure_native_worker_stack
-from utils.ui_utils import style_message_box
+from ui.ui_utils import style_message_box
 
 _LAZY_IMPORTS = {
-    'GifSaverWorker': ('core.workers', 'GifSaverWorker'),
-    'VideoSaverWorker': ('core.workers', 'VideoSaverWorker'),
+    'GifSaverWorker': ('ui.workers', 'GifSaverWorker'),
+    'VideoSaverWorker': ('ui.workers', 'VideoSaverWorker'),
     'DurationDialog': ('dialogs', 'DurationDialog'),
     'HtmlAnimationDialog': ('dialogs.html_animation', 'HtmlAnimationDialog'),
     'StackVideoExportDialog': ('dialogs.stack_video_export', 'StackVideoExportDialog'),
@@ -362,7 +362,7 @@ class ExportManager:
         return progress
 
     def _start_pixel_progress(self, attr: str, title_key: str, text_key: str, cancel_slot):
-        from utils.frame_pixels import _PixelProgress
+        from ui.frame_pixels import _PixelProgress
         dlg = _PixelProgress(self.window, trans.t(text_key), cancellable=True)
         dlg.setWindowTitle(trans.t(title_key))
         dlg.setWindowModality(Qt.WindowModality.WindowModal)
@@ -432,7 +432,7 @@ class ExportManager:
                     window, trans.t("msg_success"), trans.t(saved_text_key), saved_info, message, elapsed_ms=elapsed_ms,
                 )
             else:
-                from utils.output_share import notify_saved_path
+                from ui.output_share import notify_saved_path
                 notify_saved_path(window, message, elapsed_ms=elapsed_ms)
         else:
             _record_telemetry(
@@ -824,7 +824,7 @@ class ExportManager:
                 remember_image_save(path)
             if telemetry_feature:
                 _record_telemetry(telemetry_feature, "success", **(telemetry_kwargs or {}))
-            from utils.output_share import notify_saved_path
+            from ui.output_share import notify_saved_path
             notify_saved_path(window, path, elapsed_ms=_elapsed_ms(started))
         except Exception as exc:
             if telemetry_feature:
@@ -888,7 +888,7 @@ class ExportManager:
         from core.depth_map import DepthMapCancelled
         from core.depth_products import export_rendered_depth
         from core.resource_policy import heavy_job
-        from utils.frame_pixels import PixelProgress
+        from ui.frame_pixels import PixelProgress
         from utils.layered_tiff import source_paths
 
         context = record.context
@@ -1028,7 +1028,7 @@ class ExportManager:
             if run_pixel_worker(window, trans.t("action_save"), write_result, progress=progress, cancellable=True):
                 _record_telemetry("export_image", "success", frames=[result_to_save])
                 if not _window_unavailable(window):
-                    from utils.output_share import notify_saved_path
+                    from ui.output_share import notify_saved_path
                     notify_saved_path(window, file_path, elapsed_ms=_elapsed_ms(started))
             elif progress.cancelled:
                 raise RegistrationCancelled()
@@ -1174,7 +1174,7 @@ class ExportManager:
         failures, published = [], ([] if show_status or outcomes is not None else None)
         stored_frame_exif, stored_frame_icc, stored_source_exif = _stack_frame_metadata(window, record, target, len(frames))
         metadata = getattr(record, "linear_dng_metadata", None) if record is not None else getattr(window, "linear_dng_metadata", None)
-        from utils.frame_pixels import PixelProgress, invoke_pixel_worker
+        from ui.frame_pixels import PixelProgress, invoke_pixel_worker
         cancellable = total > 1
         if progress is None and cancellable:
             progress = PixelProgress()
@@ -1257,7 +1257,7 @@ class ExportManager:
                 pass
         if _window_unavailable(window):
             return None
-        from utils.output_share import report_export_cancelled, report_export_saved
+        from ui.output_share import report_export_cancelled, report_export_saved
         if outcomes is not None:
             outcomes[0].extend(published)
             outcomes[1].extend(failures)
@@ -1537,7 +1537,7 @@ class ExportManager:
             file_path = os.path.splitext(file_path)[0] + ".tif"
         remember_image_save(file_path)
 
-        from utils.frame_pixels import PixelProgress, invoke_pixel_worker
+        from ui.frame_pixels import PixelProgress, invoke_pixel_worker
         progress = PixelProgress() if len(images) > 1 else None
         try:
             self._safe_export_path(file_path, record.source_paths if record is not None else ())
@@ -1667,7 +1667,7 @@ def _elapsed_ms(started):
 
 
 def _show_saved_box_with_open_folder(window, title: str, text: str, info: str, path: str, *, elapsed_ms=None) -> None:
-    from utils.output_share import report_export_saved
+    from ui.output_share import report_export_saved
     report_export_saved(window, (path,), title=title, text=text, detail=info, elapsed_ms=elapsed_ms)
 
 

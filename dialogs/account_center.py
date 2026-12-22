@@ -29,7 +29,7 @@ from locales.gallery_i18n import (
 )
 from ui._qt_builders import make_button, make_card, make_hbox, make_vbox
 from utils.design_tokens import RADIUS, SPACE, palette
-from utils.frame_pixels import block_signals, is_qobject_alive, safe_disconnect
+from ui.frame_pixels import block_signals, is_qobject_alive, safe_disconnect
 from utils.gallery_client import _accepted_kwargs
 from utils.logging_setup import get_logger
 

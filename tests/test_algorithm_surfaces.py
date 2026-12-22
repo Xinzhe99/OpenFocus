@@ -162,7 +162,7 @@ def test_openfocus_failure_policy_is_reachable_in_workspace(algorithm_host):
 
 def test_new_parameters_edited_in_main_and_batch_change_actual_pixels(
         qapp, algorithm_host, tmp_path):
-    from core.workers import RenderWorker, BatchWorker
+    from ui.workers import RenderWorker, BatchWorker
     from dialogs.batch import BatchProcessingDialog
 
     host = algorithm_host
@@ -177,7 +177,7 @@ def test_new_parameters_edited_in_main_and_batch_change_actual_pixels(
     render.run()
     assert not errors
     np.testing.assert_array_equal(result[0], 87)
-    from utils.image_utils import cv2_to_pixmap
+    from ui.qt_image_utils import cv2_to_pixmap
     assert result[0].dtype == np.uint8
     assert cv2_to_pixmap(result[0]).toImage().pixelColor(0, 0).red() == 87
 
@@ -342,7 +342,7 @@ def test_exposure_defaults_on_preserves_choice_and_reset(algorithm_host):
 
 
 def test_fusion_gpu_preference_does_not_change_ecc_backend(qapp):
-    from core.workers import RenderWorker
+    from ui.workers import RenderWorker
     from core.registration import ImageRegistration
 
     rng = np.random.default_rng(975)
@@ -505,7 +505,7 @@ def test_compare_and_batch_edit_smoothing_locally(algorithm_host):
 
 def test_stackmff_scale_crosses_main_batch_and_settings(algorithm_host, tmp_path, monkeypatch):
     from PyQt6.QtCore import QSettings
-    from core.workers import RenderWorker
+    from ui.workers import RenderWorker
     from dialogs.batch import BatchProcessingDialog
     from utils import settings_store
 

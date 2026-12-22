@@ -11,7 +11,7 @@ pytest.importorskip("PyQt6")
 from PyQt6.QtCore import QEvent, QUrl
 from PyQt6.QtGui import QImage
 from PyQt6.QtWidgets import QApplication
-from core.app import OpenFocusApplication, PlatformFileHandler
+from ui.app import OpenFocusApplication, PlatformFileHandler
 
 
 class Timer:
@@ -38,7 +38,7 @@ def test_running_instance_keeps_reply_readable_until_client_disconnects(qapp):
     from PyQt6 import sip
     from PyQt6.QtNetwork import QLocalServer, QLocalSocket
 
-    from core.app import _serve_instance_request
+    from ui.app import _serve_instance_request
     from tests._support import wait_until
 
     name = f'of-startup-{uuid4().hex}'
@@ -160,7 +160,7 @@ def test_shell_request_file_must_be_private_temp_file(tmp_path, monkeypatch):
 
 @pytest.fixture
 def external_import(tmp_path, monkeypatch):
-    from core import app as app_module
+    from ui import app as app_module
     import utils
 
     folder = tmp_path / 'folder'

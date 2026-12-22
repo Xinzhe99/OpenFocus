@@ -26,31 +26,31 @@ Authoritative index mapping user-facing OpenFocus capabilities to source entrypo
 
 ## 4. Interactive Tools (Retouch, Compare, Live Preview, Depth/3D, Mosaic, Dust Map)
 
-- **Source Modules**: `ui/wipe_compare.py`, `ui/tool_dialogs.py`, `core/canvas_engine.py`, `cpp/canvas_engine.cpp`, `cpp/canvas_engine_py.cpp`, `dialogs/retouch.py`, `dialogs/retouch_export.py`, `utils/retouch.py`, `dialogs/compare.py`, `core/compare_worker.py`, `dialogs/live_preview.py`, `core/fusion_live_preview.py`, `dialogs/depthmap.py`, `dialogs/depth_measurement.py`, `core/depth_map.py`, `core/depth_measurement.py`, `core/html_3d_export.py`, `core/stereo_3d_export.py`, `dialogs/mosaic.py`, `dialogs/mosaic_control_points.py`, `utils/dust_map.py`
+- **Source Modules**: `ui/wipe_compare.py`, `ui/tool_dialogs.py`, `core/canvas_engine.py`, `cpp/canvas_engine.cpp`, `cpp/canvas_engine_py.cpp`, `dialogs/retouch.py`, `dialogs/retouch_export.py`, `utils/retouch.py`, `dialogs/compare.py`, `ui/compare_worker.py`, `dialogs/live_preview.py`, `core/fusion_live_preview.py`, `dialogs/depthmap.py`, `dialogs/depth_measurement.py`, `core/depth_map.py`, `core/depth_measurement.py`, `core/html_3d_export.py`, `core/stereo_3d_export.py`, `dialogs/mosaic.py`, `dialogs/mosaic_control_points.py`, `utils/dust_map.py`
 - **Agent Control (`ctl`)**: `dialog.open`, `dialog.list`, `dialog.close`
 - **Primary Tests**: `tests/test_canvas_engine.py`, `tests/test_compare_dialog.py`, `tests/test_depth_dialog.py`, `tests/test_depth_map.py`, `tests/test_flat_field_workflow.py`, `tests/test_3d_stereo_and_html_export.py`
 
 ## 5. Batch Processing, Render Queue, Recipes & Watch Folder
 
-- **Source Modules**: `ui/queue_batch_bridge.py`, `controllers/batch_manager.py`, `dialogs/batch.py`, `dialogs/batch_converter.py`, `dialogs/render_queue.py`, `dialogs/render_substacks.py`, `dialogs/watch_folder.py`, `core/batch_converter.py`, `core/render_queue.py`, `core/recipes.py`, `core/watch_folder.py`, `core/filename_template.py`
+- **Source Modules**: `ui/queue_batch_bridge.py`, `controllers/batch_manager.py`, `dialogs/batch.py`, `dialogs/batch_converter.py`, `dialogs/render_queue.py`, `dialogs/render_substacks.py`, `dialogs/watch_folder.py`, `core/batch_converter.py`, `core/render_queue.py`, `ui/render_queue_manager.py`, `core/recipes.py`, `core/watch_folder.py`, `ui/watch_folder_engine.py`, `core/capture_review.py`, `ui/capture_review.py`, `core/filename_template.py`
 - **CLI Subcommands**: `recipe create`, `recipe run`, `retouch replay`
 - **Agent Control (`ctl`)**: `batch.state`, `batch.cancel`
 - **Primary Tests**: `tests/test_batch_export_contract.py`, `tests/test_batch_converter.py`, `tests/test_watch_folder_and_templates.py`, `tests/test_substacks_and_stack_outputs.py`
 
 ## 6. Community Gallery, Account, Feedback & Self-Update
 
-- **Source Modules**: `ui/account_bridge.py`, `ui/update_ui.py`, `controllers/gallery_controller.py`, `controllers/update_manager.py`, `dialogs/gallery_hub.py`, `widgets/gallery_showcase.py`, `widgets/danmaku_overlay.py`, `dialogs/account.py`, `dialogs/account_center.py`, `dialogs/feedback.py`, `core/gallery_cache.py`, `core/gallery_state.py`, `ui/desktop_access.py`, `utils/gallery_client.py`, `utils/account_client.py`, `utils/updater.py`, `utils/self_update.py`
+- **Source Modules**: `ui/account_bridge.py`, `ui/update_ui.py`, `controllers/gallery_controller.py`, `controllers/update_manager.py`, `dialogs/gallery_hub.py`, `widgets/gallery_showcase.py`, `widgets/danmaku_overlay.py`, `dialogs/account.py`, `dialogs/account_center.py`, `dialogs/feedback.py`, `core/gallery_cache.py`, `core/gallery_state.py`, `ui/gallery_state_store.py`, `ui/community_icons.py`, `ui/desktop_access.py`, `utils/gallery_client.py`, `utils/account_client.py`, `utils/updater.py`, `utils/self_update.py`
 - **Primary Tests**: `tests/test_gallery_hub_dialog.py`, `tests/test_gallery_cache.py`, `tests/test_account_center_dialog.py`, `tests/test_required_account.py`, `tests/test_updater.py`
 
 ## 7. Desktop UI Shell, Design Tokens, Themes, i18n & Context Help
 
-- **Source Modules**: `ui/_main_hooks.py`, `ui/workspace_appearance.py`, `ui/styles.py`, `utils/design_tokens.py`, `ui/_qt_builders.py`, `ui/native_titlebar.py`, `ui/utility_pills.py`, `ui/right_panel.py`, `ui/context_help.py`, `ui/algorithm_parameters.py`, `ui/onboarding_tour.py`, `locales/__init__.py`, `locales/context_help_i18n.py`, `dialogs/settings.py`, `dialogs/advanced_settings.py`
+- **Source Modules**: `ui/_main_hooks.py`, `ui/workspace_appearance.py`, `ui/app.py`, `ui/qt_runtime.py`, `ui/ui_utils.py`, `ui/file_dialogs.py`, `ui/file_manager.py`, `ui/output_share.py`, `ui/frame_pixels.py`, `ui/display_profiles.py`, `ui/qt_color_management.py`, `ui/qt_image_utils.py`, `ui/project_dialogs.py`, `ui/source_preview_workers.py`, `ui/usage_analytics.py`, `ui/workers/`, `ui/styles.py`, `utils/design_tokens.py`, `ui/_qt_builders.py`, `ui/native_titlebar.py`, `ui/utility_pills.py`, `ui/right_panel.py`, `ui/context_help.py`, `ui/algorithm_parameters.py`, `ui/onboarding_tour.py`, `locales/__init__.py`, `locales/context_help_i18n.py`, `dialogs/settings.py`, `dialogs/advanced_settings.py`
 - **Agent Control (`ctl`)**: `ui.actions`, `ui.trigger`, `ui.tree`, `ui.click`, `ui.grab`
 - **Primary Tests**: `tests/test_ui_themes.py`, `tests/test_context_help.py`, `tests/test_locale_duplicate_keys.py`, `tests/test_i18n_placeholders.py`
 
 ## 8. Headless CLI, Native C ABI, PyPI Distribution & Agent Control Channel
 
-- **Source Modules**: `core/cli.py`, `core/app.py`, `core/control/server.py`, `core/control/client.py`, `core/control/protocol.py`, `core/resource_policy.py`, `utils/app_paths.py`, `cpp/native_cli_main.cpp`, `cpp/native_tiff_io.hpp`, `cpp/native_tiff_io.cpp`, `cpp/openfocus_c_api.h`, `cpp/openfocus_c_api.cpp`, `pyproject.toml`
+- **Source Modules**: `core/cli.py`, `core/_render_runner.py`, `core/_runtime_hooks.py`, `ui/control/server.py`, `ui/control/_workflow_handlers.py`, `ui/control/_ui_handlers.py`, `ui/control/_helpers.py`, `ui/control/color_dialogs.py`, `core/control/client.py`, `core/control/protocol.py`, `core/resource_policy.py`, `utils/app_paths.py`, `utils/_ini_settings.py`, `cpp/native_cli_main.cpp`, `cpp/native_tiff_io.hpp`, `cpp/native_tiff_io.cpp`, `cpp/openfocus_c_api.h`, `cpp/openfocus_c_api.cpp`, `pyproject.toml`
 - **CLI Subcommands**: default fusion CLI, `version`, `describe`, `gui`, `ctl`, `recipe`, `retouch`, standalone `openfocus-native` (`info`, `fuse`)
 - **Primary Tests**: `tests/test_cli.py`, `tests/test_cli_fusion_color.py`, `tests/test_control_channel.py`, `tests/test_native_cli.py`, `tests/test_c_api.py`, `tests/test_packaging_contract.py`
 

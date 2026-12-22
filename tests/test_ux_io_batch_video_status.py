@@ -16,13 +16,13 @@ from controllers.output_manager import OutputManager, OutputRecord
 from controllers.source_manager import SourceManager
 from locales import trans
 from ui.status_bar import WorkspaceStatusBar
-from utils.output_share import notify_saved_path
+from ui.output_share import notify_saved_path
 from widgets.output_list import OutputListWidget
 
 
 def test_batch_worker_emits_folder_loaded_progressively_with_bounded_previews(qapp, tmp_path, monkeypatch):
     import core.image_loader as loader_mod
-    from core.workers import BatchImportWorker
+    from ui.workers import BatchImportWorker
 
     folders = []
     for i in range(3):
@@ -73,7 +73,8 @@ def test_batch_dialog_keeps_start_and_add_enabled_for_thumbnails_and_shows_busy_
         def cancel(self):
             cancelled.append(self.mode)
 
-    monkeypatch.setattr(workers, "BatchImportWorker", FakeWorker)
+    from ui import workers as ui_workers
+    monkeypatch.setattr(ui_workers, "BatchImportWorker", FakeWorker)
     dialog = BatchProcessingDialog(None)
     try:
         dialog.add_folders_to_list(["f1", "f2"])
@@ -135,7 +136,8 @@ def test_batch_dialog_disables_start_and_shows_status_for_single_folder_stack_sc
         def cancel(self):
             pass
 
-    monkeypatch.setattr(workers, "BatchImportWorker", FakeWorker)
+    from ui import workers as ui_workers
+    monkeypatch.setattr(ui_workers, "BatchImportWorker", FakeWorker)
     dialog = BatchProcessingDialog(None)
     try:
         assert dialog._start_import("stack", folder_path="single")
@@ -209,7 +211,7 @@ def test_video_import_reports_determinate_progress_and_source_manager_displays_i
 
 def test_workspace_status_bar_inline_show_in_folder_tracks_message_lifetime(
         qapp, tmp_path, monkeypatch, isolated_clipboard):
-    import utils.file_manager as file_manager
+    import ui.file_manager as file_manager
 
     saved = tmp_path / "result.png"
     saved.write_bytes(b"png")

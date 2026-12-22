@@ -52,7 +52,8 @@ from core.developer_options import (
     set_developer_feature_enabled,
     verify_developer_key_remote,
 )
-from core.gallery_state import GalleryStateStore, apply_config_snapshot, apply_profile_snapshot
+from core.gallery_state import apply_config_snapshot, apply_profile_snapshot
+from ui.gallery_state_store import GalleryStateStore
 from dialogs.advanced_settings import AdvancedSettingsDialog
 from locales import _DEVELOPER_OPTIONS_KEYS, trans
 from tests._support import wait_until

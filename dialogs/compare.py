@@ -17,23 +17,23 @@ from core.algorithms import (
     fusion_algorithms, get_fusion, get_fusion_or_none, registration_parameter_specs,
     resolve_fusion_parameters,
 )
-from core.compare_worker import AlignmentWorker, DisplayWorker, PreviewWorker
+from ui.compare_worker import AlignmentWorker, DisplayWorker, PreviewWorker
 from core.experimental import alignment_is_locked
 from core.source_frames import (
     PREVIEW_EDGE, ProcessedFrame, SourceFrame, display_image, preview_ready, validate_frame_source,
 )
-from core.source_previews import DISPLAY_REGION_MAX_SIDE, SourcePreviewWorker, SourceRegionWorker
+from core.source_previews import DISPLAY_REGION_MAX_SIDE
+from ui.source_preview_workers import SourcePreviewWorker, SourceRegionWorker
 from dialogs.compare_controls import ActionFlowPanel, FittingRow, MethodFlowPanel, add_combo_setting, make_preview_size_controls
 from locales import trans
 from ui._qt_builders import make_button, make_hbox, make_vbox
 from ui.algorithm_combo import (
     desktop_alignment_lock_reason, fill_alignment_combo, fusion_label, fusion_lock_reason,
-    fusion_method_groups, selected_item_enabled, visible_fusion_algorithms,
-)
+    fusion_method_groups, selected_item_enabled, visible_fusion_algorithms)
 from ui.algorithm_parameters import AlgorithmParameterPanel
 from ui.context_help import register_help_target
-from utils.frame_pixels import PREVIEW_MAX_SIDE, BoundedPreviewWorker
-from utils.image_utils import cv2_to_pixmap
+from ui.frame_pixels import PREVIEW_MAX_SIDE, BoundedPreviewWorker
+from ui.qt_image_utils import cv2_to_pixmap
 from utils.output_sharpen import DEFAULT_SHARPEN_STRENGTH
 from utils.settings_store import get_settings
 from widgets.compare_canvas import DEFAULT_DETAIL_SIZE, DetailCanvas, SourceCanvas
@@ -794,7 +794,7 @@ class CompareDialog(QDialog):
 
     def showEvent(self, event):  # noqa: N802
         super().showEvent(event)
-        from core.display_profiles import watch_display_profile
+        from ui.display_profiles import watch_display_profile
 
         watch_display_profile(self, self._screen_profile_changed)
 
@@ -814,7 +814,7 @@ class CompareDialog(QDialog):
         if image is not None and metadata is not None and not is_display:
             from utils.linear_dng import develop_linear
             image = develop_linear(image, metadata)
-        from core.display_profiles import display_profile_for
+        from ui.display_profiles import display_profile_for
 
         with QSignalBlocker(self.ref_canvas):
             self.ref_canvas.set_pixmap(
@@ -886,7 +886,7 @@ class CompareDialog(QDialog):
             return
         worker = self._reference_worker
         if worker is None:
-            from core.display_profiles import display_profile_for
+            from ui.display_profiles import display_profile_for
 
             metadata = self._calibration["linear_dng_metadata"]
             managed = getattr(self.window_main, "enable_ui_icc_preview", True)
@@ -1342,7 +1342,7 @@ class CompareDialog(QDialog):
         if not full and not _contains(entry["bounds"], region):
             return False, ""
         size = max(1, round(canvas.width() * canvas.devicePixelRatioF()))
-        from core.display_profiles import display_profile_for
+        from ui.display_profiles import display_profile_for
 
         managed = getattr(self.window_main, "enable_ui_icc_preview", True)
         display_profile = display_profile_for(self) if managed else b""

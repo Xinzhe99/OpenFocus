@@ -15,7 +15,7 @@ def _inputs(tmp_path):
 
 def test_render_repairs_persistent_defects_before_registration(qapp, monkeypatch):
     from core.source_frames import resolve_frame
-    from core.workers import RenderWorker
+    from ui.workers import RenderWorker
 
     frames = [np.full((16, 18), level, dtype=np.uint8) for level in (80, 100)]
     for frame in frames:
@@ -35,7 +35,7 @@ def test_render_repairs_persistent_defects_before_registration(qapp, monkeypatch
 
 
 def test_render_cleans_before_registration_and_rejects_scaled_mask(qapp, tmp_path, monkeypatch):
-    from core.workers import RenderWorker
+    from ui.workers import RenderWorker
     path, image = _inputs(tmp_path)
     source = tmp_path / 'frame.png'
     assert cv2.imwrite(str(source), image)
@@ -57,7 +57,7 @@ def test_render_cleans_before_registration_and_rejects_scaled_mask(qapp, tmp_pat
 
 @pytest.mark.parametrize('grouped', [False, True])
 def test_batch_excludes_and_applies_mask_before_processing(qapp, tmp_path, monkeypatch, grouped):
-    from core.workers import BatchWorker
+    from ui.workers import BatchWorker
     source = tmp_path / 'source'
     source.mkdir()
     path, image = _inputs(source)
@@ -85,7 +85,7 @@ def test_batch_excludes_and_applies_mask_before_processing(qapp, tmp_path, monke
 
 
 def test_render_admits_full_cleanup_stack_before_mask_or_processing(qapp, tmp_path, monkeypatch):
-    from core.workers import RenderWorker
+    from ui.workers import RenderWorker
     import utils.sensor_cleanup as sensor
     path, image = _inputs(tmp_path)
     source = tmp_path / 'frame.png'
@@ -113,7 +113,7 @@ def test_render_admits_full_cleanup_stack_before_mask_or_processing(qapp, tmp_pa
 
 
 def test_batch_admits_cleanup_before_mask_decode(qapp, tmp_path, monkeypatch):
-    from core.workers import BatchWorker
+    from ui.workers import BatchWorker
     import utils.sensor_cleanup as sensor
     source = tmp_path / 'source'
     source.mkdir()
@@ -155,7 +155,7 @@ def _oriented_jpegs(folder, orientations=(1, 6), values=None):
 
 def test_gui_render_passes_included_sources_and_reports_orientation(qapp, tmp_path, monkeypatch):
     from core.image_loader import decode_image
-    from core.workers import RenderWorker
+    from ui.workers import RenderWorker
     from locales import trans
     from tests.test_gui_units import _render_window, _patched_render_manager
 
@@ -177,7 +177,7 @@ def test_gui_render_passes_included_sources_and_reports_orientation(qapp, tmp_pa
 
 def test_excluded_rotated_source_does_not_block_masked_gui_render(qapp, tmp_path, monkeypatch):
     from core.image_loader import decode_image
-    from core.workers import RenderWorker
+    from ui.workers import RenderWorker
     from tests.test_gui_units import _render_window, _patched_render_manager
 
     paths = _oriented_jpegs(tmp_path / 'source', (1, 6, 1), (80, 240, 80))
@@ -202,7 +202,7 @@ def test_excluded_rotated_source_does_not_block_masked_gui_render(qapp, tmp_path
 
 @pytest.mark.parametrize('source_paths', [[], ['missing.jpg', 'missing.jpg'], ['video.mp4', 'video.mp4']])
 def test_render_rejects_unknown_mask_provenance(qapp, tmp_path, source_paths):
-    from core.workers import RenderWorker
+    from ui.workers import RenderWorker
     mask, image = _inputs(tmp_path)
     if source_paths and source_paths[0] == 'video.mp4':
         video = tmp_path / 'video.mp4'
@@ -219,7 +219,7 @@ def test_render_rejects_unknown_mask_provenance(qapp, tmp_path, source_paths):
 @pytest.mark.parametrize('missing', [False, True])
 def test_render_reports_localized_sensor_source_problem(qapp, tmp_path, monkeypatch, missing):
     from core.image_loader import decode_image
-    from core.workers import RenderWorker
+    from ui.workers import RenderWorker
     from locales import trans
     paths = _oriented_jpegs(tmp_path / 'source')
     mask, _ = _inputs(tmp_path)
@@ -246,7 +246,7 @@ def test_sensor_source_messages_exist_in_all_locales(qapp):
 @pytest.mark.parametrize('mode', ['folder', 'split', 'grouped'])
 def test_batch_rejects_square_oriented_jpeg(qapp, tmp_path, mode):
     from core.image_loader import decode_image
-    from core.workers import BatchWorker
+    from ui.workers import BatchWorker
     from locales import trans
 
     paths = _oriented_jpegs(tmp_path / 'source')
@@ -269,7 +269,7 @@ def test_batch_rejects_square_oriented_jpeg(qapp, tmp_path, mode):
 @pytest.mark.parametrize('denoise', [False, True])
 def test_render_without_mask_does_not_validate_orientation(qapp, tmp_path, monkeypatch, denoise):
     import utils.sensor_cleanup as sensor
-    from core.workers import RenderWorker
+    from ui.workers import RenderWorker
     paths = _oriented_jpegs(tmp_path / 'source')
     from core.image_loader import decode_image
     frames = [decode_image(path) for path in paths]
@@ -287,7 +287,7 @@ def test_render_without_mask_does_not_validate_orientation(qapp, tmp_path, monke
 def test_batch_denoise_does_not_validate_orientation(qapp, tmp_path, monkeypatch, mode):
     import utils.sensor_cleanup as sensor
     from core.image_loader import decode_image
-    from core.workers import BatchWorker
+    from ui.workers import BatchWorker
 
     paths = _oriented_jpegs(tmp_path / 'source')
     settings = {'format': 'png', 'fusion_method': 'dct', 'alignment': 'none',
@@ -309,7 +309,7 @@ def test_batch_denoise_does_not_validate_orientation(qapp, tmp_path, monkeypatch
 
 @pytest.mark.parametrize('plan', [[], [[]]])
 def test_batch_rejects_empty_frozen_plan_before_output(qapp, tmp_path, plan):
-    from core.workers import BatchWorker
+    from ui.workers import BatchWorker
 
     output = tmp_path / 'output'
     worker = BatchWorker([], 'custom', str(output),
@@ -321,7 +321,7 @@ def test_batch_rejects_empty_frozen_plan_before_output(qapp, tmp_path, plan):
 
 @pytest.mark.parametrize('reference_key', ['flat_field_path', 'defect_mask_path'])
 def test_batch_rejects_reference_in_frozen_plan_before_output(qapp, tmp_path, reference_key):
-    from core.workers import BatchWorker
+    from ui.workers import BatchWorker
 
     reference = tmp_path / 'reference.png'
     reference.touch()
@@ -338,7 +338,7 @@ def test_batch_rejects_reference_in_frozen_plan_before_output(qapp, tmp_path, re
 
 def _run_render_with_denoise(monkeypatch, frames, **kwargs):
     import utils.sensor_cleanup as sensor
-    from core.workers import RenderWorker
+    from ui.workers import RenderWorker
     calls = []
     cleanup = sensor.cleanup_sensor_image
     def record(image, *args, **kw):
@@ -354,7 +354,7 @@ def _run_render_with_denoise(monkeypatch, frames, **kwargs):
 
 def test_render_denoises_the_fused_frame_once_after_registration(qapp, monkeypatch):
     import utils.sensor_cleanup as sensor
-    from core.workers import RenderWorker
+    from ui.workers import RenderWorker
 
     noise = (np.arange(16 * 16 * 3).reshape(16, 16, 3) * 7919 % 5).astype(np.uint16)
     frames = [np.full((16, 16, 3), 10001, dtype=np.uint16) + noise,
@@ -380,7 +380,7 @@ def test_render_denoises_the_fused_frame_once_after_registration(qapp, monkeypat
 
 def test_render_mask_repairs_sources_and_denoise_runs_after_fusion(qapp, tmp_path, monkeypatch):
     import utils.sensor_cleanup as sensor
-    from core.workers import RenderWorker
+    from ui.workers import RenderWorker
     path, image = _inputs(tmp_path)
     source = tmp_path / 'frame.png'
     assert cv2.imwrite(str(source), image)
@@ -395,7 +395,7 @@ def test_render_mask_repairs_sources_and_denoise_runs_after_fusion(qapp, tmp_pat
 @pytest.mark.parametrize('grouped', [False, True])
 def test_batch_denoises_the_fused_frame_once_after_registration(qapp, tmp_path, monkeypatch, grouped):
     import utils.sensor_cleanup as sensor
-    from core.workers import BatchWorker
+    from ui.workers import BatchWorker
     source = tmp_path / 'source'
     source.mkdir()
     bright = np.full((16, 16, 3), 10001, dtype=np.uint16)

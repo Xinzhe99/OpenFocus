@@ -129,6 +129,8 @@ def qapp(request):
 def _session_qapplication(tmp_path_factory):
     from PyQt6.QtCore import QSettings
     from PyQt6.QtWidgets import QApplication
+    from ui.qt_runtime import install_qt_bridges
+    install_qt_bridges()
     # 必须在第一个 QSettings 单例诞生前配置沙箱路径：晚了单例会指向
     # 真实用户设置，后续断言读到用户机器上的实际值（机器相关、还会
     # 污染用户配置）
@@ -180,7 +182,7 @@ def isolated_process_env(tmp_path, monkeypatch):
 @pytest.fixture
 def isolated_render_workers(tmp_path, monkeypatch):
     """Keep child diagnostics private until every started worker has joined."""
-    from core.render_process import RenderProcessWorker
+    from ui.workers.render_process import RenderProcessWorker
 
     outside = tmp_path / "inherited-diagnostics"
     outside.mkdir()

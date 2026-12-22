@@ -7,6 +7,8 @@ import threading
 import time
 from types import SimpleNamespace
 
+from ui import source_preview_workers as _ui_sp
+
 import cv2
 import numpy as np
 import pytest
@@ -15,7 +17,7 @@ from core._live_preview_helpers import (
     ADAPTIVE_PROXY_MIN_EDGE, adaptive_proxy_edge, default_preview_cache_bytes, estimate_decode_slot_bytes,
     jpeg_dct_plan, prepare_slot_cost, weber_laplacian_response,
 )
-from core.workers import RenderWorker
+from ui.workers import RenderWorker
 
 MIB = 1024 * 1024
 _K8_SHAPE = (5010, 7634)  # 8K-class sensor: h x w
@@ -365,7 +367,7 @@ def test_foreground_heavy_job_preempts_source_previews_and_resumes(qapp, monkeyp
     monkeypatch.setattr(source_previews, "_make_thumbnail_with_preview", slow_make)
     monkeypatch.setattr(source_previews, "_preview_parallelism", lambda _wb=0: 1)
 
-    worker = source_previews.SourcePreviewWorker(frames, request=1)
+    worker = _ui_sp.SourcePreviewWorker(frames, request=1)
     ready_indices = []
     worker.ready.connect(lambda _req, idx, _fid, _thumb: ready_indices.append(idx))
     worker.start()

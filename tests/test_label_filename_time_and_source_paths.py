@@ -519,7 +519,7 @@ def test_source_context_menu_copy_file_path_single_multi_and_pathless(qapp, tmp_
 
 
 def test_source_context_menu_open_in_folder_exact_parent_and_missing(qapp, tmp_path, monkeypatch):
-    import utils.file_manager as file_manager
+    import ui.file_manager as file_manager
 
     calls: list[tuple[str, object]] = []
     monkeypatch.setattr(

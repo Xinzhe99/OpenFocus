@@ -9,7 +9,7 @@ from PIL import Image
 
 from core.cli import run_cli
 from core.image_loader import ImageStackLoader
-from core.workers import BatchWorker
+from ui.workers import BatchWorker
 
 
 def _write_frame(path, value, make, *, gps=False):

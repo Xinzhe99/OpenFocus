@@ -243,8 +243,8 @@ class OutputListWidget(QListWidget):
     def _prepare_drag_urls(self, selected_items):
         from controllers.output_manager import ALIGNED_DIR_ROLE
         from locales import trans
-        from utils import show_error_box
-        from utils.frame_pixels import PixelProgress, run_pixel_worker
+        from ui.ui_utils import show_error_box
+        from ui.frame_pixels import PixelProgress, run_pixel_worker
 
         fmt = getattr(self._window, "drag_export_format", ".jpg") or ".jpg"
         paths, aligned_tasks, encode_tasks, errors = [], [], [], []

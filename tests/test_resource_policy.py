@@ -726,7 +726,7 @@ def test_memory_limit_messages_explanations_and_localization(monkeypatch):
 def test_stack_import_surfaces_localized_clamped_reserve_explanation(qapp, tmp_path, monkeypatch, lang, expected_snippet):
     from PIL import Image
     from core.image_loader import ImageStackLoader
-    from core.workers import StackLoadWorker
+    from ui.workers import StackLoadWorker
 
     monkeypatch.setattr(trans, "current_lang", lang)
     img_path = tmp_path / "frame_001.png"

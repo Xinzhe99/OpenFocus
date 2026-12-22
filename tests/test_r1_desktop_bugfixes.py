@@ -143,7 +143,7 @@ def test_dng_record_export_honors_the_cancel_predicate(tmp_path):
 def test_html_animation_progress_reaches_the_dialog(qapp, tmp_path, monkeypatch):
     """The worker's per-frame progress feeds the dialog instead of the void."""
     from controllers import export_manager
-    from utils import frame_pixels
+    from ui import frame_pixels
 
     window = QWidget()
     window.raw_images = (np.full((8, 8, 3), 100, np.uint8), np.full((8, 8, 3), 150, np.uint8))

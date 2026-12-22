@@ -123,7 +123,7 @@ def test_recent_frame_menu_reopens_selected_files(qapp, clean_settings, tmp_path
     from locales import trans
     from main import OpenFocus
     from utils import recovery, settings_store
-    from utils.file_dialogs import FileDialog
+    from ui.file_dialogs import FileDialog
 
     other_dir = tmp_path / "other"
     other_dir.mkdir()
@@ -722,7 +722,8 @@ def test_context_copy_delays_publication_and_honors_cancel(qapp, monkeypatch, st
             self.is_cancelled = True
         def deleteLater(self):
             pass
-    monkeypatch.setattr(workers, "RenderContextWorker", ContextWorker)
+    from ui import workers as ui_workers
+    monkeypatch.setattr(ui_workers, "RenderContextWorker", ContextWorker)
     manager.on_render_finished(frames, np.zeros((10, 10, 3), np.uint8), False, 0, 1, "CPU")
     context_worker = manager.context_worker
     assert context_worker is not None and window.output_list.count() == 0

@@ -471,7 +471,7 @@ def test_batch_dialog_offers_real_method_choices(qapp):
 
 def test_batch_downscale_is_a_ratio_of_the_stack():
     """The slider is a percentage of each stack's width, not a pixel width."""
-    from core.workers import BatchWorker
+    from ui.workers import BatchWorker
 
     worker = BatchWorker(
         folder_paths=[], output_type="subfolder", output_path="out",
@@ -816,7 +816,7 @@ def test_folder_picker_has_no_empty_extra_column(qapp, tmp_path, monkeypatch):
     Inserting a QListWidget into Qt's splitter put an empty column beside the
     real place list - the blank box reported in the screenshot.
     """
-    from utils import file_dialogs
+    from ui import file_dialogs
     monkeypatch.setattr(file_dialogs, "_use_native_folder_dialog", lambda: False)
     from PyQt6.QtWidgets import QApplication, QSplitter, QListView
 
@@ -862,7 +862,7 @@ def test_folder_picker_keeps_only_qt_places(qapp, tmp_path, monkeypatch):
     duplicated what the picker already offers and pushed the useful entries
     down. The sidebar must keep exactly the standard locations.
     """
-    from utils import file_dialogs
+    from ui import file_dialogs
     monkeypatch.setattr(file_dialogs, "_use_native_folder_dialog", lambda: False)
     from PyQt6.QtWidgets import QApplication, QFileDialog, QSplitter
 
@@ -1042,7 +1042,7 @@ def _depth_texture_contrast(image):
 
 def test_depth_surface_detail_changes_settled_preview_pixels(qapp):
     import numpy as np
-    from utils.image_utils import pixmap_to_cv2
+    from ui.qt_image_utils import pixmap_to_cv2
 
     surface = _checkerboard_depth_surface()
     try:
@@ -1064,7 +1064,7 @@ def test_depth_surface_drag_restores_selected_preview_detail(qapp):
     import numpy as np
     from PyQt6.QtCore import Qt
     from PyQt6.QtTest import QTest
-    from utils.image_utils import pixmap_to_cv2
+    from ui.qt_image_utils import pixmap_to_cv2
 
     for detail, block_size in ((40, 2), (100, 1)):
         surface = _checkerboard_depth_surface(block_size)

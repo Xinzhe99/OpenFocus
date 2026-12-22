@@ -289,9 +289,9 @@ def test_desktop_save_close_open_and_continue_brushing(qapp, tmp_path, monkeypat
     from PyQt6.QtCore import Qt
     from PyQt6.QtTest import QTest
     from PyQt6.QtWidgets import QMessageBox
-    from core.app import dispatch_project_open
+    from ui.app import dispatch_project_open
     from tests.test_control_channel import _destroy_main_window, _new_main_window, wait_until
-    from utils.file_dialogs import FileDialog
+    from ui.file_dialogs import FileDialog
     import main
 
     window = _new_main_window(qapp, tmp_path, monkeypatch, use_gpu=False)

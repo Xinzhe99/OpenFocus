@@ -34,7 +34,7 @@ except ImportError:
 
 from core._jpeg_dct import _decode_jpeg_dct_scaled, decode_jpeg_reduced, is_scaled_jpeg  # noqa: F401 - re-exported
 from core.frame_storage import store_frame
-from utils.image_utils import SourceExifTooLarge, _sanitize_exif, export_exif, read_image_exif, to_display_uint8
+from utils.image_utils import SourceExifTooLarge, _sanitize_exif, export_exif, read_image_exif
 from utils.logging_setup import get_logger
 from utils.sorting import natural_sort_key
 
@@ -1609,36 +1609,6 @@ class ImageStackLoader:
             return self._fail(None, 'CANCELLED')
         self._commit_stack(images, paths, exif, exifs, profiles, px_sizes, failed=failed, outcome=("partial_decode" if failed else None))
         return True, f'Loaded {len(images)} image(s)' + (f' (failed: {failed})' if failed else ''), images, names
-    def create_pixmaps(self, images: List[np.ndarray], max_size: Tuple[int, int] = (800, 600)) -> list:
-        return [self._cv_to_pixmap(img, max_size) for img in images]
-
-    def _prepare_display_img(self, img: np.ndarray, max_size: Tuple[int, int]):
-        from core.source_frames import display_image
-        img = display_image(img)
-        if img.ndim == 3 and img.shape[2] == 4:
-            from utils.image_utils import composite_transparent_for_display
-            img = composite_transparent_for_display(img)
-        h, w = img.shape[:2]
-        if h <= 0 or w <= 0:
-            raise ValueError(f"Invalid image dimensions: {w}x{h}")
-        scale = min(max_size[0] / w, max_size[1] / h)
-        return cv2.resize(img, (max(1, int(w * scale)), max(1, int(h * scale))), interpolation=cv2.INTER_AREA) if scale < 1.0 else img
-
-    def create_thumbnails(self, images: List[np.ndarray], thumb_size: int = 40) -> list:
-        from core.source_frames import preview_ready
-        thumbnails = []
-        for img in images:
-            if not preview_ready(img):
-                from PyQt6.QtGui import QPixmap
-                thumbnails.append(QPixmap())
-            else:
-                thumbnails.append(self._cv_to_pixmap(to_display_uint8(self._prepare_display_img(img, (thumb_size, thumb_size))), (thumb_size, thumb_size)))
-        return thumbnails
-
-    def _cv_to_pixmap(self, cv_img: np.ndarray, max_size: Optional[Tuple[int, int]] = None):
-        from core.source_frames import display_image
-        from utils.image_utils import cv2_to_pixmap
-        return cv2_to_pixmap(self._prepare_display_img(cv_img, max_size) if max_size is not None else display_image(cv_img))
 
     def get_image_info(self, index: int) -> dict:
         if not self.images or index < 0 or index >= len(self.images):

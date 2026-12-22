@@ -228,7 +228,7 @@ class WorkspaceStatusBar(QStatusBar):
 
     def _copy_active_paths(self):
         from PyQt6.QtWidgets import QToolTip
-        from utils.output_share import copy_export_paths
+        from ui.output_share import copy_export_paths
 
         if not self._copy_paths:
             return
@@ -265,8 +265,8 @@ class WorkspaceStatusBar(QStatusBar):
     def _reveal_active_path(self) -> None:
         if not (path := self._reveal_path):
             return
-        from utils.file_manager import select_in_file_manager
-        from utils.ui_utils import show_error_box
+        from ui.file_manager import select_in_file_manager
+        from ui.ui_utils import show_error_box
         window = self.window()
 
         def finished(opened, error=None):

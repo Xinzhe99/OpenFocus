@@ -51,7 +51,8 @@ class _WipeRegions(QObject):
             self.worker.request_cancel()
 
     def show_region(self, rect, physical_size):
-        from core.source_previews import DISPLAY_REGION_MAX_SIDE, SourceRegionWorker
+        from core.source_previews import DISPLAY_REGION_MAX_SIDE
+        from ui.source_preview_workers import SourceRegionWorker
 
         if self.error:
             return
@@ -94,7 +95,7 @@ class _WipeRegions(QObject):
     def _ready(self, key, request, pixels, sampled):
         if key != self.generation or request != self.request:
             return
-        from utils.image_utils import cv2_to_pixmap
+        from ui.qt_image_utils import cv2_to_pixmap
 
         pixmap = cv2_to_pixmap(pixels) if pixels is not None else QPixmap()
         if pixmap.isNull():

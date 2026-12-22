@@ -73,7 +73,7 @@ def test_display_orders_label_scale_and_watermark(manager, transparent):
 @pytest.mark.parametrize('alpha,dpr', [(False, 1.0), (True, 1.0), (False, 2.0)])
 def test_unannotated_source_preview_preserves_pixel_geometry(manager, alpha, dpr):
     from PyQt6.QtGui import QColor, QImage, QPixmap
-    from utils.image_utils import cv2_to_pixmap, pixmap_to_cv2
+    from ui.qt_image_utils import cv2_to_pixmap, pixmap_to_cv2
 
     if alpha:
         pixmap = QPixmap(37, 19)
@@ -459,7 +459,8 @@ def test_preview_uses_selected_output_and_never_newest_fallback(manager):
 
 def test_label_preview_develops_linear_pixels_before_drawing(qapp):
     from utils.linear_dng import LinearDNGMetadata, develop_linear
-    from utils.image_utils import pixmap_to_cv2, to_display_uint8
+    from utils.image_utils import to_display_uint8
+    from ui.qt_image_utils import pixmap_to_cv2
     from widgets.label_preview import LabelPreview
 
     metadata = LinearDNGMetadata(
@@ -788,7 +789,8 @@ def test_source_caption_tiles_match_full_native_render(manager, transparent, rec
 @pytest.mark.parametrize('rect', [(100, 100, 140, 80), (150, 145, 60, 30), (0, 0, 70, 60)])
 @pytest.mark.parametrize('color', ['white', 'auto'])
 def test_source_region_worker_preserves_caption_and_scale_calibration(manager, rect, color):
-    from core.source_previews import SourceRegionWorker, render_source_region
+    from core.source_previews import render_source_region
+    from ui.source_preview_workers import SourceRegionWorker
     from utils.image_utils import to_display_uint8
     from utils import scalebar
     label = caption(text='Source')

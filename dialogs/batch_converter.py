@@ -23,7 +23,7 @@ from dialogs._converter_recovery import load_workspace, save_workspace
 from locales import trans
 from ui._qt_builders import make_button, make_hbox, make_vbox
 from ui.context_help import register_help_target
-from utils.file_dialogs import FileDialog, expand_dialog_path
+from ui.file_dialogs import FileDialog, expand_dialog_path
 from utils.logging_setup import get_logger
 from utils.settings_store import get_converter_output_format, set_converter_output_format
 from utils.sorting import natural_sort_key

@@ -30,7 +30,7 @@ from constants import ALIGN_DEFAULT
 from ui.algorithm_parameters import AlgorithmParameterPanel
 from ui.context_help import register_help_target
 from utils.design_tokens import FONT, RADIUS, SPACE, WEIGHT, palette, ui_font_sizes
-from utils.image_utils import cv2_to_pixmap
+from ui.qt_image_utils import cv2_to_pixmap
 from utils.logging_setup import get_logger
 from utils.platform_utils import configure_native_worker_stack
 from widgets.flow_layout import FlowPanel

@@ -86,7 +86,7 @@ def test_export_manager_lazy_bindings_resolve_and_respect_patches(monkeypatch):
 
 
 def test_frame_pixels_helpers_run_with_deferred_numpy():
-    from utils import frame_pixels
+    from ui import frame_pixels
 
     class _SignalDouble:
         def __init__(self):
@@ -115,7 +115,7 @@ def test_frame_pixels_helpers_run_with_deferred_numpy():
 def test_bounded_preview_worker_accepts_raw_arrays(qapp):
     import numpy as np
 
-    from utils.frame_pixels import BoundedPreviewWorker
+    from ui.frame_pixels import BoundedPreviewWorker
 
     pixels = np.zeros((4, 4, 3), np.uint8)
     worker = BoundedPreviewWorker(pixels, None, "raw-array")

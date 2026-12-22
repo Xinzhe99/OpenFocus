@@ -46,8 +46,9 @@ def test_open_folder_loads_raf_and_photos_in_natural_order(qapp, monkeypatch, tm
     from pathlib import Path
     from PIL import Image
     from core import image_loader, source_frames
-    from core.workers import StackLoadWorker
-    from utils import file_dialogs, settings_store
+    from ui.workers import StackLoadWorker
+    from ui import file_dialogs
+    from utils import settings_store
 
     class RawPy:
         sizes = SimpleNamespace(width=8, height=8, raw_width=8, raw_height=8,
@@ -278,7 +279,7 @@ def test_native_raw_folder_reload_ignores_rendered_companions(qapp, monkeypatch,
     from PIL import Image
     from PyQt6.QtCore import QSettings
     from core.image_loader import ImageStackLoader
-    from core.workers import StackLoadWorker
+    from ui.workers import StackLoadWorker
     from utils import recovery, settings_store
 
     metadata = LinearDNGMetadata(

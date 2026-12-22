@@ -81,7 +81,7 @@ def test_save_result_cancellable_and_streamed_float32(qapp, tmp_path, monkeypatc
     from controllers import export_manager
     from controllers.label_manager import LabelManager
     from locales import trans
-    from utils.frame_pixels import PixelProgress
+    from ui.frame_pixels import PixelProgress
 
     image = np.full((8, 10, 3), 4000, np.uint16)
     window = SimpleNamespace(scale_bar_enabled=False, image_loader=SimpleNamespace(source_icc_profile=b""),
@@ -100,7 +100,7 @@ def test_save_result_cancellable_and_streamed_float32(qapp, tmp_path, monkeypatc
     monkeypatch.setattr(export_manager, "imwrite_auto",
                         lambda path, img, params, **kw: (captured.update(write=dict(kw, image=img)), True)[1])
     monkeypatch.setattr(export_manager, "_record_telemetry", lambda *a, **k: None)
-    monkeypatch.setattr("utils.output_share.notify_saved_path", lambda *a, **k: None)
+    monkeypatch.setattr("ui.output_share.notify_saved_path", lambda *a, **k: None)
     monkeypatch.setattr("utils.settings_store.remember_image_save", lambda *a, **k: None)
     manager.save_result()
     assert captured["worker"]["cancellable"] is True
@@ -114,7 +114,7 @@ def test_write_record_cancellable_and_forwards_should_cancel(qapp, tmp_path, mon
     from controllers import output_manager
     from controllers.label_manager import LabelManager
     from controllers.output_manager import OutputManager, OutputRecord
-    from utils.frame_pixels import PixelProgress
+    from ui.frame_pixels import PixelProgress
 
     image = np.full((12, 15, 3), 120, np.uint8)
     window = SimpleNamespace(scale_bar_enabled=False, image_loader=SimpleNamespace(source_icc_profile=b"x"),

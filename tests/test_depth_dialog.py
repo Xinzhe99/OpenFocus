@@ -141,7 +141,7 @@ def _patch_ramp(monkeypatch):
 
 
 def _patch_save_target(monkeypatch, target):
-    from utils.file_dialogs import FileDialog
+    from ui.file_dialogs import FileDialog
     monkeypatch.setattr(FileDialog, "getSaveFileName", lambda *a, **k: (str(target), ""))
 
 
@@ -644,7 +644,7 @@ def test_depth_actions_recover_after_cancel_and_failure(depth_dialog, monkeypatc
 @pytest.mark.parametrize("change", ["kernel", "levels", "source", "alignment", "revision"])
 def test_depth_stale_map_blocks_every_export(depth_dialog, monkeypatch, qapp, change):
     """DM-A08: handler guards agree with buttons, including revision mismatch."""
-    from utils.file_dialogs import FileDialog
+    from ui.file_dialogs import FileDialog
     _patch_ramp(monkeypatch)
     if change == 'levels':
         monkeypatch.setattr('ui.algorithm_combo._package_available', lambda _name: True)
@@ -760,7 +760,7 @@ def test_depth_overlay_develops_texture_with_the_pixels_own_metadata(depth_dialo
 @pytest.mark.parametrize("method,reverse", [("dct", False), ("openfocus_b", True), ("openfocus_c", True)])
 def test_depth_automatic_texture_uses_completed_source_frame(depth_dialog, monkeypatch, qapp, method, reverse):
     """DM-A10: registration and reversal determine first-frame pixels/identity."""
-    from core import compare_worker
+    from ui import compare_worker
     _patch_ramp(monkeypatch)
     frames = [np.full((24, 32, 3), (10 + i, 60 + i, 120 + i), np.uint8) for i in range(3)]
     aligned = [frame + 20 for frame in frames]
@@ -946,7 +946,7 @@ def test_depth_stl_save_picker_persists_confirmed_filter(depth_dialog, monkeypat
     import struct
     from PyQt6.QtCore import QTimer
     from PyQt6.QtWidgets import QDialogButtonBox, QLineEdit
-    from utils.file_dialogs import FileDialog, control_picker_context
+    from ui.file_dialogs import FileDialog, control_picker_context
 
     _patch_ramp(monkeypatch)
     dialog, _ = depth_dialog()
@@ -1063,7 +1063,7 @@ def test_depth_turntable_controls_and_export_readback(
     from PyQt6.QtWidgets import QDialogButtonBox, QLineEdit
     from dialogs import depthmap as dm, stereo_3d_export as stereo
     from locales import trans
-    from utils.file_dialogs import FileDialog, control_picker_context
+    from ui.file_dialogs import FileDialog, control_picker_context
 
     _patch_ramp(monkeypatch)
     monkeypatch.setattr(stereo, 'get_settings', lambda: depth_dialog.settings)
@@ -1265,7 +1265,7 @@ def test_depth_close_detaches_without_publishing(depth_dialog, monkeypatch, qapp
     from PyQt6 import sip
     from PyQt6.QtCore import QCoreApplication, QEvent, Qt
     from PyQt6.QtTest import QTest
-    from utils.file_dialogs import FileDialog
+    from ui.file_dialogs import FileDialog
     from core import depth_map, resource_policy
     import dialogs.depthmap as dm
     entered, release = Event(), Event()
@@ -1492,7 +1492,7 @@ def test_depth_dtcwt_levels_seed_from_main_and_preserve_local_draft(depth_dialog
 
 @pytest.mark.parametrize("kind", ["color", "raw", "physical"])
 def test_depth_image_exports_protect_standalone_sources(depth_dialog, monkeypatch, qapp, tmp_path, kind):
-    from utils.file_dialogs import FileDialog
+    from ui.file_dialogs import FileDialog
 
     _patch_ramp(monkeypatch)
     source = tmp_path / ("source.png" if kind == "color" else "source.tif")
@@ -1614,7 +1614,7 @@ def test_depth_products_export_roi_order_and_16bit(depth_dialog, monkeypatch, qa
 
 
 def test_depth_products_refuse_stale_map(depth_dialog, monkeypatch, qapp):
-    from utils.file_dialogs import FileDialog
+    from ui.file_dialogs import FileDialog
 
     _patch_ramp(monkeypatch)
     dialog, _ = depth_dialog()
@@ -1971,7 +1971,8 @@ def test_depth_map_retains_captured_source_paths(depth_dialog, monkeypatch, qapp
 @pytest.mark.parametrize('gray', [False, True])
 @pytest.mark.parametrize('reverse', [False, True])
 def test_depth_retains_resolved_registration_frames(depth_dialog, monkeypatch, qapp, dtype, gray, reverse):
-    from core import compare_worker, depth_map
+    from core import depth_map
+    from ui import compare_worker
     from core.source_frames import process_frame
     shape = (24, 32) if gray else (24, 32, 3)
     frames = [np.full(shape, i + 20, dtype) for i in range(3)]
@@ -2024,7 +2025,7 @@ def test_selected_render_exports_roi_depth_without_measuring(depth_dialog, monke
     from PyQt6.QtCore import QRect
     from core import depth_map
     from core.source_frames import scan_source
-    from core.workers import RenderWorker
+    from ui.workers import RenderWorker
     import dialogs.depthmap as dm
 
     frames = _synthetic_thirds(48, 64)

@@ -28,9 +28,9 @@ from locales.gallery_i18n import (
     translate_report_reason,
 )
 from ui._qt_builders import configure_layout, make_button, make_hbox, make_vbox
-from utils.community_icons import community_icon, community_icon_color, draw_community_icon
+from ui.community_icons import community_icon, community_icon_color, draw_community_icon
 from utils.design_tokens import RADIUS, SPACE, palette
-from utils.frame_pixels import is_qobject_alive
+from ui.frame_pixels import is_qobject_alive
 
 DANMAKU_POSITIONS: tuple[str, ...] = ("top", "middle", "bottom", "full")
 DANMAKU_DENSITIES: tuple[str, ...] = ("low", "medium", "high")

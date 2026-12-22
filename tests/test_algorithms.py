@@ -412,7 +412,7 @@ def test_algorithm_capability_descriptors_and_helpers(extension):
 
 
 def test_manual_tiling_disabled_descriptor_honored_by_workers(extension, monkeypatch, tmp_path):
-    from core.workers import BatchWorker, RenderWorker
+    from ui.workers import BatchWorker, RenderWorker
 
     calls = []
 
@@ -478,7 +478,7 @@ def _run_preview_worker(
     mod_name=None,
     tile_fn=None,
 ):
-    from core.workers import RenderWorker
+    from ui.workers import RenderWorker
 
     if tile_runner and mod_name and tile_fn and monkeypatch is not None:
         module = types.ModuleType(mod_name)

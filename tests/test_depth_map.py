@@ -212,7 +212,7 @@ def test_raw_depth_export_requires_tiff(qapp, monkeypatch, tmp_path):
     import os as _os
     _os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
     from PyQt6.QtWidgets import QWidget
-    from utils.file_dialogs import FileDialog
+    from ui.file_dialogs import FileDialog
     import dialogs.depthmap as dm
     from core import depth_map
     from tests.test_depth_dialog import _ramp, _wait
@@ -356,7 +356,7 @@ def test_reversed_depth_map_uses_same_registration_as_fusion(method, qapp):
 
 def test_physical_roi_export_keeps_outside_as_nan(qapp, monkeypatch, tmp_path):
     from PyQt6.QtWidgets import QWidget, QListWidget, QListWidgetItem
-    from utils.file_dialogs import FileDialog
+    from ui.file_dialogs import FileDialog
     from controllers.output_manager import OutputManager, OutputRecord, OUTPUT_RECORD_ROLE
     from core.render_context import build_render_context
     from dialogs.depthmap import DepthMapDialog

@@ -2111,7 +2111,7 @@ class TestCliVideoExport:
     def test_cli_video_matches_desktop_options(self, qapp, tmp_path, video_mini_stack):
         from PyQt6.QtCore import QSettings
         from core import cli
-        from core.workers import VideoSaverWorker
+        from ui.workers import VideoSaverWorker
         from dialogs.stack_video_export import StackVideoExportDialog
         from utils.watermark import normalize_config
 

@@ -25,7 +25,7 @@ Prose pipeline walkthrough: [ARCHITECTURE.md](ARCHITECTURE.md) - feature-to-file
 | Render orchestration | `controllers/render_manager.py` | - |
 | Output listing & export | `controllers/output_manager.py`, `controllers/export_manager.py` | - |
 | Live preview engine | `core/live_preview.py` | OF-ARCH-006 |
-| Agent control channel | `core/control/protocol.py` (+ `core/control/server.py`, `core/control/client.py`) | OF-CTRL-001 |
+| Agent control channel | `core/control/protocol.py` (+ `ui/control/server.py`, `core/control/client.py`) | OF-CTRL-001 |
 | Headless & unified CLI (`fuse`/`batch`/`preview`/`inspect`/`video`/`doctor`/`ctl`) | `core/cli.py` + `core/_cli/` | OF-ARCH-007 |
 | i18n tables (12 locales) | `locales/` | OF-UI-002 |
 | Theme tokens & styles | `utils/design_tokens.py`, `ui/styles.py` | OF-UI-001 |
@@ -40,7 +40,7 @@ Layers, top to bottom: entry (`main.py`) -> desktop (`ui/`, `dialogs/`, `widgets
 3. No top-level import cycles between packages (OF-ARCH-001).
 4. Stdlib-only leaves: `core/algorithms.py`, `core/control/protocol.py`, `utils/app_paths.py` (OF-ARCH-003).
 5. Product image I/O goes through the `utils/image_utils.py` / `core/image_loader.py` wrappers, never raw `cv2.imread`/`cv2.imwrite` (OF-ARCH-005, OF-IO-001).
-6. File pickers go through `utils/file_dialogs.py` (OF-IO-001).
+6. File pickers go through `ui/file_dialogs.py` (OF-IO-001).
 7. Per-file line budgets ratchet monoliths down; brand-new modules cap at 700 lines (OF-ARCH-004, OF-ARCH-007).
 
 ## 3. Automated guardrails (OF-ARCH-001..007)

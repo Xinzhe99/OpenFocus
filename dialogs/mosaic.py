@@ -30,14 +30,14 @@ from dialogs.mosaic_scan import MosaicScanPreview
 from locales import trans
 from ui._qt_builders import make_button, make_hbox, make_vbox, set_confirmation_button_order
 from ui.context_help import register_help_target
-from utils.file_dialogs import FileDialog, filter_suffix
-from utils.image_utils import cv2_to_pixmap, imwrite_auto
+from ui.file_dialogs import FileDialog, filter_suffix
+from utils.image_utils import imwrite_auto
+from ui.qt_image_utils import cv2_to_pixmap
 from utils.memory import InsufficientMemoryError
 from utils.path_identity import same_path
 from utils.platform_utils import configure_native_worker_stack
 from utils.settings_store import (
-    get_last_dialog_dir, image_save_dir, image_save_filter, remember_image_save, set_last_dialog_dir,
-)
+    get_last_dialog_dir, image_save_dir, image_save_filter, remember_image_save, set_last_dialog_dir)
 
 _GRID_COMBOS = (
     ("grid_order", "mosaic_capture_order", (("mosaic_by_row", "byrow"), ("mosaic_by_column", "bycolumn"))),

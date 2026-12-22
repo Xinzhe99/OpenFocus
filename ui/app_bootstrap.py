@@ -10,7 +10,9 @@ from PyQt6.QtCore import QEvent, QLockFile, QThread, QTimer
 from PyQt6.QtNetwork import QLocalServer, QLocalSocket
 from PyQt6.QtWidgets import QApplication, QMessageBox
 
-from core.app import OpenFocusApplication, _serve_instance_request, process_command_line_args
+from ui.app import OpenFocusApplication, _serve_instance_request, process_command_line_args
+from ui.qt_runtime import install_qt_bridges
+install_qt_bridges()
 from locales import trans
 from ui._main_hooks import raise_and_focus, show_warning_box
 from utils import recovery
@@ -124,7 +126,7 @@ def launch_desktop_window(
 
     control_server = None
     try:
-        from core.control.server import ControlServer
+        from ui.control.server import ControlServer
         control_server = ControlServer(window, socket_name=control_socket)
         app.aboutToQuit.connect(control_server.close)
         log.info("control channel: %s", control_server.socket_name)
@@ -168,7 +170,7 @@ def launch_desktop_window(
     recovered = restore_after_update(window, restore_hint) if restore_hint is not None else False
 
     from utils import self_update as _self_update
-    from utils.frame_pixels import window_unavailable as _window_unavailable
+    from ui.frame_pixels import window_unavailable as _window_unavailable
     for tag_res, ok_res, detail_res in _self_update.consume_results():
         if ok_res:
             log.info("in-place update to %s succeeded", tag_res)

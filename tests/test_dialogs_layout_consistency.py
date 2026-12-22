@@ -6,7 +6,8 @@ from types import SimpleNamespace
 from PyQt6.QtCore import QSettings
 from PyQt6.QtWidgets import QDialog, QWidget
 
-from core.render_queue import RenderQueueItem, RenderQueueManager
+from core.render_queue import RenderQueueItem
+from ui.render_queue_manager import RenderQueueManager
 from dialogs.advanced_settings import AdvancedSettingsDialog
 from dialogs.render_queue import RenderQueueDialog
 from ui import styles

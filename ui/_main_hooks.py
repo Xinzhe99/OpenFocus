@@ -12,7 +12,8 @@ from PyQt6.QtCore import QSignalBlocker
 from PyQt6.QtWidgets import QMessageBox, QWidget
 
 from locales import trans
-from utils import (
+from ui.ui_utils import (
+    ask_confirmation as _default_ask_confirmation,
     show_error_box as _default_show_error_box,
     show_message_box as _default_show_message_box,
     show_warning_box as _default_show_warning_box,
@@ -23,7 +24,6 @@ from utils.settings_store import (
     save_window_layout as _default_save_window_layout,
     save_window_settings as _default_save_window_settings,
 )
-from utils.ui_utils import ask_confirmation as _default_ask_confirmation
 
 _ORIG_QMESSAGEBOX = QMessageBox
 _FALLBACK_ORPHAN_THREADS: list = []
@@ -99,7 +99,7 @@ def cv2_to_pixmap(*args, **kwargs):
     fn = _main_attr("cv2_to_pixmap", None)
     if fn is not None:
         return fn(*args, **kwargs)
-    from utils.image_utils import cv2_to_pixmap as _default_cv2_to_pixmap
+    from ui.qt_image_utils import cv2_to_pixmap as _default_cv2_to_pixmap
     return _default_cv2_to_pixmap(*args, **kwargs)
 
 
@@ -115,7 +115,7 @@ def get_roi_alignment_worker():
     getter = _main_attr("_get_roi_alignment_worker", None)
     if getter is not None:
         return getter()
-    from core.workers import ROIAlignmentWorker
+    from ui.workers import ROIAlignmentWorker
     return ROIAlignmentWorker
 
 

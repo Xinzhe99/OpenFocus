@@ -480,7 +480,7 @@ def test_editing_one_scope_keeps_a_separately_configured_record():
 
 
 def test_batch_freezes_each_target_config_independently():
-    from core.workers import BatchWorker
+    from ui.workers import BatchWorker
 
     worker = BatchWorker([], "custom", "", {
         "watermark": {

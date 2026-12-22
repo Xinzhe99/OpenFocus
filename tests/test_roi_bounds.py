@@ -7,7 +7,7 @@ import pytest
 from PyQt6.QtCore import QRectF
 
 from core.render_context import _clamp_roi
-from core.workers import RenderWorker
+from ui.workers import RenderWorker
 from utils.validators import crop_roi
 
 SHAPE = (400, 600, 3)

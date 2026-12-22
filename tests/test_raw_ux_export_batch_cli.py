@@ -146,7 +146,7 @@ def test_live_preview_unwraps_exposure_and_develops_compact_proxy(tmp_path):
 
 
 def test_compare_display_and_depth_visual_resize_before_develop_linear(qapp, tmp_path, monkeypatch):
-    from core.compare_worker import DisplayWorker, PreviewWorker, _ROI_CROP_CACHE
+    from ui.compare_worker import DisplayWorker, PreviewWorker, _ROI_CROP_CACHE
     from core.source_frames import scan_source
     from dialogs.depthmap import DepthVisualWorker
 
@@ -234,7 +234,7 @@ def test_compare_display_and_depth_visual_resize_before_develop_linear(qapp, tmp
         roi_only=True,
     )
     materialize_calls = []
-    import core.compare_worker as cw
+    import ui.compare_worker as cw
     orig_materialize = cw.materialize_frames
 
     def spy_materialize(frames, should_cancel):
@@ -408,7 +408,7 @@ def test_batch_converter_raw_develop_half_size_icc_and_cfa_estimate(tmp_path, mo
 
 
 def test_batch_worker_split_dng_avoids_redundant_scan(tmp_path, monkeypatch):
-    from core.workers import BatchWorker
+    from ui.workers import BatchWorker
 
     src_dir = tmp_path / "split_raw"
     src_dir.mkdir()
@@ -638,7 +638,7 @@ def test_raw_develop_linear_dng_tags_active_area_and_highlight_clip(tmp_path):
 
 
 def test_compare_roi_cache_validates_lazy_source_on_stale_file(qapp, tmp_path):
-    from core.compare_worker import PreviewWorker, _ROI_CROP_CACHE
+    from ui.compare_worker import PreviewWorker, _ROI_CROP_CACHE
     from core.source_frames import scan_source
 
     _ROI_CROP_CACHE.clear()
@@ -971,8 +971,8 @@ def test_raw_develop_apply_refreshes_only_active_and_updates_camera_linear(qapp,
 def test_compare_roi_cache_invalidates_on_raw_develop_apply_and_skips_oversized_streaming(
     qapp, tmp_path, monkeypatch
 ):
-    import core.compare_worker as cw
-    from core.compare_worker import PreviewWorker, _ROI_CROP_CACHE, _roi_cache_get, _roi_cache_put
+    import ui.compare_worker as cw
+    from ui.compare_worker import PreviewWorker, _ROI_CROP_CACHE, _roi_cache_get, _roi_cache_put
     from core.source_frames import scan_source
     from utils.linear_dng import _write_linear_dng_atomic
 
@@ -1109,7 +1109,7 @@ def test_depth_worker_enters_half_size_developed_raw_sensor_branch(qapp, tmp_pat
 @pytest.mark.parametrize("linear_mode", [False, True])
 def test_raw_develop_apply_navigation_avoids_stale_embedded_preview(qapp, tmp_path, linear_mode):
     from core.source_frames import ensure_display_preview, scan_source
-    from core.source_previews import SourcePreviewWorker
+    from ui.source_preview_workers import SourcePreviewWorker
     from dialogs.raw_develop import RawDevelopDialog
     from utils.linear_dng import _write_linear_dng_atomic, load_linear_raw
 
@@ -1246,7 +1246,7 @@ def test_batch_converter_dng_ram_admission_before_sensor_unpack(tmp_path, monkey
 def test_compare_roi_cache_same_thread_gc_reentrancy():
     import gc
     import weakref
-    from core import compare_worker as cw
+    from ui import compare_worker as cw
     from core.source_frames import process_frame
 
     pixels = np.zeros((8, 8, 3), dtype=np.uint8)

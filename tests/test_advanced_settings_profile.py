@@ -8,7 +8,7 @@ from dialogs.advanced_settings import AdvancedSettingsDialog
 from locales import trans
 from tests._support import wait_until
 from utils import settings_store
-from utils.file_dialogs import FileDialog, control_picker_context
+from ui.file_dialogs import FileDialog, control_picker_context
 
 
 import pytest

@@ -9,7 +9,7 @@ from PyQt6.QtWidgets import (
     QAbstractItemView, QApplication, QListWidget, QListWidgetItem, QStyle, QStyleOptionViewItem, QWidget,
 )
 
-from utils.frame_pixels import block_signals
+from ui.frame_pixels import block_signals
 
 
 class SourceListWidget(QListWidget):

@@ -32,18 +32,15 @@ from PyQt6.QtWidgets import (
     QLineEdit,
     QListWidget,
     QListWidgetItem,
-    QPushButton,
-    QScrollArea,
-    QSizePolicy,
-    QSpinBox,
-    QTabWidget,
-    QWidget,
+    QPushButton, QScrollArea, QSizePolicy, QSpinBox, QTabWidget, QWidget,
 )
 
 from locales import trans
 from ui._qt_builders import button_bar, make_button, make_hbox, make_vbox
+from ui.qt_image_utils import cv2_to_pixmap, pixmap_to_cv2
 from ui.styles import get_add_label_dialog_style, label_color_swatch_qss
-from utils import LabelAdder, build_label_text, cv2_to_pixmap, pixmap_to_cv2, show_success_box as show_success_box, show_warning_box
+from ui.ui_utils import show_success_box as show_success_box, show_warning_box
+from utils import LabelAdder, build_label_text
 from utils.design_tokens import FONT, SPACE
 from utils.fonts import default_annotation_font_size
 from utils.label_model import Label, LabelSet, normalize_target
@@ -628,14 +625,14 @@ class LabelManager:
             if config.frame_ids is not None and wanted != "output":
                 adder.config.range = ""
             if source_rect is not None:
-                from utils.frame_pixels import preview_label_config
+                from ui.frame_pixels import preview_label_config
                 x, y, width, height = source_rect
                 adder.config = copy.copy(adder.config)
                 adder.config.x_location -= x
                 adder.config.y_location -= y
                 adder.config = preview_label_config(adder.config, (height, width), image.shape)
             elif source_shape is not None and source_shape[:2] != image.shape[:2]:
-                from utils.frame_pixels import preview_label_config
+                from ui.frame_pixels import preview_label_config
                 adder.config = preview_label_config(adder.config, source_shape, image.shape)
             extract_fn = bool(getattr(adder.config, "extract_time_from_filename", True))
             if (exif_meta := exif_meta_by_mode.get(extract_fn)) is None:
@@ -665,7 +662,7 @@ class LabelManager:
             image, _ = self._draw_for(image.copy(), "input", index, source_shape=source_shape)
         if scale_cfg:
             from utils import scalebar
-            from utils.frame_pixels import preview_scale_config
+            from ui.frame_pixels import preview_scale_config
             image = scalebar.burn(image, preview_scale_config(scale_cfg, source_shape, image.shape))
         if watermark_cfg:
             from utils import watermark
@@ -699,7 +696,7 @@ class LabelManager:
                           source_shape=None, watermark_cfg=None, watermark_canvas=None,
                           annotations_baked: bool = False):
         """BGR image ready to be shown, copying only when something draws."""
-        from utils.frame_pixels import preview_pixels as display_image, preview_scale_config
+        from ui.frame_pixels import preview_pixels as display_image, preview_scale_config
         source_shape = image.shape if source_shape is None else source_shape
         image = display_image(image)
         scale_cfg = None if annotations_baked else preview_scale_config(scale_cfg, source_shape, image.shape)

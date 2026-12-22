@@ -20,7 +20,7 @@ import ui.styles as styles
 from ui._qt_builders import make_button, make_hbox, make_vbox
 from ui.context_help import register_help_target
 from utils.design_tokens import palette
-from utils.image_utils import cv2_to_pixmap
+from ui.qt_image_utils import cv2_to_pixmap
 from widgets.stepper import StepperSpinBox
 
 

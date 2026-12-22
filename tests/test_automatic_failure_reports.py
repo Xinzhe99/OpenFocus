@@ -15,8 +15,8 @@ from PyQt6.QtCore import QSettings
 
 from controllers.render_manager import RenderManager
 from core.image_loader import ImageStackLoader
-from core.render_process import RenderProcessWorker
-from core.workers import BatchImportWorker, BatchWorker, RenderWorker, StackLoadWorker
+from ui.workers.render_process import RenderProcessWorker
+from ui.workers import BatchImportWorker, BatchWorker, RenderWorker, StackLoadWorker
 from ui import report_retry
 from utils import logging_setup
 from utils.image_utils import imwrite_auto

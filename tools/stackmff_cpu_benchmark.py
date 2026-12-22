@@ -169,7 +169,7 @@ def worker_sessions(config, _scratch):
 
 
 def _run_render(frames, config, profile_performance):
-    from core.workers import RenderWorker
+    from ui.workers import RenderWorker
 
     worker = RenderWorker(
         frames, algorithm="stackmffv3", use_gpu=False, thread_count=config["threads"], exposure_match=False,

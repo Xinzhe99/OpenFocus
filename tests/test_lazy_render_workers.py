@@ -1,4 +1,5 @@
 """Lazy originals preserve pixels and geometry across admitted render storage."""
+from ui import workers as _ui_workers
 from dataclasses import replace
 from threading import Event, get_ident
 from types import SimpleNamespace
@@ -13,7 +14,7 @@ from PyQt6.QtCore import Qt
 from core import workers
 from core.source_frames import SourceFrame, scan_source
 from core import source_frames
-from core.source_previews import SourceRegionWorker
+from ui.source_preview_workers import SourceRegionWorker
 
 
 @pytest.fixture(autouse=True)
@@ -44,7 +45,7 @@ def _capture(worker):
 def test_desktop_render_reports_strict_alignment_rejections(alignment, reason, need_fusion):
     shape = (1, 8, 3) if alignment == 'openfocus' else (40, 40, 3)
     images = [np.full(shape, value, np.uint8) for value in (0, 230)]
-    worker = workers.RenderWorker(images, algorithm='guided_filter' if need_fusion else None,
+    worker = _ui_workers.RenderWorker(images, algorithm='guided_filter' if need_fusion else None,
         alignment=alignment, need_fusion=need_fusion, registration_parameters={'failure_policy': 'fail'},
         thread_count=1, use_gpu=False)
     results, errors = _capture(worker)
@@ -70,7 +71,7 @@ def test_desktop_ecc_recovers_from_scale_limits_and_keeps_frames(scale, quality,
     changed = cv2.warpAffine(base, affine, (width, height), borderMode=cv2.BORDER_REFLECT101)
     warp = np.vstack((affine, (0, 0, 1))).astype(np.float32)
     monkeypatch.setattr(cv2, 'findTransformECC', lambda *_args: (quality, warp.copy()))
-    worker = workers.RenderWorker([base, changed], algorithm='guided_filter', alignment='ecc',
+    worker = _ui_workers.RenderWorker([base, changed], algorithm='guided_filter', alignment='ecc',
         registration_parameters={'max_scale_change': limit, 'auto_crop': False},
         thread_count=1, use_gpu=False)
     results, errors = _capture(worker)
@@ -98,7 +99,7 @@ def test_desktop_ecc_stops_fusion_after_nonconvergence(monkeypatch):
         raise cv2.error('no convergence')
 
     monkeypatch.setattr(cv2, 'findTransformECC', fail)
-    worker = workers.RenderWorker(images, algorithm='guided_filter', alignment='ecc',
+    worker = _ui_workers.RenderWorker(images, algorithm='guided_filter', alignment='ecc',
         registration_parameters={'auto_crop': False, 'failure_policy': 'fail'},
         thread_count=1, use_gpu=False)
     results, errors = _capture(worker)
@@ -119,14 +120,14 @@ def test_worker_exports_report_scale_bar_that_will_not_fit(tmp_path):
     config = {'px_um': .5, 'position': 'bottom-right', 'color': 'white'}
     message = trans.t('scalebar_too_small')
     still = tmp_path / 'aligned.png'
-    batch = workers.BatchWorker([], 'same', str(tmp_path), {})
+    batch = _ui_workers.BatchWorker([], 'same', str(tmp_path), {})
     assert not batch._save_image(str(still), image, 'png', scale_cfg=config)
     assert batch._task_failures == [{'path': str(still), 'error': message}]
     assert not still.exists()
 
     destination = tmp_path / 'existing.gif'
     destination.write_bytes(b'previous')
-    gif = workers.GifSaverWorker([image], str(destination), .25, None, 'raw', scale_cfg=config)
+    gif = _ui_workers.GifSaverWorker([image], str(destination), .25, None, 'raw', scale_cfg=config)
     outcomes = []
     gif.finished_signal.connect(lambda *args: outcomes.append(args))
     gif.run()
@@ -137,7 +138,7 @@ def test_worker_exports_report_scale_bar_that_will_not_fit(tmp_path):
 @pytest.mark.parametrize('collect_report', [False, True])
 def test_reverse_render_reports_original_frame_position(collect_report):
     images = [np.full((1, 8), value, np.uint16) for value in (1000, 2000)]
-    worker = workers.RenderWorker(images, algorithm='openfocus_b', alignment='openfocus',
+    worker = _ui_workers.RenderWorker(images, algorithm='openfocus_b', alignment='openfocus',
         sort_mode='desc', thread_count=1, use_gpu=False, collect_alignment_report=collect_report)
     results, errors = _capture(worker)
     worker.run()
@@ -148,7 +149,7 @@ def test_reverse_render_reports_original_frame_position(collect_report):
 
 def test_desktop_render_rejects_permissive_memory_cache():
     images = [np.zeros((40, 40, 3), np.uint8) for _ in range(2)]
-    worker = workers.RenderWorker(images, aligned_images=images, is_images_aligned=True,
+    worker = _ui_workers.RenderWorker(images, aligned_images=images, is_images_aligned=True,
         last_alignment_options=(('homography',), {'failure_policy': 'continue'}),
         algorithm=None, alignment='homography', need_fusion=False, thread_count=1)
     results, errors = _capture(worker)
@@ -166,7 +167,7 @@ def test_desktop_batch_honors_alignment_failure_policy(tmp_path, group_size, fai
         assert cv2.imwrite(str(folder / name), np.zeros((40, 40, 3), np.uint8))
     settings = {'alignment': 'both', 'registration_parameters': {'failure_policy': failure_policy},
                 'fusion_method': 'guided_filter', 'format': 'png', 'group_size': group_size}
-    worker = workers.BatchWorker([str(folder)], 'same', str(folder), settings,
+    worker = _ui_workers.BatchWorker([str(folder)], 'same', str(folder), settings,
                                  thread_count=1, use_gpu=False)
     results = []
     worker.finished.connect(results.append)
@@ -185,7 +186,7 @@ def test_desktop_batch_honors_alignment_failure_policy(tmp_path, group_size, fai
 
 def test_render_resolves_original_geometry(tmp_path):
     frame, original = _source(tmp_path)
-    worker = workers.RenderWorker([frame], algorithm=None, need_fusion=False)
+    worker = _ui_workers.RenderWorker([frame], algorithm=None, need_fusion=False)
     results, errors = _capture(worker)
     worker.run()
     assert errors == [] and len(results) == 1
@@ -196,7 +197,7 @@ def test_render_resolves_original_geometry(tmp_path):
 def test_render_reports_completed_preparation_frames(tmp_path):
     frames = [_source(tmp_path, name=f'progress-{i}.png', value=i)[0]
               for i in range(2)]
-    worker = workers.RenderWorker(frames, algorithm=None, need_fusion=False, thread_count=1)
+    worker = _ui_workers.RenderWorker(frames, algorithm=None, need_fusion=False, thread_count=1)
     results, errors = _capture(worker)
     progress, stages = [], []
     worker.progress_signal.connect(lambda done, total: progress.append((done, total)),
@@ -220,7 +221,7 @@ def test_render_reports_completed_preparation_frames(tmp_path):
 ])
 def test_render_stages_follow_actual_work(mode, deferred, need_fusion, monkeypatch):
     images = [np.zeros((4, 4, 3), np.uint8) for _ in range(2)]
-    worker = workers.RenderWorker(
+    worker = _ui_workers.RenderWorker(
         images, algorithm='openfocus_a' if need_fusion else None,
         alignment='none' if mode == 'none' else 'openfocus',
         need_fusion=need_fusion, thread_count=1)
@@ -271,7 +272,7 @@ def test_render_stages_follow_actual_work(mode, deferred, need_fusion, monkeypat
 
 def test_render_cancelled_during_fusion_does_not_finalize(monkeypatch):
     images = [np.zeros((4, 4, 3), np.uint8) for _ in range(2)]
-    worker = workers.RenderWorker(images, algorithm='openfocus_a', alignment='openfocus',
+    worker = _ui_workers.RenderWorker(images, algorithm='openfocus_a', alignment='openfocus',
                                   thread_count=1)
     events = []
     worker.stage_signal.connect(events.append, Qt.ConnectionType.DirectConnection)
@@ -307,7 +308,7 @@ def test_aligned_openfocus_depth_uses_pixels_borrowed_during_fusion(monkeypatch)
         return pixels
 
     frames = [source_frames.process_frame(frame, aligned_pixels) for frame in (first, second)]
-    worker = workers.RenderWorker([first, second], aligned_images=frames, is_images_aligned=True,
+    worker = _ui_workers.RenderWorker([first, second], aligned_images=frames, is_images_aligned=True,
         algorithm='openfocus_b', alignment='ecc', exposure_match=True, thread_count=1, use_gpu=False)
     worker.last_alignment_options = (worker.alignment, worker.registration_parameters)
     worker.stage_signal.connect(stages.append, Qt.ConnectionType.DirectConnection)
@@ -328,7 +329,7 @@ def test_preview_uses_display_pixels_and_skips_original_alignment_cache(tmp_path
     frame, _ = _source(tmp_path)
     monkeypatch.setattr(SourceFrame, 'full_resolution',
                         lambda self: pytest.fail('preview resolved original pixels'))
-    worker = workers.RenderWorker([frame, frame], algorithm=None, need_fusion=False,
+    worker = _ui_workers.RenderWorker([frame, frame], algorithm=None, need_fusion=False,
         alignment='ecc', preview=True, aligned_images=[frame, frame],
         is_images_aligned=True, last_alignment_options=(('ecc',), {'failure_policy': 'continue'}))
     monkeypatch.setattr(worker, '_load_cached_alignment',
@@ -353,7 +354,7 @@ def test_linear_preview_fuses_camera_pixels_and_retains_uint16(tmp_path, monkeyp
         decoded.append(self)
         return original
     monkeypatch.setattr(SourceFrame, 'full_resolution', resolve)
-    worker = workers.RenderWorker([frame, frame], algorithm='guided_filter', preview=True,
+    worker = _ui_workers.RenderWorker([frame, frame], algorithm='guided_filter', preview=True,
                                   use_gpu=False, tile_enabled=False, thread_count=1)
     results, errors = _capture(worker)
     worker.run()
@@ -373,7 +374,7 @@ def test_unavailable_preview_fuses_original_pixels_instead_of_canvas(tmp_path, m
     assert cv2.imwrite(str(path), original)
     monkeypatch.setattr(source_frames, 'PREVIEW_DECODE_BUDGET', 1)
     frame = scan_source(str(path))[0]
-    worker = workers.RenderWorker([frame, frame], algorithm='guided_filter', preview=True,
+    worker = _ui_workers.RenderWorker([frame, frame], algorithm='guided_filter', preview=True,
                                   use_gpu=False, tile_enabled=False, thread_count=1)
     results, errors = _capture(worker)
     worker.run()
@@ -390,7 +391,7 @@ def test_unavailable_preview_decode_failure_does_not_publish_canvas(tmp_path, mo
     def fail(self, *, should_cancel=None):
         raise OSError('original pixels unavailable')
     monkeypatch.setattr(SourceFrame, 'full_resolution', fail)
-    worker = workers.RenderWorker([frame, frame], algorithm='guided_filter', preview=True,
+    worker = _ui_workers.RenderWorker([frame, frame], algorithm='guided_filter', preview=True,
                                   use_gpu=False, tile_enabled=False, thread_count=1)
     results, errors = _capture(worker)
     worker.run()
@@ -407,7 +408,7 @@ def test_roi_alignment_preserves_original_descriptors(tmp_path, monkeypatch):
         raise AssertionError('ROI alignment staged all original frames')
     monkeypatch.setattr(workers, 'materialize_frames', forbidden)
     monkeypatch.setattr(source_frames, 'materialize_frames', forbidden)
-    worker = workers.ROIAlignmentWorker([frame, frame], thread_count=1)
+    worker = _ui_workers.ROIAlignmentWorker([frame, frame], thread_count=1)
     results, errors = [], []
     worker.finished_signal.connect(lambda *args: results.append(args))
     worker.error_signal.connect(errors.append)
@@ -585,7 +586,7 @@ def test_gif_exports_small_frames_without_upscaling(tmp_path, monkeypatch, durat
         assert target.read_bytes() == b'previous'
         return encode(*args, **kwargs)
     monkeypatch.setattr(GifImagePlugin, 'getdata', encode_before_publish)
-    worker = workers.GifSaverWorker(frames, str(target), duration, None, 'raw', resolution=resolution)
+    worker = _ui_workers.GifSaverWorker(frames, str(target), duration, None, 'raw', resolution=resolution)
     outcomes = _run_gif(worker)
     assert outcomes == [(True, str(target))]
     assert all(frame.cached_pixels() is None for frame in frames)
@@ -625,7 +626,7 @@ def test_gif_encodes_before_resolving_next_original(tmp_path, monkeypatch):
     monkeypatch.setattr(cv2, 'cvtColor', capture_buffer)
     monkeypatch.setattr(GifImagePlugin, 'getdata', encode_frame)
     target = tmp_path / 'streamed.gif'
-    outcomes = _run_gif(workers.GifSaverWorker(frames, str(target), .25, None, 'raw'))
+    outcomes = _run_gif(_ui_workers.GifSaverWorker(frames, str(target), .25, None, 'raw'))
     assert outcomes == [(True, str(target))]
     assert len(decoded) == len(frames) and encoded == [1, 2, 3, 4, 5]
     assert all(reference() is None for reference in rgb_buffers)
@@ -637,7 +638,7 @@ def test_gif_cancellation_preserves_destination(tmp_path, monkeypatch, cancel_at
     frames = [_source(tmp_path, f'{index}.png')[0] for index in range(2)]
     target = tmp_path / 'existing.gif'
     target.write_bytes(b'previous')
-    worker = workers.GifSaverWorker(frames, str(target), .25, None, 'raw')
+    worker = _ui_workers.GifSaverWorker(frames, str(target), .25, None, 'raw')
     resolve, encode = workers.resolve_frame, GifImagePlugin.getdata
     calls = []
     def cancel_after_resolve(frame):
@@ -675,7 +676,7 @@ def test_gif_encoder_failure_preserves_destination(tmp_path, monkeypatch, fail_a
             raise OSError('GIF encoding failed')
         return data
     monkeypatch.setattr(GifImagePlugin, 'getdata', fail_encoding)
-    outcomes = _run_gif(workers.GifSaverWorker(frames, str(target), .25, None, 'raw'))
+    outcomes = _run_gif(_ui_workers.GifSaverWorker(frames, str(target), .25, None, 'raw'))
     assert len(calls) == fail_at + 1
     assert outcomes == [(False, 'GIF encoding failed')]
     assert target.read_bytes() == b'previous'
@@ -685,7 +686,7 @@ def test_gif_encoder_failure_preserves_destination(tmp_path, monkeypatch, fail_a
 def test_gif_without_frames_reports_failure(tmp_path):
     target = tmp_path / 'existing.gif'
     target.write_bytes(b'previous')
-    outcomes = _run_gif(workers.GifSaverWorker([], str(target), .25, None, 'raw'))
+    outcomes = _run_gif(_ui_workers.GifSaverWorker([], str(target), .25, None, 'raw'))
     assert len(outcomes) == 1 and outcomes[0][0] is False and outcomes[0][1]
     assert target.read_bytes() == b'previous'
     assert not list(tmp_path.glob('.openfocus-*.gif'))
@@ -722,14 +723,14 @@ def test_tiled_exposure_and_base_correction_match_materialized_pipeline(algorith
 
 
 def test_comparison_none_alignment_preserves_original_pixels(tmp_path):
-    from core.compare_worker import align_frames
+    from ui.compare_worker import align_frames
     frame, original = _source(tmp_path)
     actual = align_frames([frame], 'none', {}, lambda: False)
     np.testing.assert_array_equal(source_frames.resolve_frame(actual[0]), original)
 
 
 def test_comparison_resolves_original_size_uint16_without_ram_stack(tmp_path):
-    from core.compare_worker import PreviewWorker
+    from ui.compare_worker import PreviewWorker
     frame, original = _source(tmp_path, 'source.tiff', value=258, dtype=np.uint16)
     worker = PreviewWorker([frame, frame], ['openfocus_a'], {},
         {'use_gpu': False, 'tile_enabled': False, 'thread_count': 1}, None, roi_only=False)
@@ -746,7 +747,7 @@ def test_comparison_resolves_original_size_uint16_without_ram_stack(tmp_path):
 def test_render_worker_keeps_openfocus_whole_with_shared_tile_settings(qapp, monkeypatch, method):
     from core.multi_focus_fusion import MultiFocusFusion
     frames = [np.full((24, 32, 3), value, np.uint8) for value in (31, 123)]
-    worker = workers.RenderWorker(frames, algorithm=method, tile_enabled=True,
+    worker = _ui_workers.RenderWorker(frames, algorithm=method, tile_enabled=True,
                                   tile_threshold=8, tile_block_size=16, use_gpu=False)
     monkeypatch.setattr(MultiFocusFusion, '_fuse_tiled',
                         lambda *args, **kwargs: pytest.fail('OpenFocus GUI render tiled'))
@@ -763,6 +764,6 @@ def test_render_worker_reports_actual_opencl_device(qapp, monkeypatch, method):
                         lambda device: (int(device.global_mem_size),
                                         int(device.global_mem_size)))
     frames = [np.full((24, 32, 3), value, np.uint8) for value in (31, 123)]
-    worker = workers.RenderWorker(frames, algorithm=method, use_gpu=True)
+    worker = _ui_workers.RenderWorker(frames, algorithm=method, use_gpu=True)
     _, reported_device, _ = worker._run_fusion(frames)
     assert reported_device.startswith('OpenCL: ')

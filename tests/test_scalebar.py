@@ -295,7 +295,7 @@ def test_native_actual_on_small_source_keeps_idle_fit_bounded(qapp, tmp_path, mo
     from core.source_frames import scan_source
     from dialogs.scalebar import ScaleBarDialog
     from utils import fonts
-    from utils.image_utils import pixmap_to_cv2
+    from ui.qt_image_utils import pixmap_to_cv2
 
     load_font = fonts.load_font_for_text
 
@@ -364,7 +364,7 @@ def test_processed_preview_worker_retained_until_cancel_finishes(qapp):
 def test_baked_output_is_read_only(qapp):
     from types import SimpleNamespace
     from dialogs.scalebar import ScaleBarDialog
-    from utils.image_utils import pixmap_to_cv2
+    from ui.qt_image_utils import pixmap_to_cv2
     image = np.full((240, 400, 3), 90, np.uint8)
     cfg = dict(px_um=1.0, mode="manual", manual=1.0, position="bottom-right",
                color="white", font_family="", font_size=0.0, font_bold=False,
@@ -751,7 +751,8 @@ def test_scale_dialog_uses_selected_output_metadata_for_default(qapp):
 
 def test_preview_uses_native_geometry_and_uint16_display(qapp):
     from dialogs.scalebar import ScaleBarDialog
-    from utils.image_utils import pixmap_to_cv2, to_display_uint8
+    from utils.image_utils import to_display_uint8
+    from ui.qt_image_utils import pixmap_to_cv2
     from utils.scalebar import draw_scale_bar_ex
 
     image = np.full((797, 1200, 3), 20000, np.uint16)
@@ -774,7 +775,8 @@ def test_preview_uses_native_geometry_and_uint16_display(qapp):
 def test_preview_develops_native_raw_source_before_drawing(qapp):
     from dialogs.scalebar import ScaleBarDialog
     from utils.linear_dng import LinearDNGMetadata, develop_linear
-    from utils.image_utils import pixmap_to_cv2, to_display_uint8
+    from utils.image_utils import to_display_uint8
+    from ui.qt_image_utils import pixmap_to_cv2
     from utils.scalebar import draw_scale_bar_ex
 
     metadata = LinearDNGMetadata(
@@ -798,7 +800,8 @@ def test_output_preview_uses_record_metadata_not_current_stack(qapp):
     from types import SimpleNamespace
     from dialogs.scalebar import ScaleBarDialog
     from utils.linear_dng import LinearDNGMetadata, develop_linear
-    from utils.image_utils import pixmap_to_cv2, to_display_uint8
+    from utils.image_utils import to_display_uint8
+    from ui.qt_image_utils import pixmap_to_cv2
     from utils.scalebar import draw_scale_bar_ex
 
     def metadata(model, neutral):
@@ -987,7 +990,7 @@ def test_cancel_keeps_scale_bar_and_removed_preview_local(qapp, cancel_with_esca
     from PyQt6.QtTest import QTest
     from PyQt6.QtWidgets import QDialog, QDialogButtonBox
     from dialogs.scalebar import ScaleBarDialog
-    from utils.image_utils import pixmap_to_cv2
+    from ui.qt_image_utils import pixmap_to_cv2
     from utils.scalebar import capture_state, export_cfg
 
     image = np.full((240, 400, 3), 90, np.uint8)
@@ -1143,7 +1146,7 @@ def test_preview_drag_repositions_scale_bar_to_custom_position(qapp):
     from PyQt6.QtGui import QMouseEvent
     from PyQt6.QtWidgets import QApplication
     from dialogs.scalebar import ScaleBarDialog
-    from utils.image_utils import pixmap_to_cv2
+    from ui.qt_image_utils import pixmap_to_cv2
 
     image = np.full((240, 400, 3), 128, np.uint8)
     host = _scale_dialog_host(image)

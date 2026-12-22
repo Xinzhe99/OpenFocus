@@ -23,15 +23,10 @@ from PyQt6.QtTest import QTest
 from PyQt6.QtWidgets import QApplication, QDialog
 
 from core.control.protocol import encode
-from core.control.server import ControlServer
+from ui.control.server import ControlServer
 from core.gallery_cache import resolve_gallery_download_dir
-from core.gallery_state import (
-    GalleryComment,
-    GalleryStateStore,
-    GalleryWork,
-    apply_config_snapshot,
-    apply_profile_snapshot,
-)
+from core.gallery_state import GalleryComment, GalleryWork, apply_config_snapshot, apply_profile_snapshot
+from ui.gallery_state_store import GalleryStateStore
 from dialogs.advanced_settings import AdvancedSettingsDialog
 from locales import trans
 from locales.gallery_i18n import t_gallery

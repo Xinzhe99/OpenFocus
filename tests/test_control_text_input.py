@@ -18,7 +18,7 @@ def _exercise():
     sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
     import tempfile
     from core.control.protocol import encode
-    from core.control.server import ControlServer
+    from ui.control.server import ControlServer
     from PyQt6.QtWidgets import QApplication, QLineEdit, QPlainTextEdit
     from ui.control_surface import send_key
 

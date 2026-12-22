@@ -430,7 +430,7 @@ def test_ui_registration_panel_alignment_area_and_show_aligned(qapp, main_window
     pytest.importorskip("PyQt6")
     from PyQt6.QtCore import QRectF
     from PyQt6.QtWidgets import QCheckBox, QComboBox
-    from utils.image_utils import cv2_to_pixmap
+    from ui.qt_image_utils import cv2_to_pixmap
 
     window = main_window
     window.set_alignment_method("ecc")
@@ -566,7 +566,7 @@ def test_aligned_preview_pixmap_handles_raw_ndarray_without_name_error(main_wind
 def test_cancelled_source_preview_cannot_replace_same_key(qapp, monkeypatch):
     from threading import Event
 
-    from core.workers import AlignedPreviewWorker
+    from ui.workers import AlignedPreviewWorker
 
     key = ("same preview", {0: 0})
     frame = np.full((12, 16, 3), 30, np.uint8)

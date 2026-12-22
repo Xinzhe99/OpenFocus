@@ -346,7 +346,7 @@ def test_retouch_refuses_roi_frames(scene):
 def test_retouch_workspace_auto_background(qapp, scene, soft_result, monkeypatch, tmp_path):
     from PyQt6.QtWidgets import QApplication
     from PyQt6.QtTest import QTest
-    from utils.file_dialogs import FileDialog
+    from ui.file_dialogs import FileDialog
     from controllers.output_manager import OutputRecord
     from core import background_fill
     from core.render_context import build_render_context

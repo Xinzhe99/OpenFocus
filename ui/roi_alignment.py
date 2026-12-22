@@ -2,7 +2,7 @@
 from PyQt6.QtCore import QRectF, QSignalBlocker, QTimer
 from PyQt6.QtWidgets import QDialog, QMenu, QMessageBox
 
-from core.display_profiles import display_profile_for
+from ui.display_profiles import display_profile_for
 from core.experimental import alignment_is_locked
 from locales import trans
 from ui._main_hooks import (
@@ -266,7 +266,7 @@ class RoiAlignmentMixin:
             if worker.key != key:
                 worker.request_cancel()
             return
-        from core.workers import ROIFramePreviewWorker
+        from ui.workers import ROIFramePreviewWorker
         frame = self.roi_aligned_images[key[3]]
         worker = workers[slot] = ROIFramePreviewWorker(
             frame, key, request, metadata=getattr(frame, "linear_metadata", None) or self.linear_dng_metadata)
@@ -515,7 +515,7 @@ class RoiAlignmentMixin:
         self._start_aligned_preview_worker(images, included, key)
 
     def _start_aligned_preview_worker(self, images, included, key) -> None:
-        from core.workers import AlignedPreviewWorker
+        from ui.workers import AlignedPreviewWorker
         self._cancel_aligned_preview_worker()
         method = self.current_alignment_method()
         index_map = {orig_idx: pos for pos, orig_idx in enumerate(included)}

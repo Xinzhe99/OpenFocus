@@ -1,4 +1,5 @@
 """Bounded, validated alignment pixels survive isolated render handoffs."""
+from ui.workers import render_process as _ui_rp
 from dataclasses import replace
 import gc
 from pathlib import Path
@@ -267,7 +268,7 @@ def test_matched_frames_store_aligned_sources_and_preserve_pixels(tmp_path, monk
 def test_spawned_repeated_render_and_context_borrowing(qapp, tmp_path, monkeypatch):
     from PyQt6.QtCore import QCoreApplication, QEvent
     from core import render_process
-    from core.workers import RenderWorker
+    from ui.workers import RenderWorker
     from tests.test_render_process import _sources, _start, _wait
 
     scratch = tmp_path / "scratch"
@@ -276,7 +277,7 @@ def test_spawned_repeated_render_and_context_borrowing(qapp, tmp_path, monkeypat
     frames = _sources(tmp_path)
     options = dict(algorithm="openfocus_b", alignment="openfocus", thread_count=1,
                    tile_enabled=False, use_gpu=False, sort_mode="off", exposure_match=False)
-    first = render_process.RenderProcessWorker(frames, **options)
+    first = _ui_rp.RenderProcessWorker(frames, **options)
     results, errors = _start(first)
     _wait(first, qapp)
     assert not errors and len(results) == 1
@@ -293,7 +294,7 @@ def test_spawned_repeated_render_and_context_borrowing(qapp, tmp_path, monkeypat
     expected = []
     reference.finished_signal.connect(lambda *args, sink=expected: sink.append(args))
     reference._run_admitted()
-    second = render_process.RenderProcessWorker(
+    second = _ui_rp.RenderProcessWorker(
         frames, aligned_images=aligned, is_images_aligned=True,
         last_alignment_options=(first.alignment, first.registration_parameters, first._reverse_registration), **options)
     monkeypatch.setattr(render_process, "_render_child", _cached_only_child)

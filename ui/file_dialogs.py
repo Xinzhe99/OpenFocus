@@ -12,7 +12,7 @@ from PyQt6.QtCore import QDir, QStandardPaths, QUrl
 from PyQt6.QtWidgets import (QFileDialog, QLineEdit, QListView, QTreeView,
                              QAbstractItemView, QMessageBox, QComboBox, QSizePolicy)
 
-from utils.ui_utils import make_folder_path_editable
+from ui.ui_utils import make_folder_path_editable
 
 _control_picker = ContextVar("control_picker", default=False)
 _native_picker_active = False

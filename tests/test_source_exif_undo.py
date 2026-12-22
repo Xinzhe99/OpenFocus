@@ -92,7 +92,7 @@ def test_restore_keeps_exif_aligned_with_the_snapshot_paths():
 def test_multi_delete_preserves_metadata_and_rejects_changed_stack(monkeypatch):
     from controllers import source_manager
     from PyQt6.QtWidgets import QMessageBox
-    from utils import ui_utils
+    from ui import ui_utils
 
     class Selection:
         def selectedItems(self):

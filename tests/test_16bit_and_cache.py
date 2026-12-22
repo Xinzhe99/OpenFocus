@@ -162,7 +162,7 @@ class TestFuseBitDepth:
         normalize/quantize pair is actually wired up.
         """
         pytest.importorskip("PyQt6")
-        from core.workers import RenderWorker
+        from ui.workers import RenderWorker
 
 
         f1, f2 = _make_16bit_step_stack(300, 3000, 5000)
@@ -283,7 +283,7 @@ class TestAlignCacheIsNotOnTheGuiThread:
         }
 
     def _worker(self, frames, request, parameters=None):
-        from core.workers import RenderWorker
+        from ui.workers import RenderWorker
         return RenderWorker(
             frames, algorithm='extension', alignment='homography', need_fusion=True,
             registration_parameters=parameters, use_gpu=False, disk_cache=request,
@@ -367,7 +367,7 @@ class TestBatchWorkerBitDepth:
         every batched 16-bit render collapsed to a blown-out 8-bit file.
         """
         pytest.importorskip("PyQt6")
-        from core.workers import BatchWorker
+        from ui.workers import BatchWorker
 
 
         folder = tmp_path / "stack"
@@ -396,7 +396,7 @@ class TestBatchWorkerBitDepth:
         are saved, and no fusion is attempted ('none' used to be handed to
         the MultiFocusFusion constructor and crash the batch)."""
         pytest.importorskip("PyQt6")
-        from core.workers import BatchWorker
+        from ui.workers import BatchWorker
 
 
         folder = tmp_path / "stack"
@@ -432,7 +432,7 @@ class TestGifDuration:
         """Every encoded frame keeps the requested duration in milliseconds."""
         pytest.importorskip("PyQt6")
         from PIL import Image
-        from core.workers import GifSaverWorker
+        from ui.workers import GifSaverWorker
 
 
         class NoLabels:
@@ -628,7 +628,7 @@ def test_missing_timestamps_are_counted():
 def test_align_only_split_batch_writes_aligned_frames(tmp_path, qapp):
     """Choosing no fusion method must still export the aligned frames."""
     import numpy as np
-    from core.workers import BatchWorker
+    from ui.workers import BatchWorker
 
     source = tmp_path / "src"
     source.mkdir()

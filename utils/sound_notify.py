@@ -18,15 +18,24 @@ def is_headless_environment() -> bool:
             or silent in ("1", "true", "yes", "on"))
 
 
+_beep_handler = None
+
+
+def register_beep_handler(handler) -> None:
+    """Register a desktop UI completion beep callback (called on GUI startup)."""
+    global _beep_handler
+    _beep_handler = handler
+
+
 def _qt_beep() -> bool:
+    handler = _beep_handler
+    if handler is None:
+        return False
     try:
-        from PyQt6.QtWidgets import QApplication
-        if QApplication.instance() is not None:
-            QApplication.beep()
-            return True
+        return bool(handler())
     except Exception:
-        _logger.debug("Qt completion beep unavailable", exc_info=True)
-    return False
+        _logger.debug("Desktop completion beep unavailable", exc_info=True)
+        return False
 
 
 def play_completion_sound(enabled: bool = True, *, force: bool = False) -> bool:

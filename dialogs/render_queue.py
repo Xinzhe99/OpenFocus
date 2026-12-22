@@ -10,15 +10,13 @@ from PyQt6.QtWidgets import (
 )
 
 from core.algorithms import CROP_ONLY_ALIGNMENT, get_registration
-from core.render_queue import (
-    FINISHED_STATUSES, RenderQueueItem, RenderQueueManager,
-    STATUS_CANCELLED, STATUS_COMPLETED, STATUS_FAILED, STATUS_QUEUED, STATUS_RUNNING,
-)
+from core.render_queue import FINISHED_STATUSES, RenderQueueItem, STATUS_CANCELLED, STATUS_COMPLETED, STATUS_FAILED, STATUS_QUEUED, STATUS_RUNNING
+from ui.render_queue_manager import RenderQueueManager
 from locales import trans
 from ui import styles
 from ui._qt_builders import make_button, make_hbox, make_vbox
 from ui.context_help import register_help_target
-from utils import style_message_box
+from ui.ui_utils import style_message_box
 from utils.design_tokens import FONT, RADIUS, SPACE, WEIGHT, palette, ui_font_sizes
 
 _OPTION_FLAGS = (

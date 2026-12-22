@@ -482,7 +482,7 @@ def test_advanced_settings_removes_inline_captions_and_covers_all_tabs(make_help
 
 def test_subdialogs_resolve_specific_help_topics(qapp, tmp_path, monkeypatch):
     from PyQt6.QtWidgets import QLabel, QWidget
-    from core.render_queue import RenderQueueManager
+    from ui.render_queue_manager import RenderQueueManager
     from dialogs.batch import BatchProcessingDialog
     from dialogs.batch_converter import BatchConverterDialog
     from dialogs.font_size import FontSizeDialog

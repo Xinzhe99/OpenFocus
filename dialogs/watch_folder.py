@@ -19,14 +19,15 @@ from controllers.render_manager import _base_frame
 from core.algorithms import FUSION_DEFAULT, fusion_algorithms, get_fusion
 from core.capture_review import CaptureReport, compile_step_pattern
 from core.raw_develop import load_raw_develop_settings
-from core.watch_folder import FolderMonitorEngine, WatchFolderConfig
+from core.watch_folder import WatchFolderConfig
+from ui.watch_folder_engine import FolderMonitorEngine
 from locales import trans
 from ui import styles as ui_styles
 from ui._qt_builders import button_bar, make_button, make_group, make_hbox, make_vbox
 from ui.algorithm_combo import apply_method_availability, desktop_alignment_lock_reason, fill_alignment_combo, fill_fusion_combo
 from ui.context_help import register_help_target
 from utils.design_tokens import palette, ui_font_sizes
-from utils.file_dialogs import FileDialog
+from ui.file_dialogs import FileDialog
 from utils.logging_setup import get_logger
 from utils.output_sharpen import DEFAULT_SHARPEN_STRENGTH
 from utils.settings_store import get_settings, get_watch_folder_methods, save_watch_folder_methods, watch_folder_pair

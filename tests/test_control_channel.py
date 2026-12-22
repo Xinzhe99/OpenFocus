@@ -25,7 +25,7 @@ from core.algorithms import fusion_algorithms, get_fusion
 from core.control.protocol import (
     ControlError, decode, discovery_path, encode, error_response, read_discovery,
 )
-from core.control.server import ControlServer
+from ui.control.server import ControlServer
 from locales import trans
 from tests._support import write_stack_images
 from tests.process_isolation import sandbox_env
@@ -909,7 +909,7 @@ def test_mouse_keyboard_and_context(server, control_window):
 
 
 def test_generic_action_answers_file_dialog_and_loads_stack(server, stack_frames, monkeypatch):
-    from utils import file_dialogs
+    from ui import file_dialogs
 
     # Avoid blocking the test in the OS picker if routing regresses.
     monkeypatch.setattr(file_dialogs, "_native_folder_paths", lambda *args: [])
@@ -939,7 +939,7 @@ def test_generic_action_answers_file_dialog_and_loads_stack(server, stack_frames
 def test_control_action_uses_addressable_picker_and_restores_native(
         server, control_window, tmp_path, monkeypatch, picker, cancel, trigger):
     from ui import control_surface
-    from utils import file_dialogs
+    from ui import file_dialogs
 
     source = tmp_path / "frame.tif"
     source.write_bytes(b"picker test")
@@ -1583,7 +1583,7 @@ def test_batch_accept_drops_late_thumbnail_and_releases_finished_thread(
     from PyQt6.QtCore import QTimer
     from PyQt6.QtWidgets import QDialog, QMessageBox
     from controllers.batch_manager import _ORPHAN_WORKERS
-    from core.workers import BatchImportWorker, BatchWorker
+    from ui.workers import BatchImportWorker, BatchWorker
     from dialogs.batch import BatchProcessingDialog
 
     manager = control_window.batch_manager
@@ -1829,7 +1829,7 @@ def test_deep_reply_returns_internal_error_with_request_id(server, monkeypatch):
 def test_windows_client_is_rejected_if_locality_verifier_unavailable(monkeypatch):
     import builtins
 
-    from core.control.server import ControlServer
+    from ui.control.server import ControlServer
 
     original_import = builtins.__import__
 
@@ -2301,7 +2301,7 @@ def test_project_roi_coordinates_follow_canvas_and_stack_history(control_window,
     from controllers import transform_manager
     from dialogs.settings import DownsampleDialog
     from ui.image_panels import ROICoordinatesDialog
-    from utils.file_dialogs import FileDialog
+    from ui.file_dialogs import FileDialog
     from utils.project_file import save_project
 
     window = control_window
@@ -3379,7 +3379,7 @@ def unix_socket_dir():
 def test_default_control_socket_survives_long_temp_directory(qapp, tmp_path, monkeypatch):
     from PyQt6.QtCore import QDir
     from PyQt6.QtNetwork import QLocalSocket
-    from core.control import server as module
+    from ui.control import server as module
 
     long_dir = tmp_path / ('x' * 110)
     long_dir.mkdir()
@@ -3399,7 +3399,7 @@ def test_default_control_socket_survives_long_temp_directory(qapp, tmp_path, mon
 @pytest.mark.skipif(os.name != 'posix', reason='Unix socket paths only')
 def test_control_socket_conflict_does_not_remove_live_endpoint(qapp, unix_socket_dir, monkeypatch):
     from PyQt6.QtNetwork import QLocalServer, QLocalSocket
-    from core.control import server as module
+    from ui.control import server as module
     path = str(unix_socket_dir / 'live.sock')
     first = QLocalServer()
     assert first.listen(path), first.errorString()
@@ -3445,7 +3445,7 @@ def test_control_socket_conflict_preserves_existing_path(qapp, unix_socket_dir, 
 
 @pytest.mark.skipif(os.name != 'posix', reason='Unix socket paths only')
 def test_control_socket_publication_race_preserves_endpoint(qapp, unix_socket_dir, monkeypatch):
-    from core.control import server as module
+    from ui.control import server as module
     path = unix_socket_dir / 'raced.sock'
     link = os.link
     written, cleared = [], []
@@ -3466,7 +3466,7 @@ def test_control_socket_publication_race_preserves_endpoint(qapp, unix_socket_di
 @pytest.mark.skipif(os.name != 'posix', reason='Unix socket paths only')
 def test_control_socket_private_and_removed_on_close(qapp, unix_socket_dir, monkeypatch):
     from PyQt6.QtNetwork import QLocalSocket
-    from core.control import server as module
+    from ui.control import server as module
     path = unix_socket_dir / 'private.sock'
     monkeypatch.setattr(module, 'write_discovery', lambda *args: {'socket': str(path)})
     monkeypatch.setattr(module, 'clear_discovery', lambda *args: None)
@@ -3482,7 +3482,7 @@ def test_control_socket_private_and_removed_on_close(qapp, unix_socket_dir, monk
 
 @pytest.mark.skipif(os.name != 'posix', reason='Unix socket paths only')
 def test_control_socket_close_preserves_replacement(qapp, unix_socket_dir, monkeypatch):
-    from core.control import server as module
+    from ui.control import server as module
     path = unix_socket_dir / 'replaced.sock'
     monkeypatch.setattr(module, 'write_discovery', lambda *args: {'socket': str(path)})
     monkeypatch.setattr(module, 'clear_discovery', lambda *args: None)
@@ -3498,7 +3498,7 @@ def test_control_socket_close_preserves_replacement(qapp, unix_socket_dir, monke
 def test_direct_control_socket_setup_preserves_directory_ownership(
         qapp, unix_socket_dir, monkeypatch, failure):
     from PyQt6.QtNetwork import QLocalSocket
-    from core.control import server as module
+    from ui.control import server as module
 
     # The endpoint fits while the longer private staging path does not.
     padding = module._UNIX_SOCKET_PATH_MAX - len(os.fsencode(unix_socket_dir)) - 3
@@ -3567,7 +3567,7 @@ def test_stack_load_linear_raw_populates_camera_metadata(server, control_window,
 
 @pytest.mark.parametrize('picker', ['folder', 'file'])
 def test_native_picker_blocks_control_reentry(server, control_window, monkeypatch, picker):
-    from utils import file_dialogs
+    from ui import file_dialogs
     responses = []
     def native(*args):
         responses.append(call(server, 'ui.trigger', key='action_open_frames'))

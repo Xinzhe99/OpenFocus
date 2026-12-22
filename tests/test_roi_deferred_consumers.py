@@ -1,4 +1,5 @@
 """Real ROI widgets consume bounded background pixels from aligned descriptors."""
+from ui import workers as _ui_workers
 import time
 from threading import get_ident
 
@@ -47,7 +48,7 @@ def _aligned(qapp, dtype, linear):
             threads.append(get_ident())
             return np.array(image, copy=True)
         sources.append(source_frames.process_frame(image, pixels))
-    worker = workers.ROIAlignmentWorker(sources, thread_count=1)
+    worker = _ui_workers.ROIAlignmentWorker(sources, thread_count=1)
     results, errors = [], []
     worker.finished_signal.connect(lambda frames, elapsed: results.append(frames))
     worker.error_signal.connect(errors.append)
@@ -84,7 +85,7 @@ def test_roi_worker_matches_selected_registration(qapp, method):
     direct = ImageRegistration(method=method, parameters=parameters,
                                downscale_width=128, brightness_reference='last',
                                defer_warps=True).process(frames, thread_count=1)
-    worker = workers.ROIAlignmentWorker(frames, reg_downscale_width=128,
+    worker = _ui_workers.ROIAlignmentWorker(frames, reg_downscale_width=128,
                                         thread_count=1, alignment=method,
                                         registration_parameters=parameters,
                                         exposure_match=True)
@@ -181,7 +182,7 @@ def test_roi_preview_cancel_discards_native_completion_and_releases_source(qapp)
         return image.copy()
     frame = source_frames.process_frame(pixels, process)
     request = ('preview', 0, (0, 0, 320, 256), (238, 118))
-    worker = workers.ROIFramePreviewWorker(frame, ('roi', 1), request)
+    worker = _ui_workers.ROIFramePreviewWorker(frame, ('roi', 1), request)
     results, errors = [], []
     worker.ready.connect(lambda *args: results.append(args))
     worker.failed.connect(lambda *args: errors.append(args))
@@ -263,12 +264,12 @@ def test_roi_dialog_rapid_selection_retires_before_starting_latest(qapp, monkeyp
     from dialogs.roi import ROIRenderOptionsDialog
     frames, entered, release, resolved = _held_previews()
     created = []
-    original = workers.ROIFramePreviewWorker
+    original = _ui_workers.ROIFramePreviewWorker
     class ObservedWorker(original):
         def __init__(self, *args, **kwargs):
             super().__init__(*args, **kwargs)
             created.append(self)
-    monkeypatch.setattr(workers, 'ROIFramePreviewWorker', ObservedWorker)
+    monkeypatch.setattr(_ui_workers, 'ROIFramePreviewWorker', ObservedWorker)
     dialog = ROIRenderOptionsDialog(len(frames), frames=frames)
     try:
         dialog.rb_paste.setChecked(True)
@@ -300,12 +301,12 @@ def test_main_roi_rapid_selection_coalesces_across_frame_generations(qapp, monke
     frames, entered, release, resolved = _held_previews()
     window = _roi_window(frames)
     created = []
-    original = workers.ROIFramePreviewWorker
+    original = _ui_workers.ROIFramePreviewWorker
     class ObservedWorker(original):
         def __init__(self, *args, **kwargs):
             super().__init__(*args, **kwargs)
             created.append(self)
-    monkeypatch.setattr(workers, 'ROIFramePreviewWorker', ObservedWorker)
+    monkeypatch.setattr(_ui_workers, 'ROIFramePreviewWorker', ObservedWorker)
     try:
         window._display_roi_aligned_image(0)
         _until(qapp, entered.is_set)

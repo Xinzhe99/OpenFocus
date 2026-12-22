@@ -5,7 +5,7 @@ from PyQt6 import sip
 from PyQt6.QtWidgets import QApplication, QDialog, QMessageBox
 
 from core.algorithms import FUSION_DEFAULT, live_preview_fusion_ids
-from core.app import OpenFocusApplication
+from ui.app import OpenFocusApplication
 from locales import trans
 from ui._main_hooks import (
     ask_choice_box,
@@ -21,7 +21,7 @@ from ui._main_hooks import (
 )
 from ui.algorithm_combo import desktop_alignment_lock_reason
 from utils import recovery
-from utils.file_dialogs import FileDialog
+from ui.file_dialogs import FileDialog
 from utils.logging_setup import get_logger
 from utils.settings_store import get_last_dialog_dir, set_last_dialog_dir
 
@@ -442,7 +442,7 @@ class ToolDialogsMixin:
 
         try:
             if prepared is None:
-                from utils.frame_pixels import run_pixel_worker
+                from ui.frame_pixels import run_pixel_worker
                 raw, base = tuple(self.raw_images), tuple(getattr(self, "base_images", ()) or ())
                 corrected_raw, corrected_base = run_pixel_worker(
                     self, trans.t("dust_title"),

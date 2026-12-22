@@ -7,7 +7,7 @@ import numpy as np
 import tifffile
 
 from core.watch_folder import StackCandidate, WatchFolderConfig, _default_render_stack
-from core.workers import BatchWorker
+from ui.workers import BatchWorker
 from dialogs.batch import BatchProcessingDialog
 from dialogs.watch_folder import WatchFolderDialog
 from utils.linear_dng import LinearDNGMetadata

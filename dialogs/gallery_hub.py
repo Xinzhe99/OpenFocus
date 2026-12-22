@@ -42,13 +42,13 @@ from locales.gallery_i18n import (
 )
 from ui._qt_builders import button_bar, make_button, make_card, make_hbox, make_vbox
 from utils.design_tokens import RADIUS, SPACE, palette, rgba
-from utils.file_dialogs import FileDialog
-from utils.frame_pixels import block_signals, is_qobject_alive, safe_disconnect
+from ui.file_dialogs import FileDialog
+from ui.frame_pixels import block_signals, is_qobject_alive, safe_disconnect
 from utils.gallery_client import (
     _accepted_kwargs, _extract_upload_target, call_get_comments, call_post_comment,
 )
 from utils.logging_setup import get_logger
-from utils.ui_utils import ask_confirmation
+from ui.ui_utils import ask_confirmation
 
 _logger = get_logger(__name__)
 

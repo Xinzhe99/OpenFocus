@@ -22,9 +22,9 @@ from core.gallery_state import GalleryComment
 from locales import trans
 from locales.gallery_i18n import current_ui_language, resolve_comment_translation, should_display_comment_for_mode
 from ui._qt_builders import make_button, make_hbox, make_vbox
-from utils.community_icons import community_icon, community_icon_color
+from ui.community_icons import community_icon, community_icon_color
 from utils.design_tokens import SPACE, palette
-from utils.frame_pixels import is_qobject_alive
+from ui.frame_pixels import is_qobject_alive
 from widgets.danmaku_overlay import (
     DANMAKU_COOLDOWN_SEC,
     DANMAKU_MAX_CHARS,

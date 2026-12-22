@@ -28,18 +28,13 @@ from core.gallery_cache import (
     set_gallery_cache_dir,
     set_gallery_download_dir,
 )
-from core.gallery_state import (
-    DEFAULT_POLL_INTERVAL_SEC,
-    GalleryComment,
-    GalleryConfig,
-    GalleryStateStore,
-    GalleryWork,
-)
+from core.gallery_state import DEFAULT_POLL_INTERVAL_SEC, GalleryComment, GalleryConfig, GalleryWork
+from ui.gallery_state_store import GalleryStateStore
 from locales import trans
 from locales.gallery_i18n import current_ui_language, translate_error
 from utils.export_paths import publish_unique
-from utils.file_manager import select_in_file_manager
-from utils.frame_pixels import is_qobject_alive, safe_disconnect
+from ui.file_manager import select_in_file_manager
+from ui.frame_pixels import is_qobject_alive, safe_disconnect
 from utils.gallery_client import (
     DEFAULT_TIMEOUT_SEC,
     GalleryClient,

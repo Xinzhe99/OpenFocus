@@ -342,7 +342,7 @@ def test_menu_and_context_menu_enablement(qapp, tmp_path, monkeypatch):
 
 
 def test_sequential_substack_execution_keeps_outputs_and_reuses_alignment(qapp, tmp_path, monkeypatch):
-    from core.workers import RenderWorker
+    from ui.workers import RenderWorker
     from tests.test_control_channel import _destroy_main_window, _new_main_window
 
     # Run in-process RenderWorker for fast deterministic test execution.
@@ -392,7 +392,7 @@ def test_sequential_substack_execution_keeps_outputs_and_reuses_alignment(qapp, 
 
 
 def test_substack_auto_restack_and_output_context_menu_stacking(qapp, tmp_path, monkeypatch):
-    from core.workers import RenderWorker
+    from ui.workers import RenderWorker
     from tests.test_control_channel import _destroy_main_window, _new_main_window
     import controllers.render_manager as rm_mod
 
@@ -479,7 +479,7 @@ def test_substack_auto_restack_and_output_context_menu_stacking(qapp, tmp_path, 
 
 def test_stack_selected_outputs_handles_differing_shapes_safely(qapp, tmp_path, monkeypatch):
     from controllers.output_manager import OutputRecord
-    from core.workers import RenderWorker
+    from ui.workers import RenderWorker
     from tests.test_control_channel import _destroy_main_window, _new_main_window
     import controllers.render_manager as rm_mod
 
@@ -522,7 +522,7 @@ def test_stack_selected_outputs_handles_differing_shapes_safely(qapp, tmp_path, 
 
 
 def test_substack_cancellation_mid_run_preserves_completed_outputs(qapp, tmp_path, monkeypatch):
-    from core.workers import RenderWorker
+    from ui.workers import RenderWorker
     from tests.test_control_channel import _destroy_main_window, _new_main_window
     import controllers.render_manager as rm_mod
 
@@ -567,7 +567,7 @@ def test_substack_cancellation_mid_run_preserves_completed_outputs(qapp, tmp_pat
 
 
 def test_substacks_and_restack_preserve_16bit_precision(qapp, tmp_path, monkeypatch):
-    from core.workers import RenderWorker
+    from ui.workers import RenderWorker
     from tests.test_control_channel import _destroy_main_window, _new_main_window
     import controllers.render_manager as rm_mod
 
@@ -646,7 +646,7 @@ def test_queue_substack_dialog_restores_and_keeps_order_after_workspace_change(q
     from threading import Event
 
     from core import frame_storage
-    from core.render_process import RenderProcessWorker
+    from ui.workers.render_process import RenderProcessWorker
     from core.render_queue import STATUS_COMPLETED, STATUS_QUEUED
     from core.source_frames import resolve_frame
     from tests.test_control_channel import _destroy_main_window, _new_main_window, wait_until

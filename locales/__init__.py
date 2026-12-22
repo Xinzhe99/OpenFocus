@@ -11,36 +11,80 @@ from constants import LANGUAGE_PACK_ORDER
 _logger = logging.getLogger("openfocus.locales")
 
 
-class _FallbackQObject:
-    def __init__(self, *_args: object, **_kwargs: object) -> None:
-        pass
+_locale_detector = None
+_slot_alive_check = None
 
 
-class _NoopSignal:
-    def connect(self, *_args: object, **_kwargs: object) -> None:
-        pass
-
-    def disconnect(self, *_args: object, **_kwargs: object) -> None:
-        pass
-
-    def emit(self, *_args: object, **_kwargs: object) -> None:
-        pass
+def register_qt_hooks(*, locale_detector=None, slot_alive_check=None) -> None:
+    """Register optional desktop Qt hooks for system locale and QObject slot liveness."""
+    global _locale_detector, _slot_alive_check
+    if locale_detector is not None:
+        _locale_detector = locale_detector
+    if slot_alive_check is not None:
+        _slot_alive_check = slot_alive_check
 
 
-def _fallback_pyqt_signal(*_args: object, **_kwargs: object) -> _NoopSignal:
-    return _NoopSignal()
+def _detect_system_locale_name() -> str:
+    if _locale_detector is not None:
+        try:
+            if name := _locale_detector():
+                return str(name)
+        except Exception:
+            _logger.debug("Registered locale detector failed", exc_info=True)
+    for env_key in ("LC_ALL", "LC_MESSAGES", "LANG", "LANGUAGE"):
+        val = (os.environ.get(env_key) or "").strip()
+        if val and val.upper() not in ("C", "POSIX", "C.UTF-8"):
+            return val.split(":", 1)[0].split(".", 1)[0]
+    try:
+        import locale as _locale
+        loc = _locale.getlocale()[0]
+        if loc:
+            return str(loc)
+    except Exception:
+        _logger.debug("stdlib locale.getlocale() failed", exc_info=True)
+    return ""
 
 
-QObject: Any
-pyqtSignal: Any
-try:
-    from PyQt6.QtCore import QObject as _QtQObject, pyqtSignal as _qt_pyqtSignal
+class _Signal:
+    """Lightweight pure-Python signal matching Qt's connect/disconnect/emit API."""
 
-    QObject = _QtQObject
-    pyqtSignal = _qt_pyqtSignal
-except ImportError:
-    QObject = _FallbackQObject
-    pyqtSignal = _fallback_pyqt_signal
+    def __init__(self) -> None:
+        self._slots: list[Any] = []
+
+    def connect(self, slot: Any, *_args: object, **_kwargs: object) -> None:
+        if callable(slot) and slot not in self._slots:
+            self._slots.append(slot)
+
+    def disconnect(self, slot: Any = None) -> None:
+        if slot is None:
+            self._slots.clear()
+            return
+        try:
+            self._slots.remove(slot)
+        except ValueError:
+            pass
+
+    def emit(self, *args: object) -> None:
+        alive_check = _slot_alive_check
+        stale: list[Any] = []
+        for slot in list(self._slots):
+            if alive_check is not None:
+                try:
+                    if not alive_check(slot):
+                        stale.append(slot)
+                        continue
+                except Exception:
+                    _logger.debug("Slot liveness check failed", exc_info=True)
+            try:
+                slot(*args)
+            except RuntimeError:
+                stale.append(slot)
+        for dead in stale:
+            try:
+                self._slots.remove(dead)
+            except ValueError:
+                pass
+
 
 from ._catalog import load_feature
 
@@ -206,17 +250,14 @@ def _apply_pack_overlays(code: str, table: dict) -> dict:
     return table
 
 
-class TranslationManager(QObject):
-    languageChanged = pyqtSignal()
-
+class TranslationManager:
     def __init__(self):
-        super().__init__()
+        self.languageChanged = _Signal()
 
         detected = None
         try:
-            from PyQt6.QtCore import QLocale
-            name = QLocale.system().name() or ""
-            detected = self._match_locale(name)
+            name = _detect_system_locale_name()
+            detected = self._match_locale(name) if name else None
         except Exception:
             detected = None
         if detected is None:

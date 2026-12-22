@@ -20,7 +20,8 @@ from PyQt6.QtGui import QColor, QDesktopServices, QImage
 from PyQt6.QtTest import QTest
 from PyQt6.QtWidgets import QApplication, QLabel, QListWidget, QPushButton
 
-from core.gallery_state import GalleryConfig, GalleryStateStore, GalleryWork, apply_config_snapshot, apply_profile_snapshot
+from core.gallery_state import GalleryConfig, GalleryWork, apply_config_snapshot, apply_profile_snapshot
+from ui.gallery_state_store import GalleryStateStore
 from dialogs.gallery_hub import (
     MAX_BATCH_UPLOAD,
     AuthorShowcaseDialog,

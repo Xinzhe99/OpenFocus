@@ -15,7 +15,7 @@ from tests.test_project_file import _window
 
 
 def _sync_pixel_worker(monkeypatch):
-    from utils import frame_pixels
+    from ui import frame_pixels
 
     monkeypatch.setattr(frame_pixels, "run_pixel_worker", lambda _parent, _title, op: op())
 
@@ -45,7 +45,7 @@ def test_label_preview_never_resolves_original(qapp, tmp_path, monkeypatch):
 
 
 def test_preview_label_geometry_keeps_original_coordinates():
-    from utils.frame_pixels import preview_label_config, preview_scale_config
+    from ui.frame_pixels import preview_label_config, preview_scale_config
     original = {"x_location": 400, "y_location": 600, "font_size": 80}
     preview = preview_label_config(original, (3000, 4000, 3), (750, 1000, 3))
     assert preview == {"x_location": 100, "y_location": 150, "font_size": 20}
@@ -297,7 +297,7 @@ def test_processed_preview_resolves_off_gui_and_keeps_events_running(qapp):
     from threading import Event, get_ident
     from PyQt6.QtCore import QTimer
     from core.source_frames import process_frame
-    from utils.frame_pixels import preview_pixels
+    from ui.frame_pixels import preview_pixels
 
     pixels = np.arange(48 * 80 * 3, dtype=np.uint8).reshape(48, 80, 3)
     gui_thread = get_ident()

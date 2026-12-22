@@ -9,7 +9,7 @@ from PyQt6.QtWidgets import QApplication, QLabel, QSizePolicy, QStyle
 
 from locales import trans
 from utils.design_tokens import FIXED
-from utils.frame_pixels import BoundedPreviewWorker, preview_label_config
+from ui.frame_pixels import BoundedPreviewWorker, preview_label_config
 from utils.validators import LabelAdder, build_label_text
 
 MAX_DEVELOPED_CACHE_BYTES = 512 * 1024 * 1024
@@ -273,7 +273,8 @@ class LabelPreview(QLabel):
             self.status_changed.emit()
             return self._show_fit_pixmap()
         from core.resource_policy import require_memory
-        from core.source_previews import DISPLAY_REGION_MAX_SIDE, SourceRegionWorker
+        from core.source_previews import DISPLAY_REGION_MAX_SIDE
+        from ui.source_preview_workers import SourceRegionWorker
 
         dpr, (source_h, source_w) = self.devicePixelRatioF(), self._source_shape[:2]
         view_w, view_h = min(source_w, max(1, math.ceil(width * dpr))), min(source_h, max(1, math.ceil(height * dpr)))

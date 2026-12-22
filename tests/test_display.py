@@ -13,9 +13,11 @@ from PyQt6.QtCore import QEvent, Qt
 from PyQt6.QtGui import QImage
 from PyQt6.QtWidgets import QWidget
 
-from core import color_management as color, display_profiles as displays
+from core import color_management as color
+from ui import display_profiles as displays
 from utils import image_utils
-from utils.image_utils import cv2_to_pixmap, to_display_uint8
+from utils.image_utils import to_display_uint8
+from ui.qt_image_utils import cv2_to_pixmap
 
 
 @pytest.fixture

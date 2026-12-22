@@ -29,11 +29,13 @@ from controllers._render_helpers import (
     _with_queued_develop as _with_queued_develop,
 )
 from core.algorithms import CROP_ONLY_ALIGNMENT, alignment_steps, fusion_algorithms, get_fusion, get_registration
-from core.display_profiles import display_profile_for
+from ui.display_profiles import display_profile_for
 from core.experimental import alignment_is_locked
 from locales import trans
-from utils import recovery, show_message_box, show_warning_box
-from utils.image_utils import cv2_to_pixmap, srgb_icc_profile
+from utils import recovery
+from ui.ui_utils import show_message_box, show_warning_box
+from utils.image_utils import srgb_icc_profile
+from ui.qt_image_utils import cv2_to_pixmap
 from utils.logging_setup import get_logger, log_action
 from utils.output_sharpen import DEFAULT_SHARPEN_STRENGTH
 from utils.sound_notify import play_completion_sound
@@ -44,7 +46,7 @@ logger = get_logger(__name__)
 def __getattr__(name):
     """Keep render dependencies importable without loading them at GUI startup."""
     if name == "RenderProcessWorker":
-        from core.render_process import RenderProcessWorker as dependency
+        from ui.workers.render_process import RenderProcessWorker as dependency
     elif name == "ROIRenderOptionsDialog":
         from dialogs import ROIRenderOptionsDialog as dependency
     else:
@@ -450,7 +452,7 @@ class RenderManager:
 
     def _confirm_storage(self, assessment: dict, frames) -> Optional[dict]:
         from core.frame_storage import assess_scratch, validate_storage_directory
-        from utils.file_dialogs import FileDialog
+        from ui.file_dialogs import FileDialog
 
         window, chosen = self.window, None
         while True:
@@ -970,12 +972,12 @@ class RenderManager:
         else:
             shared_linear_metadata = None
             from utils.linear_dng import develop_linear
-            raw_images = _lazy("utils.frame_pixels", "run_pixel_worker")(self.window, "OpenFocus", lambda: [develop_linear(_lazy("core.source_frames", "resolve_frame")(rec.image), meta) if meta is not None else rec.image for rec, meta in zip(valid_records, linear_metas)])
+            raw_images = _lazy("ui.frame_pixels", "run_pixel_worker")(self.window, "OpenFocus", lambda: [develop_linear(_lazy("core.source_frames", "resolve_frame")(rec.image), meta) if meta is not None else rec.image for rec, meta in zip(valid_records, linear_metas)])
 
         from core.substack_utils import prepare_output_images_for_stacking
         from constants import ALIGN_DEFAULT
 
-        prepared_images, needs_alignment = _lazy("utils.frame_pixels", "run_pixel_worker")(self.window, "OpenFocus", lambda: prepare_output_images_for_stacking(raw_images))
+        prepared_images, needs_alignment = _lazy("ui.frame_pixels", "run_pixel_worker")(self.window, "OpenFocus", lambda: prepare_output_images_for_stacking(raw_images))
         frame_profiles = tuple(
             srgb_icc_profile() if meta is not None and shared_linear_metadata is None else getattr(rec, "icc_profile", b"") or b""
             for rec, meta in zip(valid_records, linear_metas)
@@ -2122,7 +2124,7 @@ class RenderManager:
             import numpy as np
 
             if any(isinstance(im, np.ndarray) and (ctx.get("roi_rect") is not None or im.shape[:2] != fusion_result.shape[:2]) for im in processed_images if im is not None):
-                from core.workers import RenderContextWorker
+                from ui.workers import RenderContextWorker
 
                 worker = RenderContextWorker(processed_images, fusion_result, **self._render_context_kwargs(context, compare, effective_registration))
                 self._retiring_context_workers.add(worker)

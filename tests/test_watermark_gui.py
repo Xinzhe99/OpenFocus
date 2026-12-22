@@ -268,7 +268,8 @@ def test_watermark_preview_slider_tracks_latest_frame_and_target(qapp):
 @pytest.mark.parametrize("target", ["source", "output"])
 def test_transparent_dialog_preview_matches_export_pixels(qapp, dtype, target):
     from dialogs.watermark import WatermarkDialog
-    from utils.image_utils import composite_transparent_for_display, pixmap_to_cv2
+    from utils.image_utils import composite_transparent_for_display
+    from ui.qt_image_utils import pixmap_to_cv2
 
     maximum = np.iinfo(dtype).max
     image = np.empty((320, 420, 4), dtype)
@@ -333,7 +334,7 @@ def test_dialog_cancel_never_commits(qapp):
 
 def test_copyright_controls_update_preview_and_commit(qapp):
     from dialogs.watermark import WatermarkDialog
-    from utils.image_utils import pixmap_to_cv2
+    from ui.qt_image_utils import pixmap_to_cv2
 
     image = _image()
     window = _DialogHost(source=image)
@@ -366,7 +367,7 @@ def test_copyright_controls_update_preview_and_commit(qapp):
 
 def test_legacy_copyright_text_and_cancel_remain_unchanged(qapp):
     from dialogs.watermark import WatermarkDialog
-    from utils.image_utils import pixmap_to_cv2
+    from ui.qt_image_utils import pixmap_to_cv2
 
     image = _image()
     window = _DialogHost(source=image)
@@ -680,7 +681,7 @@ def test_numeric_controls_reserve_suffix_width(qapp, theme, font_delta):
 def test_programmatic_text_updates_preview_and_apply(qapp):
     from PyQt6.QtTest import QTest
     from dialogs.watermark import WatermarkDialog
-    from utils.image_utils import pixmap_to_cv2
+    from ui.qt_image_utils import pixmap_to_cv2
 
     image = _image()
     window = _DialogHost(source=image)
@@ -973,7 +974,7 @@ def test_drag_out_pixmap_includes_the_watermark(tmp_path, qapp):
 def test_watermark_registered_fit_replays_crop_without_full_decode(qapp, monkeypatch):
     from core.source_frames import ProcessedFrame, crop_frame
     from dialogs.watermark import WatermarkDialog
-    from utils.image_utils import pixmap_to_cv2
+    from ui.qt_image_utils import pixmap_to_cv2
 
     image = np.full((150, 220, 3), 35, np.uint8)
     image[50:80, 110:140] = 210
@@ -1032,7 +1033,7 @@ def test_watermark_native_tiff_blank_draft_and_baked(qapp, tmp_path, monkeypatch
     from PyQt6.QtTest import QTest
     from core import source_frames
     from dialogs.watermark import WatermarkDialog
-    from utils.image_utils import pixmap_to_cv2
+    from ui.qt_image_utils import pixmap_to_cv2
 
     grid = (np.indices((900, 1500)).sum(axis=0) % 2 * 140 + 15).astype(np.uint8)
     source = np.repeat(grid[..., None], 3, axis=2)
@@ -1104,7 +1105,8 @@ def test_watermark_native_alpha_stays_live_during_fusion(qapp):
     import threading
     from core.resource_policy import heavy_job
     from dialogs.watermark import WatermarkDialog
-    from utils.image_utils import composite_transparent_for_display, pixmap_to_cv2
+    from utils.image_utils import composite_transparent_for_display
+    from ui.qt_image_utils import pixmap_to_cv2
 
     image = np.full((300, 1400, 4), 70, np.uint8)
     image[:, ::3, 3] = 0
@@ -1143,9 +1145,9 @@ def test_watermark_native_alpha_stays_live_during_fusion(qapp):
 
 def test_watermark_native_interleaved_selection_and_close(qapp, monkeypatch):
     import threading
-    from core.source_previews import SourceRegionWorker
+    from ui.source_preview_workers import SourceRegionWorker
     from dialogs.watermark import WatermarkDialog
-    from utils.image_utils import pixmap_to_cv2
+    from ui.qt_image_utils import pixmap_to_cv2
 
     first = np.full((450, 1400, 3), 30, np.uint8)
     second = np.full_like(first, 210)
@@ -1193,7 +1195,7 @@ def test_watermark_native_interleaved_selection_and_close(qapp, monkeypatch):
 
 
 def test_source_region_worker_uses_full_canvas_coordinates(qapp):
-    from core.source_previews import SourceRegionWorker
+    from ui.source_preview_workers import SourceRegionWorker
 
     full = np.full((300, 400, 3), 130, np.uint8)
     rect = (100, 60, 160, 120)
@@ -1238,7 +1240,7 @@ def test_linear_dng_watermark_keeps_unpainted_raw_pixels(tmp_path, qapp):
 
 def test_gif_worker_burns_the_frozen_watermark(tmp_path, qapp):
     from PIL import Image
-    from core.workers import GifSaverWorker
+    from ui.workers import GifSaverWorker
 
     frames = [np.full((120, 160, 3), 90, np.uint8) for _ in range(2)]
     plain = str(tmp_path / "plain.gif")
@@ -1473,7 +1475,7 @@ def test_mode_and_position_combo_contents(qapp):
 
 def test_single_mode_preview_and_commit_honour_position(qapp):
     from dialogs.watermark import WatermarkDialog
-    from utils.image_utils import pixmap_to_cv2
+    from ui.qt_image_utils import pixmap_to_cv2
 
     image = _image()
     window = _DialogHost(source=image)
@@ -1545,7 +1547,7 @@ def test_wheel_over_preview_resizes_font_in_both_modes(qapp):
 
 def test_drag_in_single_mode_selects_custom_position(qapp):
     from dialogs.watermark import WatermarkDialog
-    from utils.image_utils import pixmap_to_cv2
+    from ui.qt_image_utils import pixmap_to_cv2
 
     image = _image()
     window = _DialogHost(source=image)

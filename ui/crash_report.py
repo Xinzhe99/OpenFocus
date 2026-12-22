@@ -13,7 +13,7 @@ from PyQt6.QtWidgets import QMessageBox
 from locales import trans
 from utils import diagnostics, logging_setup
 from utils.settings_store import get_settings
-from utils.ui_utils import style_message_box
+from ui.ui_utils import style_message_box
 
 _MAX_TAIL = 2 * 1024 * 1024
 _MAX_BANNER_BYTES = 4096

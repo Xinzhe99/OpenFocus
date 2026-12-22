@@ -219,7 +219,7 @@ def _find_by_cid(root: QWidget, widget_cls, control_id: str):
 
 @contextmanager
 def _gallery_store(*, token: str = "tok", transport=None):
-    from core.gallery_state import GalleryStateStore
+    from ui.gallery_state_store import GalleryStateStore
     from utils.gallery_client import GalleryClient
 
     client = GalleryClient(token=token, transport=transport)

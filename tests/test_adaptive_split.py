@@ -389,7 +389,7 @@ def test_batch_dialog_adaptive_default_order_async_preview_and_simplified_ui(qap
 
 
 def test_batch_worker_supports_adaptive_split_mode(qapp, tmp_path):
-    from core.workers import BatchWorker
+    from ui.workers import BatchWorker
 
     folder = tmp_path / "adaptive_run"
     folder.mkdir()

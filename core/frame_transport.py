@@ -1,5 +1,7 @@
 """Transfer lazy sources and mapped pixels without pickling image buffers."""
-from dataclasses import fields, is_dataclass
+from __future__ import annotations
+
+from dataclasses import dataclass, fields, is_dataclass
 from functools import partial
 from importlib import import_module
 from multiprocessing.shared_memory import SharedMemory
@@ -242,14 +244,108 @@ class FrameEncoder:
         elif isinstance(value, (list, tuple)):
             kind = 'tuple' if isinstance(value, tuple) else 'list'
             data = [self.encode(item) for item in value]
+        elif isinstance(value, (Rect, RectF)):
+            kind = 'rect' if isinstance(value, Rect) else 'rectf'
+            data = (value.x(), value.y(), value.width(), value.height())
+        elif (codec := _match_value_codec(value)) is not None:
+            kind, encode_fn = codec
+            data = encode_fn(value)
         else:
-            from PyQt6.QtCore import QRect, QRectF
-            if isinstance(value, (QRect, QRectF)):
-                kind = 'rect' if isinstance(value, QRect) else 'rectf'
-                data = (value.x(), value.y(), value.width(), value.height())
-            else:
-                raise TypeError(f'Cannot transfer render value: {type(value).__qualname__}')
+            raise TypeError(f'Cannot transfer render value: {type(value).__qualname__}')
         return ('value', index, kind, data)
+
+
+@dataclass(frozen=True)
+class Rect:
+    """Headless integer rectangle matching Qt QRect's geometry accessors."""
+
+    _x: int
+    _y: int
+    _width: int
+    _height: int
+
+    def x(self) -> int:
+        return int(self._x)
+
+    def y(self) -> int:
+        return int(self._y)
+
+    def width(self) -> int:
+        return int(self._width)
+
+    def height(self) -> int:
+        return int(self._height)
+
+    def left(self) -> int:
+        return int(self._x)
+
+    def top(self) -> int:
+        return int(self._y)
+
+    def right(self) -> int:
+        return int(self._x + self._width - 1)
+
+    def bottom(self) -> int:
+        return int(self._y + self._height - 1)
+
+    def isEmpty(self) -> bool:
+        return self._width <= 0 or self._height <= 0
+
+    def isNull(self) -> bool:
+        return self._width == 0 and self._height == 0
+
+    def toRect(self) -> "Rect":
+        return self
+
+
+@dataclass(frozen=True)
+class RectF:
+    """Headless floating-point rectangle matching Qt QRectF's geometry accessors."""
+
+    _x: float
+    _y: float
+    _width: float
+    _height: float
+
+    def x(self) -> float:
+        return float(self._x)
+
+    def y(self) -> float:
+        return float(self._y)
+
+    def width(self) -> float:
+        return float(self._width)
+
+    def height(self) -> float:
+        return float(self._height)
+
+    def left(self) -> float:
+        return float(self._x)
+
+    def top(self) -> float:
+        return float(self._y)
+
+    def right(self) -> float:
+        return float(self._x + self._width)
+
+    def bottom(self) -> float:
+        return float(self._y + self._height)
+
+    def isEmpty(self) -> bool:
+        return self._width <= 0.0 or self._height <= 0.0
+
+    def isNull(self) -> bool:
+        return self._width == 0.0 and self._height == 0.0
+
+    def toRect(self) -> Rect:
+        return Rect(round(self._x), round(self._y), round(self._width), round(self._height))
+
+
+from core._runtime_hooks import (  # noqa: E402
+    get_value_codecs as _get_value_codecs,
+    match_value_codec as _match_value_codec,
+    register_value_codec,  # noqa: F401
+)
 
 
 class FrameDecoder:
@@ -321,9 +417,10 @@ class FrameDecoder:
             result.extend(self.decode(item) for item in data)
             if kind == 'tuple':
                 result = tuple(result)
+        elif kind in (codecs := _get_value_codecs()):
+            result = codecs[kind][2](data)
         elif kind in ('rect', 'rectf'):
-            from PyQt6.QtCore import QRect, QRectF
-            result = (QRect if kind == 'rect' else QRectF)(*data)
+            result = (Rect if kind == 'rect' else RectF)(*data)
         else:
             raise ValueError(f'Unknown render transfer type: {kind}')
         self._memo[index] = result

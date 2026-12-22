@@ -9,7 +9,7 @@ import pytest
 pytest.importorskip("PyQt6")
 from PyQt6.QtCore import Qt
 
-from core.compare_worker import AlignmentWorker, PreviewWorker
+from ui.compare_worker import AlignmentWorker, PreviewWorker
 from core.multi_focus_fusion import MultiFocusFusion
 from core.registration import ImageRegistration, RegistrationCancelled
 from tests._support import make_synthetic_stack
@@ -524,7 +524,7 @@ def test_cold_background_depth_render_preserves_uint16():
         import sys
         import numpy as np
         from PyQt6.QtCore import QCoreApplication, Qt
-        from core.compare_worker import PreviewWorker
+        from ui.compare_worker import PreviewWorker
 
         faulthandler.enable(file=sys.stderr)
         app = QCoreApplication([])
@@ -566,7 +566,7 @@ def test_compare_keeps_native_whole_under_shared_tile_settings(method):
 
 def test_compare_roi_crops_before_materializing_non_streaming(monkeypatch):
     from dataclasses import replace
-    from core import compare_worker
+    from ui import compare_worker
 
     frames = _stack(281, 703)
     materialized_shapes = []
