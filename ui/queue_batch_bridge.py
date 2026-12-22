@@ -205,14 +205,16 @@ class QueueBatchBridgeMixin:
             self.statusBar().showMessage(trans.t("render_queue_all_finished").format(count=completed), 8000)
 
     def show_batch_processing_dialog(self, preload_folder_paths: list[str] | None = None, scale_factor: float = 1.0):
+        from core.video_import import expand_batch_video_folders
         from dialogs import BatchProcessingDialog
         dialog = BatchProcessingDialog(self)
         try:
             if preload_folder_paths:
-                if len(preload_folder_paths) == 1 and os.path.isdir(preload_folder_paths[0]):
-                    dialog.preload_single_folder(preload_folder_paths[0], scale_factor)
+                expanded = expand_batch_video_folders(preload_folder_paths)
+                if len(expanded) == 1 and os.path.isdir(expanded[0]):
+                    dialog.preload_single_folder(expanded[0], scale_factor)
                 else:
-                    dialog.preload_multiple_folders(preload_folder_paths, scale_factor)
+                    dialog.preload_multiple_folders(expanded, scale_factor)
             if dialog.exec() == QDialog.DialogCode.Accepted:
                 self._start_batch_from_dialog(dialog)
         finally:

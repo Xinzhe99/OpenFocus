@@ -360,6 +360,14 @@ class FolderMonitorEngine(QObject):
             if (entries or pending) and (pending or not already_submitted or self._capture.tracks(stack_id)):
                 capture_groups.append(CaptureGroup(stack_id, name, _wf._capture_files(entries, pending),
                                                    already_submitted and not pending))
+            if not entries and not pending and retry_job is None:
+                sub_videos, sub_vid_writing = _wf._list_video_files(sub_path, ignore_hidden=src_cfg.expected_frames > 0)
+                if sub_videos:
+                    waiting_frames = self._scan_video_entries(
+                        sub_videos, sub_vid_writing, sub_path, clock, active_ids, waiting_frames, enqueued,
+                        id_prefix=f"video:{name}/", single_name=name,
+                    )
+                    continue
             if retry_job is not None:
                 if retry_job in self._retry_requests and len(entries) >= cfg.min_frames:
                     active_ids.add(stack_id)
@@ -372,6 +380,12 @@ class FolderMonitorEngine(QObject):
                 cand = StackCandidate(stack_id, name, sub_path, tuple(item[1] for item in entries), sig, False)
                 self._enqueue_candidate(cand)
                 enqueued.append(cand)
+        root_videos, root_vid_writing = _wf._list_video_files(cfg.watch_dir, ignore_hidden=expect_frames)
+        if root_videos:
+            waiting_frames = self._scan_video_entries(
+                root_videos, root_vid_writing, cfg.watch_dir, clock, active_ids, waiting_frames, enqueued,
+                id_prefix="video:",
+            )
         root_retries = [job for job in self._retry_requests if job.candidate.is_root_batch]
         retained_paths = (self._capture_root_paths.union(*(self._root_paths(j.candidate) for j in root_retries))
                           if root_retries else self._capture_root_paths)
@@ -419,6 +433,33 @@ class FolderMonitorEngine(QObject):
             self._drain_queue()
         self._set_waiting_frames(waiting_frames)
         return enqueued
+
+    def _scan_video_entries(
+        self, videos: list[CaptureFile], writing: bool, source_dir: str, clock: float,
+        active_ids: set[str], waiting_frames: int, enqueued: list[StackCandidate], *,
+        id_prefix: str, single_name: str = "",
+    ) -> int:
+        for entry in videos:
+            vname, vpath = entry[0], entry[1]
+            stack_id = f"{id_prefix}{vname}"
+            stem = single_name if (single_name and len(videos) == 1) else (os.path.splitext(vname)[0] or vname)
+            sig = _wf._snapshot_digest([entry])
+            retry_job = self._retry_jobs.get(stack_id)
+            if retry_job is not None:
+                if retry_job in self._retry_requests:
+                    active_ids.add(stack_id)
+                    self._scan_retry(retry_job, [entry], writing, clock, enqueued)
+                continue
+            already_submitted = self._processed_stacks.get(stack_id) == sig
+            ready, waiting_frames = self._try_admit(
+                stack_id, 1, sig, writing, 1, 1, clock, active_ids, waiting_frames,
+                skip=already_submitted or stack_id in self._in_flight_ids,
+            )
+            if ready:
+                cand = StackCandidate(stack_id, stem, source_dir, (vpath,), sig, False)
+                self._enqueue_candidate(cand)
+                enqueued.append(cand)
+        return waiting_frames
 
     def _scan_retry(self, job: _WatchJob, entries: list[CaptureFile], writing: bool,
                     clock: float, enqueued: list[StackCandidate]) -> None:

@@ -114,7 +114,7 @@ class BatchImportWorker(_BaseWorker):
         return _downscale_max_edge(first, edge), None
 
     def _load_thumbnails(self):
-        from core.video_import import VideoDecodeSession, extract_video_thumbnail, is_video_file
+        from core.video_import import VideoDecodeSession, extract_video_thumbnail, folder_video_files, is_video_file
         loader, excluded, results, failed_count = self._loader(), PathIdentitySet(self.exclude_paths), [], 0
         failure = video_session = None
         with ExitStack() as stack:
@@ -129,6 +129,10 @@ class BatchImportWorker(_BaseWorker):
                     else:
                         listing = sorted(loader.folder_image_files(folder, excluded), key=lambda item: natural_sort_key(item[0]))
                         candidates = len(listing)
+                        if not listing and os.path.isdir(folder) and (videos := folder_video_files(folder, excluded)):
+                            video_session = video_session or stack.enter_context(VideoDecodeSession())
+                            source, candidates = 'video', len(videos)
+                            first = extract_video_thumbnail(videos[0][1], self.scale_factor, lambda: self.is_cancelled, session=video_session, max_edge=60)
                         for _, path in listing:
                             if self.is_cancelled: break
                             first, decode_error = self._decode_bounded_thumbnail(path)

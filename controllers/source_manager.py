@@ -1116,7 +1116,7 @@ class SourceManager(QObject):
             self._load_status_label.setText(trans.t("depth_cancelling"))
 
     def _remember_last_stack(self, folder, video, *, appended) -> None:
-        from core.image_loader import ImageStackLoader
+        from core.video_import import is_video_file
         from utils.settings_store import LAST_STACK_KEY, get_settings
 
         window = self.window
@@ -1124,9 +1124,7 @@ class SourceManager(QObject):
             source = {"kind": "folder" if folder else "video", "path": os.path.abspath(folder or video)}
         else:
             paths = [path for path, _ in groupby(window.image_source_paths)]
-            if not paths or not all(paths) or any(
-                os.path.splitext(p)[1].lower() in ImageStackLoader.SUPPORTED_VIDEO_FORMATS for p in paths
-            ):
+            if not paths or not all(paths) or any(is_video_file(p) for p in paths):
                 return
             source = {"kind": "frames", "paths": paths}
         get_settings().setValue(LAST_STACK_KEY, {
@@ -1410,11 +1408,11 @@ class SourceManager(QObject):
 
     def prompt_and_load_video(self) -> None:
         """Open a file dialog to select a video file and load it as image stack."""
-        from core.image_loader import ImageStackLoader
+        from core.video_import import video_file_dialog_filter
         from utils.settings_store import get_last_dialog_dir, get_settings, set_last_dialog_dir
 
         filters = {
-            "video": _name_filter(trans.t("open_video_files_filter"), sorted(ImageStackLoader.SUPPORTED_VIDEO_FORMATS)),
+            "video": video_file_dialog_filter(trans.t("open_video_files_filter")),
             "all": f"{trans.t('open_all_files_filter')} (*)",
         }
         settings = get_settings()
@@ -1455,7 +1453,11 @@ class SourceManager(QObject):
             event.acceptProposedAction()
             return
 
+        from core.video_import import expand_batch_video_folders, is_video_file
         if len(paths) == 1 and os.path.isdir(paths[0]):
+            if (expanded := expand_batch_video_folders(paths)) != paths:
+                self._preload_dropped_batch(expanded, expanded[0], is_video=True, event=event)
+                return
             from dialogs import FolderImportDialog
             dialog = FolderImportDialog(paths[0], self.window)
             if dialog.exec() == QDialog.DialogCode.Accepted:
@@ -1468,19 +1470,15 @@ class SourceManager(QObject):
                 event.ignore()
             return
 
-        from core.video_import import is_video_file
         if len(paths) > 1 and all(os.path.isdir(p) or (os.path.isfile(p) and is_video_file(p)) for p in paths):
             first = paths[0]
             self._preload_dropped_batch(paths, first, is_video=os.path.isfile(first) and is_video_file(first), event=event)
             return
 
-        from core.image_loader import ImageStackLoader
-        if len(paths) == 1 and os.path.isfile(paths[0]):
-            if (os.path.splitext(paths[0])[1].lower() in ImageStackLoader.SUPPORTED_VIDEO_FORMATS
-                    and getattr(self.window, "linear_dng_metadata", None) is None):
-                self.load_video_stack(paths[0], append=True)
-                event.acceptProposedAction()
-                return
+        if len(paths) == 1 and os.path.isfile(paths[0]) and is_video_file(paths[0]) and getattr(self.window, "linear_dng_metadata", None) is None:
+            self.load_video_stack(paths[0], append=True)
+            event.acceptProposedAction()
+            return
 
         filepaths = [p for p in paths if os.path.isfile(p)]
         if not filepaths:
@@ -1488,6 +1486,7 @@ class SourceManager(QObject):
             event.ignore()
             return
 
+        from core.image_loader import ImageStackLoader
         from core.ome_tiff import OME_TIFF_SUFFIXES
         supported = ImageStackLoader.SUPPORTED_FORMATS | OME_TIFF_SUFFIXES
         valid_paths = [p for p in filepaths if os.path.splitext(p)[1].lower() in supported]

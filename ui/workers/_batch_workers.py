@@ -169,7 +169,7 @@ class BatchWorker(_BaseWorker):
     def run(self):
         """Run all input modes with identical terminal-state accounting."""
         from core.ome_tiff import OmeGroup
-        from core.video_import import VideoDecodeSession, is_video_file
+        from core.video_import import VideoDecodeSession, expand_batch_video_folders, is_video_file
         from tifffile import TiffFile
         ome, ome_reader_path, video_session, listing_errors, missing_groups = self.import_mode == 'ome_tiff', None, None, {}, {}
         settings = dict(
@@ -193,6 +193,7 @@ class BatchWorker(_BaseWorker):
                     source = os.path.dirname(stacks[0][0][0]) if stacks and stacks[0] else ''
                     tasks = [(f'{os.path.basename(source)}_{i + 1:03d}', stack) for i, stack in enumerate(stacks)]
                 else:
+                    self.folder_paths = expand_batch_video_folders(self.folder_paths, exclude_paths=self._excluded_frame_paths)
                     tasks = [(os.path.splitext(os.path.basename(p))[0] if os.path.isfile(p) and is_video_file(p)
                               else os.path.basename(os.path.normpath(p)), p) for p in self.folder_paths]
                 if not ome and not (split and self._retry_tasks is not None):

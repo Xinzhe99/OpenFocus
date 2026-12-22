@@ -7,7 +7,6 @@ from locales import trans
 from ui._main_hooks import (
     ask_choice_box,
     record_feature_event,
-    resolve_lazy,
     show_message_box,
     show_warning_box,
 )
@@ -270,9 +269,10 @@ class ProjectSessionMixin:
         if not os.path.exists(entry):
             show_warning_box(self, trans.t("msg_recent_missing_title"), trans.t("msg_recent_missing_text"), entry)
             return
+        from core.video_import import is_video_file
         if os.path.isdir(entry):
             self.source_manager.load_image_stack(entry)
-        elif os.path.splitext(entry)[1].lower() in resolve_lazy("ImageStackLoader").SUPPORTED_VIDEO_FORMATS:
+        elif is_video_file(entry):
             self.source_manager.load_video_stack(entry)
         else:
             self.source_manager.load_frame_files([entry])

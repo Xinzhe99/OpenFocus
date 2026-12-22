@@ -1494,43 +1494,42 @@ class ImageStackLoader:
         return True, message, loaded_images, self._set_video_frames(video_path, loaded_images)
 
     def _decode_video(self, video_path, scale_factor, append_frame):
+        from core.video_import import _MAX_STREAM_FRAMES, _open_video_capture, _read_first_frame_with_fallback, _safe_frame_count
         if not os.path.isfile(video_path):
             return False, "Video file does not exist"
         if (ext := os.path.splitext(video_path)[1].lower()) not in self.SUPPORTED_VIDEO_FORMATS:
             return False, f"Unsupported video format: {ext}"
-        cap, frame_index = cv2.VideoCapture(video_path), 0
+        cap, used_ffmpeg = _open_video_capture(video_path)
+        frame_index, total_frames = 0, 0
         try:
             if not cap.isOpened():
                 return False, "Failed to open video file"
-            total_frames = int(cap.get(cv2.CAP_PROP_FRAME_COUNT))
+            cap, ret, frame = _read_first_frame_with_fallback(video_path, cap, used_ffmpeg)
+            if not cap.isOpened():
+                return False, "Failed to open video file"
+            total_frames = _safe_frame_count(cap)
             self._progress(0, total_frames)
-            while True:
-                if self.should_cancel():
-                    return False, 'CANCELLED'
-                ret, frame = cap.read()
-                if not ret:
-                    break
+            while ret and frame is not None and frame.size > 0 and frame_index < _MAX_STREAM_FRAMES:
+                if self.should_cancel(): return False, 'CANCELLED'
                 append_frame(_downscale_page(frame, scale_factor))
                 frame_index += 1
-                self._progress(frame_index, total_frames)
+                self._progress(frame_index, max(total_frames, frame_index) if total_frames > 0 else 0)
+                ret, frame = cap.read()
         finally:
             cap.release()
-        if self.should_cancel():
-            return False, 'CANCELLED'
-        if not frame_index:
-            return False, "No frames could be extracted from the video"
-        return True, f"Loaded {frame_index} frame(s) from video" + (f" (expected: {total_frames})" if 0 < frame_index < total_frames else "")
+        if self.should_cancel(): return False, 'CANCELLED'
+        if not frame_index: return False, "No frames could be extracted from the video"
+        return True, f"Loaded {frame_index} frame(s) from video" + (f" (expected: {total_frames})" if 0 < total_frames and frame_index < total_frames else "")
 
     def _set_video_frames(self, video_path, loaded_images):
-        count = len(loaded_images)
-        video_name = os.path.splitext(os.path.basename(video_path))[0]
+        count, video_name = len(loaded_images), os.path.splitext(os.path.basename(video_path))[0]
         empty = (b"",) * count
         self._commit_stack(loaded_images, [os.path.abspath(video_path)] * count, b"", empty, empty, ())
         self.linear_dng_metadata = None
         return [f"{video_name}_frame_{i:04d}.png" for i in range(count)]
 
     def is_video_file(self, filepath: str) -> bool:
-        return os.path.splitext(filepath)[1].lower() in self.SUPPORTED_VIDEO_FORMATS
+        return os.path.splitext(os.fspath(filepath))[1].lower() in self.SUPPORTED_VIDEO_FORMATS
 
     def load_from_filepaths(self, filepaths: list[str], scale_factor: float = 1.0, *,
                             thread_count: int = 0, resource_preference: str = RESOURCE_PREFERENCE_DEFAULT):
