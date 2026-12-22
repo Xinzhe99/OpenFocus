@@ -13,7 +13,7 @@
 #include <stdint.h>
 
 #define OF_C_API_VERSION_MAJOR 1
-#define OF_C_API_VERSION_MINOR 1
+#define OF_C_API_VERSION_MINOR 2
 #define OF_C_API_VERSION_PATCH 0
 
 #if defined(_WIN32) || defined(__CYGWIN__)
@@ -182,8 +182,14 @@ typedef enum of_fuse_method_t {
 
 typedef enum of_align_mode_t {
     OF_ALIGN_NONE = 0,
-    OF_ALIGN_ECC = 1
+    OF_ALIGN_ECC = 1,
+    OF_ALIGN_OPENFOCUS = 2
 } of_align_mode_t;
+
+/* Bitmask flags for of_fuse_options_t.flags (added in C ABI 1.2.0): */
+#define OF_FUSE_FLAG_NONE               0u
+#define OF_FUSE_FLAG_MATCH_EXPOSURE     (1u << 0)
+#define OF_FUSE_FLAG_MATCH_EXPOSURE_RGB (1u << 1)
 
 typedef struct of_fuse_options_t {
     uint32_t struct_size;
@@ -192,7 +198,7 @@ typedef struct of_fuse_options_t {
     int32_t feather;      /* Transition feather for B: 0..10 (default: 3) */
     double smoothing;     /* Smoothing level for A/B/C: 0.0..34.0 (default: 4.0) */
     int32_t num_threads;  /* Worker thread cap: 0 = automatic (default: 0) */
-    uint32_t flags;       /* Reserved for future ABI extensions (must be 0) */
+    uint32_t flags;       /* Bitmask of OF_FUSE_FLAG_* (default: OF_FUSE_FLAG_NONE) */
     /* Added in C ABI 1.1.0 (guarded by struct_size for 1.0.0 binary compatibility): */
     int32_t align_mode;   /* of_align_mode_t (default: OF_ALIGN_NONE) */
     uint32_t reserved_v11;/* Reserved padding for 8-byte alignment (must be 0) */
@@ -203,8 +209,13 @@ OF_API of_status_t of_fuse_options_init_defaults(of_fuse_options_t* opts);
 
 /*
  * Fuses a stack of 2..65536 streamable RGB 8-bit or 16-bit TIFF frames using
- * openfocus_core's bounded-memory streaming pipeline (optionally preceded by
- * pure-C++17 ECC alignment when opts->align_mode == OF_ALIGN_ECC).
+ * openfocus_core's bounded-memory streaming pipeline, optionally preceded by:
+ * - Pure-C++17 alignment (OF_ALIGN_ECC or OF_ALIGN_OPENFOCUS), anchored to
+ *   the middle reference frame (num_frames / 2).
+ * - Pure-C++17 exposure matching (OF_FUSE_FLAG_MATCH_EXPOSURE for scalar
+ *   intensity or OF_FUSE_FLAG_MATCH_EXPOSURE_RGB for per-channel RGB gains),
+ *   anchored to the middle reference frame and applied in-place/fused in the
+ *   streaming ring with zero extra frame copies.
  *
  * - opts may be NULL to use default options.
  * - cancel may be NULL if cooperative cancellation is not needed.

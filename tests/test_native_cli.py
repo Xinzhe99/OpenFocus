@@ -27,6 +27,10 @@ NATIVE_CLI_SOURCES = (
     "cpp/native_cli_main.cpp",
     "cpp/native_ecc_align.hpp",
     "cpp/native_ecc_align.cpp",
+    "cpp/native_exposure.hpp",
+    "cpp/native_exposure.cpp",
+    "cpp/native_openfocus_align.hpp",
+    "cpp/native_openfocus_align.cpp",
     "cpp/native_tiff_io.hpp",
     "cpp/native_tiff_io.cpp",
 )
@@ -178,7 +182,11 @@ def test_version_and_help(native_cli_binary: Path):
 
     hlp = subprocess.run([str(native_cli_binary), "--help"], capture_output=True, text=True, check=False)
     assert hlp.returncode == 0
-    for token in ("info", "fuse", "--method", "--align", "--output", "--radius", "--smoothing", "--threads", "--benchmark"):
+    for token in (
+        "info", "fuse", "--method", "--align", "openfocus",
+        "--exposure", "--exposure-rgb", "--output", "--radius",
+        "--smoothing", "--threads", "--benchmark",
+    ):
         assert token in hlp.stdout
 
     if sys.platform.startswith("linux") and shutil.which("ldd"):
@@ -512,3 +520,405 @@ def test_fuse_align_ecc_recovers_shifted_stack(native_cli_binary: Path, tmp_path
         f"Expected ECC ({psnr_ecc:.2f} dB) to beat unaligned ({psnr_none:.2f} dB) by > 15 dB"
     )
     assert mse_ecc < mse_none * 0.03
+
+
+def _bilinear_sample_rgb(img: np.ndarray, sx: np.ndarray, sy: np.ndarray) -> np.ndarray:
+    h, w, _ = img.shape
+    sx_c = np.clip(sx, 0.0, float(w - 1))
+    sy_c = np.clip(sy, 0.0, float(h - 1))
+    x0 = np.floor(sx_c).astype(np.int32)
+    y0 = np.floor(sy_c).astype(np.int32)
+    x1 = np.minimum(x0 + 1, w - 1)
+    y1 = np.minimum(y0 + 1, h - 1)
+    fx = (sx_c - x0)[:, :, None]
+    fy = (sy_c - y0)[:, :, None]
+    top = (1.0 - fx) * img[y0, x0] + fx * img[y0, x1]
+    bot = (1.0 - fx) * img[y1, x0] + fx * img[y1, x1]
+    return (1.0 - fy) * top + fy * bot
+
+
+def _make_transformed_focus_stack(
+    *,
+    transforms: list[tuple[float, float, float, float]],
+    exposure_scales: list[tuple[float, float, float]] | None = None,
+    height: int = 180,
+    width: int = 220,
+    dtype: np.dtype = np.dtype(np.uint8),
+) -> tuple[list[np.ndarray], list[np.ndarray]]:
+    """Build ground-truth and transformed (dx, dy, rot_deg, mag) + exposure-drifted RGB stacks."""
+    pad = 28
+    big_h, big_w = height + 2 * pad, width + 2 * pad
+    yy, xx = np.mgrid[0:big_h, 0:big_w].astype(np.float64)
+    scale = 255.0 if dtype == np.uint8 else 65535.0
+
+    rng = np.random.default_rng(20261222)
+    r_tex = 0.36 + 0.08 * (xx / big_w) + 0.09 * np.sin(xx * 0.21 + 0.0018 * yy * yy) * np.cos(yy * 0.17)
+    g_tex = 0.39 + 0.08 * (yy / big_h) + 0.09 * np.cos(xx * 0.16 - 0.0014 * xx * yy) * np.sin(yy * 0.24)
+    b_tex = 0.41 - 0.07 * (xx / big_w) + 0.09 * np.sin((xx + 0.55 * yy) * 0.19)
+    for _ in range(36):
+        cx = float(rng.uniform(pad * 0.5, big_w - pad * 0.5))
+        cy = float(rng.uniform(pad * 0.5, big_h - pad * 0.5))
+        rad = float(rng.uniform(5.0, 18.0))
+        amp = rng.uniform(-0.22, 0.22, size=3)
+        blob = np.exp(-0.5 * (((xx - cx) ** 2 + (yy - cy) ** 2) / (rad * rad)))
+        r_tex += amp[0] * blob
+        g_tex += amp[1] * blob
+        b_tex += amp[2] * blob
+    sharp = np.clip(np.stack([r_tex, g_tex, b_tex], axis=-1), 0.12, 0.74)
+
+    kx = np.arange(-7, 8, dtype=np.float64)
+    kern = np.exp(-0.5 * (kx / 3.5) ** 2)
+    kern /= kern.sum()
+    padded_x = np.pad(sharp, ((0, 0), (7, 7), (0, 0)), mode="reflect")
+    blur_x = sum(kern[k] * padded_x[:, k : k + big_w, :] for k in range(len(kern)))
+    padded_y = np.pad(blur_x, ((7, 7), (0, 0), (0, 0)), mode="reflect")
+    blurred = sum(kern[k] * padded_y[k : k + big_h, :, :] for k in range(len(kern)))
+
+    num_frames = len(transforms)
+    if exposure_scales is None:
+        exposure_scales = [(1.0, 1.0, 1.0)] * num_frames
+    centers = np.linspace(pad + 0.15 * width, pad + 0.85 * width, num_frames, dtype=np.float64)
+    sigma = max(20.0, width / (num_frames * 0.90))
+
+    oy, ox = np.mgrid[0:height, 0:width].astype(np.float64)
+    rx = ox - (width - 1) * 0.5
+    ry = oy - (height - 1) * 0.5
+    cx_big = pad + (width - 1) * 0.5
+    cy_big = pad + (height - 1) * 0.5
+
+    gt_frames: list[np.ndarray] = []
+    perturbed_frames: list[np.ndarray] = []
+    for cx, (dx, dy, rot_deg, mag), rgb_gain in zip(centers, transforms, exposure_scales):
+        focus_mask = (0.30 + 0.70 * np.exp(-0.5 * ((xx - cx) / sigma) ** 2))[:, :, None]
+        blended = focus_mask * sharp + (1.0 - focus_mask) * blurred
+
+        gt_crop = blended[pad : pad + height, pad : pad + width]
+        gt_frames.append(np.ascontiguousarray(np.clip(np.rint(gt_crop * scale), 0.0, scale).astype(dtype)))
+
+        if dx == 0.0 and dy == 0.0 and rot_deg == 0.0 and mag == 1.0:
+            warped = gt_crop
+        else:
+            theta = np.deg2rad(rot_deg)
+            ct = float(np.cos(theta))
+            st = float(np.sin(theta))
+            sx = cx_big + (ct * (rx - dx) + st * (ry - dy)) / mag
+            sy = cy_big + (-st * (rx - dx) + ct * (ry - dy)) / mag
+            warped = _bilinear_sample_rgb(blended, sx, sy)
+        gain_arr = np.asarray(rgb_gain, dtype=np.float64)[None, None, :]
+        drifted = warped * gain_arr
+        perturbed_frames.append(np.ascontiguousarray(np.clip(np.rint(drifted * scale), 0.0, scale).astype(dtype)))
+    return gt_frames, perturbed_frames
+
+
+def test_fuse_directory_input_auto_sorts_tiff_files(native_cli_binary: Path, tmp_path: Path):
+    frames = _make_synthetic_focus_stack(num_frames=5, height=96, width=128, dtype=np.dtype(np.uint8))
+    stack_dir = tmp_path / "stack_dir"
+    stack_dir.mkdir()
+
+    # Non-zero-padded names + mixed .tif/.TIFF extensions test natural sorting.
+    natural_names = ["frame_1.TIFF", "frame_2.tif", "frame_3.tif", "frame_9.tiff", "frame_10.tif"]
+    written_paths: list[Path] = []
+    # Write in shuffled order on disk so directory listing order differs from natural order.
+    for idx in (4, 1, 0, 3, 2):
+        p = stack_dir / natural_names[idx]
+        tifffile.imwrite(p, frames[idx], photometric="rgb", compression=None)
+    for name in natural_names:
+        written_paths.append(stack_dir / name)
+
+    # Non-TIFF files and dotfiles inside the directory must be ignored cleanly.
+    (stack_dir / "notes.txt").write_text("ignore me", encoding="utf-8")
+    tifffile.imwrite(stack_dir / ".hidden.tif", np.zeros((16, 16, 3), dtype=np.uint8), photometric="rgb")
+
+    # info on directory returns naturally sorted records.
+    info_res = subprocess.run(
+        [str(native_cli_binary), "info", "--json", str(stack_dir)],
+        capture_output=True, text=True, check=False,
+    )
+    assert info_res.returncode == 0, info_res.stderr
+    info_records = json.loads(info_res.stdout)
+    assert [Path(r["path"]).name for r in info_records] == natural_names
+
+    # fuse with directory argument matches explicit naturally sorted file list bit-for-bit.
+    out_dir = tmp_path / "fused_from_dir.tif"
+    out_exp = tmp_path / "fused_explicit.tif"
+    r_dir = subprocess.run(
+        [str(native_cli_binary), "fuse", "--method", "b", "--threads", "2", "--json", "-o", str(out_dir), str(stack_dir)],
+        capture_output=True, text=True, check=False,
+    )
+    assert r_dir.returncode == 0, r_dir.stderr
+    payload = json.loads(r_dir.stdout)
+    assert payload["frames"] == 5
+
+    r_exp = subprocess.run(
+        [
+            str(native_cli_binary), "fuse", "--method", "b", "--threads", "2", "--json",
+            "-o", str(out_exp), *(str(p) for p in written_paths),
+        ],
+        capture_output=True, text=True, check=False,
+    )
+    assert r_exp.returncode == 0, r_exp.stderr
+    np.testing.assert_array_equal(tifffile.imread(out_dir), tifffile.imread(out_exp))
+
+    # Empty directory -> processing error (1).
+    empty_dir = tmp_path / "empty_dir"
+    empty_dir.mkdir()
+    r_empty = subprocess.run(
+        [str(native_cli_binary), "fuse", "-o", str(tmp_path / "x.tif"), str(empty_dir)],
+        capture_output=True, text=True, check=False,
+    )
+    assert r_empty.returncode == 1
+    assert "no .tif/.tiff" in r_empty.stderr.lower()
+
+    # Single-frame directory -> usage error (2).
+    one_dir = tmp_path / "one_dir"
+    one_dir.mkdir()
+    tifffile.imwrite(one_dir / "only.tif", frames[0], photometric="rgb", compression=None)
+    r_one = subprocess.run(
+        [str(native_cli_binary), "fuse", "-o", str(tmp_path / "x2.tif"), str(one_dir)],
+        capture_output=True, text=True, check=False,
+    )
+    assert r_one.returncode == 2
+
+
+@pytest.mark.parametrize("method", ("a", "b", "c"))
+@pytest.mark.parametrize("dtype", (np.uint8, np.uint16), ids=("u8", "u16"))
+def test_fuse_exposure_matching_recovers_drifted_stack(
+    native_cli_binary: Path,
+    tmp_path: Path,
+    method: str,
+    dtype,
+):
+    drifts = [(0.75, 0.75, 0.75), (0.88, 0.88, 0.88), (1.0, 1.0, 1.0), (1.12, 1.12, 1.12), (1.25, 1.25, 1.25)]
+    identity = [(0.0, 0.0, 0.0, 1.0)] * len(drifts)
+    gt_frames, drifted_frames = _make_transformed_focus_stack(
+        transforms=identity, exposure_scales=drifts, height=128, width=160, dtype=np.dtype(dtype)
+    )
+
+    gt_paths, dr_paths = [], []
+    for idx, (g_img, d_img) in enumerate(zip(gt_frames, drifted_frames)):
+        pg = tmp_path / f"exp_gt_{idx}.tif"
+        pd = tmp_path / f"exp_dr_{idx}.tif"
+        tifffile.imwrite(pg, g_img, photometric="rgb", compression=None)
+        tifffile.imwrite(pd, d_img, photometric="rgb", compression=None)
+        gt_paths.append(pg)
+        dr_paths.append(pd)
+
+    out_gt = tmp_path / f"exp_gt_{method}_{dtype.__name__}.tif"
+    out_none = tmp_path / f"exp_none_{method}_{dtype.__name__}.tif"
+    out_exp = tmp_path / f"exp_on_{method}_{dtype.__name__}.tif"
+
+    exp_ms = 0.0
+    for out_p, extra_flags, inputs, expect_exp in (
+        (out_gt, [], gt_paths, "none"),
+        (out_none, [], dr_paths, "none"),
+        (out_exp, ["--exposure"], dr_paths, "scalar"),
+    ):
+        cmd = [
+            str(native_cli_binary), "fuse",
+            "--method", method,
+            *extra_flags,
+            "--threads", "2",
+            "--benchmark", "--json",
+            "--output", str(out_p),
+            *(str(p) for p in inputs),
+        ]
+        res = subprocess.run(cmd, capture_output=True, text=True, check=False)
+        assert res.returncode == 0, f"failed: {res.stderr}"
+        payload = json.loads(res.stdout)
+        assert payload["status"] == "ok"
+        assert payload["exposure"] == expect_exp
+        assert payload["benchmark"]["exposure_ms"] >= 0.0
+        if extra_flags:
+            exp_ms = payload["benchmark"]["exposure_ms"]
+
+    gt_img = tifffile.imread(out_gt)
+    none_img = tifffile.imread(out_none)
+    exp_img = tifffile.imread(out_exp)
+
+    psnr_none, mse_none = _interior_psnr_mse(none_img, gt_img, margin=8)
+    psnr_exp, mse_exp = _interior_psnr_mse(exp_img, gt_img, margin=8)
+    print(
+        f"[cli-exposure] method={method} dtype={dtype.__name__}: "
+        f"none PSNR={psnr_none:.2f} dB (MSE={mse_none:.2f}) -> "
+        f"exposure PSNR={psnr_exp:.2f} dB (MSE={mse_exp:.2f}), exposure_ms={exp_ms:.2f}"
+    )
+    assert psnr_exp >= 42.0
+    assert psnr_exp > psnr_none + 18.0
+    assert mse_exp < mse_none * 0.02
+
+
+def test_fuse_exposure_rgb_recovers_color_cast(native_cli_binary: Path, tmp_path: Path):
+    rgb_drifts = [
+        (0.78, 1.08, 1.22),
+        (0.88, 1.04, 1.12),
+        (1.00, 1.00, 1.00),
+        (1.14, 0.96, 0.88),
+        (1.24, 0.90, 0.76),
+    ]
+    identity = [(0.0, 0.0, 0.0, 1.0)] * len(rgb_drifts)
+    gt_frames, drifted_frames = _make_transformed_focus_stack(
+        transforms=identity, exposure_scales=rgb_drifts, height=128, width=160, dtype=np.dtype(np.uint8)
+    )
+    gt_paths, dr_paths = [], []
+    for idx, (g_img, d_img) in enumerate(zip(gt_frames, drifted_frames)):
+        pg = tmp_path / f"rgb_gt_{idx}.tif"
+        pd = tmp_path / f"rgb_dr_{idx}.tif"
+        tifffile.imwrite(pg, g_img, photometric="rgb", compression=None)
+        tifffile.imwrite(pd, d_img, photometric="rgb", compression=None)
+        gt_paths.append(pg)
+        dr_paths.append(pd)
+
+    out_gt = tmp_path / "rgb_gt.tif"
+    out_scalar = tmp_path / "rgb_scalar.tif"
+    out_rgb = tmp_path / "rgb_matched.tif"
+
+    for out_p, extra_flags, inputs, expect_exp in (
+        (out_gt, [], gt_paths, "none"),
+        (out_scalar, ["--exposure"], dr_paths, "scalar"),
+        (out_rgb, ["--exposure-rgb"], dr_paths, "rgb"),
+    ):
+        res = subprocess.run(
+            [
+                str(native_cli_binary), "fuse", "--method", "b", *extra_flags,
+                "--threads", "2", "--json", "--output", str(out_p), *(str(p) for p in inputs),
+            ],
+            capture_output=True, text=True, check=False,
+        )
+        assert res.returncode == 0, res.stderr
+        assert json.loads(res.stdout)["exposure"] == expect_exp
+
+    gt_img = tifffile.imread(out_gt)
+    scalar_img = tifffile.imread(out_scalar)
+    rgb_img = tifffile.imread(out_rgb)
+    psnr_scalar, mse_scalar = _interior_psnr_mse(scalar_img, gt_img, margin=8)
+    psnr_rgb, mse_rgb = _interior_psnr_mse(rgb_img, gt_img, margin=8)
+    assert psnr_rgb >= 42.0
+    assert psnr_rgb > psnr_scalar + 12.0
+    assert mse_rgb < mse_scalar * 0.05
+
+
+@pytest.mark.parametrize("method", ("a", "b", "c"))
+@pytest.mark.parametrize("dtype", (np.uint8, np.uint16), ids=("u8", "u16"))
+def test_fuse_align_openfocus_recovers_transformed_stack(
+    native_cli_binary: Path,
+    tmp_path: Path,
+    method: str,
+    dtype,
+):
+    transforms = [
+        (-5.0, -3.5, -2.0, 0.980),
+        (-2.5, 1.5, -1.0, 0.990),
+        (0.0, 0.0, 0.0, 1.000),
+        (3.0, -2.0, 1.2, 1.010),
+        (5.5, 3.5, 2.2, 1.020),
+    ]
+    gt_frames, perturbed_frames = _make_transformed_focus_stack(
+        transforms=transforms, height=180, width=220, dtype=np.dtype(dtype)
+    )
+
+    gt_paths, pt_paths = [], []
+    for idx, (g_img, p_img) in enumerate(zip(gt_frames, perturbed_frames)):
+        pg = tmp_path / f"of_gt_{idx}.tif"
+        pp = tmp_path / f"of_pt_{idx}.tif"
+        tifffile.imwrite(pg, g_img, photometric="rgb", compression=None)
+        tifffile.imwrite(pp, p_img, photometric="rgb", compression=None)
+        gt_paths.append(pg)
+        pt_paths.append(pp)
+
+    out_gt = tmp_path / f"of_gt_{method}_{dtype.__name__}.tif"
+    out_none = tmp_path / f"of_none_{method}_{dtype.__name__}.tif"
+    out_of = tmp_path / f"of_aligned_{method}_{dtype.__name__}.tif"
+
+    align_ms = 0.0
+    for out_p, align_flag, inputs in (
+        (out_gt, "none", gt_paths),
+        (out_none, "none", pt_paths),
+        (out_of, "openfocus", pt_paths),
+    ):
+        res = subprocess.run(
+            [
+                str(native_cli_binary), "fuse",
+                "--method", method,
+                "--align", align_flag,
+                "--threads", "2",
+                "--benchmark", "--json",
+                "--output", str(out_p),
+                *(str(p) for p in inputs),
+            ],
+            capture_output=True, text=True, check=False,
+        )
+        assert res.returncode == 0, f"align={align_flag} failed: {res.stderr}"
+        payload = json.loads(res.stdout)
+        assert payload["status"] == "ok"
+        assert payload["align"] == align_flag
+        assert payload["benchmark"]["align_ms"] >= 0.0
+        if align_flag == "openfocus":
+            align_ms = payload["benchmark"]["align_ms"]
+
+    gt_img = tifffile.imread(out_gt)
+    none_img = tifffile.imread(out_none)
+    of_img = tifffile.imread(out_of)
+
+    psnr_none, mse_none = _interior_psnr_mse(none_img, gt_img, margin=28)
+    psnr_of, mse_of = _interior_psnr_mse(of_img, gt_img, margin=28)
+    print(
+        f"[cli-openfocus] method={method} dtype={dtype.__name__}: "
+        f"none PSNR={psnr_none:.2f} dB (MSE={mse_none:.2f}) -> "
+        f"openfocus PSNR={psnr_of:.2f} dB (MSE={mse_of:.2f}), align_ms={align_ms:.2f}"
+    )
+    assert psnr_of >= 38.0, f"Expected sharp OpenFocusAlign recovery >= 38 dB, got {psnr_of:.2f} dB"
+    assert psnr_of > psnr_none + 12.0
+    assert mse_of < mse_none * 0.05
+
+
+def test_fuse_directory_openfocus_align_and_exposure_combined(native_cli_binary: Path, tmp_path: Path):
+    transforms = [
+        (-4.5, -3.0, -1.8, 0.985),
+        (-2.0, 1.5, -0.9, 0.992),
+        (0.0, 0.0, 0.0, 1.000),
+        (2.5, -1.5, 1.0, 1.008),
+        (4.5, 3.0, 1.8, 1.015),
+    ]
+    drifts = [(0.75, 0.75, 0.75), (0.87, 0.87, 0.87), (1.0, 1.0, 1.0), (1.13, 1.13, 1.13), (1.25, 1.25, 1.25)]
+    gt_frames, perturbed_frames = _make_transformed_focus_stack(
+        transforms=transforms, exposure_scales=drifts, height=180, width=220, dtype=np.dtype(np.uint8)
+    )
+
+    gt_dir = tmp_path / "gt_dir"
+    pt_dir = tmp_path / "pt_dir"
+    gt_dir.mkdir()
+    pt_dir.mkdir()
+    for idx, (g_img, p_img) in enumerate(zip(gt_frames, perturbed_frames), start=1):
+        tifffile.imwrite(gt_dir / f"slice_{idx}.tif", g_img, photometric="rgb", compression=None)
+        tifffile.imwrite(pt_dir / f"slice_{idx}.tif", p_img, photometric="rgb", compression=None)
+
+    out_gt = tmp_path / "comb_gt.tif"
+    out_raw = tmp_path / "comb_raw.tif"
+    out_fixed = tmp_path / "comb_fixed.tif"
+
+    for out_p, flags, src_dir in (
+        (out_gt, [], gt_dir),
+        (out_raw, [], pt_dir),
+        (out_fixed, ["--align", "openfocus", "--exposure"], pt_dir),
+    ):
+        res = subprocess.run(
+            [
+                str(native_cli_binary), "fuse", "--method", "b", *flags,
+                "--threads", "2", "--benchmark", "--json", "--output", str(out_p), str(src_dir),
+            ],
+            capture_output=True, text=True, check=False,
+        )
+        assert res.returncode == 0, res.stderr
+        payload = json.loads(res.stdout)
+        assert payload["frames"] == 5
+        if flags:
+            assert payload["align"] == "openfocus"
+            assert payload["exposure"] == "scalar"
+            # Exposure means were collected in the single align pass, so exposure_ms is near-zero.
+            assert payload["benchmark"]["exposure_ms"] < 50.0
+
+    psnr_raw, mse_raw = _interior_psnr_mse(tifffile.imread(out_raw), tifffile.imread(out_gt), margin=28)
+    psnr_fixed, mse_fixed = _interior_psnr_mse(tifffile.imread(out_fixed), tifffile.imread(out_gt), margin=28)
+    assert psnr_fixed >= 38.0
+    assert psnr_fixed > psnr_raw + 15.0
+    assert mse_fixed < mse_raw * 0.03

@@ -604,13 +604,20 @@ void apply_exposure_gain_inplace(
         openfocus::parallel_for(total, band, threads, chunk);
     };
     if (itemsize == 1) {
+        uint8_t lut[3][256];
+        for (int k = 0; k < 3; ++k) {
+            const float g = gains[k];
+            for (int v = 0; v < 256; ++v) {
+                const float scaled = std::nearbyintf(static_cast<float>(v) * g);
+                lut[k][v] = static_cast<uint8_t>(std::min(std::max(scaled, 0.0f), 255.0f));
+            }
+        }
         run_chunks(static_cast<int64_t>(pixels), [&](int64_t begin, int64_t end) {
             for (size_t i = static_cast<size_t>(begin); i < static_cast<size_t>(end); ++i) {
                 uint8_t* p = dst + i * 3u;
-                for (int k = 0; k < 3; ++k) {
-                    const float scaled = std::nearbyintf(static_cast<float>(p[k]) * gains[k]);
-                    p[k] = static_cast<uint8_t>(std::min(std::max(scaled, 0.0f), 255.0f));
-                }
+                p[0] = lut[0][p[0]];
+                p[1] = lut[1][p[1]];
+                p[2] = lut[2][p[2]];
             }
         });
         return;

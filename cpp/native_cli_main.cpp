@@ -1,5 +1,7 @@
 #include "async_pipeline.hpp"
 #include "native_ecc_align.hpp"
+#include "native_exposure.hpp"
+#include "native_openfocus_align.hpp"
 #include "native_tiff_io.hpp"
 #include "openfocus_a_weber.hpp"
 #include "openfocus_ab.hpp"
@@ -8,11 +10,13 @@
 #include "simd_dispatch.hpp"
 
 #include <algorithm>
+#include <array>
 #include <chrono>
 #include <cmath>
 #include <cstdint>
 #include <cstdlib>
 #include <cstring>
+#include <filesystem>
 #include <fstream>
 #include <iomanip>
 #include <iostream>
@@ -125,6 +129,120 @@ std::string to_lower_ascii(std::string s) {
         }
     }
     return s;
+}
+
+bool is_ascii_digit(char ch) noexcept {
+    return ch >= '0' && ch <= '9';
+}
+
+char lower_ascii_char(char ch) noexcept {
+    return (ch >= 'A' && ch <= 'Z') ? static_cast<char>(ch - 'A' + 'a') : ch;
+}
+
+bool natural_less(const std::string& a, const std::string& b) noexcept {
+    size_t ia = 0u;
+    size_t ib = 0u;
+    const size_t na = a.size();
+    const size_t nb = b.size();
+    while (ia < na && ib < nb) {
+        if (is_ascii_digit(a[ia]) && is_ascii_digit(b[ib])) {
+            const size_t start_a = ia;
+            const size_t start_b = ib;
+            while (ia < na && is_ascii_digit(a[ia])) {
+                ++ia;
+            }
+            while (ib < nb && is_ascii_digit(b[ib])) {
+                ++ib;
+            }
+            size_t nz_a = start_a;
+            while (nz_a < ia && a[nz_a] == '0') {
+                ++nz_a;
+            }
+            size_t nz_b = start_b;
+            while (nz_b < ib && b[nz_b] == '0') {
+                ++nz_b;
+            }
+            const size_t len_a = ia - nz_a;
+            const size_t len_b = ib - nz_b;
+            if (len_a != len_b) {
+                return len_a < len_b;
+            }
+            for (size_t k = 0u; k < len_a; ++k) {
+                if (a[nz_a + k] != b[nz_b + k]) {
+                    return a[nz_a + k] < b[nz_b + k];
+                }
+            }
+            const size_t raw_a = ia - start_a;
+            const size_t raw_b = ib - start_b;
+            if (raw_a != raw_b) {
+                return raw_a < raw_b;
+            }
+        } else {
+            const unsigned char ca = static_cast<unsigned char>(lower_ascii_char(a[ia]));
+            const unsigned char cb = static_cast<unsigned char>(lower_ascii_char(b[ib]));
+            if (ca != cb) {
+                return ca < cb;
+            }
+            ++ia;
+            ++ib;
+        }
+    }
+    if (ia != na || ib != nb) {
+        return ia == na;
+    }
+    return a < b;
+}
+
+bool is_tiff_extension(const std::filesystem::path& p) {
+    const std::string ext = to_lower_ascii(p.extension().u8string());
+    return ext == ".tif" || ext == ".tiff";
+}
+
+std::vector<std::string> expand_input_paths(const std::vector<std::string>& raw_inputs) {
+    std::vector<std::string> expanded;
+    expanded.reserve(raw_inputs.size());
+    for (const std::string& arg : raw_inputs) {
+        std::error_code ec;
+        const std::filesystem::path p = std::filesystem::u8path(arg);
+        if (std::filesystem::is_directory(p, ec) && !ec) {
+            std::vector<std::pair<std::string, std::string>> entries;
+            std::filesystem::directory_iterator it(p, ec);
+            if (ec) {
+                throw std::runtime_error("cannot read directory '" + arg + "': " + ec.message());
+            }
+            for (const auto& entry : it) {
+                std::error_code entry_ec;
+                if (!entry.is_regular_file(entry_ec) || entry_ec) {
+                    continue;
+                }
+                const std::filesystem::path ep = entry.path();
+                const std::string fname = ep.filename().u8string();
+                if (fname.empty() || fname[0] == '.') {
+                    continue;
+                }
+                if (!is_tiff_extension(ep)) {
+                    continue;
+                }
+                entries.emplace_back(fname, ep.u8string());
+            }
+            if (entries.empty()) {
+                throw std::runtime_error("no .tif/.tiff files found in directory '" + arg + "'");
+            }
+            std::sort(entries.begin(), entries.end(),
+                      [](const auto& lhs, const auto& rhs) {
+                          if (lhs.first != rhs.first) {
+                              return natural_less(lhs.first, rhs.first);
+                          }
+                          return lhs.second < rhs.second;
+                      });
+            for (auto& item : entries) {
+                expanded.push_back(std::move(item.second));
+            }
+        } else {
+            expanded.push_back(arg);
+        }
+    }
+    return expanded;
 }
 
 bool parse_int_arg(const std::string& text, int& out) {
@@ -286,15 +404,25 @@ void fuse_openfocus_b_tiff_ring(
     if (count < 2u || count > 65536u) {
         throw std::invalid_argument("OpenFocus B requires between 2 and 65536 frames");
     }
-    bool any_non_identity = false;
+    bool any_non_identity_warp = false;
     if (minv != nullptr) {
         for (size_t i = 0u; i < count; ++i) {
             if (!openfocus::is_identity_warp(minv + i * 9u, height, width, height, width)) {
-                any_non_identity = true;
+                any_non_identity_warp = true;
                 break;
             }
         }
     }
+    bool any_non_unit_gain = false;
+    if (gains != nullptr) {
+        for (size_t i = 0u; i < count; ++i) {
+            if (!openfocus::is_unit_gain(gains + i * 3u)) {
+                any_non_unit_gain = true;
+                break;
+            }
+        }
+    }
+    const bool needs_slot_transform = any_non_identity_warp || any_non_unit_gain;
     const int64_t hh = std::max<int64_t>(1, height / 2);
     const int64_t hw = std::max<int64_t>(1, width / 2);
     const size_t half_elems = static_cast<size_t>(hh) * static_cast<size_t>(hw);
@@ -359,18 +487,19 @@ void fuse_openfocus_b_tiff_ring(
         std::vector<uint16_t> detail_buf(half_elems, 0u);
         openfocus::FrameRingBuffer ring(conf.num_slots, frame_bytes, count);
         std::unique_ptr<openfocus::WorkerScratchBuffers> scratch;
-        if (any_non_identity) {
+        if (any_non_identity_warp) {
             scratch = std::make_unique<openfocus::WorkerScratchBuffers>(
                 static_cast<size_t>(std::max(1, conf.producer_workers)), frame_bytes);
         }
 
         const auto produce_depth = [&](size_t frame, uint8_t* slot, size_t bytes, int worker) {
-            if (!any_non_identity) {
+            if (!needs_slot_transform) {
                 openfocus::read_rgb_tiff_into(
                     specs[frame], slot, bytes, itemsize, height, width, conf.warp_threads, true);
             } else {
+                uint8_t* worker_scratch = scratch ? scratch->data(static_cast<size_t>(worker)) : nullptr;
                 openfocus::produce_tiff_frame_into_slot(
-                    specs.data(), frame, slot, scratch->data(static_cast<size_t>(worker)),
+                    specs.data(), frame, slot, worker_scratch,
                     itemsize, height, width, height, width,
                     minv + frame * 9u, gains + frame * 3u, wtab, true, conf.warp_threads);
             }
@@ -548,7 +677,7 @@ void fuse_openfocus_b_tiff_ring(
             n_threads, active_frames.size(), frame_bytes);
         openfocus::FrameRingBuffer ring(merge_conf.num_slots, frame_bytes, active_frames.size());
         std::unique_ptr<openfocus::WorkerScratchBuffers> scratch;
-        if (any_non_identity) {
+        if (any_non_identity_warp) {
             scratch = std::make_unique<openfocus::WorkerScratchBuffers>(
                 static_cast<size_t>(std::max(1, merge_conf.producer_workers)), frame_bytes);
         }
@@ -557,13 +686,14 @@ void fuse_openfocus_b_tiff_ring(
 
         const auto produce_merge = [&](size_t pos, uint8_t* slot, size_t bytes, int worker) {
             const size_t frame_idx = active_frames[pos];
-            if (!any_non_identity) {
+            if (!needs_slot_transform) {
                 openfocus::read_rgb_tiff_into(
                     specs[frame_idx], slot, bytes, itemsize, height, width,
                     merge_conf.warp_threads, true);
             } else {
+                uint8_t* worker_scratch = scratch ? scratch->data(static_cast<size_t>(worker)) : nullptr;
                 openfocus::produce_tiff_frame_into_slot(
-                    specs.data(), frame_idx, slot, scratch->data(static_cast<size_t>(worker)),
+                    specs.data(), frame_idx, slot, worker_scratch,
                     itemsize, height, width, height, width,
                     minv + frame_idx * 9u, gains + frame_idx * 3u, wtab, true,
                     merge_conf.warp_threads);
@@ -610,19 +740,21 @@ void print_help() {
         << " — standalone pure-C++17 focus-stacking CLI\n\n"
         << "Usage:\n"
         << "  openfocus-native --version | --help\n"
-        << "  openfocus-native info [--json] <file.tif> [file2.tif ...]\n"
-        << "  openfocus-native fuse [options] --output <out.tif> <frame1.tif> <frame2.tif> ...\n\n"
+        << "  openfocus-native info [--json] <file.tif|dir> [file2.tif ...]\n"
+        << "  openfocus-native fuse [options] --output <out.tif> <frame1.tif ... | dir>\n\n"
         << "Fuse options:\n"
-        << "  -m, --method <a|b|c>   Fusion method: a (OpenFocus A), b (OpenFocus B), c (OpenFocus C)\n"
-        << "                         (default: b)\n"
-        << "      --align <none|ecc> Pre-fusion alignment mode: none or ecc (default: none)\n"
-        << "  -o, --output <path>    Output RGB TIFF file path (required; written atomically)\n"
-        << "  -r, --radius <N>       Focus radius for methods a/b (1..50, default: 8)\n"
-        << "  -s, --smoothing <N>    Smoothing level for methods a/b/c (default: 4.0)\n"
-        << "      --feather <N>      Transition feather for method b (0..10, default: 3)\n"
-        << "  -t, --threads <N>      Worker thread cap (0 = automatic)\n"
-        << "      --json             Emit structured JSON summary to stdout\n"
-        << "      --benchmark        Include stage timings, throughput, and peak RSS\n";
+        << "  -m, --method <a|b|c>             Fusion method: a (OpenFocus A), b (OpenFocus B), c (OpenFocus C)\n"
+        << "                                   (default: b)\n"
+        << "      --align <none|ecc|openfocus> Pre-fusion alignment mode (default: none)\n"
+        << "      --exposure                   Match frame exposure (scalar intensity) to middle reference frame\n"
+        << "      --exposure-rgb               Match per-channel RGB exposure to middle reference frame\n"
+        << "  -o, --output <path>              Output RGB TIFF file path (required; written atomically)\n"
+        << "  -r, --radius <N>                 Focus radius for methods a/b (1..50, default: 8)\n"
+        << "  -s, --smoothing <N>              Smoothing level for methods a/b/c (default: 4.0)\n"
+        << "      --feather <N>                Transition feather for method b (0..10, default: 3)\n"
+        << "  -t, --threads <N>                Worker thread cap (0 = automatic)\n"
+        << "      --json                       Emit structured JSON summary to stdout\n"
+        << "      --benchmark                  Include stage timings, throughput, and peak RSS\n";
 }
 
 void print_info_json(const openfocus::native_cli::TiffImageInfo& info) {
@@ -681,14 +813,14 @@ void print_info_human(const openfocus::native_cli::TiffImageInfo& info) {
 int run_info(const std::vector<std::string>& args) {
     bool json_mode = false;
     bool end_of_opts = false;
-    std::vector<std::string> files;
+    std::vector<std::string> raw_files;
     for (const std::string& arg : args) {
         if (!end_of_opts && arg == "--") {
             end_of_opts = true;
             continue;
         }
         if (!end_of_opts && (arg == "-h" || arg == "--help")) {
-            std::cout << "Usage: openfocus-native info [--json] <file.tif> [file2.tif ...]\n";
+            std::cout << "Usage: openfocus-native info [--json] <file.tif|dir> [file2.tif ...]\n";
             return kExitOk;
         }
         if (!end_of_opts && arg == "--json") {
@@ -699,13 +831,14 @@ int run_info(const std::vector<std::string>& args) {
             std::cerr << "error: unknown option for info: " << arg << "\n";
             return kExitUsage;
         }
-        files.push_back(arg);
+        raw_files.push_back(arg);
     }
-    if (files.empty()) {
-        std::cerr << "error: info requires at least one TIFF file path\n";
+    if (raw_files.empty()) {
+        std::cerr << "error: info requires at least one TIFF file or directory path\n";
         return kExitUsage;
     }
 
+    const std::vector<std::string> files = expand_input_paths(raw_files);
     std::vector<openfocus::native_cli::TiffImageInfo> infos;
     infos.reserve(files.size());
     for (const std::string& file : files) {
@@ -737,6 +870,8 @@ int run_info(const std::vector<std::string>& args) {
 int run_fuse(const std::vector<std::string>& args) {
     std::string method = "b";
     std::string align_mode = "none";
+    bool match_exposure = false;
+    bool match_exposure_rgb = false;
     std::string output_path;
     int radius = 8;
     double smoothing = 4.0;
@@ -745,7 +880,7 @@ int run_fuse(const std::vector<std::string>& args) {
     bool json_mode = false;
     bool benchmark = false;
     bool end_of_opts = false;
-    std::vector<std::string> inputs;
+    std::vector<std::string> raw_inputs;
 
     auto require_value = [&](size_t& i, const std::string& flag) -> std::string {
         if (i + 1u >= args.size()) {
@@ -771,6 +906,15 @@ int run_fuse(const std::vector<std::string>& args) {
             }
             if (!end_of_opts && arg == "--align") {
                 align_mode = to_lower_ascii(require_value(i, arg));
+                continue;
+            }
+            if (!end_of_opts && arg == "--exposure") {
+                match_exposure = true;
+                continue;
+            }
+            if (!end_of_opts && arg == "--exposure-rgb") {
+                match_exposure = true;
+                match_exposure_rgb = true;
                 continue;
             }
             if (!end_of_opts && (arg == "-o" || arg == "--output")) {
@@ -812,7 +956,7 @@ int run_fuse(const std::vector<std::string>& args) {
             if (!end_of_opts && !arg.empty() && arg[0] == '-') {
                 throw std::invalid_argument("unknown option: " + arg);
             }
-            inputs.push_back(arg);
+            raw_inputs.push_back(arg);
         }
     } catch (const std::invalid_argument& exc) {
         std::cerr << "error: " << exc.what() << "\n";
@@ -830,15 +974,16 @@ int run_fuse(const std::vector<std::string>& args) {
         std::cerr << "error: invalid --method '" << method << "' (expected a, b, or c)\n";
         return kExitUsage;
     }
-    if (align_mode != "none" && align_mode != "ecc") {
-        std::cerr << "error: invalid --align '" << align_mode << "' (expected none or ecc)\n";
+    if (align_mode != "none" && align_mode != "ecc" && align_mode != "openfocus") {
+        std::cerr << "error: invalid --align '" << align_mode
+                  << "' (expected none, ecc, or openfocus)\n";
         return kExitUsage;
     }
     if (output_path.empty()) {
         std::cerr << "error: --output <out.tif> is required\n";
         return kExitUsage;
     }
-    if (inputs.size() < 2u || inputs.size() > 65536u) {
+    if (raw_inputs.empty()) {
         std::cerr << "error: fuse requires between 2 and 65536 input TIFF frames\n";
         return kExitUsage;
     }
@@ -856,6 +1001,12 @@ int run_fuse(const std::vector<std::string>& args) {
     }
     if (threads_arg < 0) {
         std::cerr << "error: --threads must be >= 0\n";
+        return kExitUsage;
+    }
+
+    const std::vector<std::string> inputs = expand_input_paths(raw_inputs);
+    if (inputs.size() < 2u || inputs.size() > 65536u) {
+        std::cerr << "error: fuse requires between 2 and 65536 input TIFF frames\n";
         return kExitUsage;
     }
 
@@ -901,13 +1052,39 @@ int run_fuse(const std::vector<std::string>& args) {
     const float dummy_wtab[1] = {0.0f};
     const void* wtab = dummy_wtab;
 
+    std::vector<std::array<double, 3>> collected_means;
+    bool means_collected_during_align = false;
+
     if (align_mode == "ecc") {
         auto align_res = openfocus::native_align::solve_tiff_stack_ecc(
-            specs, itemsize, h, w, n_threads);
+            specs, itemsize, h, w, n_threads, {}, {},
+            match_exposure ? &collected_means : nullptr, match_exposure_rgb);
         minv = std::move(align_res.minv);
         wtab = openfocus::native_align::lanczos4_weight_table(itemsize);
+        means_collected_during_align = match_exposure && h >= 16 && w >= 16;
+    } else if (align_mode == "openfocus") {
+        openfocus::native_align::NativeOpenFocusAlignOptions of_opts{};
+        auto align_res = openfocus::native_align::solve_tiff_stack_openfocus(
+            specs, itemsize, h, w, n_threads, of_opts, {}, {},
+            match_exposure ? &collected_means : nullptr, match_exposure_rgb);
+        minv = std::move(align_res.minv);
+        wtab = openfocus::native_align::lanczos4_weight_table(itemsize);
+        means_collected_during_align = match_exposure && h >= 16 && w >= 16;
     }
     const Clock::time_point t_align_end = Clock::now();
+
+    if (match_exposure) {
+        if (means_collected_during_align && collected_means.size() == specs.size()) {
+            auto exp_res = openfocus::native_exposure::compute_gains_from_means(
+                collected_means, specs.size() / 2u, match_exposure_rgb);
+            gains = std::move(exp_res.gains);
+        } else {
+            auto exp_res = openfocus::native_exposure::estimate_tiff_stack_exposure(
+                specs, itemsize, h, w, match_exposure_rgb, n_threads);
+            gains = std::move(exp_res.gains);
+        }
+    }
+    const Clock::time_point t_exposure_end = Clock::now();
 
     std::vector<uint8_t> out_u8;
     std::vector<uint16_t> out_u16;
@@ -969,7 +1146,8 @@ int run_fuse(const std::vector<std::string>& args) {
 
     const double inspect_ms = elapsed_ms(t_total_start, t_inspect_end);
     const double align_ms = elapsed_ms(t_inspect_end, t_align_end);
-    const double fuse_ms = elapsed_ms(t_align_end, t_fuse_end);
+    const double exposure_ms = elapsed_ms(t_align_end, t_exposure_end);
+    const double fuse_ms = elapsed_ms(t_exposure_end, t_fuse_end);
     const double write_ms = elapsed_ms(t_fuse_end, t_write_end);
     const double total_ms = elapsed_ms(t_total_start, t_write_end);
     const double megapixels_total = (static_cast<double>(width) * static_cast<double>(height)
@@ -980,6 +1158,8 @@ int run_fuse(const std::vector<std::string>& args) {
         : openfocus::simd::use_avx2() ? "AVX2"
         : openfocus::simd::use_neon() ? "NEON"
         : "Scalar";
+    const char* exposure_mode = !match_exposure ? "none"
+        : (match_exposure_rgb ? "rgb" : "scalar");
 
     if (json_mode) {
         std::cout << std::fixed << std::setprecision(3)
@@ -988,6 +1168,7 @@ int run_fuse(const std::vector<std::string>& args) {
                   << "\"version\":\"" << json_escape(OPENFOCUS_NATIVE_VERSION) << "\","
                   << "\"method\":\"openfocus_" << method << "\","
                   << "\"align\":\"" << align_mode << "\","
+                  << "\"exposure\":\"" << exposure_mode << "\","
                   << "\"frames\":" << specs.size() << ","
                   << "\"width\":" << width << ","
                   << "\"height\":" << height << ","
@@ -1003,6 +1184,7 @@ int run_fuse(const std::vector<std::string>& args) {
             std::cout << ",\"benchmark\":{"
                       << "\"inspect_ms\":" << inspect_ms << ","
                       << "\"align_ms\":" << align_ms << ","
+                      << "\"exposure_ms\":" << exposure_ms << ","
                       << "\"fuse_ms\":" << fuse_ms << ","
                       << "\"write_ms\":" << write_ms << ","
                       << "\"total_ms\":" << total_ms << ","
@@ -1014,12 +1196,14 @@ int run_fuse(const std::vector<std::string>& args) {
     } else {
         std::cout << "fused " << specs.size() << " frames (" << width << "x" << height
                   << ", " << bps << "-bit RGB) via openfocus_" << method
-                  << " [align=" << align_mode << ", " << simd_name << ", "
+                  << " [align=" << align_mode << ", exposure=" << exposure_mode
+                  << ", " << simd_name << ", "
                   << n_threads << " threads] -> "
                   << output_path << "\n";
         if (benchmark) {
             std::cout << std::fixed << std::setprecision(2)
                       << "benchmark: inspect=" << inspect_ms << " ms, align=" << align_ms
+                      << " ms, exposure=" << exposure_ms
                       << " ms, fuse=" << fuse_ms
                       << " ms (" << mp_per_sec << " MP/s), write=" << write_ms
                       << " ms, total=" << total_ms << " ms, peak_rss="

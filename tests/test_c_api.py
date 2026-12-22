@@ -9,6 +9,7 @@ import shutil
 import subprocess
 import sys
 import threading
+import time
 
 import numpy as np
 import pytest
@@ -36,6 +37,10 @@ C_API_SOURCES = (
     "cpp/openfocus_c_api_canvas.cpp",
     "cpp/native_ecc_align.hpp",
     "cpp/native_ecc_align.cpp",
+    "cpp/native_exposure.hpp",
+    "cpp/native_exposure.cpp",
+    "cpp/native_openfocus_align.hpp",
+    "cpp/native_openfocus_align.cpp",
 )
 
 EXPECTED_EXPORTED_SYMBOLS = frozenset({
@@ -79,6 +84,11 @@ OF_METHOD_C = 2
 
 OF_ALIGN_NONE = 0
 OF_ALIGN_ECC = 1
+OF_ALIGN_OPENFOCUS = 2
+
+OF_FUSE_FLAG_NONE = 0
+OF_FUSE_FLAG_MATCH_EXPOSURE = 1 << 0
+OF_FUSE_FLAG_MATCH_EXPOSURE_RGB = 1 << 1
 
 OF_PIXEL_FORMAT_RGB = 0
 OF_PIXEL_FORMAT_BGR = 1
@@ -684,6 +694,7 @@ typedef struct progress_ctx {
     int count;
     int last_frame;
     int saw_align;
+    int saw_exposure;
 } progress_ctx;
 
 static void on_progress(int current_frame, int total_frames, const char* stage, void* user_data) {
@@ -693,6 +704,8 @@ static void on_progress(int current_frame, int total_frames, const char* stage, 
         ctx->last_frame = current_frame;
         if (strcmp(stage, "align") == 0) {
             ctx->saw_align = 1;
+        } else if (strcmp(stage, "exposure") == 0) {
+            ctx->saw_exposure = 1;
         }
     }
 }
@@ -708,8 +721,12 @@ int main(int argc, char** argv) {
     if (api_ver == NULL || eng_ver == NULL || simd == NULL) {
         return 3;
     }
-    if (strcmp(api_ver, "1.1.0") != 0) {
+    if (strcmp(api_ver, "1.2.0") != 0) {
         fprintf(stderr, "unexpected api version: %s\n", api_ver);
+        return 4;
+    }
+    if (sizeof(of_fuse_options_t) != 40u) {
+        fprintf(stderr, "unexpected of_fuse_options_t size: %zu\n", sizeof(of_fuse_options_t));
         return 4;
     }
 
@@ -728,7 +745,8 @@ int main(int argc, char** argv) {
         return 7;
     }
     opts.method = OF_METHOD_C;
-    opts.align_mode = OF_ALIGN_ECC;
+    opts.align_mode = OF_ALIGN_OPENFOCUS;
+    opts.flags = OF_FUSE_FLAG_MATCH_EXPOSURE;
     opts.num_threads = 2;
 
     of_cancel_token_t* cancel = of_cancel_token_create();
@@ -736,7 +754,7 @@ int main(int argc, char** argv) {
         return 8;
     }
 
-    progress_ctx ctx = {0, 0, 0};
+    progress_ctx ctx = {0, 0, 0, 0};
     of_image_buffer_t* image = NULL;
     of_status_t st = of_fuse_tiff_stack(
         (const char* const*)(argv + 2),
@@ -753,7 +771,7 @@ int main(int argc, char** argv) {
         fprintf(stderr, "fuse failed (%d): %s\n", (int)st, of_last_error_message());
         return 9;
     }
-    if (!ctx.saw_align || ctx.count < (argc - 2) || image->width != 80u || image->height != 64u || image->channels != 3u || image->bits_per_sample != 8u) {
+    if (!ctx.saw_align || !ctx.saw_exposure || ctx.count < (argc - 2) || image->width != 80u || image->height != 64u || image->channels != 3u || image->bits_per_sample != 8u) {
         of_image_buffer_destroy(image);
         return 10;
     }
@@ -935,7 +953,7 @@ int main(int argc, char** argv) {
 
 
 def test_version_capabilities_and_cancel_token(c_api: ctypes.CDLL):
-    assert c_api.of_c_api_version().decode("utf-8") == "1.1.0"
+    assert c_api.of_c_api_version().decode("utf-8") == "1.2.0"
     assert c_api.of_engine_version().decode("utf-8") == APP_VERSION
     assert c_api.of_simd_isa_name().decode("utf-8") in {"AVX-512", "AVX2", "NEON", "Scalar"}
 
@@ -1173,7 +1191,7 @@ def test_fuse_and_write_error_codes_and_thread_local_errors(c_api: ctypes.CDLL, 
     ) == OF_STATUS_INVALID_ARG
 
     assert c_api.of_fuse_options_init_defaults(ctypes.byref(opts)) == OF_STATUS_OK
-    opts.flags = 1
+    opts.flags = 1 << 2  # unknown flag bit beyond ABI 1.2.0
     assert c_api.of_fuse_tiff_stack(
         c_paths, 2, ctypes.byref(opts), None, OF_PROGRESS_CB(0), None, ctypes.byref(out_ptr)
     ) == OF_STATUS_UNSUPPORTED
@@ -1326,9 +1344,23 @@ def test_v10_fuse_options_abi_backwards_compatibility(c_api: ctypes.CDLL, tmp_pa
         c_api.of_image_buffer_destroy(out_v10)
         c_api.of_image_buffer_destroy(out_v11)
 
+    # v1.0 callers with non-zero reserved flags remain rejected cleanly.
+    v10_bad_flags = OfFuseOptionsV10(
+        struct_size=ctypes.sizeof(OfFuseOptionsV10),
+        method=OF_METHOD_C,
+        radius=8,
+        feather=3,
+        smoothing=4.0,
+        num_threads=2,
+        flags=OF_FUSE_FLAG_MATCH_EXPOSURE,
+    )
+    bad_out = ctypes.POINTER(OfImageBuffer)()
+    assert c_api.of_fuse_tiff_stack(
+        c_paths, len(paths), ctypes.byref(v10_bad_flags), None, OF_PROGRESS_CB(0), None, ctypes.byref(bad_out)
+    ) == OF_STATUS_UNSUPPORTED
+
     # Invalid align_mode & non-zero reserved_v11 are rejected cleanly.
     v11.align_mode = 99
-    bad_out = ctypes.POINTER(OfImageBuffer)()
     assert c_api.of_fuse_tiff_stack(
         c_paths, len(paths), ctypes.byref(v11), None, OF_PROGRESS_CB(0), None, ctypes.byref(bad_out)
     ) == OF_STATUS_INVALID_ARG
@@ -1690,3 +1722,420 @@ def test_canvas_c_api_error_handling_and_shared_thread_local_errors(c_api: ctype
         assert b"mask_data" in c_api.of_last_error_message()
     finally:
         c_api.of_canvas_pyramid_destroy(out_pyr)
+
+
+def _bilinear_sample_rgb(img: np.ndarray, sx: np.ndarray, sy: np.ndarray) -> np.ndarray:
+    h, w, _ = img.shape
+    sx_c = np.clip(sx, 0.0, float(w - 1))
+    sy_c = np.clip(sy, 0.0, float(h - 1))
+    x0 = np.floor(sx_c).astype(np.int32)
+    y0 = np.floor(sy_c).astype(np.int32)
+    x1 = np.minimum(x0 + 1, w - 1)
+    y1 = np.minimum(y0 + 1, h - 1)
+    fx = (sx_c - x0)[:, :, None]
+    fy = (sy_c - y0)[:, :, None]
+    top = (1.0 - fx) * img[y0, x0] + fx * img[y0, x1]
+    bot = (1.0 - fx) * img[y1, x0] + fx * img[y1, x1]
+    return (1.0 - fy) * top + fy * bot
+
+
+def _make_transformed_focus_stack(
+    *,
+    transforms: list[tuple[float, float, float, float]],
+    exposure_scales: list[tuple[float, float, float]] | None = None,
+    height: int = 180,
+    width: int = 220,
+    dtype: np.dtype = np.dtype(np.uint8),
+) -> tuple[list[np.ndarray], list[np.ndarray]]:
+    """Build ground-truth and transformed (dx, dy, rot_deg, mag) + exposure-drifted RGB stacks."""
+    pad = 28
+    big_h, big_w = height + 2 * pad, width + 2 * pad
+    yy, xx = np.mgrid[0:big_h, 0:big_w].astype(np.float64)
+    scale = 255.0 if dtype == np.uint8 else 65535.0
+
+    rng = np.random.default_rng(20261222)
+    r_tex = 0.36 + 0.08 * (xx / big_w) + 0.09 * np.sin(xx * 0.21 + 0.0018 * yy * yy) * np.cos(yy * 0.17)
+    g_tex = 0.39 + 0.08 * (yy / big_h) + 0.09 * np.cos(xx * 0.16 - 0.0014 * xx * yy) * np.sin(yy * 0.24)
+    b_tex = 0.41 - 0.07 * (xx / big_w) + 0.09 * np.sin((xx + 0.55 * yy) * 0.19)
+    for _ in range(36):
+        cx = float(rng.uniform(pad * 0.5, big_w - pad * 0.5))
+        cy = float(rng.uniform(pad * 0.5, big_h - pad * 0.5))
+        rad = float(rng.uniform(5.0, 18.0))
+        amp = rng.uniform(-0.22, 0.22, size=3)
+        blob = np.exp(-0.5 * (((xx - cx) ** 2 + (yy - cy) ** 2) / (rad * rad)))
+        r_tex += amp[0] * blob
+        g_tex += amp[1] * blob
+        b_tex += amp[2] * blob
+    # Keep headroom below 0.75 so +25% exposure drift never clips.
+    sharp = np.clip(np.stack([r_tex, g_tex, b_tex], axis=-1), 0.12, 0.74)
+
+    kx = np.arange(-7, 8, dtype=np.float64)
+    kern = np.exp(-0.5 * (kx / 3.5) ** 2)
+    kern /= kern.sum()
+    padded_x = np.pad(sharp, ((0, 0), (7, 7), (0, 0)), mode="reflect")
+    blur_x = sum(kern[k] * padded_x[:, k : k + big_w, :] for k in range(len(kern)))
+    padded_y = np.pad(blur_x, ((7, 7), (0, 0), (0, 0)), mode="reflect")
+    blurred = sum(kern[k] * padded_y[k : k + big_h, :, :] for k in range(len(kern)))
+
+    num_frames = len(transforms)
+    if exposure_scales is None:
+        exposure_scales = [(1.0, 1.0, 1.0)] * num_frames
+    centers = np.linspace(pad + 0.15 * width, pad + 0.85 * width, num_frames, dtype=np.float64)
+    sigma = max(20.0, width / (num_frames * 0.90))
+
+    oy, ox = np.mgrid[0:height, 0:width].astype(np.float64)
+    rx = ox - (width - 1) * 0.5
+    ry = oy - (height - 1) * 0.5
+    cx_big = pad + (width - 1) * 0.5
+    cy_big = pad + (height - 1) * 0.5
+
+    gt_frames: list[np.ndarray] = []
+    perturbed_frames: list[np.ndarray] = []
+    for cx, (dx, dy, rot_deg, mag), rgb_gain in zip(centers, transforms, exposure_scales):
+        focus_mask = (0.30 + 0.70 * np.exp(-0.5 * ((xx - cx) / sigma) ** 2))[:, :, None]
+        blended = focus_mask * sharp + (1.0 - focus_mask) * blurred
+
+        gt_crop = blended[pad : pad + height, pad : pad + width]
+        gt_frames.append(np.ascontiguousarray(np.clip(np.rint(gt_crop * scale), 0.0, scale).astype(dtype)))
+
+        if dx == 0.0 and dy == 0.0 and rot_deg == 0.0 and mag == 1.0:
+            warped = gt_crop
+        else:
+            theta = np.deg2rad(rot_deg)
+            ct = float(np.cos(theta))
+            st = float(np.sin(theta))
+            sx = cx_big + (ct * (rx - dx) + st * (ry - dy)) / mag
+            sy = cy_big + (-st * (rx - dx) + ct * (ry - dy)) / mag
+            warped = _bilinear_sample_rgb(blended, sx, sy)
+        gain_arr = np.asarray(rgb_gain, dtype=np.float64)[None, None, :]
+        drifted = warped * gain_arr
+        perturbed_frames.append(np.ascontiguousarray(np.clip(np.rint(drifted * scale), 0.0, scale).astype(dtype)))
+    return gt_frames, perturbed_frames
+
+
+@pytest.mark.parametrize("method", [OF_METHOD_A, OF_METHOD_B, OF_METHOD_C])
+@pytest.mark.parametrize("dtype", [np.uint8, np.uint16], ids=["u8", "u16"])
+def test_fuse_exposure_matching_recovers_drifted_stack(
+    c_api: ctypes.CDLL,
+    tmp_path: Path,
+    method: int,
+    dtype,
+):
+    drifts = [(0.75, 0.75, 0.75), (0.88, 0.88, 0.88), (1.0, 1.0, 1.0), (1.12, 1.12, 1.12), (1.25, 1.25, 1.25)]
+    identity = [(0.0, 0.0, 0.0, 1.0)] * len(drifts)
+    gt_frames, drifted_frames = _make_transformed_focus_stack(
+        transforms=identity, exposure_scales=drifts, height=128, width=160, dtype=np.dtype(dtype)
+    )
+
+    gt_paths, dr_paths = [], []
+    for idx, (g_img, d_img) in enumerate(zip(gt_frames, drifted_frames)):
+        pg = tmp_path / f"exp_gt_{method}_{dtype.__name__}_{idx}.tif"
+        pd = tmp_path / f"exp_dr_{method}_{dtype.__name__}_{idx}.tif"
+        tifffile.imwrite(pg, g_img, photometric="rgb", compression=None)
+        tifffile.imwrite(pd, d_img, photometric="rgb", compression=None)
+        gt_paths.append(pg)
+        dr_paths.append(pd)
+
+    def _run_c(paths: list[Path], flags: int) -> tuple[np.ndarray, list[str], float]:
+        c_paths, _keep = _make_c_paths(paths)
+        opts = OfFuseOptions()
+        assert c_api.of_fuse_options_init_defaults(ctypes.byref(opts)) == OF_STATUS_OK
+        opts.method = method
+        opts.flags = flags
+        opts.num_threads = 2
+
+        stages: list[str] = []
+
+        @OF_PROGRESS_CB
+        def on_prog(_cur: int, _tot: int, stage: bytes, _ud: int) -> None:
+            stages.append(stage.decode("utf-8"))
+
+        out_ptr = ctypes.POINTER(OfImageBuffer)()
+        t0 = time.perf_counter()
+        st = c_api.of_fuse_tiff_stack(
+            c_paths, len(paths), ctypes.byref(opts), None, on_prog, None, ctypes.byref(out_ptr)
+        )
+        dt_ms = (time.perf_counter() - t0) * 1000.0
+        assert st == OF_STATUS_OK, f"fuse failed: {c_api.of_last_error_message().decode()}"
+        try:
+            return _image_buffer_to_numpy(out_ptr), stages, dt_ms
+        finally:
+            c_api.of_image_buffer_destroy(out_ptr)
+
+    gt_img, _, _ = _run_c(gt_paths, OF_FUSE_FLAG_NONE)
+    none_img, none_stages, _ = _run_c(dr_paths, OF_FUSE_FLAG_NONE)
+    exp_img, exp_stages, exp_ms = _run_c(dr_paths, OF_FUSE_FLAG_MATCH_EXPOSURE)
+
+    assert "exposure" not in none_stages
+    assert exp_stages.count("exposure") == len(drifts)
+
+    psnr_none, mse_none = _interior_psnr_mse(none_img, gt_img, margin=8)
+    psnr_exp, mse_exp = _interior_psnr_mse(exp_img, gt_img, margin=8)
+    print(
+        f"[c-api-exposure] method={method} dtype={dtype.__name__}: "
+        f"none PSNR={psnr_none:.2f} dB (MSE={mse_none:.2f}) -> "
+        f"exp PSNR={psnr_exp:.2f} dB (MSE={mse_exp:.2f}), total_ms={exp_ms:.2f}"
+    )
+    assert psnr_exp >= 42.0, f"Expected exposure recovery >= 42 dB, got {psnr_exp:.2f} dB"
+    assert psnr_exp > psnr_none + 18.0
+    assert mse_exp < mse_none * 0.02
+
+
+def test_fuse_exposure_rgb_recovers_color_cast(c_api: ctypes.CDLL, tmp_path: Path):
+    rgb_drifts = [
+        (0.78, 1.08, 1.22),
+        (0.88, 1.04, 1.12),
+        (1.00, 1.00, 1.00),
+        (1.14, 0.96, 0.88),
+        (1.24, 0.90, 0.76),
+    ]
+    identity = [(0.0, 0.0, 0.0, 1.0)] * len(rgb_drifts)
+    gt_frames, drifted_frames = _make_transformed_focus_stack(
+        transforms=identity, exposure_scales=rgb_drifts, height=128, width=160, dtype=np.dtype(np.uint8)
+    )
+
+    gt_paths, dr_paths = [], []
+    for idx, (g_img, d_img) in enumerate(zip(gt_frames, drifted_frames)):
+        pg = tmp_path / f"exprgb_gt_{idx}.tif"
+        pd = tmp_path / f"exprgb_dr_{idx}.tif"
+        tifffile.imwrite(pg, g_img, photometric="rgb", compression=None)
+        tifffile.imwrite(pd, d_img, photometric="rgb", compression=None)
+        gt_paths.append(pg)
+        dr_paths.append(pd)
+
+    def _run_c(paths: list[Path], flags: int) -> np.ndarray:
+        c_paths, _keep = _make_c_paths(paths)
+        opts = OfFuseOptions()
+        assert c_api.of_fuse_options_init_defaults(ctypes.byref(opts)) == OF_STATUS_OK
+        opts.method = OF_METHOD_B
+        opts.flags = flags
+        opts.num_threads = 2
+        out_ptr = ctypes.POINTER(OfImageBuffer)()
+        st = c_api.of_fuse_tiff_stack(
+            c_paths, len(paths), ctypes.byref(opts), None, OF_PROGRESS_CB(0), None, ctypes.byref(out_ptr)
+        )
+        assert st == OF_STATUS_OK, c_api.of_last_error_message().decode()
+        try:
+            return _image_buffer_to_numpy(out_ptr)
+        finally:
+            c_api.of_image_buffer_destroy(out_ptr)
+
+    gt_img = _run_c(gt_paths, OF_FUSE_FLAG_NONE)
+    scalar_img = _run_c(dr_paths, OF_FUSE_FLAG_MATCH_EXPOSURE)
+    rgb_img = _run_c(dr_paths, OF_FUSE_FLAG_MATCH_EXPOSURE_RGB)
+
+    psnr_scalar, mse_scalar = _interior_psnr_mse(scalar_img, gt_img, margin=8)
+    psnr_rgb, mse_rgb = _interior_psnr_mse(rgb_img, gt_img, margin=8)
+    print(
+        f"[c-api-exposure-rgb] scalar PSNR={psnr_scalar:.2f} dB (MSE={mse_scalar:.2f}) -> "
+        f"rgb PSNR={psnr_rgb:.2f} dB (MSE={mse_rgb:.2f})"
+    )
+    assert psnr_rgb >= 42.0
+    assert psnr_rgb > psnr_scalar + 12.0
+    assert mse_rgb < mse_scalar * 0.05
+
+
+@pytest.mark.parametrize("method", [OF_METHOD_A, OF_METHOD_B, OF_METHOD_C])
+@pytest.mark.parametrize("dtype", [np.uint8, np.uint16], ids=["u8", "u16"])
+def test_fuse_align_openfocus_recovers_transformed_stack(
+    c_api: ctypes.CDLL,
+    tmp_path: Path,
+    method: int,
+    dtype,
+):
+    transforms = [
+        (-5.0, -3.5, -2.0, 0.980),
+        (-2.5, 1.5, -1.0, 0.990),
+        (0.0, 0.0, 0.0, 1.000),
+        (3.0, -2.0, 1.2, 1.010),
+        (5.5, 3.5, 2.2, 1.020),
+    ]
+    gt_frames, perturbed_frames = _make_transformed_focus_stack(
+        transforms=transforms, height=180, width=220, dtype=np.dtype(dtype)
+    )
+
+    gt_paths, pt_paths = [], []
+    for idx, (g_img, p_img) in enumerate(zip(gt_frames, perturbed_frames)):
+        pg = tmp_path / f"of_gt_{method}_{dtype.__name__}_{idx}.tif"
+        pp = tmp_path / f"of_pt_{method}_{dtype.__name__}_{idx}.tif"
+        tifffile.imwrite(pg, g_img, photometric="rgb", compression=None)
+        tifffile.imwrite(pp, p_img, photometric="rgb", compression=None)
+        gt_paths.append(pg)
+        pt_paths.append(pp)
+
+    def _run_c(paths: list[Path], align_mode: int) -> tuple[np.ndarray, list[str], float]:
+        c_paths, _keep = _make_c_paths(paths)
+        opts = OfFuseOptions()
+        assert c_api.of_fuse_options_init_defaults(ctypes.byref(opts)) == OF_STATUS_OK
+        opts.method = method
+        opts.align_mode = align_mode
+        opts.num_threads = 2
+
+        stages: list[str] = []
+
+        @OF_PROGRESS_CB
+        def on_prog(_cur: int, _tot: int, stage: bytes, _ud: int) -> None:
+            stages.append(stage.decode("utf-8"))
+
+        out_ptr = ctypes.POINTER(OfImageBuffer)()
+        t0 = time.perf_counter()
+        st = c_api.of_fuse_tiff_stack(
+            c_paths, len(paths), ctypes.byref(opts), None, on_prog, None, ctypes.byref(out_ptr)
+        )
+        dt_ms = (time.perf_counter() - t0) * 1000.0
+        assert st == OF_STATUS_OK, f"fuse failed: {c_api.of_last_error_message().decode()}"
+        try:
+            return _image_buffer_to_numpy(out_ptr), stages, dt_ms
+        finally:
+            c_api.of_image_buffer_destroy(out_ptr)
+
+    gt_img, _, _ = _run_c(gt_paths, OF_ALIGN_NONE)
+    none_img, none_stages, _ = _run_c(pt_paths, OF_ALIGN_NONE)
+    of_img, of_stages, of_ms = _run_c(pt_paths, OF_ALIGN_OPENFOCUS)
+
+    assert "align" not in none_stages
+    assert of_stages.count("align") == len(transforms) - 1
+
+    psnr_none, mse_none = _interior_psnr_mse(none_img, gt_img, margin=28)
+    psnr_of, mse_of = _interior_psnr_mse(of_img, gt_img, margin=28)
+    print(
+        f"[c-api-openfocus] method={method} dtype={dtype.__name__}: "
+        f"none PSNR={psnr_none:.2f} dB (MSE={mse_none:.2f}) -> "
+        f"openfocus PSNR={psnr_of:.2f} dB (MSE={mse_of:.2f}), total_ms={of_ms:.2f}"
+    )
+    assert psnr_of >= 38.0, f"Expected sharp OpenFocusAlign recovery >= 38 dB, got {psnr_of:.2f} dB"
+    assert psnr_of > psnr_none + 12.0
+    assert mse_of < mse_none * 0.05
+
+
+def test_fuse_align_openfocus_and_exposure_combined(c_api: ctypes.CDLL, tmp_path: Path):
+    transforms = [
+        (-4.5, -3.0, -1.8, 0.985),
+        (-2.0, 1.5, -0.9, 0.992),
+        (0.0, 0.0, 0.0, 1.000),
+        (2.5, -1.5, 1.0, 1.008),
+        (4.5, 3.0, 1.8, 1.015),
+    ]
+    drifts = [(0.75, 0.75, 0.75), (0.87, 0.87, 0.87), (1.0, 1.0, 1.0), (1.13, 1.13, 1.13), (1.25, 1.25, 1.25)]
+    gt_frames, perturbed_frames = _make_transformed_focus_stack(
+        transforms=transforms, exposure_scales=drifts, height=180, width=220, dtype=np.dtype(np.uint8)
+    )
+
+    gt_paths, pt_paths = [], []
+    for idx, (g_img, p_img) in enumerate(zip(gt_frames, perturbed_frames)):
+        pg = tmp_path / f"comb_gt_{idx}.tif"
+        pp = tmp_path / f"comb_pt_{idx}.tif"
+        tifffile.imwrite(pg, g_img, photometric="rgb", compression=None)
+        tifffile.imwrite(pp, p_img, photometric="rgb", compression=None)
+        gt_paths.append(pg)
+        pt_paths.append(pp)
+
+    def _run_c(paths: list[Path], align_mode: int, flags: int) -> tuple[np.ndarray, list[str]]:
+        c_paths, _keep = _make_c_paths(paths)
+        opts = OfFuseOptions()
+        assert c_api.of_fuse_options_init_defaults(ctypes.byref(opts)) == OF_STATUS_OK
+        opts.method = OF_METHOD_B
+        opts.align_mode = align_mode
+        opts.flags = flags
+        opts.num_threads = 2
+
+        stages: list[str] = []
+
+        @OF_PROGRESS_CB
+        def on_prog(_cur: int, _tot: int, stage: bytes, _ud: int) -> None:
+            stages.append(stage.decode("utf-8"))
+
+        out_ptr = ctypes.POINTER(OfImageBuffer)()
+        st = c_api.of_fuse_tiff_stack(
+            c_paths, len(paths), ctypes.byref(opts), None, on_prog, None, ctypes.byref(out_ptr)
+        )
+        assert st == OF_STATUS_OK, c_api.of_last_error_message().decode()
+        try:
+            return _image_buffer_to_numpy(out_ptr), stages
+        finally:
+            c_api.of_image_buffer_destroy(out_ptr)
+
+    gt_img, _ = _run_c(gt_paths, OF_ALIGN_NONE, OF_FUSE_FLAG_NONE)
+    raw_img, _ = _run_c(pt_paths, OF_ALIGN_NONE, OF_FUSE_FLAG_NONE)
+    fixed_img, stages = _run_c(pt_paths, OF_ALIGN_OPENFOCUS, OF_FUSE_FLAG_MATCH_EXPOSURE)
+
+    assert stages.count("align") == len(transforms) - 1
+    assert "exposure" in stages
+
+    psnr_raw, mse_raw = _interior_psnr_mse(raw_img, gt_img, margin=28)
+    psnr_fixed, mse_fixed = _interior_psnr_mse(fixed_img, gt_img, margin=28)
+    print(
+        f"[c-api-combined] raw PSNR={psnr_raw:.2f} dB (MSE={mse_raw:.2f}) -> "
+        f"openfocus+exposure PSNR={psnr_fixed:.2f} dB (MSE={mse_fixed:.2f})"
+    )
+    assert psnr_fixed >= 38.0
+    assert psnr_fixed > psnr_raw + 15.0
+    assert mse_fixed < mse_raw * 0.03
+
+
+def test_align_openfocus_and_exposure_cancellation(c_api: ctypes.CDLL, tmp_path: Path):
+    transforms = [(-4.0, -2.0, -1.5, 0.99), (0.0, 0.0, 0.0, 1.0), (3.0, 2.0, 1.2, 1.01), (5.0, -2.0, -1.0, 1.02), (-2.0, 4.0, 0.8, 0.98)]
+    _, perturbed = _make_transformed_focus_stack(transforms=transforms, height=128, width=160, dtype=np.dtype(np.uint8))
+    paths = []
+    for idx, img in enumerate(perturbed):
+        p = tmp_path / f"of_cancel_{idx}.tif"
+        tifffile.imwrite(p, img, photometric="rgb", compression=None)
+        paths.append(p)
+    c_paths, _keep = _make_c_paths(paths)
+
+    # 1. Cancel during OpenFocusAlign stage.
+    opts = OfFuseOptions()
+    assert c_api.of_fuse_options_init_defaults(ctypes.byref(opts)) == OF_STATUS_OK
+    opts.method = OF_METHOD_B
+    opts.align_mode = OF_ALIGN_OPENFOCUS
+    opts.num_threads = 2
+
+    token = c_api.of_cancel_token_create()
+    assert token is not None
+    align_events: list[int] = []
+
+    @OF_PROGRESS_CB
+    def cancel_align(cur: int, _tot: int, stage: bytes, _ud: int) -> None:
+        if stage.decode("utf-8") == "align":
+            align_events.append(cur)
+            if cur == 1:
+                c_api.of_cancel_token_cancel(token)
+
+    try:
+        out_ptr = ctypes.POINTER(OfImageBuffer)()
+        st = c_api.of_fuse_tiff_stack(
+            c_paths, len(paths), ctypes.byref(opts), token, cancel_align, None, ctypes.byref(out_ptr)
+        )
+        assert st == OF_STATUS_CANCELLED
+        assert not bool(out_ptr)
+        assert align_events == [1]
+    finally:
+        c_api.of_cancel_token_destroy(token)
+
+    # 2. Cancel during standalone Exposure Matching stage.
+    assert c_api.of_fuse_options_init_defaults(ctypes.byref(opts)) == OF_STATUS_OK
+    opts.method = OF_METHOD_B
+    opts.flags = OF_FUSE_FLAG_MATCH_EXPOSURE
+    opts.num_threads = 2
+
+    exp_token = c_api.of_cancel_token_create()
+    assert exp_token is not None
+    exp_events: list[int] = []
+
+    @OF_PROGRESS_CB
+    def cancel_exposure(cur: int, _tot: int, stage: bytes, _ud: int) -> None:
+        if stage.decode("utf-8") == "exposure":
+            exp_events.append(cur)
+            if cur == 2:
+                c_api.of_cancel_token_cancel(exp_token)
+
+    try:
+        out_ptr = ctypes.POINTER(OfImageBuffer)()
+        st = c_api.of_fuse_tiff_stack(
+            c_paths, len(paths), ctypes.byref(opts), exp_token, cancel_exposure, None, ctypes.byref(out_ptr)
+        )
+        assert st == OF_STATUS_CANCELLED
+        assert not bool(out_ptr)
+        assert exp_events == [1, 2]
+    finally:
+        c_api.of_cancel_token_destroy(exp_token)

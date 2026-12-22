@@ -3,6 +3,8 @@
 
 #include "async_pipeline.hpp"
 #include "native_ecc_align.hpp"
+#include "native_exposure.hpp"
+#include "native_openfocus_align.hpp"
 #include "native_tiff_io.hpp"
 #include "openfocus_a_weber.hpp"
 #include "openfocus_ab.hpp"
@@ -12,6 +14,7 @@
 #include "thread_scratch.hpp"
 
 #include <algorithm>
+#include <array>
 #include <atomic>
 #include <cmath>
 #include <cstddef>
@@ -271,15 +274,25 @@ void fuse_openfocus_b_tiff_ring(
         throw CancelledError();
     }
 
-    bool any_non_identity = false;
+    bool any_non_identity_warp = false;
     if (minv != nullptr) {
         for (size_t i = 0u; i < count; ++i) {
             if (!openfocus::is_identity_warp(minv + i * 9u, height, width, height, width)) {
-                any_non_identity = true;
+                any_non_identity_warp = true;
                 break;
             }
         }
     }
+    bool any_non_unit_gain = false;
+    if (gains != nullptr) {
+        for (size_t i = 0u; i < count; ++i) {
+            if (!openfocus::is_unit_gain(gains + i * 3u)) {
+                any_non_unit_gain = true;
+                break;
+            }
+        }
+    }
+    const bool needs_slot_transform = any_non_identity_warp || any_non_unit_gain;
 
     const int64_t hh = std::max<int64_t>(1, height / 2);
     const int64_t hw = std::max<int64_t>(1, width / 2);
@@ -345,18 +358,19 @@ void fuse_openfocus_b_tiff_ring(
         std::vector<uint16_t> detail_buf(half_elems, 0u);
         openfocus::FrameRingBuffer ring(conf.num_slots, frame_bytes, count);
         std::unique_ptr<openfocus::WorkerScratchBuffers> scratch;
-        if (any_non_identity) {
+        if (any_non_identity_warp) {
             scratch = std::make_unique<openfocus::WorkerScratchBuffers>(
                 static_cast<size_t>(std::max(1, conf.producer_workers)), frame_bytes);
         }
 
         const auto produce_depth = [&](size_t frame, uint8_t* slot, size_t bytes, int worker) {
-            if (!any_non_identity) {
+            if (!needs_slot_transform) {
                 openfocus::read_rgb_tiff_into(
                     specs[frame], slot, bytes, itemsize, height, width, conf.warp_threads, true);
             } else {
+                uint8_t* worker_scratch = scratch ? scratch->data(static_cast<size_t>(worker)) : nullptr;
                 openfocus::produce_tiff_frame_into_slot(
-                    specs.data(), frame, slot, scratch->data(static_cast<size_t>(worker)),
+                    specs.data(), frame, slot, worker_scratch,
                     itemsize, height, width, height, width,
                     minv + frame * 9u, gains + frame * 3u, wtab, true, conf.warp_threads);
             }
@@ -566,7 +580,7 @@ void fuse_openfocus_b_tiff_ring(
             n_threads, active_frames.size(), frame_bytes);
         openfocus::FrameRingBuffer ring(merge_conf.num_slots, frame_bytes, active_frames.size());
         std::unique_ptr<openfocus::WorkerScratchBuffers> scratch;
-        if (any_non_identity) {
+        if (any_non_identity_warp) {
             scratch = std::make_unique<openfocus::WorkerScratchBuffers>(
                 static_cast<size_t>(std::max(1, merge_conf.producer_workers)), frame_bytes);
         }
@@ -575,13 +589,14 @@ void fuse_openfocus_b_tiff_ring(
 
         const auto produce_merge = [&](size_t pos, uint8_t* slot, size_t bytes, int worker) {
             const size_t frame_idx = active_frames[pos];
-            if (!any_non_identity) {
+            if (!needs_slot_transform) {
                 openfocus::read_rgb_tiff_into(
                     specs[frame_idx], slot, bytes, itemsize, height, width,
                     merge_conf.warp_threads, true);
             } else {
+                uint8_t* worker_scratch = scratch ? scratch->data(static_cast<size_t>(worker)) : nullptr;
                 openfocus::produce_tiff_frame_into_slot(
-                    specs.data(), frame_idx, slot, scratch->data(static_cast<size_t>(worker)),
+                    specs.data(), frame_idx, slot, worker_scratch,
                     itemsize, height, width, height, width,
                     minv + frame_idx * 9u, gains + frame_idx * 3u, wtab, true,
                     merge_conf.warp_threads);
@@ -856,8 +871,10 @@ OF_API of_status_t of_fuse_tiff_stack(
 
     of_fuse_options_t effective{};
     of_fuse_options_init_defaults(&effective);
+    bool is_v10_caller = false;
     if (opts != nullptr) {
         if (opts->struct_size == kFuseOptionsV10Size) {
+            is_v10_caller = true;
             std::memcpy(&effective, opts, kFuseOptionsV10Size);
             effective.struct_size = kFuseOptionsV11Size;
             effective.align_mode = OF_ALIGN_NONE;
@@ -893,12 +910,21 @@ OF_API of_status_t of_fuse_tiff_stack(
         set_last_error("of_fuse_tiff_stack: num_threads must be >= 0");
         return OF_STATUS_INVALID_ARG;
     }
-    if (effective.flags != 0u || effective.reserved_v11 != 0u) {
+    constexpr uint32_t kSupportedFuseFlags =
+        OF_FUSE_FLAG_MATCH_EXPOSURE | OF_FUSE_FLAG_MATCH_EXPOSURE_RGB;
+    if (is_v10_caller && effective.flags != 0u) {
         set_last_error("of_fuse_tiff_stack: unsupported non-zero options flags");
         return OF_STATUS_UNSUPPORTED;
     }
-    if (effective.align_mode != OF_ALIGN_NONE && effective.align_mode != OF_ALIGN_ECC) {
-        set_last_error("of_fuse_tiff_stack: invalid align_mode (expected OF_ALIGN_NONE or OF_ALIGN_ECC)");
+    if ((effective.flags & ~kSupportedFuseFlags) != 0u || effective.reserved_v11 != 0u) {
+        set_last_error("of_fuse_tiff_stack: unsupported non-zero options flags");
+        return OF_STATUS_UNSUPPORTED;
+    }
+    if (effective.align_mode != OF_ALIGN_NONE
+            && effective.align_mode != OF_ALIGN_ECC
+            && effective.align_mode != OF_ALIGN_OPENFOCUS) {
+        set_last_error(
+            "of_fuse_tiff_stack: invalid align_mode (expected OF_ALIGN_NONE, OF_ALIGN_ECC, or OF_ALIGN_OPENFOCUS)");
         return OF_STATUS_INVALID_ARG;
     }
 
@@ -988,18 +1014,60 @@ OF_API of_status_t of_fuse_tiff_stack(
         const float dummy_wtab[1] = {0.0f};
         const void* wtab = dummy_wtab;
 
+        const bool want_exposure = (effective.flags & kSupportedFuseFlags) != 0u;
+        const bool exposure_rgb = (effective.flags & OF_FUSE_FLAG_MATCH_EXPOSURE_RGB) != 0u;
+        std::vector<std::array<double, 3>> collected_means;
+        bool means_collected_during_align = false;
+
         if (effective.align_mode == OF_ALIGN_ECC) {
             const auto align_cancel = [&]() { return token_is_cancelled(cancel); };
             const auto align_progress = [&](int cur, int tot) {
                 emit_progress(progress, cur, tot, "align", user_data);
             };
             auto align_res = openfocus::native_align::solve_tiff_stack_ecc(
-                specs, itemsize, h, w, n_threads, align_cancel, align_progress);
+                specs, itemsize, h, w, n_threads, align_cancel, align_progress,
+                want_exposure ? &collected_means : nullptr, exposure_rgb);
             if (align_res.cancelled || token_is_cancelled(cancel)) {
                 throw CancelledError();
             }
             minv = std::move(align_res.minv);
             wtab = openfocus::native_align::lanczos4_weight_table(itemsize);
+            means_collected_during_align = want_exposure && h >= 16 && w >= 16;
+        } else if (effective.align_mode == OF_ALIGN_OPENFOCUS) {
+            const auto align_cancel = [&]() { return token_is_cancelled(cancel); };
+            const auto align_progress = [&](int cur, int tot) {
+                emit_progress(progress, cur, tot, "align", user_data);
+            };
+            openfocus::native_align::NativeOpenFocusAlignOptions of_opts{};
+            auto align_res = openfocus::native_align::solve_tiff_stack_openfocus(
+                specs, itemsize, h, w, n_threads, of_opts, align_cancel, align_progress,
+                want_exposure ? &collected_means : nullptr, exposure_rgb);
+            if (align_res.cancelled || token_is_cancelled(cancel)) {
+                throw CancelledError();
+            }
+            minv = std::move(align_res.minv);
+            wtab = openfocus::native_align::lanczos4_weight_table(itemsize);
+            means_collected_during_align = want_exposure && h >= 16 && w >= 16;
+        }
+
+        if (want_exposure) {
+            if (means_collected_during_align && collected_means.size() == count) {
+                auto exp_res = openfocus::native_exposure::compute_gains_from_means(
+                    collected_means, count / 2u, exposure_rgb);
+                gains = std::move(exp_res.gains);
+                emit_progress(progress, num_frames, num_frames, "exposure", user_data);
+            } else {
+                const auto exp_cancel = [&]() { return token_is_cancelled(cancel); };
+                const auto exp_progress = [&](int cur, int tot) {
+                    emit_progress(progress, cur, tot, "exposure", user_data);
+                };
+                auto exp_res = openfocus::native_exposure::estimate_tiff_stack_exposure(
+                    specs, itemsize, h, w, exposure_rgb, n_threads, exp_cancel, exp_progress);
+                if (exp_res.cancelled || token_is_cancelled(cancel)) {
+                    throw CancelledError();
+                }
+                gains = std::move(exp_res.gains);
+            }
         }
 
         std::unique_ptr<uint8_t[]> pixel_storage(new uint8_t[frame_bytes]);
