@@ -182,6 +182,7 @@ from ui.source_preview import SourcePreviewMixin
 from ui.tool_dialogs import ToolDialogsMixin
 from ui.update_ui import UpdateUIMixin
 from ui.window_shutdown import WindowShutdownMixin, shutdown_worker as _shutdown_worker  # noqa: F401
+from ui import wipe_outputs as _wipe_outputs
 from ui.wipe_compare import (
     WipeCompareMixin,
     resolve_wipe_right_record as _resolve_wipe_right_record,  # noqa: F401
@@ -263,7 +264,7 @@ _RESULT_PANEL_ATTRS = (
     ("result_control_bar", "control_bar"), ("result_slider", "slider"), "live_preview_page",
     ("lbl_result_info", "info_label"), "view_stack", "wipe_widget", "wipe_bar",
     "chk_wipe_follow_left", "slider_wipe_left", "lbl_wipe_left_index",
-    "chk_wipe_follow_right", "slider_wipe_right", "lbl_wipe_right_index", "btn_wipe",
+    "combo_wipe_left", "combo_wipe_right", "btn_wipe",
 )
 _RIGHT_PANEL_ATTRS = (
     ("right_splitter", "splitter"), "btn_reset", "btn_render", "btn_live_preview", "btn_enqueue",
@@ -675,8 +676,8 @@ class OpenFocus(
             (self.btn_wipe.toggled, self.set_wipe_mode),
             (self.chk_wipe_follow_left.toggled, self._on_wipe_follow_left_toggled),
             (self.slider_wipe_left.valueChanged, self._on_wipe_left_slider_changed),
-            (self.chk_wipe_follow_right.toggled, self._on_wipe_follow_right_toggled),
-            (self.slider_wipe_right.valueChanged, self._on_wipe_right_slider_changed),
+            (self.combo_wipe_left.currentIndexChanged, lambda index: _wipe_outputs.on_left_changed(self, index)),
+            (self.combo_wipe_right.currentIndexChanged, lambda index: _wipe_outputs.on_right_changed(self, index)),
             (self.lbl_source_img.enterPreview, self._on_enter_source_preview),
             (self.lbl_source_img.leavePreview, self._on_leave_source_preview),
             (self.lbl_result_img.enterPreview, self._on_enter_result_preview),

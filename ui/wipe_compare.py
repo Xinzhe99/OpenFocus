@@ -2,6 +2,7 @@
 from PyQt6.QtCore import QSignalBlocker, Qt
 from PyQt6.QtGui import QPixmap
 
+from ui import wipe_outputs as _wipe_outputs
 from ui.display_profiles import display_profile_for
 from locales import trans
 from ui._main_hooks import (
@@ -100,7 +101,7 @@ class WipeCompareMixin:
     def _wipe_right_record(self, image, target):
         return resolve_wipe_right_record(self, image, target)
 
-    def _wipe_pixmap(self, kind: str, index: int, image):
+    def _wipe_pixmap(self, kind: str, index: int, image, target=None):
         """Pixmap for one side of the wipe, cached by image identity and annotation state."""
         if image is None:
             return None
@@ -108,8 +109,9 @@ class WipeCompareMixin:
         if cache is None:
             cache = self._wipe_pix_cache = {}
         record = None
-        target = "input" if kind == "left" else ("registered" if self._wipe_right_shows_registration() else "output")
-        if kind == "right":
+        if target is None:
+            target = "input" if kind == "left" else ("registered" if self._wipe_right_shows_registration() else "output")
+        if target != "input":
             record = resolve_wipe_right_record(self, image, target)
             if target == "registered" and record is not None and record.kind == "aligned":
                 index = next((i for i, item in enumerate(record.aligned_frames) if item is image), index)
@@ -214,12 +216,11 @@ class WipeCompareMixin:
 
     def _setup_wipe_sliders(self) -> None:
         self._setup_wipe_left_slider()
-        with QSignalBlocker(self.slider_wipe_right):
-            self._wipe_right_count = len(self.fusion_results) or len(self.registration_results)
-            self.slider_wipe_right.setRange(0, max(0, self._wipe_right_count - 1))
-            self.slider_wipe_right.setEnabled(not self.chk_wipe_follow_right.isChecked() and self._wipe_right_count > 0)
 
     def _setup_wipe_left_slider(self) -> None:
+        _wipe_outputs.sync_choices(self)
+        if _wipe_outputs.left_is_output(self):
+            return
         record = self._wipe_record()
         context = record.context if record is not None else None
         frames = (record.aligned_source_frames if record is not None and record.kind == "aligned"
@@ -233,6 +234,8 @@ class WipeCompareMixin:
         self._update_wipe_images()
 
     def _on_wipe_follow_left_toggled(self, checked: bool) -> None:
+        if _wipe_outputs.left_is_output(self):
+            return
         self._setup_wipe_left_slider()
         if checked and 0 <= self.current_display_index:
             self.slider_wipe_left.setValue(self.current_display_index)
@@ -240,18 +243,8 @@ class WipeCompareMixin:
             self._update_wipe_images()
 
     def _on_wipe_left_slider_changed(self, value: int) -> None:
-        if self.wipe_active:
+        if self.wipe_active and not _wipe_outputs.left_is_output(self):
             self.lbl_wipe_left_index.setText(trans.t("wipe_frame_fmt").format(value + 1))
-            self._update_wipe_images()
-
-    def _on_wipe_follow_right_toggled(self, checked: bool) -> None:
-        self.slider_wipe_right.setEnabled(not checked and getattr(self, "_wipe_right_count", 0) > 0)
-        if self.wipe_active:
-            self._update_wipe_images()
-
-    def _on_wipe_right_slider_changed(self, value: int) -> None:
-        if self.wipe_active:
-            self.lbl_wipe_right_index.setText(trans.t("wipe_result_fmt").format(value + 1))
             self._update_wipe_images()
 
     def _wipe_record(self):
@@ -260,7 +253,7 @@ class WipeCompareMixin:
         preview = getattr(self, "_wipe_preview_record", None)
         if preview is not None and preview.image is image:
             return preview
-        row = self.output_list.currentRow() if self.chk_wipe_follow_right.isChecked() else self.slider_wipe_right.value()
+        row = self.output_list.currentRow() if _wipe_outputs.right_follows(self) else self._wipe_right_index()
         record = self.output_manager.record_for_row(row)
         if record is not None and record.kind == "aligned" and any(frame is image for frame in record.aligned_frames):
             return record
@@ -295,32 +288,25 @@ class WipeCompareMixin:
         return frame
 
     def _wipe_right_index(self) -> int:
-        if self.chk_wipe_follow_right.isChecked():
+        if _wipe_outputs.right_follows(self):
             if self.fusion_result is not None:
                 return max(0, self.output_list.currentRow())
             if self.registration_results:
                 return max(0, min(self.current_result_index, len(self.registration_results) - 1))
             return 0
-        return self.slider_wipe_right.value()
+        return _wipe_outputs.right_row(self)
 
     def _wipe_right_image(self):
-        if self.chk_wipe_follow_right.isChecked():
+        if _wipe_outputs.right_follows(self):
             if self.fusion_result is not None:
                 return self.fusion_result
             return self.registration_results[self._wipe_right_index()] if self.registration_results else None
-        index = self.slider_wipe_right.value()
-        if self.fusion_results:
-            record = self.output_manager.record_for_row(index)
-            if record is not None and record.kind == "aligned":
-                frames = record.aligned_frames
-                return frames[max(0, min(self.current_result_index, len(frames) - 1))] if frames else None
-            return self.fusion_results[index] if 0 <= index < len(self.fusion_results) else None
-        return self.registration_results[index] if 0 <= index < len(self.registration_results) else None
+        return _wipe_outputs.output_image(self, self._wipe_right_index())
 
     def _wipe_right_shows_registration(self) -> bool:
-        if self.chk_wipe_follow_right.isChecked():
+        if _wipe_outputs.right_follows(self):
             return self.fusion_result is None and bool(self.registration_results)
-        record = self.output_manager.record_for_row(self.slider_wipe_right.value())
+        record = self.output_manager.record_for_row(self._wipe_right_index())
         return bool(record is not None and record.kind == "aligned") or (
             not self.fusion_results and bool(self.registration_results))
 
@@ -328,6 +314,8 @@ class WipeCompareMixin:
         if not self.wipe_active or getattr(self, "_shutting_down", False):
             return
         self._setup_wipe_left_slider()
+        if _wipe_outputs.left_is_output(self):
+            return _wipe_outputs.update_output_images(self)
         record = self._wipe_record()
         context = record.context if record is not None else None
         revision = (record.aligned_source_revision if record is not None and record.kind == "aligned"
@@ -377,10 +365,7 @@ class WipeCompareMixin:
         right_native = entry[3] if right_pix is not None and entry is not None else None
         right_pyramid = entry[4] if right_pix is not None and entry is not None and len(entry) > 4 else None
         left_title = trans.t("wipe_output_source").format(n=left_idx + 1) if frame is not None else "-"
-        if self.chk_wipe_follow_right.isChecked():
-            right_title = trans.t("wipe_opt_registered" if self._wipe_right_shows_registration() else "wipe_opt_result")
-        else:
-            right_title = trans.t("wipe_result_fmt").format(self.slider_wipe_right.value() + 1)
+        right_title = _wipe_outputs.right_title(self)
         record = self._wipe_record()
         independent = bool(frame is not None and record is not None and record.kind == "aligned")
         notices = ([trans.t("wipe_source_unavailable")] if frame is None else
@@ -396,4 +381,3 @@ class WipeCompareMixin:
             left_pyramid=left_pyramid, right_pyramid=right_pyramid,
         )
         self.lbl_wipe_left_index.setText(left_title)
-        self.lbl_wipe_right_index.setText(right_title)

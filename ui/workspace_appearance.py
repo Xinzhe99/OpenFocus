@@ -285,7 +285,6 @@ class WorkspaceAppearanceMixin:
             (self, "btn_clear_align_area", None, "btn_clear_align_area_hint"),
             (self, "btn_wipe", "btn_wipe", None),
             (self, "chk_wipe_follow_left", "wipe_follow_source", None),
-            (self, "chk_wipe_follow_right", "wipe_follow_latest", None),
             (c, "lbl_reg_align_area", "label_align_area", "btn_align_area_hint"),
             (c, "btn_reg_align_area", "btn_align_area", "btn_align_area_hint"),
             (c, "btn_reg_clear_align_area", "btn_clear_align_area", "btn_clear_align_area_hint"),

@@ -15,7 +15,7 @@ from types import SimpleNamespace
 import numpy as np
 import pytest
 from PyQt6.QtCore import QThread, pyqtSignal
-from PyQt6.QtWidgets import QLabel, QWidget
+from PyQt6.QtWidgets import QComboBox, QLabel, QWidget
 
 from locales import trans
 from tests.test_batch_export_contract import export_window  # noqa: F401  fixture
@@ -303,7 +303,7 @@ def test_wipe_bar_retranslate_guards_a_deleted_window(qapp):
             calls.append(True)
 
     window = WipeWindow()
-    bar = _WipeBar(QLabel(window), QLabel(window), window, QLabel(window))
+    bar = _WipeBar(QLabel(window), QLabel(window), window, QLabel(window), QComboBox(window), QComboBox(window))
     bar.retranslate()  # schedules the deferred wipe refresh
     errors = []
     previous_hook = sys.excepthook
