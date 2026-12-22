@@ -50,9 +50,9 @@ Authoritative index mapping user-facing OpenFocus capabilities to source entrypo
 
 ## 8. Headless CLI, PyPI Distribution & Agent Control Channel
 
-- **Source Modules**: `core/cli.py`, `core/app.py`, `core/control/server.py`, `core/control/client.py`, `core/control/protocol.py`, `core/resource_policy.py`, `utils/app_paths.py`, `pyproject.toml`
-- **CLI Subcommands**: default fusion CLI, `version`, `describe`, `gui`, `ctl`, `recipe`, `retouch`
-- **Primary Tests**: `tests/test_cli.py`, `tests/test_cli_fusion_color.py`, `tests/test_control_channel.py`, `tests/test_packaging_contract.py`
+- **Source Modules**: `core/cli.py`, `core/app.py`, `core/control/server.py`, `core/control/client.py`, `core/control/protocol.py`, `core/resource_policy.py`, `utils/app_paths.py`, `cpp/native_cli_main.cpp`, `cpp/native_tiff_io.hpp`, `cpp/native_tiff_io.cpp`, `pyproject.toml`
+- **CLI Subcommands**: default fusion CLI, `version`, `describe`, `gui`, `ctl`, `recipe`, `retouch`, standalone `openfocus-native` (`info`, `fuse`)
+- **Primary Tests**: `tests/test_cli.py`, `tests/test_cli_fusion_color.py`, `tests/test_control_channel.py`, `tests/test_native_cli.py`, `tests/test_packaging_contract.py`
 
 ## 9. Verification, Guardrails & Developer Tooling
 

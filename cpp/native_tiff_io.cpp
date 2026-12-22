@@ -1,0 +1,794 @@
+#include "native_tiff_io.hpp"
+
+#include <algorithm>
+#include <atomic>
+#include <cerrno>
+#include <cstring>
+#include <filesystem>
+#include <fstream>
+#include <limits>
+#include <stdexcept>
+#include <string>
+#include <unordered_map>
+#include <vector>
+
+#if defined(_WIN32)
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <process.h>
+#include <windows.h>
+#else
+#include <unistd.h>
+#endif
+
+namespace openfocus::native_cli {
+namespace {
+
+constexpr uint16_t kTypeByte = 1;
+constexpr uint16_t kTypeAscii = 2;
+constexpr uint16_t kTypeShort = 3;
+constexpr uint16_t kTypeLong = 4;
+constexpr uint16_t kTypeRational = 5;
+constexpr uint16_t kTypeSByte = 6;
+constexpr uint16_t kTypeUndefined = 7;
+constexpr uint16_t kTypeSShort = 8;
+constexpr uint16_t kTypeSLong = 9;
+constexpr uint16_t kTypeSRational = 10;
+constexpr uint16_t kTypeFloat = 11;
+constexpr uint16_t kTypeDouble = 12;
+constexpr uint16_t kTypeLong8 = 16;
+constexpr uint16_t kTypeSLong8 = 17;
+constexpr uint16_t kTypeIfd8 = 18;
+
+constexpr uint16_t kTagImageWidth = 256;
+constexpr uint16_t kTagImageLength = 257;
+constexpr uint16_t kTagBitsPerSample = 258;
+constexpr uint16_t kTagCompression = 259;
+constexpr uint16_t kTagPhotometric = 262;
+constexpr uint16_t kTagStripOffsets = 273;
+constexpr uint16_t kTagOrientation = 274;
+constexpr uint16_t kTagSamplesPerPixel = 277;
+constexpr uint16_t kTagRowsPerStrip = 278;
+constexpr uint16_t kTagStripByteCounts = 279;
+constexpr uint16_t kTagPlanarConfig = 284;
+constexpr uint16_t kTagSoftware = 305;
+constexpr uint16_t kTagPredictor = 317;
+constexpr uint16_t kTagTileWidth = 322;
+constexpr uint16_t kTagTileLength = 323;
+constexpr uint16_t kTagTileOffsets = 324;
+constexpr uint16_t kTagTileByteCounts = 325;
+constexpr uint16_t kTagSampleFormat = 339;
+
+bool host_is_big_endian() noexcept {
+    const uint16_t probe = 1u;
+    return *reinterpret_cast<const uint8_t*>(&probe) == 0u;
+}
+
+uint16_t read_u16(const uint8_t* p, bool be) noexcept {
+    if (be) {
+        return static_cast<uint16_t>((static_cast<uint16_t>(p[0]) << 8) | p[1]);
+    }
+    return static_cast<uint16_t>((static_cast<uint16_t>(p[1]) << 8) | p[0]);
+}
+
+uint32_t read_u32(const uint8_t* p, bool be) noexcept {
+    if (be) {
+        return (static_cast<uint32_t>(p[0]) << 24)
+            | (static_cast<uint32_t>(p[1]) << 16)
+            | (static_cast<uint32_t>(p[2]) << 8)
+            | static_cast<uint32_t>(p[3]);
+    }
+    return (static_cast<uint32_t>(p[3]) << 24)
+        | (static_cast<uint32_t>(p[2]) << 16)
+        | (static_cast<uint32_t>(p[1]) << 8)
+        | static_cast<uint32_t>(p[0]);
+}
+
+uint64_t read_u64(const uint8_t* p, bool be) noexcept {
+    if (be) {
+        return (static_cast<uint64_t>(read_u32(p, true)) << 32)
+            | static_cast<uint64_t>(read_u32(p + 4, true));
+    }
+    return (static_cast<uint64_t>(read_u32(p + 4, false)) << 32)
+        | static_cast<uint64_t>(read_u32(p, false));
+}
+
+size_t tiff_type_size(uint16_t ftype) noexcept {
+    switch (ftype) {
+        case kTypeByte:
+        case kTypeAscii:
+        case kTypeSByte:
+        case kTypeUndefined:
+            return 1u;
+        case kTypeShort:
+        case kTypeSShort:
+            return 2u;
+        case kTypeLong:
+        case kTypeSLong:
+        case kTypeFloat:
+            return 4u;
+        case kTypeRational:
+        case kTypeSRational:
+        case kTypeDouble:
+        case kTypeLong8:
+        case kTypeSLong8:
+        case kTypeIfd8:
+            return 8u;
+        default:
+            return 0u;
+    }
+}
+
+struct RawTag {
+    uint16_t ftype = 0;
+    uint64_t count = 0;
+    uint8_t inline_bytes[8]{};
+};
+
+void read_exact(std::ifstream& in, uint64_t offset, uint8_t* dst, size_t len,
+                const std::string& path) {
+    if (len == 0u) {
+        return;
+    }
+    if (offset > static_cast<uint64_t>(std::numeric_limits<std::streamoff>::max())) {
+        throw std::runtime_error("TIFF offset out of range: '" + path + "'");
+    }
+    in.seekg(static_cast<std::streamoff>(offset), std::ios::beg);
+    if (!in) {
+        throw std::runtime_error("TIFF seek failed: '" + path + "'");
+    }
+    in.read(reinterpret_cast<char*>(dst), static_cast<std::streamsize>(len));
+    if (static_cast<size_t>(in.gcount()) != len) {
+        throw std::runtime_error("TIFF truncated read: '" + path + "'");
+    }
+}
+
+std::vector<uint64_t> read_uint_tag_values(
+    std::ifstream& in,
+    const RawTag& tag,
+    bool be,
+    bool bigtiff,
+    uint64_t file_size,
+    const std::string& path
+) {
+    const size_t elem_size = tiff_type_size(tag.ftype);
+    if (elem_size == 0u) {
+        throw std::runtime_error("TIFF unsupported tag type in '" + path + "'");
+    }
+    if (tag.ftype != kTypeByte && tag.ftype != kTypeShort && tag.ftype != kTypeLong
+            && tag.ftype != kTypeLong8 && tag.ftype != kTypeIfd8) {
+        throw std::runtime_error("TIFF unexpected non-integer tag type in '" + path + "'");
+    }
+    constexpr uint64_t kMaxTagValues = 1u << 22;
+    if (tag.count > kMaxTagValues) {
+        throw std::runtime_error("TIFF tag array count exceeds limit in '" + path + "'");
+    }
+    if (tag.count > std::numeric_limits<uint64_t>::max() / elem_size) {
+        throw std::runtime_error("TIFF tag byte size overflow in '" + path + "'");
+    }
+    const uint64_t total_bytes = tag.count * elem_size;
+    const size_t inline_limit = bigtiff ? 8u : 4u;
+
+    std::vector<uint8_t> storage;
+    const uint8_t* ptr = nullptr;
+    if (total_bytes <= inline_limit) {
+        ptr = tag.inline_bytes;
+    } else {
+        const uint64_t val_offset = bigtiff
+            ? read_u64(tag.inline_bytes, be)
+            : static_cast<uint64_t>(read_u32(tag.inline_bytes, be));
+        if (val_offset > file_size || total_bytes > file_size - val_offset) {
+            throw std::runtime_error("TIFF tag data out of bounds in '" + path + "'");
+        }
+        storage.resize(static_cast<size_t>(total_bytes));
+        read_exact(in, val_offset, storage.data(), storage.size(), path);
+        ptr = storage.data();
+    }
+
+    std::vector<uint64_t> values;
+    values.reserve(static_cast<size_t>(tag.count));
+    for (uint64_t i = 0; i < tag.count; ++i) {
+        const uint8_t* elem = ptr + static_cast<size_t>(i) * elem_size;
+        if (elem_size == 1u) {
+            values.push_back(elem[0]);
+        } else if (elem_size == 2u) {
+            values.push_back(read_u16(elem, be));
+        } else if (elem_size == 4u) {
+            values.push_back(read_u32(elem, be));
+        } else {
+            values.push_back(read_u64(elem, be));
+        }
+    }
+    return values;
+}
+
+void append_u16_native(std::vector<uint8_t>& buf, uint16_t v) {
+    const auto* p = reinterpret_cast<const uint8_t*>(&v);
+    buf.insert(buf.end(), p, p + sizeof(v));
+}
+
+void append_u32_native(std::vector<uint8_t>& buf, uint32_t v) {
+    const auto* p = reinterpret_cast<const uint8_t*>(&v);
+    buf.insert(buf.end(), p, p + sizeof(v));
+}
+
+void append_u64_native(std::vector<uint8_t>& buf, uint64_t v) {
+    const auto* p = reinterpret_cast<const uint8_t*>(&v);
+    buf.insert(buf.end(), p, p + sizeof(v));
+}
+
+void append_classic_entry(
+    std::vector<uint8_t>& buf,
+    uint16_t tag,
+    uint16_t ftype,
+    uint32_t count,
+    uint32_t value_or_offset
+) {
+    append_u16_native(buf, tag);
+    append_u16_native(buf, ftype);
+    append_u32_native(buf, count);
+    if (ftype == kTypeShort && count == 1u) {
+        append_u16_native(buf, static_cast<uint16_t>(value_or_offset));
+        append_u16_native(buf, 0u);
+    } else {
+        append_u32_native(buf, value_or_offset);
+    }
+}
+
+void append_bigtiff_entry(
+    std::vector<uint8_t>& buf,
+    uint16_t tag,
+    uint16_t ftype,
+    uint64_t count,
+    uint64_t value_or_offset
+) {
+    append_u16_native(buf, tag);
+    append_u16_native(buf, ftype);
+    append_u64_native(buf, count);
+    if (ftype == kTypeShort && count == 1u) {
+        append_u16_native(buf, static_cast<uint16_t>(value_or_offset));
+        append_u16_native(buf, 0u);
+        append_u32_native(buf, 0u);
+    } else if (ftype == kTypeShort && count == 3u) {
+        const uint16_t s = static_cast<uint16_t>(value_or_offset);
+        append_u16_native(buf, s);
+        append_u16_native(buf, s);
+        append_u16_native(buf, s);
+        append_u16_native(buf, 0u);
+    } else if (ftype == kTypeLong && count == 1u) {
+        append_u32_native(buf, static_cast<uint32_t>(value_or_offset));
+        append_u32_native(buf, 0u);
+    } else {
+        append_u64_native(buf, value_or_offset);
+    }
+}
+
+std::filesystem::path make_temp_sibling_path(const std::filesystem::path& target) {
+    static std::atomic<uint64_t> counter{0};
+    const uint64_t seq = counter.fetch_add(1u, std::memory_order_relaxed);
+#if defined(_WIN32)
+    const unsigned long pid = static_cast<unsigned long>(_getpid());
+#else
+    const unsigned long pid = static_cast<unsigned long>(::getpid());
+#endif
+    const std::filesystem::path parent = target.parent_path();
+    const std::string base = target.filename().u8string();
+    const std::string tmp_name = "." + base + ".tmp." + std::to_string(pid) + "." + std::to_string(seq);
+    return parent.empty() ? std::filesystem::u8path(tmp_name)
+                          : (parent / std::filesystem::u8path(tmp_name));
+}
+
+void write_all_stream(std::ofstream& out, const uint8_t* data, uint64_t bytes,
+                      const std::string& label) {
+    constexpr uint64_t kChunk = 64u * 1024u * 1024u;
+    uint64_t offset = 0u;
+    while (offset < bytes) {
+        const uint64_t step = std::min<uint64_t>(kChunk, bytes - offset);
+        out.write(reinterpret_cast<const char*>(data + offset),
+                  static_cast<std::streamsize>(step));
+        if (!out) {
+            throw std::runtime_error("Failed writing TIFF output: '" + label + "'");
+        }
+        offset += step;
+    }
+}
+
+void replace_file_atomic(const std::filesystem::path& src, const std::filesystem::path& dst,
+                         const std::string& dst_label) {
+#if defined(_WIN32)
+    if (!MoveFileExW(src.c_str(), dst.c_str(),
+                     MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH)) {
+        const DWORD err = GetLastError();
+        throw std::runtime_error(
+            "Failed to finalize TIFF output '" + dst_label + "' (Win32 error "
+            + std::to_string(static_cast<unsigned long>(err)) + ")");
+    }
+#else
+    std::error_code ec;
+    std::filesystem::rename(src, dst, ec);
+    if (ec) {
+        throw std::runtime_error(
+            "Failed to finalize TIFF output '" + dst_label + "': " + ec.message());
+    }
+#endif
+}
+
+}  // namespace
+
+TiffImageInfo inspect_tiff(const std::string& path) {
+    const std::filesystem::path fs_path = std::filesystem::u8path(path);
+    std::error_code ec;
+    if (!std::filesystem::exists(fs_path, ec) || ec) {
+        throw std::runtime_error("TIFF file not found: '" + path + "'");
+    }
+    if (!std::filesystem::is_regular_file(fs_path, ec) || ec) {
+        throw std::runtime_error("TIFF path is not a regular file: '" + path + "'");
+    }
+    const uint64_t file_size = std::filesystem::file_size(fs_path, ec);
+    if (ec || file_size < 8u) {
+        throw std::runtime_error("Invalid or empty TIFF file: '" + path + "'");
+    }
+
+    std::ifstream in(fs_path, std::ios::binary);
+    if (!in) {
+        throw std::runtime_error("Cannot open TIFF file: '" + path + "'");
+    }
+
+    uint8_t header[16]{};
+    read_exact(in, 0u, header, 8u, path);
+
+    TiffImageInfo info{};
+    info.path = path;
+    info.file_size = file_size;
+    if (header[0] == 'I' && header[1] == 'I') {
+        info.big_endian = false;
+    } else if (header[0] == 'M' && header[1] == 'M') {
+        info.big_endian = true;
+    } else {
+        throw std::runtime_error("Not a TIFF file (invalid byte-order signature): '" + path + "'");
+    }
+
+    const uint16_t magic = read_u16(header + 2, info.big_endian);
+    uint64_t ifd_offset = 0u;
+    if (magic == 42u) {
+        info.is_bigtiff = false;
+        ifd_offset = static_cast<uint64_t>(read_u32(header + 4, info.big_endian));
+    } else if (magic == 43u) {
+        if (file_size < 16u) {
+            throw std::runtime_error("Truncated BigTIFF header: '" + path + "'");
+        }
+        read_exact(in, 8u, header + 8, 8u, path);
+        const uint16_t off_size = read_u16(header + 4, info.big_endian);
+        const uint16_t reserved = read_u16(header + 6, info.big_endian);
+        if (off_size != 8u || reserved != 0u) {
+            throw std::runtime_error("Unsupported BigTIFF offset size: '" + path + "'");
+        }
+        info.is_bigtiff = true;
+        ifd_offset = read_u64(header + 8, info.big_endian);
+    } else {
+        throw std::runtime_error(
+            "Not a TIFF file (unexpected magic " + std::to_string(magic) + "): '" + path + "'");
+    }
+
+    const uint64_t count_bytes = info.is_bigtiff ? 8u : 2u;
+    const uint64_t entry_bytes = info.is_bigtiff ? 20u : 12u;
+    const uint64_t next_bytes = info.is_bigtiff ? 8u : 4u;
+    if (ifd_offset < (info.is_bigtiff ? 16u : 8u) || ifd_offset > file_size
+            || count_bytes > file_size - ifd_offset) {
+        throw std::runtime_error("TIFF IFD0 offset out of bounds: '" + path + "'");
+    }
+
+    uint8_t cnt_buf[8]{};
+    read_exact(in, ifd_offset, cnt_buf, static_cast<size_t>(count_bytes), path);
+    const uint64_t n_entries = info.is_bigtiff
+        ? read_u64(cnt_buf, info.big_endian)
+        : static_cast<uint64_t>(read_u16(cnt_buf, info.big_endian));
+    if (n_entries == 0u || n_entries > 4096u) {
+        throw std::runtime_error("TIFF IFD0 entry count invalid: '" + path + "'");
+    }
+    const uint64_t table_bytes = n_entries * entry_bytes + next_bytes;
+    if (table_bytes > file_size - (ifd_offset + count_bytes)) {
+        throw std::runtime_error("TIFF IFD0 extends past end of file: '" + path + "'");
+    }
+
+    std::vector<uint8_t> table(static_cast<size_t>(table_bytes));
+    read_exact(in, ifd_offset + count_bytes, table.data(), table.size(), path);
+
+    const uint64_t next_ifd = info.is_bigtiff
+        ? read_u64(table.data() + static_cast<size_t>(n_entries * entry_bytes), info.big_endian)
+        : static_cast<uint64_t>(
+              read_u32(table.data() + static_cast<size_t>(n_entries * entry_bytes), info.big_endian));
+    info.multi_page = (next_ifd != 0u);
+
+    std::unordered_map<uint16_t, RawTag> tags;
+    tags.reserve(static_cast<size_t>(n_entries));
+    for (uint64_t i = 0; i < n_entries; ++i) {
+        const uint8_t* ep = table.data() + static_cast<size_t>(i * entry_bytes);
+        const uint16_t tag_id = read_u16(ep, info.big_endian);
+        RawTag raw{};
+        raw.ftype = read_u16(ep + 2, info.big_endian);
+        if (info.is_bigtiff) {
+            raw.count = read_u64(ep + 4, info.big_endian);
+            std::memcpy(raw.inline_bytes, ep + 12, 8u);
+        } else {
+            raw.count = static_cast<uint64_t>(read_u32(ep + 4, info.big_endian));
+            std::memcpy(raw.inline_bytes, ep + 8, 4u);
+        }
+        if (tag_id == kTagTileWidth || tag_id == kTagTileLength
+                || tag_id == kTagTileOffsets || tag_id == kTagTileByteCounts) {
+            info.is_tiled = true;
+        }
+        tags[tag_id] = raw;
+    }
+
+    auto read_single = [&](uint16_t tag_id, uint64_t def_val, bool required) -> uint64_t {
+        const auto it = tags.find(tag_id);
+        if (it == tags.end()) {
+            if (required) {
+                throw std::runtime_error(
+                    "TIFF missing required tag " + std::to_string(tag_id) + ": '" + path + "'");
+            }
+            return def_val;
+        }
+        const auto vals = read_uint_tag_values(
+            in, it->second, info.big_endian, info.is_bigtiff, file_size, path);
+        if (vals.empty()) {
+            throw std::runtime_error(
+                "TIFF empty tag " + std::to_string(tag_id) + ": '" + path + "'");
+        }
+        return vals[0];
+    };
+
+    const uint64_t w64 = read_single(kTagImageWidth, 0u, true);
+    const uint64_t h64 = read_single(kTagImageLength, 0u, true);
+    if (w64 == 0u || h64 == 0u || w64 > std::numeric_limits<uint32_t>::max()
+            || h64 > std::numeric_limits<uint32_t>::max()) {
+        throw std::runtime_error("TIFF invalid dimensions in '" + path + "'");
+    }
+    info.width = static_cast<uint32_t>(w64);
+    info.height = static_cast<uint32_t>(h64);
+    info.samples_per_pixel = static_cast<uint16_t>(read_single(kTagSamplesPerPixel, 1u, false));
+    info.compression = static_cast<uint16_t>(read_single(kTagCompression, 1u, false));
+    info.photometric = static_cast<uint16_t>(read_single(kTagPhotometric, 0u, false));
+    info.planar_config = static_cast<uint16_t>(read_single(kTagPlanarConfig, 1u, false));
+    info.predictor = static_cast<uint16_t>(read_single(kTagPredictor, 1u, false));
+    info.orientation = static_cast<uint16_t>(read_single(kTagOrientation, 1u, false));
+
+    const uint64_t rps64 = read_single(kTagRowsPerStrip, static_cast<uint64_t>(info.height), false);
+    info.rows_per_strip = rps64 == 0u
+        ? info.height
+        : static_cast<uint32_t>(std::min<uint64_t>(rps64, static_cast<uint64_t>(info.height)));
+
+    const auto bps_it = tags.find(kTagBitsPerSample);
+    if (bps_it != tags.end()) {
+        const auto bps_vals = read_uint_tag_values(
+            in, bps_it->second, info.big_endian, info.is_bigtiff, file_size, path);
+        if (!bps_vals.empty()) {
+            info.bits_per_sample = static_cast<uint16_t>(bps_vals[0]);
+            info.uniform_bits_per_sample = (bps_vals.size() == info.samples_per_pixel)
+                && std::all_of(bps_vals.begin(), bps_vals.end(),
+                               [&](uint64_t v) { return v == bps_vals[0]; });
+        }
+    } else {
+        info.bits_per_sample = 1u;
+        info.uniform_bits_per_sample = true;
+    }
+
+    const auto sf_it = tags.find(kTagSampleFormat);
+    if (sf_it != tags.end()) {
+        const auto sf_vals = read_uint_tag_values(
+            in, sf_it->second, info.big_endian, info.is_bigtiff, file_size, path);
+        if (!sf_vals.empty()) {
+            info.sample_format = static_cast<uint16_t>(sf_vals[0]);
+            for (uint64_t v : sf_vals) {
+                if (v != sf_vals[0]) {
+                    info.sample_format = 0u;
+                    break;
+                }
+            }
+        }
+    } else {
+        info.sample_format = 1u;
+    }
+
+    if (!info.is_tiled) {
+        const auto off_it = tags.find(kTagStripOffsets);
+        const auto cnt_it = tags.find(kTagStripByteCounts);
+        if (off_it != tags.end() && cnt_it != tags.end()) {
+            info.strip_offsets = read_uint_tag_values(
+                in, off_it->second, info.big_endian, info.is_bigtiff, file_size, path);
+            info.strip_byte_counts = read_uint_tag_values(
+                in, cnt_it->second, info.big_endian, info.is_bigtiff, file_size, path);
+            uint64_t total = 0u;
+            for (uint64_t c : info.strip_byte_counts) {
+                if (c > std::numeric_limits<uint64_t>::max() - total) {
+                    throw std::runtime_error("TIFF strip byte count overflow in '" + path + "'");
+                }
+                total += c;
+            }
+            info.total_strip_bytes = total;
+        }
+    }
+
+    return info;
+}
+
+bool is_streamable_rgb_tiff(const TiffImageInfo& info, std::string* reason) {
+    auto fail = [&](const std::string& msg) {
+        if (reason != nullptr) {
+            *reason = msg;
+        }
+        return false;
+    };
+    if (info.width == 0u || info.height == 0u) {
+        return fail("image dimensions must be positive");
+    }
+    if (info.is_tiled) {
+        return fail("tiled TIFFs are not supported; expected strip-based RGB TIFF");
+    }
+    if (info.photometric != 2u || info.samples_per_pixel != 3u) {
+        return fail("expected 3-channel RGB TIFF (photometric=RGB, samples=3)");
+    }
+    if (info.planar_config != 1u) {
+        return fail("planar TIFFs are not supported; expected chunky RGB");
+    }
+    if (!info.uniform_bits_per_sample || (info.bits_per_sample != 8u && info.bits_per_sample != 16u)) {
+        return fail("expected uniform 8-bit or 16-bit samples");
+    }
+    if (info.sample_format != 1u) {
+        return fail("expected unsigned integer samples (SampleFormat=1)");
+    }
+    if (info.compression != 1u && info.compression != 32773u) {
+        return fail(std::string("unsupported compression '") + compression_name(info.compression)
+                    + "' (expected uncompressed or PackBits)");
+    }
+    if (info.predictor != 1u) {
+        return fail("TIFF horizontal differencing predictor is not supported in direct stream mode");
+    }
+    if (info.orientation != 1u) {
+        return fail("non-default TIFF orientation (" + std::to_string(info.orientation) + ") is not supported");
+    }
+    if (info.strip_offsets.empty() || info.strip_offsets.size() != info.strip_byte_counts.size()) {
+        return fail("missing or mismatched StripOffsets / StripByteCounts");
+    }
+    for (size_t i = 0; i < info.strip_offsets.size(); ++i) {
+        const uint64_t off = info.strip_offsets[i];
+        const uint64_t cnt = info.strip_byte_counts[i];
+        if (off > info.file_size || cnt > info.file_size - off) {
+            return fail("strip " + std::to_string(i) + " lies outside file bounds");
+        }
+    }
+    const uint64_t itemsize = static_cast<uint64_t>(info.bits_per_sample / 8u);
+    const uint64_t row_bytes = static_cast<uint64_t>(info.width) * 3u * itemsize;
+    if (row_bytes == 0u || static_cast<uint64_t>(info.height) > std::numeric_limits<uint64_t>::max() / row_bytes) {
+        return fail("image byte size overflow");
+    }
+    const uint64_t expected_bytes = static_cast<uint64_t>(info.height) * row_bytes;
+    if (info.compression == 1u) {
+        if (info.total_strip_bytes != expected_bytes) {
+            return fail("uncompressed strip byte total (" + std::to_string(info.total_strip_bytes)
+                        + ") does not match expected frame size (" + std::to_string(expected_bytes) + ")");
+        }
+    } else {
+        const uint64_t rps = info.rows_per_strip > 0u
+            ? std::min<uint64_t>(info.rows_per_strip, info.height)
+            : static_cast<uint64_t>(info.height);
+        const uint64_t expected_strips = (static_cast<uint64_t>(info.height) + rps - 1u) / rps;
+        if (static_cast<uint64_t>(info.strip_offsets.size()) != expected_strips) {
+            return fail("PackBits strip count mismatch");
+        }
+    }
+    return true;
+}
+
+openfocus::TiffFrameSpec make_tiff_frame_spec(const TiffImageInfo& info, bool swap_rb) {
+    std::string reason;
+    if (!is_streamable_rgb_tiff(info, &reason)) {
+        throw std::runtime_error("Unsupported TIFF '" + info.path + "': " + reason);
+    }
+    openfocus::TiffFrameSpec spec{};
+    spec.path = info.path;
+    spec.big_endian = info.big_endian;
+    spec.swap_rb = swap_rb;
+    spec.normalize_gain = false;
+    spec.compression = info.compression;
+    spec.rows_per_strip = info.rows_per_strip;
+    spec.data_offset = info.strip_offsets[0];
+    spec.data_bytes = info.total_strip_bytes;
+    if (info.compression != 1u || info.strip_offsets.size() > 1u) {
+        spec.strip_offsets = info.strip_offsets;
+        spec.strip_byte_counts = info.strip_byte_counts;
+    }
+    return spec;
+}
+
+void write_rgb_tiff_atomic(
+    const std::string& output_path,
+    const void* rgb_pixels,
+    uint32_t width,
+    uint32_t height,
+    uint16_t bits_per_sample,
+    const std::string& software_tag
+) {
+    if (output_path.empty()) {
+        throw std::runtime_error("Output TIFF path is empty");
+    }
+    if (rgb_pixels == nullptr || width == 0u || height == 0u) {
+        throw std::runtime_error("Invalid image buffer for TIFF export");
+    }
+    if (bits_per_sample != 8u && bits_per_sample != 16u) {
+        throw std::runtime_error("Only 8-bit and 16-bit RGB TIFF output are supported");
+    }
+    const uint64_t itemsize = static_cast<uint64_t>(bits_per_sample / 8u);
+    const uint64_t pixel_bytes = static_cast<uint64_t>(width) * static_cast<uint64_t>(height) * 3u * itemsize;
+
+    const std::string software_z = software_tag + '\0';
+    const bool use_bigtiff = (pixel_bytes + 4096u > static_cast<uint64_t>(std::numeric_limits<uint32_t>::max()));
+    const bool be = host_is_big_endian();
+
+    std::vector<uint8_t> header;
+    header.reserve(512u);
+
+    constexpr uint16_t kNumTags = 12u;
+    if (!use_bigtiff) {
+        header.push_back(be ? 'M' : 'I');
+        header.push_back(be ? 'M' : 'I');
+        append_u16_native(header, 42u);
+        append_u32_native(header, 8u);  // IFD0 at byte 8
+
+        const uint32_t after_ifd = 8u + 2u + kNumTags * 12u + 4u;
+        const uint32_t bps_offset = after_ifd;
+        const uint32_t sf_offset = bps_offset + 6u;
+        const bool sw_inline = software_z.size() <= 4u;
+        const uint32_t sw_offset = sf_offset + 6u;
+        const uint32_t sw_end = sw_inline ? sw_offset : (sw_offset + static_cast<uint32_t>(software_z.size()));
+        const uint32_t pixel_offset = (sw_end + 7u) & ~7u;
+
+        append_u16_native(header, kNumTags);
+        append_classic_entry(header, kTagImageWidth, kTypeLong, 1u, width);
+        append_classic_entry(header, kTagImageLength, kTypeLong, 1u, height);
+        append_classic_entry(header, kTagBitsPerSample, kTypeShort, 3u, bps_offset);
+        append_classic_entry(header, kTagCompression, kTypeShort, 1u, 1u);
+        append_classic_entry(header, kTagPhotometric, kTypeShort, 1u, 2u);
+        append_classic_entry(header, kTagStripOffsets, kTypeLong, 1u, pixel_offset);
+        append_classic_entry(header, kTagSamplesPerPixel, kTypeShort, 1u, 3u);
+        append_classic_entry(header, kTagRowsPerStrip, kTypeLong, 1u, height);
+        append_classic_entry(header, kTagStripByteCounts, kTypeLong, 1u, static_cast<uint32_t>(pixel_bytes));
+        append_classic_entry(header, kTagPlanarConfig, kTypeShort, 1u, 1u);
+        if (sw_inline) {
+            uint32_t packed = 0u;
+            std::memcpy(&packed, software_z.data(), software_z.size());
+            append_classic_entry(header, kTagSoftware, kTypeAscii,
+                                 static_cast<uint32_t>(software_z.size()), packed);
+        } else {
+            append_classic_entry(header, kTagSoftware, kTypeAscii,
+                                 static_cast<uint32_t>(software_z.size()), sw_offset);
+        }
+        append_classic_entry(header, kTagSampleFormat, kTypeShort, 3u, sf_offset);
+        append_u32_native(header, 0u);  // next IFD = 0
+
+        append_u16_native(header, bits_per_sample);
+        append_u16_native(header, bits_per_sample);
+        append_u16_native(header, bits_per_sample);
+        append_u16_native(header, 1u);
+        append_u16_native(header, 1u);
+        append_u16_native(header, 1u);
+        if (!sw_inline) {
+            header.insert(header.end(), software_z.begin(), software_z.end());
+        }
+        while (header.size() < pixel_offset) {
+            header.push_back(0u);
+        }
+    } else {
+        header.push_back(be ? 'M' : 'I');
+        header.push_back(be ? 'M' : 'I');
+        append_u16_native(header, 43u);
+        append_u16_native(header, 8u);
+        append_u16_native(header, 0u);
+        append_u64_native(header, 16u);  // IFD0 at byte 16
+
+        const uint64_t after_ifd = 16u + 8u + static_cast<uint64_t>(kNumTags) * 20u + 8u;
+        const bool sw_inline = software_z.size() <= 8u;
+        const uint64_t sw_offset = after_ifd;
+        const uint64_t sw_end = sw_inline ? after_ifd : (sw_offset + software_z.size());
+        const uint64_t pixel_offset = (sw_end + 7u) & ~uint64_t{7u};
+
+        append_u64_native(header, kNumTags);
+        append_bigtiff_entry(header, kTagImageWidth, kTypeLong, 1u, width);
+        append_bigtiff_entry(header, kTagImageLength, kTypeLong, 1u, height);
+        append_bigtiff_entry(header, kTagBitsPerSample, kTypeShort, 3u, bits_per_sample);
+        append_bigtiff_entry(header, kTagCompression, kTypeShort, 1u, 1u);
+        append_bigtiff_entry(header, kTagPhotometric, kTypeShort, 1u, 2u);
+        append_bigtiff_entry(header, kTagStripOffsets, kTypeLong8, 1u, pixel_offset);
+        append_bigtiff_entry(header, kTagSamplesPerPixel, kTypeShort, 1u, 3u);
+        append_bigtiff_entry(header, kTagRowsPerStrip, kTypeLong, 1u, height);
+        append_bigtiff_entry(header, kTagStripByteCounts, kTypeLong8, 1u, pixel_bytes);
+        append_bigtiff_entry(header, kTagPlanarConfig, kTypeShort, 1u, 1u);
+        if (sw_inline) {
+            uint64_t packed = 0u;
+            std::memcpy(&packed, software_z.data(), software_z.size());
+            append_bigtiff_entry(header, kTagSoftware, kTypeAscii, software_z.size(), packed);
+        } else {
+            append_bigtiff_entry(header, kTagSoftware, kTypeAscii, software_z.size(), sw_offset);
+        }
+        append_bigtiff_entry(header, kTagSampleFormat, kTypeShort, 3u, 1u);
+        append_u64_native(header, 0u);  // next IFD = 0
+
+        if (!sw_inline) {
+            header.insert(header.end(), software_z.begin(), software_z.end());
+        }
+        while (header.size() < pixel_offset) {
+            header.push_back(0u);
+        }
+    }
+
+    const std::filesystem::path target_path = std::filesystem::u8path(output_path);
+    const std::filesystem::path parent = target_path.parent_path();
+    if (!parent.empty()) {
+        std::error_code ec;
+        if (!std::filesystem::exists(parent, ec) || !std::filesystem::is_directory(parent, ec)) {
+            throw std::runtime_error("Output directory does not exist: '" + parent.u8string() + "'");
+        }
+    }
+
+    const std::filesystem::path tmp_path = make_temp_sibling_path(target_path);
+    try {
+        {
+            std::ofstream out(tmp_path, std::ios::binary | std::ios::trunc);
+            if (!out) {
+                throw std::runtime_error("Cannot create temporary TIFF file: '" + tmp_path.u8string() + "'");
+            }
+            write_all_stream(out, header.data(), static_cast<uint64_t>(header.size()), output_path);
+            write_all_stream(out, static_cast<const uint8_t*>(rgb_pixels), pixel_bytes, output_path);
+            out.flush();
+            if (!out) {
+                throw std::runtime_error("Failed flushing TIFF output: '" + output_path + "'");
+            }
+        }
+        replace_file_atomic(tmp_path, target_path, output_path);
+    } catch (...) {
+        std::error_code rm_ec;
+        std::filesystem::remove(tmp_path, rm_ec);
+        throw;
+    }
+}
+
+const char* compression_name(uint16_t code) noexcept {
+    switch (code) {
+        case 1u: return "none";
+        case 5u: return "lzw";
+        case 7u: return "jpeg";
+        case 8u:
+        case 32946u: return "deflate";
+        case 32773u: return "packbits";
+        case 50000u: return "zstd";
+        default: return "other";
+    }
+}
+
+const char* photometric_name(uint16_t code) noexcept {
+    switch (code) {
+        case 0u: return "miniswhite";
+        case 1u: return "minisblack";
+        case 2u: return "rgb";
+        case 3u: return "palette";
+        case 5u: return "cmyk";
+        case 6u: return "ycbcr";
+        default: return "other";
+    }
+}
+
+const char* sample_format_name(uint16_t code) noexcept {
+    switch (code) {
+        case 1u: return "uint";
+        case 2u: return "int";
+        case 3u: return "float";
+        default: return "unknown";
+    }
+}
+
+}  // namespace openfocus::native_cli

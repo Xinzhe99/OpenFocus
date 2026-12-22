@@ -1,0 +1,381 @@
+"""End-to-end tests for the standalone pure-C++17 openfocus-native CLI."""
+from __future__ import annotations
+
+import json
+import os
+from pathlib import Path
+import re
+import shutil
+import statistics
+import subprocess
+import sys
+import time
+
+import numpy as np
+import pytest
+import tifffile
+
+from constants import APP_VERSION
+from fusion_methods.openfocus_a import openfocus_a_impl
+from fusion_methods.openfocus_bc import openfocus_b_impl, openfocus_c_impl
+from utils.image_utils import quantize_fuse_output
+
+
+ROOT = Path(__file__).resolve().parents[1]
+CMAKE_TEXT = (ROOT / "CMakeLists.txt").read_text(encoding="utf-8")
+NATIVE_CLI_SOURCES = (
+    "cpp/native_cli_main.cpp",
+    "cpp/native_tiff_io.hpp",
+    "cpp/native_tiff_io.cpp",
+)
+
+
+def _find_built_binary(build_dir: Path) -> Path:
+    names = ("openfocus-native.exe", "openfocus-native")
+    candidates = [
+        *(build_dir / name for name in names),
+        *(build_dir / "Release" / name for name in names),
+        *(build_dir / "RelWithDebInfo" / name for name in names),
+    ]
+    for path in candidates:
+        if path.is_file():
+            return path
+    raise FileNotFoundError(f"openfocus-native executable not found under {build_dir}")
+
+
+def _make_synthetic_focus_stack(
+    *,
+    num_frames: int = 5,
+    height: int = 128,
+    width: int = 160,
+    dtype: np.dtype = np.dtype(np.uint8),
+) -> list[np.ndarray]:
+    """Generate a deterministic RGB stack where each Z-slice is sharpest in its own band."""
+    yy, xx = np.mgrid[0:height, 0:width].astype(np.float32)
+    scale = 255.0 if dtype == np.uint8 else 65535.0
+
+    # Rich high-frequency RGB texture so all three channels carry distinct contrast.
+    r_tex = 0.5 + 0.35 * np.sin(xx * 0.45) * np.cos(yy * 0.35) + 0.12 * np.cos((xx + yy) * 0.7)
+    g_tex = 0.5 + 0.35 * np.cos(xx * 0.31 + 0.4) * np.sin(yy * 0.52) + 0.12 * np.sin((xx - yy) * 0.6)
+    b_tex = 0.5 + 0.35 * np.sin(xx * 0.62 + 1.1) * np.sin(yy * 0.41 + 0.2) + 0.10 * np.cos(xx * 0.9)
+    sharp = np.stack([r_tex, g_tex, b_tex], axis=-1)
+    sharp = np.clip(sharp, 0.05, 0.95)
+
+    # Smooth low-frequency base to represent out-of-focus blur cleanly without OpenCV dependency.
+    base_r = 0.45 + 0.15 * (xx / max(1, width - 1))
+    base_g = 0.50 + 0.12 * (yy / max(1, height - 1))
+    base_b = 0.48 - 0.10 * (xx / max(1, width - 1))
+    blurred = np.stack([base_r, base_g, base_b], axis=-1)
+
+    frames: list[np.ndarray] = []
+    centers = np.linspace(0.12 * width, 0.88 * width, num_frames, dtype=np.float32)
+    sigma = max(10.0, width / (num_frames * 1.3))
+    for cx in centers:
+        focus_mask = np.exp(-0.5 * ((xx - cx) / sigma) ** 2)[:, :, None]
+        blended = focus_mask * sharp + (1.0 - focus_mask) * blurred
+        quantized = np.clip(np.rint(blended * scale), 0.0, scale).astype(dtype)
+        frames.append(np.ascontiguousarray(quantized))
+    return frames
+
+
+def _run_python_reference(method: str, rgb_frames: list[np.ndarray], *, radius: int = 8, smoothing: float = 4.0) -> np.ndarray:
+    """Run Python OpenFocus A/B/C reference path on RGB frames (converted to/from BGR)."""
+    bgr_frames = [np.ascontiguousarray(frame[:, :, ::-1]) for frame in rgb_frames]
+    is_16bit = rgb_frames[0].dtype == np.uint16
+    if method == "a":
+        raw = openfocus_a_impl(
+            bgr_frames,
+            kernel_size=2 * radius + 1,
+            blend_smoothing=smoothing,
+            thread_count=2,
+            use_gpu=False,
+        )
+    elif method == "b":
+        raw = openfocus_b_impl(
+            bgr_frames,
+            kernel_size=2 * radius + 1,
+            depth_smoothing=smoothing * 0.24,
+            feather=3,
+            thread_count=2,
+            use_gpu=False,
+        )
+    elif method == "c":
+        raw = openfocus_c_impl(
+            bgr_frames,
+            blend_smoothing=smoothing * 0.6,
+            thread_count=2,
+            use_gpu=False,
+        )
+    else:
+        raise ValueError(f"unexpected method {method!r}")
+
+    quantized = quantize_fuse_output(raw, is_16bit)
+    return np.ascontiguousarray(quantized[:, :, ::-1])
+
+
+@pytest.fixture(scope="session")
+def native_cli_binary():
+    """Build standalone openfocus-native with OPENFOCUS_BUILD_PYTHON=OFF under .tmp/."""
+    cmake = shutil.which("cmake")
+    if cmake is None:
+        pytest.skip("cmake is not available")
+
+    tmp_root = ROOT / ".tmp"
+    tmp_root.mkdir(parents=True, exist_ok=True)
+    build_dir = tmp_root / f"pytest-native-cli-build-{os.getpid()}"
+    if build_dir.exists():
+        shutil.rmtree(build_dir, ignore_errors=True)
+    build_dir.mkdir(parents=True, exist_ok=True)
+
+    try:
+        configure_cmd = [
+            cmake,
+            "-S", str(ROOT),
+            "-B", str(build_dir),
+            "-DCMAKE_BUILD_TYPE=Release",
+            "-DOPENFOCUS_BUILD_PYTHON=OFF",
+            "-DOPENFOCUS_BUILD_NATIVE_CLI=ON",
+        ]
+        if shutil.which("ninja") is not None:
+            configure_cmd.extend(["-G", "Ninja"])
+        subprocess.run(configure_cmd, check=True, capture_output=True, text=True)
+
+        build_cmd = [
+            cmake,
+            "--build", str(build_dir),
+            "--target", "openfocus-native",
+            "--config", "Release",
+            "--parallel", str(max(1, os.cpu_count() or 2)),
+        ]
+        subprocess.run(build_cmd, check=True, capture_output=True, text=True)
+        binary = _find_built_binary(build_dir)
+        yield binary
+    finally:
+        shutil.rmtree(build_dir, ignore_errors=True)
+
+
+@pytest.mark.parametrize("source", NATIVE_CLI_SOURCES)
+def test_native_cli_sources_are_pure_cpp17(source: str):
+    text = (ROOT / source).read_text(encoding="utf-8", errors="replace")
+    assert not re.search(r'#\s*include\s*[<"](?:nanobind|Python\.h|Qt|Q[A-Z]|opencv2)', text), (
+        f"{source} must not include Python, nanobind, Qt, or OpenCV headers"
+    )
+
+
+def test_cmake_option_defaults_off_for_packaging_isolation():
+    assert re.search(
+        r'option\s*\(\s*OPENFOCUS_BUILD_NATIVE_CLI\s+"[^"]*"\s+OFF\s*\)',
+        CMAKE_TEXT,
+    ), "OPENFOCUS_BUILD_NATIVE_CLI must default to OFF so Python wheel packaging is unaffected"
+
+
+def test_version_and_help(native_cli_binary: Path):
+    ver = subprocess.run([str(native_cli_binary), "--version"], capture_output=True, text=True, check=False)
+    assert ver.returncode == 0
+    assert ver.stdout.strip() == f"openfocus-native {APP_VERSION}"
+
+    hlp = subprocess.run([str(native_cli_binary), "--help"], capture_output=True, text=True, check=False)
+    assert hlp.returncode == 0
+    for token in ("info", "fuse", "--method", "--output", "--radius", "--smoothing", "--threads", "--benchmark"):
+        assert token in hlp.stdout
+
+    if sys.platform.startswith("linux") and shutil.which("ldd"):
+        ldd = subprocess.run(["ldd", str(native_cli_binary)], capture_output=True, text=True, check=True)
+        lowered = ldd.stdout.lower()
+        for forbidden in ("libpython", "libqt", "libopencv", "libtiff"):
+            assert forbidden not in lowered, f"openfocus-native must not link {forbidden}:\n{ldd.stdout}"
+
+
+def test_info_command_variants(native_cli_binary: Path, tmp_path: Path):
+    rgb8 = np.zeros((32, 48, 3), dtype=np.uint8)
+    rgb16 = np.zeros((40, 24, 3), dtype=np.uint16)
+    gray8 = np.zeros((20, 20), dtype=np.uint8)
+
+    p_u8 = tmp_path / "u8_uncomp.tif"
+    p_u16_ms = tmp_path / "u16_multistrip_be.tif"
+    p_pb = tmp_path / "u8_packbits.tif"
+    p_gray = tmp_path / "gray8.tif"
+
+    tifffile.imwrite(p_u8, rgb8, photometric="rgb", compression=None)
+    tifffile.imwrite(p_u16_ms, rgb16, photometric="rgb", compression=None, rowsperstrip=8, byteorder=">")
+    tifffile.imwrite(p_pb, rgb8, photometric="rgb", compression="packbits", rowsperstrip=8)
+    tifffile.imwrite(p_gray, gray8, photometric="minisblack", compression=None)
+
+    res_human = subprocess.run([str(native_cli_binary), "info", str(p_u8)], capture_output=True, text=True, check=False)
+    assert res_human.returncode == 0
+    assert "48 x 32" in res_human.stdout
+    assert "8-bit" in res_human.stdout
+    assert "streamable:     yes" in res_human.stdout
+
+    res_json = subprocess.run(
+        [str(native_cli_binary), "info", "--json", str(p_u8), str(p_u16_ms), str(p_pb), str(p_gray)],
+        capture_output=True, text=True, check=False,
+    )
+    assert res_json.returncode == 0
+    records = json.loads(res_json.stdout)
+    assert len(records) == 4
+
+    assert records[0]["width"] == 48 and records[0]["height"] == 32
+    assert records[0]["bits_per_sample"] == 8 and records[0]["channels"] == 3
+    assert records[0]["compression"] == "none" and records[0]["streamable"] is True
+
+    assert records[1]["width"] == 24 and records[1]["height"] == 40
+    assert records[1]["bits_per_sample"] == 16 and records[1]["endian"] == "big"
+    assert records[1]["strip_count"] == 5 and records[1]["streamable"] is True
+
+    assert records[2]["compression"] == "packbits" and records[2]["strip_count"] == 4
+    assert records[2]["streamable"] is True
+
+    assert records[3]["channels"] == 1 and records[3]["streamable"] is False
+    assert "streamable_reason" in records[3]
+
+
+def test_error_handling(native_cli_binary: Path, tmp_path: Path):
+    # Unknown subcommand -> usage error (2)
+    r = subprocess.run([str(native_cli_binary), "bogus"], capture_output=True, text=True, check=False)
+    assert r.returncode == 2
+
+    # Missing output -> usage error (2)
+    f1 = tmp_path / "f1.tif"
+    f2 = tmp_path / "f2.tif"
+    f_mismatch = tmp_path / "f_mismatch.tif"
+    f_u16 = tmp_path / "f_u16.tif"
+    f_corrupt = tmp_path / "corrupt.tif"
+    tifffile.imwrite(f1, np.zeros((32, 32, 3), dtype=np.uint8), photometric="rgb")
+    tifffile.imwrite(f2, np.zeros((32, 32, 3), dtype=np.uint8), photometric="rgb")
+    tifffile.imwrite(f_mismatch, np.zeros((32, 40, 3), dtype=np.uint8), photometric="rgb")
+    tifffile.imwrite(f_u16, np.zeros((32, 32, 3), dtype=np.uint16), photometric="rgb")
+    f_corrupt.write_bytes(b"not a tiff file at all")
+
+    r = subprocess.run([str(native_cli_binary), "fuse", "--method", "a", str(f1), str(f2)],
+                       capture_output=True, text=True, check=False)
+    assert r.returncode == 2
+
+    # Invalid method -> usage error (2)
+    r = subprocess.run([str(native_cli_binary), "fuse", "--method", "z", "-o", str(tmp_path / "o.tif"), str(f1), str(f2)],
+                       capture_output=True, text=True, check=False)
+    assert r.returncode == 2
+
+    # Fewer than 2 frames -> usage error (2)
+    r = subprocess.run([str(native_cli_binary), "fuse", "--method", "a", "-o", str(tmp_path / "o.tif"), str(f1)],
+                       capture_output=True, text=True, check=False)
+    assert r.returncode == 2
+
+    # Missing file -> processing error (1)
+    r = subprocess.run([str(native_cli_binary), "fuse", "--method", "a", "-o", str(tmp_path / "o.tif"),
+                        str(f1), str(tmp_path / "does_not_exist.tif")],
+                       capture_output=True, text=True, check=False)
+    assert r.returncode == 1
+    assert "not found" in r.stderr.lower()
+
+    # Corrupt file -> processing error (1)
+    r = subprocess.run([str(native_cli_binary), "info", str(f_corrupt)],
+                       capture_output=True, text=True, check=False)
+    assert r.returncode == 1
+
+    # Mismatched dimensions -> processing error (1)
+    r = subprocess.run([str(native_cli_binary), "fuse", "--method", "b", "-o", str(tmp_path / "o.tif"),
+                        str(f1), str(f_mismatch)],
+                       capture_output=True, text=True, check=False)
+    assert r.returncode == 1
+    assert "does not match" in r.stderr.lower()
+
+    # Mismatched bit depths -> processing error (1)
+    r = subprocess.run([str(native_cli_binary), "fuse", "--method", "c", "-o", str(tmp_path / "o.tif"),
+                        str(f1), str(f_u16)],
+                       capture_output=True, text=True, check=False)
+    assert r.returncode == 1
+    assert "does not match" in r.stderr.lower()
+
+
+@pytest.mark.parametrize("method", ("a", "b", "c"))
+@pytest.mark.parametrize("dtype", (np.uint8, np.uint16), ids=("u8", "u16"))
+def test_fuse_parity_with_python_reference(native_cli_binary: Path, tmp_path: Path, method: str, dtype):
+    frames = _make_synthetic_focus_stack(num_frames=5, height=128, width=160, dtype=np.dtype(dtype))
+    frame_paths: list[Path] = []
+    for idx, img in enumerate(frames):
+        path = tmp_path / f"frame_{idx:02d}.tif"
+        # Exercise single-strip, multi-strip, and PackBits inputs in the same stack.
+        if idx == 1:
+            tifffile.imwrite(path, img, photometric="rgb", compression=None, rowsperstrip=32)
+        elif idx == 2:
+            tifffile.imwrite(path, img, photometric="rgb", compression="packbits", rowsperstrip=32)
+        elif idx == 3 and dtype == np.uint16:
+            tifffile.imwrite(path, img, photometric="rgb", compression=None, byteorder=">")
+        else:
+            tifffile.imwrite(path, img, photometric="rgb", compression=None)
+        frame_paths.append(path)
+
+    out_path = tmp_path / f"fused_{method}_{np.dtype(dtype).name}.tif"
+    cmd = [
+        str(native_cli_binary),
+        "fuse",
+        "--method", method,
+        "--radius", "8",
+        "--smoothing", "4",
+        "--threads", "2",
+        "--benchmark",
+        "--json",
+        "--output", str(out_path),
+        *(str(p) for p in frame_paths),
+    ]
+    res = subprocess.run(cmd, capture_output=True, text=True, check=False)
+    assert res.returncode == 0, f"stderr: {res.stderr}"
+    payload = json.loads(res.stdout)
+    assert payload["status"] == "ok"
+    assert payload["method"] == f"openfocus_{method}"
+    assert payload["frames"] == len(frames)
+    assert payload["width"] == 160 and payload["height"] == 128
+    assert payload["bits_per_sample"] == (8 if dtype == np.uint8 else 16)
+    assert payload["benchmark"]["total_ms"] >= 0.0
+    assert out_path.is_file()
+    # Atomic write must not leave any sibling temp files behind.
+    assert not list(tmp_path.glob(".*.tmp.*"))
+
+    native_out = tifffile.imread(out_path)
+    assert native_out.shape == (128, 160, 3)
+    assert native_out.dtype == np.dtype(dtype)
+
+    ref_out = _run_python_reference(method, frames, radius=8, smoothing=4.0)
+    assert ref_out.shape == native_out.shape
+    assert ref_out.dtype == native_out.dtype
+
+    abs_diff = np.abs(native_out.astype(np.int64) - ref_out.astype(np.int64))
+    max_diff = int(abs_diff.max())
+    mean_diff = float(abs_diff.mean())
+    print(
+        f"[parity] method={method} dtype={np.dtype(dtype).name}: "
+        f"max_abs_diff={max_diff}, mean_abs_diff={mean_diff:.6f}, "
+        f"fuse_ms={payload['benchmark']['fuse_ms']:.2f}"
+    )
+
+    if dtype == np.uint8:
+        assert max_diff <= 1, f"u8 method={method}: max_diff={max_diff}, mean_diff={mean_diff}"
+        assert mean_diff <= 0.05
+    else:
+        # 16-bit full scale is 65535; RGB vs BGR float32 addition order differs at most ~1-2 LSB.
+        assert max_diff <= 4, f"u16 method={method}: max_diff={max_diff}, mean_diff={mean_diff}"
+        assert mean_diff <= 0.25
+
+
+def test_cold_start_latency_vs_python_cli(native_cli_binary: Path):
+    def _measure(cmd: list[str], runs: int) -> float:
+        samples = []
+        for _ in range(runs):
+            t0 = time.perf_counter()
+            res = subprocess.run(cmd, capture_output=True, text=True, check=False)
+            dt_ms = (time.perf_counter() - t0) * 1000.0
+            assert res.returncode == 0, f"{cmd} failed: {res.stderr}"
+            samples.append(dt_ms)
+        return statistics.median(samples)
+
+    native_ms = _measure([str(native_cli_binary), "--help"], runs=5)
+    python_ms = _measure([sys.executable, "-m", "core.cli", "--help"], runs=3)
+    speedup = python_ms / max(native_ms, 0.01)
+    print(
+        f"[cold-start] openfocus-native --help={native_ms:.2f} ms vs "
+        f"python -m core.cli --help={python_ms:.2f} ms ({speedup:.1f}x faster)"
+    )
+    assert native_ms < python_ms, (
+        f"Expected openfocus-native ({native_ms:.2f} ms) to cold-start faster than Python CLI ({python_ms:.2f} ms)"
+    )
