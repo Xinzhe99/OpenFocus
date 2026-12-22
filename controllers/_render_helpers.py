@@ -1,4 +1,5 @@
 """Pure helpers, constants, and lightweight Qt signals for RenderManager."""
+import sys
 from time import monotonic
 
 from PyQt6.QtCore import QObject, QThread, Qt, pyqtSignal, pyqtSlot
@@ -33,6 +34,12 @@ _ALIGNMENT_REASON_KEYS = {
     "homography estimation failed": "alignment_reason_homography_failed",
     "ECC failed to converge": "alignment_reason_ecc_failed",
 }
+
+
+def _rm_attr(name: str, default=None):
+    """Resolve monkeypatchable symbols through controllers.render_manager when loaded."""
+    mod = sys.modules.get("controllers.render_manager")
+    return getattr(mod, name, default) if mod is not None else default
 
 
 def _lazy(module, name):
