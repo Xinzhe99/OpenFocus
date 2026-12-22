@@ -62,7 +62,7 @@ def folder_video_files(folder_path: str, exclude_paths=()) -> list[tuple[str, st
     return videos
 
 
-def expand_batch_video_folders(paths, *, exclude_paths=()) -> list[str]:
+def expand_batch_video_folders(paths, *, exclude_paths=(), listing_errors=None) -> list[str]:
     """Expand video-only batch directories into their contained video stack files.
 
     Directories containing direct image files (or subfolders with image files)
@@ -92,6 +92,12 @@ def expand_batch_video_folders(paths, *, exclude_paths=()) -> list[str]:
                     ((e.name, e.path) for e in entries if not e.name.startswith((".", "~")) and e.is_dir()),
                     key=lambda item: natural_sort_key(item[0]),
                 )
+        except OSError as exc:
+            if listing_errors is not None:
+                listing_errors[path] = exc
+            expanded.append(path)
+            continue
+        try:
             nested_videos: list[str] = []
             has_image_subdir = False
             for _, sub_path in subdirs:

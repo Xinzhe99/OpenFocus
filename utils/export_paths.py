@@ -203,6 +203,8 @@ def batch_result_among_inputs(folders, stacks, output_type, output_path, extensi
         inputs = []
         excluded = exclude_paths if isinstance(exclude_paths, PathIdentitySet) else PathIdentitySet(exclude_paths)
         for folder in folders:
+            if listing_errors is not None and folder in listing_errors:
+                continue
             if os.path.isfile(folder):
                 inputs.append(folder)
                 plan_result(os.path.dirname(os.path.abspath(folder)),

@@ -889,6 +889,11 @@ if(MSVC)
 else()
   target_compile_options(gpu_runtime_harness PRIVATE -Wall -Wextra -Werror)
 endif()
+if(MINGW)
+  target_link_options(mock_incomplete_icd PRIVATE -static -static-libgcc -static-libstdc++)
+  target_link_options(mock_opencl_icd PRIVATE -static -static-libgcc -static-libstdc++)
+  target_link_options(gpu_runtime_harness PRIVATE -static -static-libgcc -static-libstdc++)
+endif()
 """,
         encoding="utf-8",
     )
