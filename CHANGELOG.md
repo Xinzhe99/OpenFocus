@@ -5,13 +5,60 @@ Format based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+## [2.2.2] - 2026-12-22
+
 ### Added
-- Wipe side A can show an output, picked by name, instead of a source frame,
-  so two renders can be compared directly. Side B is picked by name too: its
-  "Latest result" checkbox and slider become one list whose first entry,
-  "Selected output", follows the Output list as before, and a picked output
-  stays on B when new renders arrive or rows are reordered. Both sides name
-  the output they show.
+- **Match Frame Sizes (`Align & Crop`)**: added an `align_crop` mode for
+  mixed-size image stacks that aligns frames and crops to a common intersection
+  across GUI, Render Queue, Batch Processing, Watch Folder, CLI, Recipes,
+  Project Files, and Control Channel (#879).
+- **Wipe Compare output pickers**: Wipe side A can show an output picked by name
+  instead of a source frame, so two renders can be compared directly (including
+  Space-hold peek). Side B is picked by name too: its "Latest result" checkbox
+  and slider become one list whose first entry, "Selected output", follows the
+  Output list as before, and a picked output stays on B when new renders arrive
+  or rows are reordered. Both sides name the output they show (#866, #889).
+- **Expanded video stack support (`.mkv` and 18 formats)**: unified
+  `constants.VIDEO_EXTS` (`.mp4`, `.mov`, `.avi`, `.mkv`, `.webm`, `.m4v`,
+  `.mts`, `.m2ts`, `.ts`, `.flv`, `.wmv`, `.mpg`, `.mpeg`, `.3gp`, `.ogv`,
+  `.mxf`, `.vob`, `.asf`) across GUI pickers, drag-and-drop, Batch Processing
+  (folder-of-videos discovery), Watch Folder, and CLI (`fuse`, `batch`,
+  `inspect`, `video`), with automatic `cv2.CAP_FFMPEG` fallback and hardened
+  container metadata probing (#881).
+- **Pure C++17 native engine, standalone CLI, C11 ABI v1.3.0 & OpenCL runtime**:
+  decoupled all native kernels into zero-Python `openfocus_core` (`OF-CPP-001`
+  and `OF-CPP-002` guardrails), added the standalone `openfocus-native` CLI
+  (OpenFocus A/B/C, ECC, OpenFocusAlign, Exposure Matching, and `devices`),
+  versioned C11 ABI v1.3.0 (`libopenfocus_c` with 39 pure `of_*` symbols
+  including async `NativeSession`, `of_canvas_*`, and `of_gpu_*`), a zero-SDK
+  dynamic OpenCL 1.2 runtime with bounded `DeviceBufferPool`, and a C++17
+  tile/mipmap `DisplayPyramid` canvas, wipe, and brush engine (#868, #869, #871,
+  #872, #873, #875, #876, #882, #884, #887).
+
+### Changed
+- Wired the C++17 8K `DisplayPyramid` canvas engine into Wipe Compare, Retouch,
+  Main Preview, and Method Compare hot paths for smoother zoom, pan, wipe, and
+  brush interaction (#877, #880, #889).
+- Completed PyQt6 and desktop UI decoupling from headless `core/`, `utils/`, and
+  `locales/` (`headless_qt_desktop_imports: {}`), and decomposed `main.py`,
+  `core/source_frames.py`, `core/registration.py`, `controllers/render_manager.py`,
+  `dialogs/gallery_hub.py`, `dialogs/depthmap.py`, and `dialogs/retouch.py` into
+  cohesive submodules (#870, #874, #878, #883, #886).
+- Accelerated 1,000-frame source list batch toggles by 6× (#885).
+- Incremental in-app updates cover the five most recent published stable
+  releases: eligible OpenFocus 2.1.7–2.2.1 installations on Windows x64,
+  macOS Apple silicon, macOS Intel, and Linux x86-64 can update to 2.2.2 with a
+  smaller download.
+
+### Fixed
+- Guarded `RenderQueueStore` against late render results arriving after widget
+  destruction, flushed deferred Qt deletions cleanly, and released mouse
+  double-click state cleanly (#867, #890).
+- Prevented `GalleryController.start()`'s delayed startup timer from overwriting
+  an already populated showcase or closing an open danmaku composer (#891).
+- Fixed single-instance `QLocalSocket` garbage-collection races, batch preflight
+  directory rescanning, macOS test/lifecycle races, and cross-platform MinGW /
+  4-OS CI build and test stability (#885, #888, #891).
 
 ## [2.2.1] - 2026-12-20
 
