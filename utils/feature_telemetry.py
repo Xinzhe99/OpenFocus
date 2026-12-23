@@ -474,13 +474,13 @@ def _open_with_tls_guard(request: urllib.request.Request, *, timeout: float,
         return sender(urllib.request.urlopen, request, timeout=timeout)
     raw = urllib.request.getproxies()
     routes = _tls._proxy_routes(raw)
-    if ("all" in raw or "socks" in raw
-            or any(not isinstance(v, str) or not _tls._is_supported_http_proxy(v) for v in routes.values())):
-        opener = urllib.request.build_opener(_tls._HTTPProxyHandler(routes), _tls.https_handler())
-        _guard()
-        return opener.open(request, timeout=timeout)
     ctx = _tls.create_ssl_context()
     _guard()
+    if (urllib.request.urlopen is _tls._REAL_STDLIB_URLOPEN
+            or "all" in raw or "socks" in raw
+            or any(not isinstance(v, str) or not _tls._is_supported_http_proxy(v) for v in routes.values())):
+        opener = urllib.request.build_opener(_tls._HTTPProxyHandler(routes), _tls.https_handler(context=ctx))
+        return opener.open(request, timeout=timeout)
     return urllib.request.urlopen(request, timeout=timeout, context=ctx)
 
 
