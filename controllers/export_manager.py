@@ -1292,6 +1292,8 @@ class ExportManager:
 
     def _resolve_stack_target(self, target_type: str, *, no_raw_text_key: str = "msg_no_input_images_text",
                               no_raw_title_key: str = "msg_no_input_images_title"):
+        if target_type not in ("registered", "input"):
+            raise ValueError(f"Unsupported stack export target: {target_type!r}")
         window = self.window
         if target_type == "registered":
             if not window.registration_results:

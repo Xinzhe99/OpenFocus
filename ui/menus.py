@@ -187,19 +187,19 @@ def _stack_export_entries(window: QMainWindow, suffix: str, target_type: str, fo
         folder_opts["shortcut"] = folder_shortcut
     return (
         (f"action_save_folder_{suffix}", folder_slot, folder_opts),
-        (f"action_save_gif_{suffix}", lambda t=target_type: window.export_manager.save_as_gif(target_type=t), {"text_key": "action_save_gif", "trans_key": "action_save_gif"}),
-        (f"action_save_mtiff_{suffix}", lambda t=target_type: window.export_manager.save_stack_as_multipage_tiff(t), {"text_key": "action_save_multipage_tiff", "trans_key": "action_save_multipage_tiff"}),
-        (f"action_save_video_{suffix}", lambda t=target_type: window.export_manager.save_as_video(target_type=t), {"text_key": "action_save_video", "trans_key": "action_save_video"}),
+        (f"action_save_gif_{suffix}", lambda _checked=False, t=target_type: window.export_manager.save_as_gif(target_type=t), {"text_key": "action_save_gif", "trans_key": "action_save_gif"}),
+        (f"action_save_mtiff_{suffix}", lambda _checked=False, t=target_type: window.export_manager.save_stack_as_multipage_tiff(t), {"text_key": "action_save_multipage_tiff", "trans_key": "action_save_multipage_tiff"}),
+        (f"action_save_video_{suffix}", lambda _checked=False, t=target_type: window.export_manager.save_as_video(target_type=t), {"text_key": "action_save_video", "trans_key": "action_save_video"}),
     )
 
 
 def _target_remove_entries(action_prefix: str, text_prefix: str, remover, targets: tuple[str, ...]) -> tuple:
     entries: list = [
-        (f"{action_prefix}{where}", lambda w=where: remover(w), {"text_key": f"{text_prefix}{where}", "trans_key": f"{text_prefix}{where}"})
+        (f"{action_prefix}{where}", lambda _checked=False, w=where: remover(w), {"text_key": f"{text_prefix}{where}", "trans_key": f"{text_prefix}{where}"})
         for where in targets
     ]
     entries.append(None)
-    entries.append((f"{action_prefix}all", lambda: remover("all"), {"text_key": f"{text_prefix}all", "trans_key": f"{text_prefix}all"}))
+    entries.append((f"{action_prefix}all", lambda _checked=False: remover("all"), {"text_key": f"{text_prefix}all", "trans_key": f"{text_prefix}all"}))
     return tuple(entries)
 
 

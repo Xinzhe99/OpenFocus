@@ -146,6 +146,40 @@ def test_align_crop_gui_entries_align_and_export_video(control_window, tmp_path,
     assert result.frame_count == 3 and dest.is_file()
 
 
+def test_align_crop_save_registered_video_menu_action_exports_aligned_frames(control_window, monkeypatch):
+    from tests.test_control_channel import wait_until
+
+    window = control_window
+    frames = _make_mixed_size_asymmetric_crops(seed=29)
+    window.raw_images = list(frames)
+    window.base_images = list(frames)
+    window.image_filenames = ["m0.png", "m1.png", "m2.png"]
+    assert window.transform_manager.reload_image_stack()
+
+    window.ui_objs["action_align_crop_stack"].trigger()
+    assert wait_until(lambda: window.render_manager.last_state == "done" and not window.render_manager.is_pipeline_busy(), timeout=15.0)
+
+    captured: list[tuple[str, tuple[tuple[int, ...], ...]]] = []
+    orig_resolve = window.export_manager._resolve_stack_target
+
+    def spy_resolve(target_type, **kwargs):
+        resolved = orig_resolve(target_type, **kwargs)
+        assert resolved is not None
+        captured.append((target_type, tuple(tuple(f.shape) for f in resolved[0])))
+        return None  # stop before opening modal file dialog
+
+    monkeypatch.setattr(window.export_manager, "_resolve_stack_target", spy_resolve)
+    window.ui_objs["action_save_video_reg"].trigger()
+    assert len(captured) == 1
+    target_type, shapes = captured[0]
+    assert target_type == "registered"
+    assert len(shapes) == 3 and len(set(shapes)) == 1
+    assert shapes != tuple(tuple(f.shape) for f in frames)
+
+    with pytest.raises(ValueError, match="Unsupported stack export target"):
+        orig_resolve(False)  # type: ignore[arg-type]
+
+
 def test_align_crop_project_restore_and_recipe_rejection(control_window, tmp_path):
     from core.recipes import capture_project_recipe
     from utils import project_file

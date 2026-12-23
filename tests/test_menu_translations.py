@@ -330,3 +330,36 @@ def test_ai_pack_and_community_menu_states(qapp, monkeypatch):
         assert dev_menu.isEnabled() is False and dev_menu.menuAction().isEnabled() is False
         apply_community_menu_visibility(window, True)
         assert dev_menu.menuAction().isVisible() is False
+
+
+def test_menu_triggered_checked_arg_does_not_overwrite_target_defaults(qapp):
+    """QAction.triggered(bool) must not clobber default-arg lambdas with False."""
+    calls: list[tuple[str, object]] = []
+
+    def cfg(win):
+        win.export_manager.save_as_gif = lambda target_type="registered": calls.append(("gif", target_type))
+        win.export_manager.save_stack_as_multipage_tiff = lambda target_type="registered": calls.append(("mtiff", target_type))
+        win.export_manager.save_as_video = lambda target_type="registered": calls.append(("video", target_type))
+        win.remove_scale_bar = lambda where: calls.append(("scale", where))
+        win.remove_watermark = lambda where: calls.append(("watermark", where))
+
+    with _built_menu_window(qapp, cfg) as window:
+        expected = [
+            ("action_save_gif_reg", ("gif", "registered")),
+            ("action_save_mtiff_reg", ("mtiff", "registered")),
+            ("action_save_video_reg", ("video", "registered")),
+            ("action_save_gif_input", ("gif", "input")),
+            ("action_save_mtiff_input", ("mtiff", "input")),
+            ("action_save_video_input", ("video", "input")),
+            ("action_scale_remove_source", ("scale", "source")),
+            ("action_scale_remove_output", ("scale", "output")),
+            ("action_scale_remove_all", ("scale", "all")),
+            ("action_watermark_remove_source", ("watermark", "source")),
+            ("action_watermark_remove_registered", ("watermark", "registered")),
+            ("action_watermark_remove_output", ("watermark", "output")),
+            ("action_watermark_remove_all", ("watermark", "all")),
+        ]
+        for ui_key, want in expected:
+            calls.clear()
+            window.ui_objs[ui_key].trigger()
+            assert calls == [want], f"{ui_key} passed {calls!r} instead of {[want]!r}"
