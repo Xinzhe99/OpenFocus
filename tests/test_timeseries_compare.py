@@ -375,3 +375,167 @@ def test_menu_and_command_finder_expose_timeseries_compare(qapp):
         finder.deleteLater()
         win.deleteLater()
         qapp.processEvents()
+
+
+def test_fast_mkv_mjpg_probe_seek_pixel_match_and_fallback(tmp_path):
+    from core._mkv_mjpg_fast import probe_mkv_mjpg, read_mkv_mjpg_frame
+
+    mkv_path = tmp_path / "stack.mkv"
+    frames = []
+    for i in range(8):
+        img = np.zeros((96, 128, 3), dtype=np.uint8)
+        img[:, :, 0] = (i * 30 + 15) % 256
+        img[:, :, 1] = (255 - i * 25) % 256
+        img[10:40, 20:80, 2] = 200
+        frames.append(img)
+    _write_video(mkv_path, frames)
+
+    probed = probe_mkv_mjpg(str(mkv_path))
+    assert probed == (8, 128, 96)
+
+    # Verify pixel equivalence against cv2.VideoCapture across several indices + out-of-range clamp
+    cap = cv2.VideoCapture(str(mkv_path))
+    try:
+        for idx in (0, 3, 7):
+            cap.set(cv2.CAP_PROP_POS_FRAMES, float(idx))
+            ok, ref = cap.read()
+            assert ok and ref is not None
+            fast = read_mkv_mjpg_frame(str(mkv_path), idx)
+            assert fast is not None and fast.shape == ref.shape
+            # Allow tiny IDCT / 4:2:0 chroma-upsampling edge diffs between FFmpeg and libjpeg-turbo
+            assert float(np.mean(np.abs(fast.astype(np.int16) - ref.astype(np.int16)))) < 2.0
+            assert int(np.max(np.abs(fast[50:90, 50:120].astype(np.int16) - ref[50:90, 50:120].astype(np.int16)))) <= 3
+        clamped = read_mkv_mjpg_frame(str(mkv_path), 99)
+        assert clamped is not None and np.array_equal(clamped, read_mkv_mjpg_frame(str(mkv_path), 7))
+    finally:
+        cap.release()
+
+    # Non-MKV (.avi) and non-MJPEG (.mkv with MP4V) must cleanly return None and fall back via read_raw_layer
+    avi_path = tmp_path / "stack.avi"
+    _write_video(avi_path, frames[:3])
+    assert probe_mkv_mjpg(str(avi_path)) is None
+    assert read_mkv_mjpg_frame(str(avi_path), 1) is None
+
+    mp4v_mkv = tmp_path / "mp4v.mkv"
+    vw = cv2.VideoWriter(str(mp4v_mkv), cv2.VideoWriter_fourcc(*"mp4v"), 10.0, (128, 96))
+    if vw.isOpened():
+        for f in frames[:3]:
+            vw.write(f)
+        vw.release()
+        assert probe_mkv_mjpg(str(mp4v_mkv)) is None
+        assert read_mkv_mjpg_frame(str(mp4v_mkv), 1) is None
+        stack = tc.RawStack("mp4v.mkv", str(mp4v_mkv), tc.KIND_VIDEO, (), 3, 128, 96)
+        fb = tc.read_raw_layer(stack, 1)
+        assert fb.shape == (96, 128, 3)
+
+
+def test_fast_decode_still_bitdepths_alpha_gray_and_exif_rotation(tmp_path):
+    from PIL import Image
+    from core.image_loader import decode_image
+
+    # 8-bit BGR PNG
+    p8 = tmp_path / "bgr8.png"
+    img8 = np.full((32, 48, 3), (12, 34, 56), dtype=np.uint8)
+    cv2.imwrite(str(p8), img8)
+    assert np.array_equal(tc.decode_still(str(p8)), img8)
+
+    # 16-bit PNG
+    p16 = tmp_path / "bgr16.png"
+    img16 = np.full((32, 48, 3), (0, 32768, 65535), dtype=np.uint16)
+    cv2.imwrite(str(p16), img16)
+    d16 = tc.decode_still(str(p16))
+    assert d16.dtype == np.uint8 and np.array_equal(d16, tc.to_bgr8(decode_image(str(p16), allow_transparent_png=True)))
+
+    # BGRA transparent PNG (alpha premultiplication must match)
+    pa = tmp_path / "bgra.png"
+    bgra = np.full((24, 24, 4), (100, 150, 200, 128), dtype=np.uint8)
+    cv2.imwrite(str(pa), bgra)
+    da = tc.decode_still(str(pa))
+    assert np.array_equal(da, tc.to_bgr8(decode_image(str(pa), allow_transparent_png=True)))
+
+    # Grayscale PNG
+    pg = tmp_path / "gray.png"
+    cv2.imwrite(str(pg), np.full((24, 32), 77, dtype=np.uint8))
+    dg = tc.decode_still(str(pg))
+    assert dg.shape == (24, 32, 3) and int(dg[0, 0, 0]) == 77
+
+    # EXIF-rotated JPEG (Orientation=6 -> 90 deg CW: 40x20 becomes 20x40)
+    pj = tmp_path / "rot.jpg"
+    pil_im = Image.new("RGB", (40, 20), (200, 50, 20))
+    exif = pil_im.getexif()
+    exif[274] = 6
+    pil_im.save(str(pj), exif=exif)
+    dj = tc.decode_still(str(pj))
+    assert dj.shape == (40, 20, 3)
+
+
+def test_cached_annotator_equivalence_and_custom_scalebar_font_size_scaling():
+    from utils import scalebar
+
+    # Verify cached scale bar matches scalebar.burn on both dark and bright backgrounds (color="auto")
+    settings = tc.AnnotationSettings(
+        scale_bar={"px_um": 0.5, "position": "bottom-right", "color": "auto"},
+        label=tc.LabelStyle(enabled=True, text="TP {value}/{frames}", position="top-left", transparent_bg=False),
+        badges=tc.BadgeStyle(enabled=True, raw_text="RAW", fused_text="FUSED", position="auto"),
+    )
+    ann = tc.PanelAnnotator(320, 240, settings)
+    x0, y0, x1, y1 = ann._bar_bounds
+    for bg_val in (30, 225):
+        fast_panel = np.full((240, 320, 3), bg_val, dtype=np.uint8)
+        ref_panel = fast_panel.copy()
+        ann._burn_scale_bar(fast_panel)
+        ref_roi = scalebar.burn(ref_panel[y0:y1, x0:x1], ann.scale_cfg, canvas_size=(320, 240), origin=(x0, y0))
+        assert int(np.max(np.abs(fast_panel[y0:y1, x0:x1].astype(np.int16) - ref_roi.astype(np.int16)))) <= 1
+
+    # Regression test: custom scale_bar font_size > 0 must scale proportionally across Original / Preview / 1080p
+    orig_w, orig_h = 1603, 1103
+    prev_w, prev_h = 1280, 881
+    exp_w, exp_h = 958, 658
+    sb_cfg = {"px_um": 0.5, "position": "bottom-right", "color": "white", "font_size": 70.0}
+    ratios_font, ratios_bar = [], []
+    for w, h in ((orig_w, orig_h), (prev_w, prev_h), (exp_w, exp_h)):
+        a = tc.PanelAnnotator(w, h, tc.AnnotationSettings(scale_bar=sb_cfg), px_scale=orig_w / float(w))
+        probe = np.zeros((h, w, 3), dtype=np.uint8)
+        _, info = scalebar.draw_scale_bar_ex(
+            probe, a.scale_cfg["px_um"], a.scale_cfg["position"], a.scale_cfg["color"],
+            font_size=a.scale_cfg.get("font_size", 0.0),
+        )
+        ratios_font.append(info["font_size_px"] / float(h))
+        ratios_bar.append(info["bar_px"] / float(w))
+    assert max(ratios_font) - min(ratios_font) < 0.003
+    assert max(ratios_bar) - min(ratios_bar) < 0.003
+
+    # Regression tests: panel badge font size syncs with label.size_percent and respects transparent_bg
+    trans_settings = tc.AnnotationSettings(
+        label=tc.LabelStyle(enabled=True, text="TP 1", position="top-left", size_percent=6.0, transparent_bg=True),
+        badges=tc.BadgeStyle(enabled=True, raw_text="RAW", fused_text="FUSED", position="top-right"),
+    )
+    t_ann = tc.PanelAnnotator(320, 240, trans_settings)
+    assert t_ann._badge_px == t_ann._label_px
+    bg_panel = np.full((240, 320, 3), 120, dtype=np.uint8)
+    burned = t_ann.burn(bg_panel, "fused", tc.TimepointInfo(1, 1, 1, 1, {}))
+    # Top-right badge area should NOT have an opaque dark box painted (min pixel stays >= 120 when fg=white on 120 bg)
+    assert int(burned[:40, 220:].min()) == 120 and int(burned[:40, 220:].max()) > 200
+
+
+def test_parallel_scan_defers_unmatched_videos_and_handles_corrupt_matched_video(tmp_path):
+    raw_dir = tmp_path / "raw"
+    fused_dir = tmp_path / "fused"
+    raw_dir.mkdir()
+    fused_dir.mkdir()
+    frames = [np.full((64, 80, 3), i * 40, dtype=np.uint8) for i in range(4)]
+    for idx in range(4):
+        _write_video(raw_dir / f"tp_{idx:02d}.mkv", frames)
+    # Unmatched corrupt video should NOT fail or block matching of valid pairs
+    (raw_dir / "unmatched_bad.mkv").write_bytes(b"not a valid video")
+    # Matched corrupt video should be demoted to invalid_raw
+    (raw_dir / "tp_bad.mkv").write_bytes(b"corrupt")
+    imwrite_auto(str(fused_dir / "tp_00.png"), frames[0])
+    imwrite_auto(str(fused_dir / "tp_02.png"), frames[0])
+    imwrite_auto(str(fused_dir / "tp_bad.png"), frames[0])
+
+    rep = tc.scan_and_match(str(raw_dir), str(fused_dir))
+    assert [p.name for p in rep.pairs] == ["tp_00", "tp_02"]
+    assert all(p.raw.frame_count == 4 and p.raw.width == 80 and p.raw.height == 64 for p in rep.pairs)
+    assert [r.name for r in rep.invalid_raw] == ["tp_bad.mkv"]
+    assert [f.name for f in rep.unmatched_fused] == ["tp_bad.png"]

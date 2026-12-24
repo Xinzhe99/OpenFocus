@@ -120,7 +120,7 @@ def _open_writers(paths: Sequence[str], temps: Sequence[str], plan: ExportPlan, 
     if codec is not None and codec not in choices:
         raise RuntimeError(sve._codec_unavailable_message(codec))
     width, height = plan.frame_size
-    threads = max(1, min(4, (os.cpu_count() or 2) // (2 * len(temps)) or 1))
+    threads = max(2, min(8, (os.cpu_count() or 4) // max(1, len(temps))))
     writers = []
     try:
         for temp in temps:
@@ -203,7 +203,7 @@ def export_comparison_video(
     # Static per-run geometry (scale-bar layout, fonts, margins) is planned exactly once.
     annotator = PanelAnnotator(*plan.out_panel_size, s.annotations, px_scale=plan.panel_size[0] / float(plan.out_panel_size[0]))
     render_settings = replace(s, layout="side_by_side" if dual else layout)
-    workers = max(1, min(2, os.cpu_count() or 1)) if max_workers is None else max(1, int(max_workers))
+    workers = min(6, max(2, (os.cpu_count() or 2) // 2)) if max_workers is None else max(1, int(max_workers))
     skipped: list[tuple[str, str]] = []
 
     def produce(index: int):
