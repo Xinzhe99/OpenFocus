@@ -279,3 +279,29 @@ def test_publish_patch_identity_and_matching_legacy_bytes(tmp_path):
         zf.writestr(patch.name, b'x' * patch.stat().st_size)
     with pytest.raises(ValueError, match='differs from standalone patch'):
         publisher._validate_delta_assets(directory, tag, full_sizes)
+
+
+def test_verify_release_update_installs_qt_bridges_before_update_manager(tmp_path):
+    """Published baseline updaters expect desktop QSettings (via install_qt_bridges)."""
+    import sys
+
+    fake_src = tmp_path / 'baseline'
+    (fake_src / 'ui').mkdir(parents=True)
+    (fake_src / 'ui' / '__init__.py').write_text('', encoding='utf-8')
+    (fake_src / 'ui' / 'qt_runtime.py').write_text(
+        'def install_qt_bridges():\n    raise RuntimeError("bridges-installed")\n',
+        encoding='utf-8',
+    )
+    from tools import verify_release_update
+    saved_modules = {k: sys.modules.pop(k) for k in list(sys.modules)
+                     if k in {'ui', 'ui.qt_runtime'}}
+    saved_path = list(sys.path)
+    try:
+        with pytest.raises(RuntimeError, match='bridges-installed'):
+            verify_release_update.run(fake_src, tmp_path, tmp_path, tmp_path / 'patch.zip', tmp_path / 'out')
+    finally:
+        sys.path[:] = saved_path
+        for k in list(sys.modules):
+            if k in {'ui', 'ui.qt_runtime'}:
+                sys.modules.pop(k, None)
+        sys.modules.update(saved_modules)

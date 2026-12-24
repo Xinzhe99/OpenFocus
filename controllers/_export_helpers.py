@@ -100,7 +100,8 @@ def _match_registered_record(window, current_record):
                 (p := getattr(f, "path", "")) and os.path.normcase(os.path.abspath(os.path.dirname(p))) == norm_dir
                 for f in reg_frames
             )
-        return False
+        image = getattr(rec, "image", None)
+        return image is not None and not export_dir and len(reg_frames) == 1 and reg_frames[0] is image
 
     if _matches(current_record):
         return current_record

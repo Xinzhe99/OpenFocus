@@ -175,7 +175,7 @@ def test_html_animation_progress_reaches_the_dialog(qapp, tmp_path, monkeypatch)
         progress = pyqtSignal(int, int)
         completed = pyqtSignal(bool, str, int)
 
-        def __init__(self, path, frames, labels, fused_image, options, linear_dng_metadata=None):
+        def __init__(self, path, frames, labels, fused_image, options, linear_dng_metadata=None, **_kwargs):
             super().__init__()
             self.path = path
 

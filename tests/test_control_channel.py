@@ -542,8 +542,8 @@ if reporters:
                              cwd=root, env=client_env, capture_output=True, text=True, timeout=30)
         assert cli.returncode == 0, cli.stderr
         assert json.loads(cli.stdout)["result"]["pong"] is True
-        forwarded = subprocess.run(command, cwd=root, env=env, capture_output=True,
-                                   text=True, timeout=30)
+        forwarded = subprocess.run(command, cwd=root, env=dict(env, OPENFOCUS_SINGLE_INSTANCE="1"),
+                                   capture_output=True, text=True, timeout=30)
         assert forwarded.returncode == 0, forwarded.stderr
         assert gui.poll() is None
         script = '''
@@ -1922,7 +1922,8 @@ def test_stack_load_reports_a_failed_decode(server, tmp_path):
     assert frames["count"] == 0
 
 
-def _decode_video_with_controlled_reader(path, scale, pixels_path, result_path, progress=None):
+def _decode_video_with_controlled_reader(path, scale, pixels_path, result_path, progress=None,
+                                         frame_range=None, min_frames=1):
     """Spawn target that runs the real decoder around a controllable read()."""
     import cv2
     from core.video_import import _decode_video_child
@@ -1957,7 +1958,7 @@ def _decode_video_with_controlled_reader(path, scale, pixels_path, result_path, 
             pass
 
     cv2.VideoCapture = Capture  # This replacement is confined to the spawned process.
-    _decode_video_child(path, scale, pixels_path, result_path, progress)
+    _decode_video_child(path, scale, pixels_path, result_path, progress, frame_range, min_frames)
 
 
 def test_cancel_blocked_video_import_allows_retry(server, stack_frames, tmp_path, monkeypatch):

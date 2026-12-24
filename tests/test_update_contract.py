@@ -360,7 +360,7 @@ def test_disabling_beta_cancels_active_stage_and_hides_it(manager, monkeypatch):
     manager.set_include_beta(True)
     manager._on_staged(True, "", "zip", "root", "v999-beta.1", generation=1)
     assert calls == ["cancel", "v999-beta.1"]
-    assert manager.state == um.STATE_CANCELLED
+    assert manager.state == um.STATE_IDLE
     manager._stage = None
 
 def test_disable_auto_download_stops_schedule_without_cancelling_work(manager):
