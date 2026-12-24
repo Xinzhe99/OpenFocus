@@ -8,6 +8,7 @@ color schemes are interpolated from user color stops and persisted in QSettings.
 from __future__ import annotations
 
 import json
+import math
 
 import cv2
 import numpy as np
@@ -962,10 +963,26 @@ class DepthMapDialog(_DepthMapUiBuilderMixin, _DepthMapCalibrationMixin, _DepthM
         s = get_settings()
         if (i := self.map_combo.findData(s.value("depthmap/colormap", _DEFAULT_METHOD_COLORMAP))) >= 0:
             self.map_combo.setCurrentIndex(i)
-        self.gamma_spin.setValue(float(s.value("depthmap/gamma", 1.0)))
-        self.smooth_spin.setValue(int(s.value("depthmap/smooth", 0)))
-        self.invert_chk.setChecked(s.value("depthmap/invert", False, type=bool))
-        self.relief_spin.setValue(int(s.value("depthmap/relief", 15)))
+        try:
+            gamma = float(s.value("depthmap/gamma", 1.0))
+        except (TypeError, ValueError, OverflowError):
+            gamma = 1.0
+        self.gamma_spin.setValue(gamma if math.isfinite(gamma) else 1.0)
+        try:
+            smooth = int(s.value("depthmap/smooth", 0))
+        except (TypeError, ValueError, OverflowError):
+            smooth = 0
+        self.smooth_spin.setValue(smooth)
+        try:
+            invert = s.value("depthmap/invert", False, type=bool)
+        except (TypeError, ValueError, OverflowError):
+            invert = False
+        self.invert_chk.setChecked(invert)
+        try:
+            relief = int(s.value("depthmap/relief", 15))
+        except (TypeError, ValueError, OverflowError):
+            relief = 15
+        self.relief_spin.setValue(relief)
         if isinstance(view := s.value("depthmap/surface_view", {}), dict) and view:
             try:
                 yaw, pitch, zoom = map(float, view.get("camera", self.surface.camera_state()))
