@@ -1630,7 +1630,8 @@ def test_render_settings_apply_and_discard_workspace_draft(qapp, tmp_path, monke
 
         window.set_fusion_method("none")
         dialog.show()
-        assert not dialog._options["exposure_match_rgb"].isEnabled()
+        assert dialog._options["exposure_match"].isEnabled()
+        assert dialog._options["exposure_match_rgb"].isEnabled()
         dialog.close()
     finally:
         _destroy_main_window(qapp, window)

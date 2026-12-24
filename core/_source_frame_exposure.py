@@ -170,6 +170,22 @@ def match_exposure_frames(frames, should_cancel=None, *, reference_index=0, matc
     ]
 
 
+def match_align_only_exposure(frames, should_cancel=None, *, exposure_match=True,
+                              exposure_match_rgb=False, exposure_reference_index=None):
+    """Match exposure for align-only output without rewriting registered pixels."""
+    if not exposure_match or frames is None or len(frames) < 2:
+        return frames
+    reference = 0 if exposure_reference_index is None else exposure_reference_index
+    if not isinstance(reference, int) or isinstance(reference, bool) or not 0 <= reference < len(frames):
+        raise ValueError('Exposure reference index is outside the input stack')
+    from utils.logging_setup import log_action
+
+    log_action('align_only_exposure_match', frames=len(frames), reference=reference,
+               match_rgb=bool(exposure_match_rgb))
+    return match_exposure_frames(frames, should_cancel, reference_index=reference,
+                                 match_rgb=bool(exposure_match_rgb))
+
+
 def crop_transparent_frames(frames, should_cancel=None):
     from core import source_frames as _sf
     from core.transparency import crop_transparent_stack

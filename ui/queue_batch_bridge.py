@@ -81,7 +81,15 @@ class QueueBatchBridgeMixin:
             return None
 
         if stack_crop:
-            resolved_method_params, resolved_align_params, resolved_options = {}, {}, {}
+            method_for_exposure = self.current_fusion_method() if callable(getattr(self, "current_fusion_method", None)) else "none"
+            getter = getattr(self, "brightness_option_for", None)
+            resolved_method_params, resolved_align_params = {}, {}
+            resolved_options = {
+                "exposure_match": bool(getter("exposure_match", method_for_exposure)) if callable(getter)
+                else bool(getattr(self, "exposure_match", True)),
+                "exposure_reference_index": getattr(self, "exposure_reference_index", None),
+                "exposure_match_rgb": bool(getattr(self, "exposure_match_rgb", False)),
+            }
         else:
             resolved_method_params = (
                 resolve_fusion_parameters(resolved_method, method_params)

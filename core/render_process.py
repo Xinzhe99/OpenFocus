@@ -47,7 +47,7 @@ _ERROR_STATE_FIELDS = (
 )
 _SUCCESS_STATE_FIELDS = (
     *_ERROR_STATE_FIELDS, 'prepared_cache', 'rendered_depth', 'fusion_details',
-    'registration_details', 'defect_repair', 'render_timings',
+    'registration_details', 'defect_repair', 'render_timings', 'cache_aligned_images',
 )
 _RENDER_STAGES = ('prepare', 'align', 'fuse', 'mask', 'finish', 'finalize', 'publish')
 _ERROR_CATEGORIES = ('resource_limit', 'memory', 'os', 'value', 'runtime', 'other')

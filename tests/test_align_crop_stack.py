@@ -147,6 +147,78 @@ def test_align_crop_gui_entries_align_and_export_video(control_window, tmp_path,
     assert result.frame_count == 3 and dest.is_file()
 
 
+def test_align_crop_render_honors_exposure_matching(control_window):
+    from tests.test_control_channel import wait_until
+
+    window = control_window
+    base = _make_mixed_size_asymmetric_crops(seed=23)
+    frames = [base[0], (base[1] * 0.35).astype(np.uint8), (base[2] * 0.65).astype(np.uint8)]
+    window.raw_images = list(frames)
+    window.base_images = list(frames)
+    window.image_filenames = ["a.png", "b.png", "c.png"]
+    assert window.transform_manager.reload_image_stack()
+    window.set_fusion_method("none")
+    window.set_alignment_method(ALIGN_CROP_ALIGNMENT)
+    window.chk_exposure_match.setChecked(True)
+
+    def render():
+        window.btn_render.click()
+        assert wait_until(
+            lambda: window.render_manager.last_state in ("done", "error")
+            and not window.render_manager.is_pipeline_busy(), timeout=20.0)
+        assert window.render_manager.last_state == "done", window.render_manager.last_error
+        return [np.asarray(resolve_frame(frame), np.float32) for frame in window.registration_results]
+
+    matched = render()
+    matched_means = [float(frame.mean()) for frame in matched]
+    assert max(matched_means) - min(matched_means) < 1.5
+
+    window.chk_exposure_match.setChecked(False)
+    unmatched = render()
+    unmatched_means = [float(frame.mean()) for frame in unmatched]
+    assert unmatched_means[1] < unmatched_means[0] * 0.6
+
+
+def test_align_crop_queue_snapshot_captures_exposure_choice(control_window):
+    window = control_window
+    frames = [np.full((16, 24, 3), value, np.uint8) for value in (20, 40, 60)]
+    window.raw_images = frames
+    window.base_images = list(frames)
+    window.image_filenames = ["a.png", "b.png", "c.png"]
+    assert window.transform_manager.reload_image_stack()
+    window.set_fusion_method("none")
+    window.set_alignment_method(ALIGN_CROP_ALIGNMENT)
+    window.chk_exposure_match.setChecked(False)
+    window.render_queue.pause()
+    job_id = window.enqueue_render_job()
+    try:
+        item = window.render_queue.get_job(job_id)
+        assert item is not None and item.options["exposure_match"] is False
+        assert item.options["exposure_reference_index"] == window.exposure_reference_index
+    finally:
+        window.render_queue.remove_job(job_id)
+        window.render_queue.resume()
+
+
+def test_align_only_exposure_reference_badge_uses_first_included_frame(control_window):
+    window = control_window
+    frames = [np.full((16, 24, 3), value, np.uint8) for value in (20, 40, 60)]
+    window.raw_images = frames
+    window.base_images = list(frames)
+    window.image_filenames = ["a.png", "b.png", "c.png"]
+    assert window.transform_manager.reload_image_stack()
+    window.source_manager.set_rows_checked([0], False)
+    window.set_fusion_method("none")
+    window.set_alignment_method("ecc")
+    assert window.source_manager._effective_exposure_reference() == 1
+    window.set_alignment_method("none")
+    assert window.source_manager._effective_exposure_reference() == 1
+    window.set_alignment_method(ALIGN_CROP_ALIGNMENT)
+    assert window.source_manager._effective_exposure_reference() == 1
+    window.set_alignment_method(CROP_ONLY_ALIGNMENT)
+    assert window.source_manager._effective_exposure_reference() is None
+
+
 def test_align_crop_project_restore_and_recipe_rejection(control_window, tmp_path):
     from core.recipes import capture_project_recipe
     from utils import project_file

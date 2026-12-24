@@ -1125,8 +1125,8 @@ class BatchProcessingDialog(QDialog):
         self.chk_sharpen_output.setChecked(bool(getattr(window, 'sharpen_output', False)))
         self.sharpen_strength_spin.setValue(getattr(window, 'sharpen_strength', DEFAULT_SHARPEN_STRENGTH))
         if callable(getter := getattr(window, 'brightness_option_for', None)):
-            if (cur := self.fusion_combo.currentData()) != 'none':
-                self.chk_exposure_match.setChecked(bool(getter('exposure_match', cur)))
+            cur = self.fusion_combo.currentData()
+            self.chk_exposure_match.setChecked(bool(getter('exposure_match', cur)))
             self.chk_base_correct.setChecked(bool(getter('base_correct', cur)))
 
     def _apply_fusion_availability(self) -> None:
@@ -1211,9 +1211,9 @@ class BatchProcessingDialog(QDialog):
 
         fusion_only_hint = trans.t('radio_no_fusion_hint')
         for box, hint_key in (('chk_exposure_match', 'chk_exposure_match_hint'), ('chk_base_correct', 'chk_base_correct_hint'), ('chk_sharpen_output', 'chk_sharpen_output_hint')):
-            w = getattr(self, box)
-            w.setEnabled(not fusion_off)
-            w.setToolTip(fusion_only_hint if fusion_off else trans.t(hint_key))
+            w, enabled = getattr(self, box), (box == 'chk_exposure_match' or not fusion_off)
+            w.setEnabled(enabled)
+            w.setToolTip(trans.t(hint_key) if enabled else fusion_only_hint)
         self._sync_sharpen_strength()
         locked = bool(spec is not None and spec.order_sensitive)
         self.chk_reverse_order.setEnabled(not fusion_off and not locked)
@@ -1224,13 +1224,14 @@ class BatchProcessingDialog(QDialog):
 
     def _sync_method_controls(self) -> None:
         method, previous = self.fusion_combo.currentData(), self._editing_method
-        if previous not in (None, 'none'):
+        if previous is not None:
             self._exposure_drafts[previous] = self.chk_exposure_match.isChecked()
-        if method not in (None, 'none'):
-            if method not in self._exposure_drafts:
-                getter = getattr(self.parent_window, 'brightness_option_for', None)
-                self._exposure_drafts[method] = bool(getter('exposure_match', method)) if callable(getter) else get_fusion(method).default_exposure_match
-            self.chk_exposure_match.setChecked(self._exposure_drafts[method])
+        if method not in self._exposure_drafts:
+            getter = getattr(self.parent_window, 'brightness_option_for', None)
+            self._exposure_drafts[method] = bool(
+                getter('exposure_match', method) if callable(getter) else
+                (getattr(self.parent_window, 'exposure_match', True) if method in (None, 'none') else get_fusion(method).default_exposure_match))
+        self.chk_exposure_match.setChecked(self._exposure_drafts[method])
         self._editing_method = method
         specs = () if method in (None, 'none') else get_fusion(method).parameters
         if method not in self._fusion_drafts:
