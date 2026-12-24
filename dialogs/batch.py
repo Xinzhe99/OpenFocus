@@ -1211,8 +1211,7 @@ class BatchProcessingDialog(QDialog):
 
         fusion_only_hint = trans.t('radio_no_fusion_hint')
         for box, hint_key in (('chk_exposure_match', 'chk_exposure_match_hint'), ('chk_base_correct', 'chk_base_correct_hint'), ('chk_sharpen_output', 'chk_sharpen_output_hint')):
-            w = getattr(self, box)
-            enabled = box == 'chk_exposure_match' or not fusion_off
+            w, enabled = getattr(self, box), (box == 'chk_exposure_match' or not fusion_off)
             w.setEnabled(enabled)
             w.setToolTip(trans.t(hint_key) if enabled else fusion_only_hint)
         self._sync_sharpen_strength()
@@ -1229,10 +1228,9 @@ class BatchProcessingDialog(QDialog):
             self._exposure_drafts[previous] = self.chk_exposure_match.isChecked()
         if method not in self._exposure_drafts:
             getter = getattr(self.parent_window, 'brightness_option_for', None)
-            default = (getter('exposure_match', method) if callable(getter) else
-                       getattr(self.parent_window, 'exposure_match', True) if method in (None, 'none') else
-                       get_fusion(method).default_exposure_match)
-            self._exposure_drafts[method] = bool(default)
+            self._exposure_drafts[method] = bool(
+                getter('exposure_match', method) if callable(getter) else
+                (getattr(self.parent_window, 'exposure_match', True) if method in (None, 'none') else get_fusion(method).default_exposure_match))
         self.chk_exposure_match.setChecked(self._exposure_drafts[method])
         self._editing_method = method
         specs = () if method in (None, 'none') else get_fusion(method).parameters

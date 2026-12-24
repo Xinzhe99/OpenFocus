@@ -1672,11 +1672,9 @@ class OpenFocus(
             if not (stack_crop or lock_reason) and worker is None and (selection := getattr(self, '_roi_restore_waiting', None)) is not None:
                 self._roi_restore_waiting = None
                 self.restore_roi_selection(selection)
-        manager = getattr(self, 'render_manager', None)
-        if manager is not None and getattr(self, 'btn_render', None) is not None:
+        if (manager := getattr(self, 'render_manager', None)) is not None and getattr(self, 'btn_render', None) is not None:
             manager.refresh_action_labels()
-        source_manager = getattr(self, 'source_manager', None)
-        if callable(refresh_badge := getattr(source_manager, 'refresh_exposure_reference_badge', None)):
+        if callable(refresh_badge := getattr(getattr(self, 'source_manager', None), 'refresh_exposure_reference_badge', None)):
             refresh_badge()
         if callable(invalidate := getattr(self, '_invalidate_aligned_preview', None)):
             invalidate(refresh=True)
