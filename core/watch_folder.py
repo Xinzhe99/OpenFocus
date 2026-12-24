@@ -283,7 +283,7 @@ def _render_stack_body(
     from core.multi_focus_fusion import MultiFocusFusion
     from core.raw_develop import RawDevelopSettings, icc_profile_for_output_color
     from core.registration import ImageRegistration, RegistrationCancelled
-    from core.source_frames import process_frame, resolve_frame
+    from core.source_frames import match_align_only_exposure, process_frame, resolve_frame
     from core.storage_preflight import defers_warps, stream_without_snapshots
     from core.workers import _ordered_openfocus_registration, _registration_process
     from utils.image_utils import get_imwrite_params, imwrite_auto, prepare_fusion_input, quantize_fuse_output
@@ -380,6 +380,10 @@ def _render_stack_body(
                         processed = list(reversed(processed))
                 if should_cancel():
                     raise RegistrationCancelled()
+                if not need_fusion and config.exposure_match:
+                    processed = match_align_only_exposure(
+                        processed, should_cancel, exposure_match_rgb=config.exposure_match_rgb,
+                        exposure_reference_index=config.exposure_reference_index)
                 if need_fusion:
                     fusion = MultiFocusFusion(
                         algorithm=config.fusion_method, use_gpu=config.use_gpu, resource_preference=config.resource_preference,

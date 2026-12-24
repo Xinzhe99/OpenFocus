@@ -88,6 +88,7 @@ class _RenderPipelineMixin:
         self.profile_performance, self.render_timings = bool(profile_performance), {}
         self._deferred_alignment_time = self._fusion_preparation_time = 0.0
         self.defect_repair = self._alignment_plan = self.registration_details = self.performance_report = None
+        self.cache_aligned_images = None
         self.alignment_report_provenance = self.rendered_depth = self.fusion_details = self._pending_fusion_details = self._render_error_category = None
 
     def _record_render_error(self, exc):
@@ -95,6 +96,7 @@ class _RenderPipelineMixin:
 
     def run(self):
         self._render_error_category = self.fusion_details = self.defect_repair = self.registration_details = self._pending_fusion_details = None
+        self.cache_aligned_images = None
         self.render_timings = {}
         log_fields = dict(
             method=self.algorithm, parameters=self.fusion_parameters, registration=self.alignment,
@@ -361,6 +363,14 @@ class _RenderPipelineMixin:
                     device_name, self.alignment_reused, alignment_time, fusion_time, result_details)
         if retained_alignment is not None:
             processed_images = [orig if orig is not None else img for orig, img in zip(retained_alignment, processed_images)]
+        if not self.need_fusion and processed_images and self.exposure_match:
+            self.cache_aligned_images = processed_images
+            with profile.stage('exposure_match'):
+                processed_images = source_frames.match_align_only_exposure(
+                    processed_images, lambda: self.is_cancelled,
+                    exposure_match_rgb=self.exposure_match_rgb,
+                    exposure_reference_index=self.exposure_reference_index)
+            self._raise_if_cancelled()
         retained_bytes = sum(f.nbytes for f in processed_images if isinstance(f, source_frames.RetainedFrame))
         prepared_bytes = sum(f.nbytes for f in self.prepared_cache or ())
         if retained_bytes and retained_bytes + prepared_bytes > _frc.RETAINED_FRAME_LIMIT_BYTES:

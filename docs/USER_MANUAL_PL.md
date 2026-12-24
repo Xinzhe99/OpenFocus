@@ -502,7 +502,7 @@ B używa mapy głębi (promień 8, wygładzanie 4, feather 3). C używa ważonej
 
 CLI: `--method openfocus_b --param radius=8 --param smoothing=4 --param feather=3`.
 
-Dopasowanie ekspozycji domyślnie używa pierwszej przetworzonej klatki we wszystkich metodach. Kliknij prawym przyciskiem myszy podgląd źródłowy, aby wybrać inną klatkę odniesienia. Zapisane ustawienia są zachowywane. Korekcja dryfu jasności jest domyślnie wyłączona. Opcja `--no-exposure-match` wyłącza dopasowanie w CLI.
+Dopasowanie ekspozycji domyślnie używa pierwszej przetworzonej klatki we wszystkich metodach. Kliknij prawym przyciskiem myszy podgląd źródłowy, aby wybrać inną klatkę odniesienia. Zapisane ustawienia są zachowywane. Korekcja dryfu jasności jest domyślnie wyłączona. Dopasowanie dotyczy też wyniku samego wyrównywania. Opcja `--no-exposure-match` wyłącza dopasowanie w CLI.
 
 Wybór A/B/C włącza wyrównanie OpenFocus, chyba że jawnie wybrano wyrównanie lub przywrócono projekt. Domyślne przesunięcie wynosi 0,03, a powiększenie 5%.
 

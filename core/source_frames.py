@@ -1329,8 +1329,8 @@ def scan_source(path, scale=1.0, *, linear=False, header_only=False, page_index=
 from core._source_frame_exposure import (  # noqa: E402, F401
     _EXPOSURE_TABLE_MIN_RATIO, _ExposureGain, _exposure_table, _exposure_table_entries,
     _exposure_workspace_bytes, _match_through_table, _matched_strip, _normalize_frame,
-    _uses_exposure_table, crop_transparent_frames, exposure_frames, match_exposure_frames,
-    normalize_frames,
+    _uses_exposure_table, crop_transparent_frames, exposure_frames, match_align_only_exposure,
+    match_exposure_frames, normalize_frames,
 )
 from core._source_frame_preview import (  # noqa: E402, F401
     _apply_preview_transforms, _check_preview_budget, _decode_pil_preview_bytes,

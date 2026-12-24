@@ -484,7 +484,7 @@ B usa una mappa di profondità (raggio 8, levigatura 4, feather 3). C usa una pi
 
 CLI: `--method openfocus_b --param radius=8 --param smoothing=4 --param feather=3`.
 
-L’uniformazione dell’esposizione usa per impostazione predefinita il primo fotogramma elaborato per tutti i metodi. Fai clic destro nell’anteprima sorgente per scegliere un altro fotogramma di riferimento. Le scelte salvate vengono mantenute. La correzione della deriva di luminosità resta disattivata per impostazione predefinita. Nella CLI, `--no-exposure-match` disattiva l’uniformazione.
+L’uniformazione dell’esposizione usa per impostazione predefinita il primo fotogramma elaborato per tutti i metodi. Fai clic destro nell’anteprima sorgente per scegliere un altro fotogramma di riferimento. Le scelte salvate vengono mantenute. La correzione della deriva di luminosità resta disattivata per impostazione predefinita. L’uniformazione si applica anche all’output di solo allineamento. Nella CLI, `--no-exposure-match` disattiva l’uniformazione.
 
 La registrazione predefinita per A/B/C è OpenFocus (veloce); ECC resta sempre disponibile. L’omografia e Omografia → ECC richiedono le funzionalità legacy attive. I valori predefiniti sono uno spostamento di 0,03 e un ingrandimento del 5%.
 

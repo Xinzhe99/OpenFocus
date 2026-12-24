@@ -153,9 +153,13 @@ class _AlignCropWorker(QThread):
     finished_signal = pyqtSignal(list, float)
     error_signal = pyqtSignal(str)
 
-    def __init__(self, frames, parent=None):
+    def __init__(self, frames, parent=None, *, exposure_match=False, exposure_match_rgb=False,
+                 exposure_reference_index=None):
         super().__init__(parent)
         self._frames = list(frames)
+        self._exposure_match = bool(exposure_match)
+        self._exposure_match_rgb = bool(exposure_match_rgb)
+        self._exposure_reference_index = exposure_reference_index
         self.is_cancelled = False
 
     def cancel(self) -> None:
@@ -175,6 +179,13 @@ class _AlignCropWorker(QThread):
                     should_cancel=lambda: self.is_cancelled,
                     progress_callback=self.progress_signal.emit,
                 )
+                if self._exposure_match:
+                    from core.source_frames import match_align_only_exposure
+
+                    aligned = match_align_only_exposure(
+                        aligned, lambda: self.is_cancelled, exposure_match=True,
+                        exposure_match_rgb=self._exposure_match_rgb,
+                        exposure_reference_index=self._exposure_reference_index)
             if self.is_cancelled:
                 self.error_signal.emit("CANCELLED: render cancelled")
                 return
@@ -238,6 +249,17 @@ def run_align_crop_render(manager, stack_images, stack_filenames, included_idx, 
 
     started_at = monotonic() if is_feature_telemetry_enabled() else None
     stack = (stack_images, stack_filenames, included_idx)
+    options = dict(queue_item.options or {}) if queue_item is not None else {}
+    if queue_item is not None:
+        exposure_match = bool(options.get("exposure_match", True))
+        exposure_match_rgb = bool(options.get("exposure_match_rgb", False))
+        reference_row = options.get("exposure_reference_index")
+    else:
+        method = window.current_fusion_method() if callable(getattr(window, "current_fusion_method", None)) else "none"
+        exposure_match = _brightness_option(window, "exposure_match", method)
+        exposure_match_rgb = bool(getattr(window, "exposure_match_rgb", False))
+        reference_row = getattr(window, "exposure_reference_index", None)
+    reference_index = included_idx.index(reference_row) if reference_row in included_idx else None
     crop_paths = (
         restored.paths if restored is not None
         else tuple(window.image_source_paths[i] for i in included_idx if 0 <= i < len(getattr(window, "image_source_paths", ()) or ()))
@@ -305,7 +327,10 @@ def run_align_crop_render(manager, stack_images, stack_filenames, included_idx, 
                 widget.setEnabled(False)
         manager._set_render_settings_enabled(False)
 
-    worker = _AlignCropWorker(stack_images, window if isinstance(window, QObject) else None)
+    worker = _AlignCropWorker(
+        stack_images, window if isinstance(window, QObject) else None,
+        exposure_match=exposure_match, exposure_match_rgb=exposure_match_rgb,
+        exposure_reference_index=reference_index)
     manager.worker = worker
 
     def _on_error(error_message: str) -> None:

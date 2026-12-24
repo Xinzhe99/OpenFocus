@@ -496,9 +496,12 @@ class RenderManager(
 
             aligned = reusable_aligned_slice if is_substack else window.aligned_images
             reusable = all(has_alignment_geometry(aligned[index]) for index in fusion_masks)
+        exposure_match = bool((queue_item.options or {}).get("exposure_match", True)) if queue_item is not None else (
+            False if need_fusion else _brightness_option(window, "exposure_match", method))
         publish_cached_alignment = (
-            not need_fusion and bool(requested_steps) and reusable and not collect_report and not is_substack
-            and not is_stack_outputs and frozen_roi is None and not getattr(window, "roi_mode_active", False) and not preview_requested
+            not need_fusion and not exposure_match and bool(requested_steps) and reusable and not collect_report
+            and not is_substack and not is_stack_outputs and frozen_roi is None
+            and not getattr(window, "roi_mode_active", False) and not preview_requested
         )
         return alignment_key, full_alignment_key, reusable, reusable_aligned_slice, cached_scale_recovery, cached_defect_repair, publish_cached_alignment
 

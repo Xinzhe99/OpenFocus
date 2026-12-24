@@ -1794,14 +1794,14 @@ class SourceManager(QObject):
 
     def _effective_exposure_reference(self) -> int | None:
         window = self.window
-        method = window.current_fusion_method()
-        if not window.raw_images or method == "none":
+        is_crop_only = getattr(window, "is_crop_only_selected", None)
+        if not window.raw_images or (callable(is_crop_only) and is_crop_only()):
             return None
-        selected = window.exposure_reference_index
-        if selected is not None and self._is_included_row(selected):
+        method = window.current_fusion_method()
+        if (selected := window.exposure_reference_index) is not None and self._is_included_row(selected):
             return selected
         rows = range(len(window.raw_images))
-        if window.stack_reverse_order and get_fusion(method).sort_frames:
+        if method != "none" and window.stack_reverse_order and get_fusion(method).sort_frames:
             rows = reversed(rows)
         return next((row for row in rows if row not in window.excluded_frames), None)
 

@@ -370,7 +370,10 @@ class _RenderCompletionMixin:
                 and window.raw_images is context.get("source_ref") and not stack_changed and not fallback
                 and (not scale_recovery or fusion_result is not None) and len(processed_images) == len(context["included"])
             ):
-                window.aligned_images = _lazy("core.frame_resolution_cache", "publish_retained_frames")(processed_images, window.aligned_images if reuse == "session" else None)
+                cached_frames = getattr(self.worker, "cache_aligned_images", None)
+                window.aligned_images = _lazy("core.frame_resolution_cache", "publish_retained_frames")(
+                    processed_images if cached_frames is None else cached_frames,
+                    window.aligned_images if reuse == "session" else None)
                 window.is_images_aligned, window.last_alignment_options = True, context["alignment_identity"]
                 cache_key = context["alignment_key"]
                 window.alignment_request_key = (*cache_key, _ECC_SCALE_RECOVERY) if scale_recovery else cache_key
