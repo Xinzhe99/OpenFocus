@@ -328,9 +328,10 @@ class UpdateManager(QObject):
 
     @staticmethod
     def _save_bool_setting(settings, key: str, value: bool, rollback: bool) -> None:
+        from utils.settings_store import settings_write_ok
         settings.setValue(key, bool(value))
         settings.sync()
-        if settings.status() != settings.Status.NoError:
+        if not settings_write_ok(settings):
             settings.setValue(key, rollback)
             from locales import trans
             raise OSError(trans.t("msg_save_failed_text"))
@@ -686,7 +687,8 @@ class UpdateManager(QObject):
         if self._shutting_down_now() or (task_id is not None and task_id != self._task_id):
             return
         if detail == "cancelled" or self._task_cancelled(safe_tag, generation):
-            self._finish_task_failure(STATE_CANCELLED)
+            state = STATE_IDLE if (not self.tag or not self._tag_allowed(safe_tag)) else STATE_CANCELLED
+            self._finish_task_failure(state)
             return
         if not ok:
             if use_delta and self._fallback_to_full(safe_tag):
@@ -735,10 +737,13 @@ class UpdateManager(QObject):
                 if self._fallback_to_full(safe_tag):
                     return
             cancelled = detail == "cancelled"
-            self._finish_task_failure(
-                STATE_CANCELLED if cancelled else STATE_FAILED,
-                "" if cancelled else "msg_update_stage_failed", detail,
-            )
+            if cancelled and (not self.tag or not self._tag_allowed(safe_tag)):
+                self._finish_task_failure(STATE_IDLE)
+            else:
+                self._finish_task_failure(
+                    STATE_CANCELLED if cancelled else STATE_FAILED,
+                    "" if cancelled else "msg_update_stage_failed", detail,
+                )
             return
         if not self_update.mark_staging_complete(safe_tag):
             self_update.discard_staging(safe_tag)

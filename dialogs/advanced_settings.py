@@ -1264,7 +1264,7 @@ class AdvancedSettingsDialog(QDialog):
                 self._show_error(trans.t("advanced_storage_invalid").format(error=str(exc)), self.storage_directory)
                 return
 
-        from utils.settings_store import REPORTS_CHOICE_KEY, get_settings
+        from utils.settings_store import REPORTS_CHOICE_KEY, get_settings, settings_write_ok
         settings = get_settings() if self._reports_choice_touched else None
         previous_choice = settings.value(REPORTS_CHOICE_KEY) if settings is not None and settings.contains(REPORTS_CHOICE_KEY) else None
         enabling_reports = False
@@ -1303,8 +1303,7 @@ class AdvancedSettingsDialog(QDialog):
                 w.persist_settings()
             if settings is not None:
                 settings.sync()
-                from PyQt6.QtCore import QSettings
-                if settings.status() != QSettings.Status.NoError:
+                if not settings_write_ok(settings):
                     raise OSError("Could not write OpenFocus settings")
         except Exception as exc:
             if enabling_reports:

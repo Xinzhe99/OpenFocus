@@ -193,7 +193,11 @@ class UpdateUIMixin:
             show = True
         else:
             show, btn_key = False, None
-        if btn_key:
+        if state == STATE_CANCELLED and not manager.zip_url:
+            show, btn_key = False, None
+        if btn_key == "btn_retry" and not manager.zip_url:
+            self.btn_update_action.hide()
+        elif btn_key:
             self.btn_update_action.setText(trans.t(btn_key))
             self.btn_update_action.show()
         self._update_indicator.setVisible(show)
