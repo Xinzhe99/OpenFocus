@@ -101,7 +101,14 @@ _RESET_EXTRA_KEYS = frozenset(
     "ui/open_video_filter raw_develop/wb_mode raw_develop/wb_temp_shift "
     "raw_develop/wb_tint_shift raw_develop/highlight_mode raw_develop/demosaic "
     "raw_develop/exposure_ev raw_develop/auto_bright raw_develop/output_color "
-    "raw_develop/external_dng_converter_path".split()
+    "raw_develop/external_dng_converter_path "
+    "timeseries_compare/layout timeseries_compare/align_mode timeseries_compare/layer_mode "
+    "timeseries_compare/wipe_motion timeseries_compare/wipe_period timeseries_compare/timestamp_source "
+    "timeseries_compare/label_position timeseries_compare/label_size timeseries_compare/label_enabled "
+    "timeseries_compare/label_text timeseries_compare/badges_enabled timeseries_compare/badge_position "
+    "timeseries_compare/swap_sides timeseries_compare/container timeseries_compare/quality "
+    "timeseries_compare/resolution timeseries_compare/fps timeseries_compare/hold_frames "
+    "timeseries_compare/stride".split()
 )
 
 

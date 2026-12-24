@@ -224,6 +224,12 @@ def setup_menus(window: QMainWindow) -> None:
         dialog.finished.connect(dialog.deleteLater)
         dialog.exec()
 
+    def _open_timeseries_compare() -> None:
+        from dialogs.timeseries_compare import TimeseriesCompareDialog
+        dialog = TimeseriesCompareDialog(window)
+        dialog.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose)
+        dialog.show()
+
     def _open_mosaic() -> None:
         if not experimental_enabled(window):
             return
@@ -303,6 +309,7 @@ def setup_menus(window: QMainWindow) -> None:
         ("action_render_substacks", _safe_call(window, "show_render_substacks_dialog"), {"trans_key": "action_render_substacks", "tooltip_key": "action_render_substacks_hint"}),
         None,
         ("action_method_compare", window.show_compare_dialog, {"tooltip_key": "action_method_compare_hint"}),
+        ("action_timeseries_compare", _open_timeseries_compare, {"trans_key": "action_timeseries_compare", "tooltip_key": "action_timeseries_compare_hint"}),
         ("action_live_preview", _safe_call(window, "open_live_preview"), {"trans_key": "action_live_preview", "tooltip_key": "btn_live_preview_hint"}),
         ("menu_depth_map", window.show_depth_map_dialog, {"trans_key": "menu_depth_map"}),
         None,

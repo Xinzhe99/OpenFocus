@@ -1,0 +1,467 @@
+"""UI layout builders and preference persistence for TimeseriesCompareDialog."""
+from __future__ import annotations
+
+from typing import Optional
+
+from PyQt6.QtCore import Qt
+from PyQt6.QtWidgets import (
+    QCheckBox, QComboBox, QDoubleSpinBox, QFormLayout, QFrame, QLabel, QLineEdit,
+    QProgressBar, QScrollArea, QSlider, QSpinBox, QSplitter, QTabWidget, QToolButton,
+    QWidget,
+)
+
+from core import stack_video_export as sve
+from core import timeseries_compare as tc
+from dialogs._timeseries_widgets import (
+    _ALIGN_KEYS, _CORNER_KEYS, _ComparisonCanvas, _FolderDropLine, _LAYER_MODE_KEYS,
+    _LAYOUT_KEYS, _QUALITY_KEYS, _RES_KEYS, _SETTINGS_PREFIX, _TS_SOURCE_KEYS,
+    _WIPE_MOTION_KEYS,
+)
+from locales import trans
+from ui._qt_builders import make_button, make_card, make_hbox, make_vbox
+from utils import scalebar as scalebar_mod
+from utils import watermark as watermark_mod
+from utils.logging_setup import get_logger
+
+logger = get_logger(__name__)
+
+
+class _TimeseriesTabsMixin:
+    """Builds the dialog controls/tabs and loads/saves user preferences."""
+
+    # -- UI construction --
+
+    def _build_ui(self) -> None:
+        root = make_vbox(self, margins=(14, 12, 14, 12), spacing=10)
+
+        # 1. Input folders card
+        paths_card, paths_lay = make_card("tsPathsCard", margins=(12, 10, 12, 10), spacing=6)
+        raw_row = make_hbox(margins=0, spacing=6)
+        raw_lbl = QLabel(trans.t("ts_raw_folder_label"), paths_card)
+        self.raw_path_edit = _FolderDropLine(trans.t("ts_raw_folder_placeholder"), paths_card)
+        self.raw_path_edit.setToolTip(trans.t("ts_raw_folder_hint"))
+        self.raw_browse_btn = make_button(trans.t("ts_browse_btn"), self._browse_raw, object_name="secondaryButton", parent=paths_card)
+        raw_row.addWidget(raw_lbl)
+        raw_row.addWidget(self.raw_path_edit, 1)
+        raw_row.addWidget(self.raw_browse_btn)
+
+        fused_row = make_hbox(margins=0, spacing=6)
+        fused_lbl = QLabel(trans.t("ts_fused_folder_label"), paths_card)
+        self.fused_path_edit = _FolderDropLine(trans.t("ts_fused_folder_placeholder"), paths_card)
+        self.fused_path_edit.setToolTip(trans.t("ts_fused_folder_hint"))
+        self.fused_browse_btn = make_button(trans.t("ts_browse_btn"), self._browse_fused, object_name="secondaryButton", parent=paths_card)
+        fused_row.addWidget(fused_lbl)
+        fused_row.addWidget(self.fused_path_edit, 1)
+        fused_row.addWidget(self.fused_browse_btn)
+
+        status_row = make_hbox(margins=0, spacing=8)
+        self.match_status_label = QLabel(trans.t("ts_status_select_folders"), paths_card)
+        self.match_status_label.setObjectName("mutedLabel")
+        self.match_status_label.setWordWrap(True)
+        self.mismatch_btn = make_button(trans.t("ts_view_mismatches_btn"), self._show_mismatches, object_name="secondaryButton", enabled=False, parent=paths_card)
+        self.swap_paths_btn = make_button(trans.t("ts_swap_paths_btn"), self._swap_paths, object_name="secondaryButton", tooltip=trans.t("ts_swap_paths_hint"), parent=paths_card)
+        self.rescan_btn = make_button(trans.t("ts_rescan_btn"), self._start_scan, object_name="secondaryButton", tooltip=trans.t("ts_rescan_hint"), parent=paths_card)
+        status_row.addWidget(self.match_status_label, 1)
+        status_row.addWidget(self.mismatch_btn)
+        status_row.addWidget(self.swap_paths_btn)
+        status_row.addWidget(self.rescan_btn)
+
+        paths_lay.addLayout(raw_row)
+        paths_lay.addLayout(fused_row)
+        paths_lay.addLayout(status_row)
+        root.addWidget(paths_card)
+
+        # 2. Main workspace splitter: preview left, settings tabs right
+        splitter = QSplitter(Qt.Orientation.Horizontal, self)
+        splitter.setChildrenCollapsible(False)
+
+        preview_pane = QWidget(splitter)
+        preview_lay = make_vbox(preview_pane, margins=0, spacing=8)
+        self.canvas = _ComparisonCanvas(preview_pane)
+        preview_lay.addWidget(self.canvas, 1)
+
+        # Playback + Timepoint bar
+        tp_card, tp_lay = make_card("tsControlCard", margins=(10, 8, 10, 8), spacing=6)
+        tp_row = make_hbox(margins=0, spacing=6)
+        self.prev_tp_btn = make_button("‹", lambda: self._step_timepoint(-1), object_name="secondaryButton", tooltip=trans.t("ts_prev_tp_hint"), auto_default=False, parent=tp_card)
+        self.play_btn = make_button("▶", self._toggle_playback, object_name="secondaryButton", tooltip=trans.t("ts_play_hint"), auto_default=False, parent=tp_card)
+        self.next_tp_btn = make_button("›", lambda: self._step_timepoint(1), object_name="secondaryButton", tooltip=trans.t("ts_next_tp_hint"), auto_default=False, parent=tp_card)
+        self.tp_slider = QSlider(Qt.Orientation.Horizontal, tp_card)
+        self.tp_slider.setRange(1, 1)
+        self.tp_spin = QSpinBox(tp_card)
+        self.tp_spin.setRange(1, 1)
+        self.tp_info_label = QLabel("", tp_card)
+        self.tp_info_label.setObjectName("mutedLabel")
+        self.zoom_btn = make_button(trans.t("retouch_zoom_100"), self._toggle_zoom, object_name="secondaryButton", checkable=True, tooltip=trans.t("ts_zoom_hint"), auto_default=False, parent=tp_card)
+        self.save_frame_btn = make_button(trans.t("ts_save_frame_btn"), self._save_current_frame, object_name="secondaryButton", tooltip=trans.t("ts_save_frame_hint"), enabled=False, auto_default=False, parent=tp_card)
+        for w in (self.prev_tp_btn, self.play_btn, self.next_tp_btn):
+            w.setFixedWidth(32)
+            tp_row.addWidget(w)
+        tp_row.addWidget(self.tp_slider, 1)
+        tp_row.addWidget(self.tp_spin)
+        tp_row.addWidget(self.tp_info_label)
+        tp_row.addWidget(self.zoom_btn)
+        tp_row.addWidget(self.save_frame_btn)
+
+        # Layer selection bar
+        layer_row = make_hbox(margins=0, spacing=6)
+        layer_row.addWidget(QLabel(trans.t("ts_layer_label"), tp_card))
+        self.layer_mode_combo = self._make_combo(_LAYER_MODE_KEYS, tip="ts_layer_mode_hint")
+        self.layer_slider = QSlider(Qt.Orientation.Horizontal, tp_card)
+        self.layer_slider.setRange(1, 1)
+        self.layer_index_spin = QSpinBox(tp_card)
+        self.layer_index_spin.setRange(1, 9999)
+        self.layer_index_spin.setToolTip(trans.t("ts_layer_index_hint"))
+        self.layer_percent_spin = QDoubleSpinBox(tp_card)
+        self.layer_percent_spin.setRange(0.0, 100.0)
+        self.layer_percent_spin.setDecimals(1)
+        self.layer_percent_spin.setSuffix("%")
+        self.layer_percent_spin.setValue(50.0)
+        self.layer_percent_spin.setToolTip(trans.t("ts_layer_percent_hint"))
+        self.layer_readout = QLabel("", tp_card)
+        self.layer_readout.setObjectName("mutedLabel")
+        layer_row.addWidget(self.layer_mode_combo)
+        layer_row.addWidget(self.layer_slider, 1)
+        layer_row.addWidget(self.layer_index_spin)
+        layer_row.addWidget(self.layer_percent_spin)
+        layer_row.addWidget(self.layer_readout)
+
+        tp_lay.addLayout(tp_row)
+        tp_lay.addLayout(layer_row)
+        preview_lay.addWidget(tp_card)
+        splitter.addWidget(preview_pane)
+
+        # Right settings tabs
+        self.tabs = QTabWidget(splitter)
+        self.tabs.setMinimumWidth(380)
+        self._build_layout_tab()
+        self._build_annotations_tab()
+        self._build_export_tab()
+        splitter.addWidget(self.tabs)
+        splitter.setStretchFactor(0, 3)
+        splitter.setStretchFactor(1, 1)
+        splitter.setSizes([820, 400])
+        root.addWidget(splitter, 1)
+
+        # 3. Footer: progress + summary + action buttons
+        footer_row = make_hbox(margins=0, spacing=8)
+        self.progress_bar = QProgressBar(self)
+        self.progress_bar.setVisible(False)
+        self.progress_bar.setFixedWidth(180)
+        self.export_summary_label = QLabel("", self)
+        self.export_summary_label.setObjectName("mutedLabel")
+        self.export_summary_label.setWordWrap(True)
+        self.open_output_btn = make_button(trans.t("ts_open_output_btn"), self._open_output_folder, object_name="secondaryButton", parent=self)
+        self.open_output_btn.setVisible(False)
+        self.cancel_btn = make_button(trans.t("btn_close"), self._on_cancel_or_close, object_name="secondaryButton", parent=self)
+        self.export_btn = make_button(trans.t("ts_export_btn"), self._start_export, object_name="primaryButton", enabled=False, parent=self)
+        self.export_btn.setDefault(True)
+
+        footer_row.addWidget(self.progress_bar)
+        footer_row.addWidget(self.export_summary_label, 1)
+        footer_row.addWidget(self.open_output_btn)
+        footer_row.addWidget(self.cancel_btn)
+        footer_row.addWidget(self.export_btn)
+        root.addLayout(footer_row)
+
+    def _make_combo(self, items, *, tip: str = "") -> QComboBox:
+        combo = QComboBox(self)
+        combo.setSizeAdjustPolicy(QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon)
+        combo.setMinimumContentsLength(12)
+        for code, key in items:
+            combo.addItem(trans.t(key), code)
+        if tip:
+            combo.setToolTip(trans.t(tip))
+        return combo
+
+    def _scroll_tab(self, title_key: str) -> QFormLayout:
+        scroll = QScrollArea(self.tabs)
+        scroll.setWidgetResizable(True)
+        scroll.setFrameShape(QFrame.Shape.NoFrame)
+        body = QWidget(scroll)
+        form = QFormLayout(body)
+        form.setContentsMargins(10, 10, 10, 10)
+        form.setHorizontalSpacing(10)
+        form.setVerticalSpacing(8)
+        form.setRowWrapPolicy(QFormLayout.RowWrapPolicy.WrapLongRows)
+        form.setFieldGrowthPolicy(QFormLayout.FieldGrowthPolicy.AllNonFixedFieldsGrow)
+        scroll.setWidget(body)
+        self.tabs.addTab(scroll, trans.t(title_key))
+        return form
+
+    def _build_layout_tab(self) -> None:
+        self._layout_form = form = self._scroll_tab("ts_tab_layout")
+        self.layout_combo = self._make_combo(_LAYOUT_KEYS, tip="ts_layout_hint")
+        form.addRow(trans.t("ts_layout_label"), self.layout_combo)
+
+        self.swap_sides_chk = QCheckBox(trans.t("ts_swap_sides_label"), self)
+        self.swap_sides_chk.setToolTip(trans.t("ts_swap_sides_hint"))
+        form.addRow(self.swap_sides_chk)
+
+        self.align_combo = self._make_combo(_ALIGN_KEYS, tip="ts_align_hint")
+        form.addRow(trans.t("ts_align_label"), self.align_combo)
+
+        self.wipe_motion_combo = self._make_combo(_WIPE_MOTION_KEYS, tip="ts_wipe_motion_hint")
+        form.addRow(trans.t("ts_wipe_motion_label"), self.wipe_motion_combo)
+
+        self.wipe_period_spin = QDoubleSpinBox(self)
+        self.wipe_period_spin.setRange(tc.WIPE_PERIOD_MIN, tc.WIPE_PERIOD_MAX)
+        self.wipe_period_spin.setDecimals(1)
+        self.wipe_period_spin.setValue(4.0)
+        self.wipe_period_spin.setSuffix(trans.t("video_export_seconds_suffix"))
+        self.wipe_period_spin.setToolTip(trans.t("ts_wipe_period_hint"))
+        form.addRow(trans.t("ts_wipe_period_label"), self.wipe_period_spin)
+
+        self.wipe_split_slider = QSlider(Qt.Orientation.Horizontal, self)
+        self.wipe_split_slider.setRange(0, 100)
+        self.wipe_split_slider.setValue(50)
+        self.wipe_split_slider.setToolTip(trans.t("ts_wipe_split_hint"))
+        form.addRow(trans.t("ts_wipe_split_label"), self.wipe_split_slider)
+
+    def _build_annotations_tab(self) -> None:
+        form = self._scroll_tab("ts_tab_annotations")
+
+        # Native Scale Bar
+        sb_row = make_hbox(margins=0, spacing=6)
+        self.scale_bar_chk = QCheckBox(trans.t("ts_scalebar_enable"), self)
+        self.scale_bar_chk.setChecked(bool(self._window is not None and getattr(self._window, "scale_bar_enabled", False)))
+        self.scale_bar_chk.setToolTip(trans.t("ts_scalebar_hint"))
+        self.scale_bar_cfg_btn = make_button(trans.t("ts_configure_btn"), self._configure_scale_bar, object_name="secondaryButton", parent=self)
+        sb_row.addWidget(self.scale_bar_chk, 1)
+        sb_row.addWidget(self.scale_bar_cfg_btn)
+        form.addRow(sb_row)
+        self.scale_bar_state_lbl = QLabel("", self)
+        self.scale_bar_state_lbl.setObjectName("mutedLabel")
+        form.addRow(self.scale_bar_state_lbl)
+
+        # Native Watermark
+        wm_row = make_hbox(margins=0, spacing=6)
+        self.watermark_chk = QCheckBox(trans.t("ts_watermark_enable"), self)
+        self.watermark_chk.setChecked(self._watermark_cfg is not None)
+        self.watermark_chk.setToolTip(trans.t("ts_watermark_hint"))
+        self.watermark_cfg_btn = make_button(trans.t("ts_configure_btn"), self._configure_watermark, object_name="secondaryButton", parent=self)
+        wm_row.addWidget(self.watermark_chk, 1)
+        wm_row.addWidget(self.watermark_cfg_btn)
+        form.addRow(wm_row)
+
+        # Synchronized Label
+        self.label_chk = QCheckBox(trans.t("ts_label_enable"), self)
+        self.label_chk.setChecked(True)
+        self.label_chk.setToolTip(trans.t("ts_label_hint"))
+        form.addRow(self.label_chk)
+
+        self.label_text_edit = QLineEdit(tc.DEFAULT_LABEL_TEXT, self)
+        self.label_text_edit.setToolTip(trans.t("ts_label_template_hint"))
+        form.addRow(trans.t("ts_label_template_label"), self.label_text_edit)
+
+        self.ts_source_combo = self._make_combo(_TS_SOURCE_KEYS, tip="ts_ts_source_hint")
+        form.addRow(trans.t("ts_ts_source_label"), self.ts_source_combo)
+
+        self.label_pos_combo = self._make_combo(_CORNER_KEYS, tip="ts_label_pos_hint")
+        form.addRow(trans.t("ts_label_pos_label"), self.label_pos_combo)
+
+        self.label_size_spin = QDoubleSpinBox(self)
+        self.label_size_spin.setRange(1.5, 10.0)
+        self.label_size_spin.setSingleStep(0.5)
+        self.label_size_spin.setDecimals(1)
+        self.label_size_spin.setSuffix("%")
+        self.label_size_spin.setValue(4.0)
+        form.addRow(trans.t("ts_label_size_label"), self.label_size_spin)
+
+        self.label_bg_chk = QCheckBox(trans.t("ts_label_bg_label"), self)
+        self.label_bg_chk.setChecked(True)
+        form.addRow(self.label_bg_chk)
+
+        # Panel Corner Badges
+        self.badges_chk = QCheckBox(trans.t("ts_badges_enable"), self)
+        self.badges_chk.setChecked(True)
+        self.badges_chk.setToolTip(trans.t("ts_badges_hint"))
+        form.addRow(self.badges_chk)
+
+        self.raw_badge_edit = QLineEdit(trans.t("ts_badge_raw_default"), self)
+        self.raw_badge_edit.setToolTip(trans.t("ts_badge_raw_hint"))
+        form.addRow(trans.t("ts_badge_raw_label"), self.raw_badge_edit)
+
+        self.fused_badge_edit = QLineEdit(trans.t("ts_badge_fused_default"), self)
+        self.fused_badge_edit.setToolTip(trans.t("ts_badge_fused_hint"))
+        form.addRow(trans.t("ts_badge_fused_label"), self.fused_badge_edit)
+
+        self.badge_pos_combo = self._make_combo((("auto", "ts_badge_pos_auto"), *_CORNER_KEYS), tip="ts_badge_pos_hint")
+        form.addRow(trans.t("ts_badge_pos_label"), self.badge_pos_combo)
+
+    def _build_export_tab(self) -> None:
+        form = self._scroll_tab("ts_tab_export")
+
+        range_row = make_hbox(margins=0, spacing=6)
+        self.start_tp_spin = QSpinBox(self)
+        self.start_tp_spin.setRange(1, 1)
+        self.end_tp_spin = QSpinBox(self)
+        self.end_tp_spin.setRange(1, 1)
+        range_row.addWidget(self.start_tp_spin, 1)
+        range_row.addWidget(QLabel("–", self))
+        range_row.addWidget(self.end_tp_spin, 1)
+        form.addRow(trans.t("ts_range_label"), range_row)
+
+        stride_row = make_hbox(margins=0, spacing=6)
+        self.stride_spin = QSpinBox(self)
+        self.stride_spin.setRange(1, 1000)
+        self.stride_spin.setValue(1)
+        self.stride_spin.setToolTip(trans.t("video_export_stride_hint"))
+        self.hold_spin = QSpinBox(self)
+        self.hold_spin.setRange(1, tc.HOLD_FRAMES_MAX)
+        self.hold_spin.setValue(1)
+        self.hold_spin.setToolTip(trans.t("ts_hold_frames_hint"))
+        stride_row.addWidget(self.stride_spin, 1)
+        stride_row.addWidget(QLabel(trans.t("ts_hold_frames_label"), self))
+        stride_row.addWidget(self.hold_spin, 1)
+        form.addRow(trans.t("video_export_stride"), stride_row)
+
+        fps_col = make_vbox(margins=0, spacing=4)
+        self.fps_spin = QDoubleSpinBox(self)
+        self.fps_spin.setRange(sve.FPS_MIN, sve.FPS_MAX)
+        self.fps_spin.setDecimals(1)
+        self.fps_spin.setSuffix(" FPS")
+        self.fps_spin.setValue(sve.DEFAULT_FPS)
+        fps_col.addWidget(self.fps_spin)
+        preset_row = make_hbox(margins=0, spacing=4)
+        for fps_val in sve.FPS_PRESETS:
+            btn = QToolButton(self, text=str(fps_val), objectName="paramDisclosureButton")
+            btn.clicked.connect(lambda _c=False, v=fps_val: self.fps_spin.setValue(float(v)))
+            preset_row.addWidget(btn)
+        preset_row.addStretch(1)
+        fps_col.addLayout(preset_row)
+        form.addRow(trans.t("video_export_fps_label"), fps_col)
+
+        self.format_combo = QComboBox(self)
+        for cid in sve.VIDEO_FORMAT_ORDER:
+            self.format_combo.addItem(cid.upper(), cid)
+        form.addRow(trans.t("video_export_format_label"), self.format_combo)
+
+        self.quality_combo = self._make_combo(_QUALITY_KEYS, tip="video_export_quality_hint")
+        self.quality_combo.setCurrentIndex(1)
+        form.addRow(trans.t("video_export_quality_label"), self.quality_combo)
+
+        self.resolution_combo = self._make_combo(_RES_KEYS, tip="video_export_resolution_hint")
+        form.addRow(trans.t("video_export_resolution_label"), self.resolution_combo)
+
+
+    def _load_preferences(self) -> None:
+        st = self._get_settings()
+        def _sel(combo: QComboBox, key: str, default: str) -> None:
+            val = str(st.value(_SETTINGS_PREFIX + key, default) or default)
+            idx = combo.findData(val)
+            if idx >= 0:
+                combo.setCurrentIndex(idx)
+        _sel(self.layout_combo, "layout", "side_by_side")
+        _sel(self.align_combo, "align_mode", "center_crop")
+        _sel(self.layer_mode_combo, "layer_mode", "index")
+        _sel(self.wipe_motion_combo, "wipe_motion", "ping_pong")
+        _sel(self.ts_source_combo, "timestamp_source", "auto")
+        _sel(self.label_pos_combo, "label_position", "top-left")
+        _sel(self.badge_pos_combo, "badge_position", "auto")
+        _sel(self.format_combo, "container", "mp4")
+        _sel(self.quality_combo, "quality", "balanced")
+        _sel(self.resolution_combo, "resolution", "1080p")
+        try:
+            self.fps_spin.setValue(float(st.value(_SETTINGS_PREFIX + "fps", sve.DEFAULT_FPS)))
+            self.wipe_period_spin.setValue(float(st.value(_SETTINGS_PREFIX + "wipe_period", 4.0)))
+            self.label_size_spin.setValue(float(st.value(_SETTINGS_PREFIX + "label_size", 4.0)))
+            self.hold_spin.setValue(int(st.value(_SETTINGS_PREFIX + "hold_frames", 1)))
+            self.stride_spin.setValue(int(st.value(_SETTINGS_PREFIX + "stride", 1)))
+        except (TypeError, ValueError):
+            logger.debug("Using default numeric preferences for time-series dialog")
+        self.swap_sides_chk.setChecked(str(st.value(_SETTINGS_PREFIX + "swap_sides", False)).lower() in ("true", "1"))
+        self.label_chk.setChecked(str(st.value(_SETTINGS_PREFIX + "label_enabled", True)).lower() not in ("false", "0"))
+        self.badges_chk.setChecked(str(st.value(_SETTINGS_PREFIX + "badges_enabled", True)).lower() not in ("false", "0"))
+        if txt := str(st.value(_SETTINGS_PREFIX + "label_text", "") or ""):
+            self.label_text_edit.setText(txt)
+
+    def save_preferences(self) -> None:
+        st = self._get_settings()
+        pairs = (
+            ("layout", self.layout_combo.currentData()),
+            ("align_mode", self.align_combo.currentData()),
+            ("layer_mode", self.layer_mode_combo.currentData()),
+            ("wipe_motion", self.wipe_motion_combo.currentData()),
+            ("wipe_period", self.wipe_period_spin.value()),
+            ("timestamp_source", self.ts_source_combo.currentData()),
+            ("label_position", self.label_pos_combo.currentData()),
+            ("label_size", self.label_size_spin.value()),
+            ("label_enabled", self.label_chk.isChecked()),
+            ("label_text", self.label_text_edit.text()),
+            ("badges_enabled", self.badges_chk.isChecked()),
+            ("badge_position", self.badge_pos_combo.currentData()),
+            ("swap_sides", self.swap_sides_chk.isChecked()),
+            ("container", self.format_combo.currentData()),
+            ("quality", self.quality_combo.currentData()),
+            ("resolution", self.resolution_combo.currentData()),
+            ("fps", self.fps_spin.value()),
+            ("hold_frames", self.hold_spin.value()),
+            ("stride", self.stride_spin.value()),
+        )
+        for key, value in pairs:
+            st.setValue(_SETTINGS_PREFIX + key, value)
+        st.sync()
+
+
+    def _wire_signals(self) -> None:
+        self.raw_path_edit.folderDropped.connect(lambda _p: self._start_scan())
+        self.fused_path_edit.folderDropped.connect(lambda _p: self._start_scan())
+        self.raw_path_edit.editingFinished.connect(self._on_path_edited)
+        self.fused_path_edit.editingFinished.connect(self._on_path_edited)
+        self.canvas.rawFolderDropped.connect(self._on_canvas_raw_drop)
+        self.canvas.fusedFolderDropped.connect(self._on_canvas_fused_drop)
+        self.canvas.wipeSplitChanged.connect(self._on_canvas_wipe_drag)
+
+        self.tp_slider.valueChanged.connect(self._on_tp_slider_changed)
+        self.tp_spin.valueChanged.connect(self._on_tp_spin_changed)
+        self.layer_mode_combo.currentIndexChanged.connect(self._on_layer_mode_changed)
+        self.layer_slider.valueChanged.connect(self._on_layer_slider_changed)
+        self.layer_index_spin.valueChanged.connect(self._on_layer_index_changed)
+        self.layer_percent_spin.valueChanged.connect(self._on_layer_percent_changed)
+
+        for sig in (
+            self.layout_combo.currentIndexChanged, self.swap_sides_chk.toggled, self.align_combo.currentIndexChanged,
+            self.wipe_motion_combo.currentIndexChanged, self.wipe_period_spin.valueChanged,
+            self.wipe_split_slider.valueChanged, self.scale_bar_chk.toggled, self.watermark_chk.toggled,
+            self.label_chk.toggled, self.label_text_edit.textChanged, self.ts_source_combo.currentIndexChanged,
+            self.label_pos_combo.currentIndexChanged, self.label_size_spin.valueChanged, self.label_bg_chk.toggled,
+            self.badges_chk.toggled, self.raw_badge_edit.textChanged, self.fused_badge_edit.textChanged,
+            self.badge_pos_combo.currentIndexChanged,
+        ):
+            sig.connect(self._on_visual_option_changed)
+
+        for sig in (
+            self.start_tp_spin.valueChanged, self.end_tp_spin.valueChanged, self.stride_spin.valueChanged,
+            self.hold_spin.valueChanged, self.fps_spin.valueChanged, self.format_combo.currentIndexChanged,
+            self.quality_combo.currentIndexChanged, self.resolution_combo.currentIndexChanged,
+        ):
+            sig.connect(self._update_export_summary)
+
+
+    # -- initialization from main window --
+
+    def _init_scale_bar_from_window(self) -> dict:
+        win = self._window
+        cfg = scalebar_mod.export_cfg(win, "output") if win is not None else None
+        if cfg:
+            return dict(cfg)
+        px = scalebar_mod.effective_px_um(win) if win is not None else None
+        return {
+            "px_um": float(px) if px else 1.0,
+            "position": getattr(win, "scale_bar_position", "bottom-right") if win is not None else "bottom-right",
+            "color": getattr(win, "scale_bar_color", "auto") if win is not None else "auto",
+            "font_family": (getattr(win, "scale_bar_font_family", "") or None) if win is not None else None,
+            "font_size": float(getattr(win, "scale_bar_font_size", 0.0) or 0.0) if win is not None else 0.0,
+            "font_bold": bool(getattr(win, "scale_bar_font_bold", False)) if win is not None else False,
+            "text_align": getattr(win, "scale_bar_text_align", "auto") if win is not None else "auto",
+            "custom_x": getattr(win, "scale_bar_custom_x", 0.95) if win is not None else 0.95,
+            "custom_y": getattr(win, "scale_bar_custom_y", 0.95) if win is not None else 0.95,
+        }
+
+    def _init_watermark_from_window(self) -> Optional[dict]:
+        win = self._window
+        if win is None:
+            return None
+        cfg = watermark_mod.config_from_window(win)
+        return cfg.to_dict() if cfg is not None else None

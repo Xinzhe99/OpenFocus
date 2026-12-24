@@ -26,6 +26,7 @@ _LAZY_EXPORTS = {
     'RenderSubstacksDialog': 'render_substacks',
     'HtmlAnimationDialog': 'html_animation',
     'StackVideoExportDialog': 'stack_video_export',
+    'TimeseriesCompareDialog': 'timeseries_compare',
 }
 
 
