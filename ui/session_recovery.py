@@ -104,13 +104,15 @@ def restore_crash_session(window):
     """Offer recovery and start replay with the main window's load controls."""
     sm = window.source_manager
     generation = getattr(sm, '_load_generation', 0)
+    crashed_path = recovery.crash_snapshot_path()
     state = prompt_crash_recovery(window)
-    recovery.clear_stale_crash_sessions()
     if (state is None or window.raw_images or getattr(sm, '_load_worker', None) is not None
             or generation != getattr(sm, '_load_generation', 0)
             or getattr(window, '_shutting_down', False)):
+        recovery.clear_stale_crash_sessions()
         return False
 
+    recovery.clear_stale_crash_sessions(preserve_path=crashed_path)
     from utils.project_file import apply_project
     document = state.get('recovery_document')
 
@@ -126,8 +128,13 @@ def restore_crash_session(window):
             show_warning_box(window, trans.t('recovery_title'), reason)
 
     try:
-        apply_project(window, state, on_loaded=restored, on_error=failed, crash_restore=True)
+        apply_project(
+            window, state, on_loaded=restored, on_error=failed,
+            on_finished=lambda _err=None: recovery.clear_stale_crash_sessions(),
+            crash_restore=True,
+        )
     except Exception as exc:
+        recovery.clear_stale_crash_sessions()
         failed(str(exc))
         return False
     return True

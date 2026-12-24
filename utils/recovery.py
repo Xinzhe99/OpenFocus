@@ -222,12 +222,22 @@ def load_snapshot_state(path: Optional[str] = None, *, should_cancel=None) -> Op
 
 def mark_pending_restore(window) -> bool:
     """Snapshot the session and ask the next launch to restore it silently."""
+    global _session_slot
     try:
-        if not write_snapshot(window):
-            return False
         if not getattr(window, "raw_images", None):
+            if not write_snapshot(window):
+                return False
             clear_pending_restore()
             return True
+        saved_slot = _session_slot
+        if saved_slot is not None:
+            _session_slot = None
+        try:
+            if not write_snapshot(window):
+                return False
+        finally:
+            if saved_slot is not None:
+                _session_slot = saved_slot
         os.makedirs(recovery_dir(), mode=0o700, exist_ok=True)
         project_path = str(getattr(window, "project_path", "") or "")
         atomic_temp_write(
@@ -292,12 +302,13 @@ def crash_snapshot_path() -> Optional[str]:
     return candidates[0][1]
 
 
-def clear_stale_crash_sessions() -> None:
+def clear_stale_crash_sessions(*, preserve_path: Optional[str] = None) -> None:
     """Remove orphaned dead secondary session locks/snapshots after startup recovery finishes."""
     try:
         sdir = sessions_dir()
         if not os.path.isdir(sdir):
             return
+        preserved = os.path.normcase(os.path.abspath(preserve_path)) if preserve_path else None
         from utils.project_file import remove_project_snapshot
         with os.scandir(sdir) as entries:
             for entry in entries:
@@ -309,6 +320,8 @@ def clear_stale_crash_sessions() -> None:
                 if _is_live_other_process_lock(lp):
                     continue
                 snap = lp[:-5] + ".ofproj"
+                if preserved is not None and os.path.normcase(os.path.abspath(snap)) == preserved:
+                    continue
                 try:
                     os.remove(lp)
                 except OSError:

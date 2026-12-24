@@ -10,6 +10,18 @@ from typing import Any, Optional
 from PyQt6.QtCore import Qt, QThread, pyqtSignal
 from PyQt6.QtWidgets import QInputDialog, QMessageBox, QProgressDialog
 
+from controllers._export_helpers import (
+    _SelectedFrameLabels,
+    _match_registered_record,
+    _read_image_any,
+    _read_layered_exif,
+    _stack_checked_indices,
+    _stack_frame_metadata,
+)
+
+
+def _elapsed_ms(started):
+    return round((monotonic() - started) * 1000) if started is not None else None
 from locales import trans
 from ui import styles as ui_styles
 from ui.progress import show_waiting
@@ -139,14 +151,6 @@ def _develop_linear_image_and_frames(image, context, metadata, cancelled, *, mat
     return image, context, profile
 
 
-def _read_layered_exif(exif: bytes | str) -> bytes:
-    if isinstance(exif, str):
-        from core.image_loader import _read_exif_bytes
-
-        return _read_exif_bytes(exif)
-    return exif
-
-
 class LayeredTiffWorker(QThread):
     completed = pyqtSignal(bool, str)
 
@@ -230,11 +234,12 @@ class LayeredPsdWorker(QThread):
     progress_changed = pyqtSignal(int, int, str, str)
 
     def __init__(self, path, image, context, icc_profile, *, labels=None,
-                 output_id=None, annotations=None, watermark_exif=None, exif=b""):
+                 output_id=None, annotations=None, watermark_exif=None, exif=b"",
+                 linear_dng_metadata=None, icc_source_path: str = ""):
         super().__init__()
         configure_native_worker_stack(self)
         self.path, self.image, self.context, self.icc_profile = path, image, context, icc_profile
-        self.exif = exif
+        self.exif, self.linear_dng_metadata, self.icc_source_path = exif, linear_dng_metadata, icc_source_path
         self.source_paths = ()
         self.labels, self.output_id = labels, output_id
         self.annotations = annotations or {"labels": [], "scale": None, "watermark": None}
@@ -255,8 +260,11 @@ class LayeredPsdWorker(QThread):
             cancelled = self._cancelled.is_set
             sources_to_protect = _protect_sources(self.path, self.source_paths, self.context)
             image = _resolve_lazy("resolve_frame")(self.image, should_cancel=cancelled)
-            metadata = getattr(self.context, "linear_dng_metadata", None) if self.context is not None else None
+            metadata = (getattr(self.context, "linear_dng_metadata", None) if self.context is not None else None) or self.linear_dng_metadata
             profile = self.icc_profile or b""
+            if not profile and self.icc_source_path:
+                from core.image_loader import _read_icc_profile
+                profile = _read_icc_profile(self.icc_source_path)
             context = self.context
             if metadata is not None:
                 image, context, profile = _develop_linear_image_and_frames(image, context, metadata, cancelled, materialize_lazy=False)
@@ -288,11 +296,13 @@ class HtmlAnimationWorker(QThread):
     progress = pyqtSignal(int, int)
     completed = pyqtSignal(bool, str, int)
 
-    def __init__(self, path, frames, labels, fused_image, options, linear_dng_metadata=None, annotations=None, fused_annotations=None):
+    def __init__(self, path, frames, labels, fused_image, options, linear_dng_metadata=None,
+                 annotations=None, fused_annotations=None, *, fused_linear_dng_metadata=None):
         super().__init__()
         configure_native_worker_stack(self)
         self.path, self.frames, self.labels = path, tuple(frames), tuple(labels) if labels is not None else ()
         self.fused_image, self.options, self.linear_dng_metadata = fused_image, options, linear_dng_metadata
+        self.fused_linear_dng_metadata = fused_linear_dng_metadata
         self.annotations, self.fused_annotations, self._cancelled = annotations, fused_annotations, threading.Event()
 
     def cancel(self):
@@ -306,6 +316,7 @@ class HtmlAnimationWorker(QThread):
                 self.path, self.frames, labels=self.labels, fused_image=self.fused_image,
                 options=self.options, progress_callback=lambda i, n: self.progress.emit(i, n),
                 should_cancel=self._cancelled.is_set, linear_dng_metadata=self.linear_dng_metadata,
+                fused_linear_dng_metadata=self.fused_linear_dng_metadata,
                 annotations=self.annotations, fused_annotations=self.fused_annotations,
             )
             selected = self.options.frame_range
@@ -694,10 +705,12 @@ class ExportManager:
 
         self._start_layered_progress("psd_progress_dialog", "action_export_layered_psd", "layered_psd_exporting", self._cancel_layered_psd)
         profile = getattr(record, "icc_profile", b"") or (getattr(context, "icc_profile", b"") if context is not None else b"")
+        icc_src = os.fsdecode(record.export_path) if (not profile and getattr(record, "annotations_baked", False) and getattr(record, "export_path", "")) else ""
         worker = LayeredPsdWorker(
             path, record.image, context, profile, labels=labels,
             output_id=record.output_id, annotations=annotations, watermark_exif=watermark_exif,
             exif=self._layered_export_exif(record),
+            linear_dng_metadata=getattr(record, "linear_dng_metadata", None), icc_source_path=icc_src,
         )
         worker.source_paths = frozen_sources
         self.psd_worker, self._psd_record = worker, original
@@ -1174,6 +1187,11 @@ class ExportManager:
         failures, published = [], ([] if show_status or outcomes is not None else None)
         stored_frame_exif, stored_frame_icc, stored_source_exif = _stack_frame_metadata(window, record, target, len(frames))
         metadata = getattr(record, "linear_dng_metadata", None) if record is not None else getattr(window, "linear_dng_metadata", None)
+        wm_target = "source" if target == "input" else target
+        wm_metas = (
+            {i: watermark.context_exif_meta(window, target=wm_target, record=record, frame_index=i) for i in source_indices}
+            if wm_cfg and watermark.has_exif_macros(wm_cfg["text"]) else {}
+        )
         from ui.frame_pixels import PixelProgress, invoke_pixel_worker
         cancellable = total > 1
         if progress is None and cancellable:
@@ -1193,28 +1211,28 @@ class ExportManager:
                     if baked and not wm_cfg:
                         raw_ext = os.path.splitext(frame)[1].lower()
                         src_ext = ".tif" if EXPORT_EXTENSION_ALIASES.get(raw_ext, raw_ext) == ".tiff" else EXPORT_EXTENSION_ALIASES.get(raw_ext, raw_ext)
-                        copy_original = not extension or (not strip_exif and src_ext == target_suffix)
+                        copy_original = not strip_exif and (not extension or src_ext == target_suffix)
                     if copy_original:
                         path = publish_unique(
                             path, lambda staging: shutil.copy2(frame, staging),
                             should_cancel=should_cancel, preserve_writer_permissions=True,
                         )
                     else:
+                        write_ext = extension or os.path.splitext(path)[1].lstrip(".").lower() or "png"
                         image = _read_image_any(frame) if baked else _resolve_lazy("resolve_frame")(frame, should_cancel=should_cancel)
                         if image is None:
                             raise OSError(f"Cannot read {frame}")
                         if metadata is not None and not baked:
                             from utils.linear_dng import develop_linear
-                            image = develop_linear(image, metadata)
-                        if image.ndim == 3 and image.shape[2] == 4 and extension != "png":
+                            image = develop_linear(image, metadata, should_cancel=should_cancel)
+                        if image.ndim == 3 and image.shape[2] == 4 and write_ext != "png":
                             raise ValueError(trans.t("transparent_desktop_unsupported").format(path=path))
                         if labels is not None:
                             image = _resolve_lazy("scalebar").burn(labels.prepare_bgr_image(target, image, index), cfg, strict=True)
                         if wm_cfg:
-                            wm_meta = watermark.context_exif_meta(
-                                window, target="source" if target == "input" else target, record=record, frame_index=index,
+                            image = watermark.burn(
+                                image, wm_cfg, exif_meta=wm_metas.get(index), value=index + 1, should_cancel=should_cancel,
                             )
-                            image = watermark.burn(image, wm_cfg, exif_meta=wm_meta, value=index + 1)
                         frame_exif = b""
                         frame_profile = stored_frame_icc[index] if index < len(stored_frame_icc) else b""
                         if metadata is not None and not baked:
@@ -1233,7 +1251,7 @@ class ExportManager:
                             frame_profile = _read_icc_profile(frame)
                         path = publish_unique(
                             path, lambda staging: imwrite_auto(
-                                staging, image, get_imwrite_params("." + extension.lower()),
+                                staging, image, get_imwrite_params("." + write_ext),
                                 exif=frame_exif, icc_profile=frame_profile, strip_exif=strip_exif,
                             ),
                             should_cancel=should_cancel,
@@ -1242,8 +1260,9 @@ class ExportManager:
                     if published is not None:
                         published.append(path)
                 except Exception as exc:
-                    if progress is None or not progress.cancelled:
-                        failures.append((path, image_write_error_text(exc)))
+                    if progress is not None and progress.cancelled:
+                        break
+                    failures.append((path, image_write_error_text(exc)))
                 if progress is not None:
                     progress.update(done, total)
             return saved
@@ -1287,8 +1306,7 @@ class ExportManager:
         return directory if saved == total and saved else None
 
     def _registered_record(self):
-        record = self._current_output_record()
-        return record if record is not None and record.kind == "aligned" else None
+        return _match_registered_record(self.window, self._current_output_record())
 
     def _resolve_stack_target(self, target_type: str, *, no_raw_text_key: str = "msg_no_input_images_text",
                               no_raw_title_key: str = "msg_no_input_images_title"):
@@ -1609,14 +1627,25 @@ class ExportManager:
         record = self._registered_record() if reg_frames else None
         metadata = getattr(window, "linear_dng_metadata", None)
         names = getattr(window, "image_filenames", ())
-        sources = {}
+        sources, checked_by_source = {}, {}
         if reg_frames:
-            sources["registered"] = (
-                reg_frames, tuple(getattr(window, "registration_filenames", names) or ()),
-                getattr(record, "linear_dng_metadata", None) if record is not None else metadata,
-            )
+            reg_names = tuple(getattr(window, "registration_filenames", names) or ())
+            reg_checked = _stack_checked_indices(window, reg_frames, "registered", record)
+            if reg_checked != ():
+                checked_by_source["registered"] = reg_checked
+                r_frames = tuple(reg_frames[i] for i in reg_checked) if reg_checked is not None else reg_frames
+                r_names = tuple(reg_names[i] if i < len(reg_names) else "" for i in reg_checked) if reg_checked is not None else reg_names
+                sources["registered"] = (r_frames, r_names, getattr(record, "linear_dng_metadata", None) if record is not None else metadata)
         if raw_frames:
-            sources["input"] = (raw_frames, tuple(names or ()), metadata)
+            raw_checked = _stack_checked_indices(window, raw_frames, "input")
+            if raw_checked != ():
+                checked_by_source["input"] = raw_checked
+                i_frames = tuple(raw_frames[i] for i in raw_checked) if raw_checked is not None else raw_frames
+                i_names = tuple(names[i] if i < len(names) else "" for i in raw_checked) if raw_checked is not None else tuple(names or ())
+                sources["input"] = (i_frames, i_names, metadata)
+        if not sources:
+            show_warning_box(window, trans.t("action_export_html_animation"), trans.t("video_export_no_frames"))
+            return
 
         dlg = _resolve_lazy("HtmlAnimationDialog")(window, sources=sources, fused_image=fused_img, default_title=default_title)
         try:
@@ -1640,10 +1669,21 @@ class ExportManager:
 
         self._start_pixel_progress("html_anim_progress_dialog", "action_export_html_animation", "html_anim_exporting", self._cancel_html_animation)
         from core.html_animation_export import build_fused_html_annotations
-        labels_mgr, sc_cfg, wm_cfg, wm_ctx = _stack_export_annotations(window, source_choice, record)
+        labels_mgr, sc_cfg, wm_cfg, wm_ctx = _stack_export_annotations(window, source_choice, record, checked_by_source.get(source_choice))
         ann = {"label_manager": labels_mgr, "target_type": source_choice, "scale_cfg": sc_cfg, "watermark_cfg": wm_cfg, "watermark_context": wm_ctx}
+        om = getattr(window, "output_manager", None)
+        fused_rec = om.record_for_image(fused_img) if (fused_img is not None and om is not None) else None
+        fused_meta = getattr(fused_rec, "linear_dng_metadata", None) if fused_rec is not None else (
+            (getattr(getattr(window, "render_manager", None), "_render_context", None) or {}).get("linear_dng_metadata")
+            if fused_img is not None and fused_img is getattr(window, "fusion_result", None)
+            else getattr(fused_img, "linear_metadata", None)
+        )
         fused_ann = build_fused_html_annotations(window, fused_img) if options.include_fused_frame and fused_img is not None else None
-        self.html_anim_worker = HtmlAnimationWorker(file_path, frames, names, fused_img if options.include_fused_frame else None, options, linear_dng_metadata=metadata, annotations=ann, fused_annotations=fused_ann)
+        self.html_anim_worker = HtmlAnimationWorker(
+            file_path, frames, names, fused_img if options.include_fused_frame else None, options,
+            linear_dng_metadata=metadata, annotations=ann, fused_annotations=fused_ann,
+            fused_linear_dng_metadata=fused_meta,
+        )
         self.html_anim_worker.progress.connect(lambda d, t: (dlg := self.html_anim_progress_dialog) is not None and is_qobject_alive(dlg) and dlg.set_progress(d, t))
         self.html_anim_worker.completed.connect(self._on_html_animation_saved)
         self.html_anim_worker.finished.connect(self._html_animation_thread_finished)
@@ -1666,23 +1706,9 @@ class ExportManager:
         )
 
 
-def _elapsed_ms(started):
-    return round((monotonic() - started) * 1000) if started is not None else None
-
-
 def _show_saved_box_with_open_folder(window, title: str, text: str, info: str, path: str, *, elapsed_ms=None) -> None:
     from ui.output_share import report_export_saved
     report_export_saved(window, (path,), title=title, text=text, detail=info, elapsed_ms=elapsed_ms)
-
-
-class _SelectedFrameLabels:
-    """Keep annotation lookups in the original stack order after filtering pixels."""
-
-    def __init__(self, labels, source_indices):
-        self.labels, self.source_indices = labels, source_indices
-
-    def prepare_bgr_image(self, target, image, index):
-        return self.labels.prepare_bgr_image(target, image, self.source_indices[index])
 
 
 def _stack_export_annotations(window, target, record, checked_indices=None):
@@ -1705,52 +1731,6 @@ def _stack_export_annotations(window, target, record, checked_indices=None):
         return snapshot._exif_meta_for(target, source_index), source_index + 1
 
     return labels, scale, wm_cfg, watermark_context if dynamic_watermark else None
-
-
-def _stack_checked_indices(window, frames, target, record=None):
-    """Return frame positions in export order, or None for the entire stack."""
-    excluded = getattr(window, "excluded_frames", ())
-    if not excluded:
-        return None
-    if target != "registered":
-        included = tuple(i for i in range(len(frames)) if i not in excluded)
-        return included if len(included) != len(frames) else None
-
-    frame_ids = getattr(window.label_manager, "frame_ids", None)
-    if not callable(frame_ids):
-        return None
-    input_ids = frame_ids("input")
-    registered_ids = getattr(record, "aligned_frame_ids", ())
-    if len(registered_ids) != len(frames):
-        registered_ids = frame_ids("registered")
-    if len(input_ids) != len(window.raw_images) or len(registered_ids) != len(frames):
-        return None
-    excluded_ids = {input_ids[i] for i in excluded if 0 <= i < len(input_ids) and input_ids[i]}
-    included = tuple(i for i, identity in enumerate(registered_ids) if identity not in excluded_ids)
-    return included if len(included) != len(frames) else None
-
-
-def _stack_frame_metadata(window, record, target, count):
-    """Capture provenance in the same order as export pixels."""
-    if record is not None:
-        context = getattr(record, "context", None)
-        exifs = getattr(context, "frame_exif", ()) or getattr(record, "frame_exif", ()) or ()
-        profiles = getattr(record, "frame_icc_profiles", ()) or getattr(context, "frame_icc_profiles", ()) or ()
-        source_exif = getattr(context, "source_exif", b"") or getattr(record, "source_exif", b"") or b""
-        return tuple(exifs), tuple(profiles), source_exif
-
-    indices = tuple(getattr(window, "registered_source_indices", ()) or ()) if target == "registered" else ()
-    raw_count = len(getattr(window, "raw_images", ()) or ())
-
-    def ordered(values):
-        values = tuple(values or ())
-        if len(indices) == count and len(values) == raw_count:
-            return tuple(values[i] if 0 <= i < len(values) else b"" for i in indices)
-        return values if len(values) == count else ()
-
-    exifs = ordered(getattr(window, "image_source_exifs", ()))
-    profiles = ordered(getattr(window, "image_icc_profiles", ()))
-    return exifs, profiles, exifs[0] if exifs else b""
 
 
 def _write_lazy_multipage_tiff(path, frames, labels, target, cfg, metadata=None, profile=b"",
@@ -1779,7 +1759,7 @@ def _write_lazy_multipage_tiff(path, frames, labels, target, cfg, metadata=None,
             image = _resolve_lazy("resolve_frame")(frame, should_cancel=should_cancel)
             if metadata is not None:
                 from utils.linear_dng import develop_linear
-                image = develop_linear(image, metadata)
+                image = develop_linear(image, metadata, should_cancel=should_cancel)
             if _has_transparency(image):
                 raise ValueError(trans.t("transparent_desktop_unsupported").format(path=path))
             if labels is not None:
@@ -1787,7 +1767,11 @@ def _write_lazy_multipage_tiff(path, frames, labels, target, cfg, metadata=None,
             if watermark_cfg:
                 from utils import watermark
                 exif, value = watermark_context(index) if watermark_context else (None, None)
-                image = watermark.burn(image, watermark_cfg, exif_meta=exif, value=value)
+                try:
+                    image = watermark.burn(image, watermark_cfg, exif_meta=exif, value=value, should_cancel=should_cancel)
+                except watermark.WatermarkCancelled as exc:
+                    from core.registration import RegistrationCancelled
+                    raise RegistrationCancelled() from exc
             yield image
             if progress is not None and total > 0:
                 progress.update(index + 1, total)
@@ -1798,14 +1782,3 @@ def _write_lazy_multipage_tiff(path, frames, labels, target, cfg, metadata=None,
         exif=b"", icc_profile=profile, page_specs=page_specs,
         page_metadata=page_metadata, strip_exif=strip_exif, should_cancel=should_cancel,
     )
-
-
-def _read_image_any(path: str):
-    """Read an image from a Unicode path (cv2.imread cannot on Windows)."""
-    import cv2
-    import numpy as _np
-    try:
-        data = _np.fromfile(path, dtype=_np.uint8)
-    except OSError:
-        return None
-    return cv2.imdecode(data, cv2.IMREAD_UNCHANGED) if data.size > 0 else None

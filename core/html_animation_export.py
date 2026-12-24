@@ -194,6 +194,9 @@ def _default_html_workers(task_count: int, max_workers: Optional[int] = None) ->
     return max(1, min(16, os.cpu_count() or 4, task_count))
 
 
+_UNSET_FUSED_METADATA = object()
+
+
 def build_html_animation(
     frames: Sequence,
     *,
@@ -204,6 +207,7 @@ def build_html_animation(
     should_cancel: Optional[Callable[[], bool]] = None,
     max_workers: Optional[int] = None,
     linear_dng_metadata=None,
+    fused_linear_dng_metadata=_UNSET_FUSED_METADATA,
     annotations: Optional[dict] = None,
     fused_annotations: Optional[dict] = None,
 ) -> str:
@@ -213,6 +217,7 @@ def build_html_animation(
             handle, frames, labels, fused_image, options,
             progress_callback, should_cancel, max_workers, linear_dng_metadata,
             annotations=annotations, fused_annotations=fused_annotations,
+            fused_linear_dng_metadata=fused_linear_dng_metadata,
         )
         return handle.getvalue()
 
@@ -290,17 +295,22 @@ def _estimate_sample_strata(indices: range):
     return first, strata
 
 
-def _estimate_cache_keys(frames, fused_image, opts: HtmlAnimationOptions, linear_dng_metadata):
+def _estimate_cache_keys(
+    frames, fused_image, opts: HtmlAnimationOptions, linear_dng_metadata,
+    fused_linear_dng_metadata=_UNSET_FUSED_METADATA,
+):
     indices = _frame_indices(len(frames), opts)
     first, strata = _estimate_sample_strata(indices)
     sample_ids = tuple(_estimate_frame_identity(frames[idx]) for idx in (first, *(idx for _, idx in strata)))
     linear_key = id(linear_dng_metadata) if linear_dng_metadata is not None else None
+    fused_meta = linear_dng_metadata if fused_linear_dng_metadata is _UNSET_FUSED_METADATA else fused_linear_dng_metadata
+    fused_linear_key = id(fused_meta) if fused_meta is not None else None
     frames_key = (
         "frames", sample_ids, indices.start, indices.stop,
         opts.max_width, opts.image_format, opts.quality, linear_key,
     )
     fused_key = (
-        ("fused", _estimate_frame_identity(fused_image), opts.max_width, opts.image_format, opts.quality, linear_key)
+        ("fused", _estimate_frame_identity(fused_image), opts.max_width, opts.image_format, opts.quality, fused_linear_key)
         if opts.include_fused_frame and fused_image is not None
         else None
     )
@@ -308,40 +318,45 @@ def _estimate_cache_keys(frames, fused_image, opts: HtmlAnimationOptions, linear
 
 
 def has_cached_html_animation_estimate(
-    frames, *, fused_image=None, options=None, linear_dng_metadata=None, cache=None,
+    frames, *, fused_image=None, options=None, linear_dng_metadata=None,
+    fused_linear_dng_metadata=_UNSET_FUSED_METADATA, cache=None,
 ) -> bool:
     """Return True when all encoded-frame bytes for *options* are already cached."""
     if cache is None or not frames:
         return False
     opts = (options or HtmlAnimationOptions()).normalized()
-    _, _, _, frames_key, fused_key = _estimate_cache_keys(frames, fused_image, opts, linear_dng_metadata)
+    _, _, _, frames_key, fused_key = _estimate_cache_keys(
+        frames, fused_image, opts, linear_dng_metadata, fused_linear_dng_metadata,
+    )
     return frames_key in cache and (fused_key is None or fused_key in cache)
 
 
 def estimate_html_animation_size(
     frames, *, labels=None, fused_image=None, options=None,
-    should_cancel=None, linear_dng_metadata=None, cache=None,
+    should_cancel=None, linear_dng_metadata=None,
+    fused_linear_dng_metadata=_UNSET_FUSED_METADATA, cache=None,
 ) -> int:
     """Estimate UTF-8 output size with at most 13 focus frames and one comparison frame."""
     from core.resource_policy import probe_memory, require_memory
     from core.source_frames import without_source_cache_growth
 
     opts = (options or HtmlAnimationOptions()).normalized()
+    fused_meta = linear_dng_metadata if fused_linear_dng_metadata is _UNSET_FUSED_METADATA else fused_linear_dng_metadata
     indices, first, strata, frames_key, fused_key = _estimate_cache_keys(
-        frames, fused_image, opts, linear_dng_metadata,
+        frames, fused_image, opts, linear_dng_metadata, fused_meta,
     )
     include_fused = fused_key is not None
     snapshot = None
 
-    def measure(frame):
+    def measure(frame, meta=linear_dng_metadata):
         nonlocal snapshot
         check_cancel(should_cancel, HtmlAnimationExportCancelled)
         if snapshot is None:
             snapshot = probe_memory()
-        require_memory(_frame_encoding_bytes(frame, opts, linear_dng_metadata is not None), snapshot)
+        require_memory(_frame_encoding_bytes(frame, opts, meta is not None), snapshot)
         with without_source_cache_growth():
             encoded, mime, width, height = _encode_frame(
-                frame, opts.max_width, opts.quality, opts.image_format, linear_dng_metadata, should_cancel,
+                frame, opts.max_width, opts.quality, opts.image_format, meta, should_cancel,
             )
         return len(f"data:{mime};base64,") + 4 * ((len(encoded) + 2) // 3), width, height
 
@@ -359,7 +374,7 @@ def estimate_html_animation_size(
     size += len(prefix.encode("utf-8")) + len(suffix.encode("utf-8"))
     size += len('{"frames":[') + len(indices) * len('{"src":"","label":}') + (len(indices) - 1)
     if include_fused:
-        uri_size = cache_get_or_compute(cache, fused_key, lambda: measure(fused_image)[0])
+        uri_size = cache_get_or_compute(cache, fused_key, lambda: measure(fused_image, fused_meta)[0])
         size += len('],"fused":{"src":""}') + uri_size
     else:
         size += len('],"fused":null')
@@ -391,7 +406,7 @@ def _ordered_encodings(frames, encode, workers, check_cancel_fn):
 def _write_html_animation(
     handle, frames, labels, fused_image, options, progress_callback,
     should_cancel, max_workers, linear_dng_metadata,
-    *, annotations=None, fused_annotations=None,
+    *, annotations=None, fused_annotations=None, fused_linear_dng_metadata=_UNSET_FUSED_METADATA,
 ):
     from core.resource_policy import probe_memory, require_memory
     from core.source_frames import without_source_cache_growth
@@ -405,6 +420,7 @@ def _write_html_animation(
     opts = (options or HtmlAnimationOptions()).normalized()
     indices = _frame_indices(len(frames) if frames is not None else 0, opts)
     n_frames = len(indices)
+    fused_meta = linear_dng_metadata if fused_linear_dng_metadata is _UNSET_FUSED_METADATA else fused_linear_dng_metadata
 
     def selected_frames():
         return (frames[index] for index in indices) if opts.frame_range is not None else iter(frames)
@@ -412,9 +428,12 @@ def _write_html_animation(
     extras = (fused_image,) if opts.include_fused_frame and fused_image is not None else ()
     total_steps = n_frames + len(extras)
     per_frame_bytes = 0
-    for frame in chain(selected_frames(), extras):
+    for frame in selected_frames():
         cancel_guard()
         per_frame_bytes = max(per_frame_bytes, _frame_encoding_bytes(frame, opts, linear_dng_metadata is not None))
+    for frame in extras:
+        cancel_guard()
+        per_frame_bytes = max(per_frame_bytes, _frame_encoding_bytes(frame, opts, fused_meta is not None))
     snapshot = probe_memory()
     budget = require_memory(per_frame_bytes, snapshot)
     workers = min(_default_html_workers(total_steps, max_workers), max(1, budget // per_frame_bytes))
@@ -427,17 +446,17 @@ def _write_html_animation(
 
     label_lock = threading.Lock()
     work_items = chain(
-        ((frames[idx], idx, annotations) for idx in indices),
-        ((fused_image, 0, fused_annotations),) if extras else (),
+        ((frames[idx], idx, annotations, linear_dng_metadata) for idx in indices),
+        ((fused_image, 0, fused_annotations, fused_meta),) if extras else (),
     )
 
     def encode(item):
-        frame, src_idx, item_ann = item
+        frame, src_idx, item_ann, item_meta = item
         cancel_guard()
         with without_source_cache_growth():
             return encode_frame_data_uri(
                 frame, max_width=opts.max_width, quality=opts.quality,
-                image_format=opts.image_format, linear_dng_metadata=linear_dng_metadata,
+                image_format=opts.image_format, linear_dng_metadata=item_meta,
                 should_cancel=should_cancel, annotations=item_ann,
                 source_index=src_idx, label_lock=label_lock,
             )
@@ -941,6 +960,7 @@ def export_html_animation(
     should_cancel: Optional[Callable[[], bool]] = None,
     max_workers: Optional[int] = None,
     linear_dng_metadata=None,
+    fused_linear_dng_metadata=_UNSET_FUSED_METADATA,
     annotations: Optional[dict] = None,
     fused_annotations: Optional[dict] = None,
 ) -> str:
@@ -951,6 +971,7 @@ def export_html_animation(
             handle, frames, labels, fused_image, options,
             progress_callback, should_cancel, max_workers, linear_dng_metadata,
             annotations=annotations, fused_annotations=fused_annotations,
+            fused_linear_dng_metadata=fused_linear_dng_metadata,
         ),
         prefix=".openfocus-htmlanim-",
         suffix=".html",
