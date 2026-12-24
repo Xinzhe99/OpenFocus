@@ -34,6 +34,12 @@ Format based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   comparison video workflow for building side-by-side and split-view videos
   comparing fused focus-stacked outputs against unfused source frames across
   time-series sequences (#910).
+- **3D depth surface reconstruction & interactive 3D viewer overhaul**: added
+  confidence-aware 3D depth despiking and multi-scale macro surface smoothing
+  (#914), and overhauled the interactive HTML5 WebGL and desktop 3D viewers
+  with live 60 fps surface smoothing, surface approximation LOD, View/File
+  tabs, toggleable bounding box, dark studio background, and multi-format 3D
+  export (#915).
 
 ### Changed
 - **Instant, flicker-free registered stack scrubbing**: enabled fast
@@ -53,6 +59,10 @@ Format based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   align-only, `Align & Crop`, Batch Processing, Watch Folder, and Render Queue
   snapshots by matching displayed and exported frames lazily while keeping
   canonical unmatched aligned frames cached for reuse (#895).
+- **Faster Time-Series Comparison Video pipeline**: accelerated MKV/PNG
+  streaming scan and decoding, polished synchronized scale-bar and badge
+  overlays, and sped up video export in the Time-Series Comparison Video tool
+  (#913).
 - Incremental in-app updates cover the five most recent published stable
   releases: eligible OpenFocus 2.1.8–2.2.2 installations on Windows x64,
   macOS Apple silicon, macOS Intel, and Linux x86-64 can update to 2.2.3 with a
