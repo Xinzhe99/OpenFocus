@@ -227,8 +227,11 @@ def add_actions(
         if opts.get("enabled") is not None:
             act.setEnabled(bool(opts["enabled"]))
         if slot is not None:
-            sig = act.toggled if opts.get("checkable") and opts.get("use_toggled") else act.triggered
-            sig.connect(slot)
+            if opts.get("checkable"):
+                sig = act.toggled if opts.get("use_toggled") else act.triggered
+                sig.connect(slot)
+            else:
+                act.triggered.connect(lambda _checked=False, _slot=slot: _slot())
         container.addAction(act)
         actions.append(act)
     return actions

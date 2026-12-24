@@ -105,6 +105,7 @@ def restore_crash_session(window):
     sm = window.source_manager
     generation = getattr(sm, '_load_generation', 0)
     state = prompt_crash_recovery(window)
+    recovery.clear_stale_crash_sessions()
     if (state is None or window.raw_images or getattr(sm, '_load_worker', None) is not None
             or generation != getattr(sm, '_load_generation', 0)
             or getattr(window, '_shutting_down', False)):

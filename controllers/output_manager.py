@@ -14,7 +14,7 @@ import weakref
 
 from PyQt6 import sip
 from PyQt6.QtCore import QItemSelectionModel, QPoint, QSignalBlocker, Qt, QThread, pyqtSignal
-from PyQt6.QtGui import QAction, QActionGroup, QIcon, QImage
+from PyQt6.QtGui import QAction, QActionGroup, QIcon
 from PyQt6.QtWidgets import QListWidgetItem, QMenu, QMessageBox, QProgressDialog
 
 from controllers._manager_common import (
@@ -39,7 +39,6 @@ from ui.output_share import (
     encode_jpeg_preview, file_urls_mime_data, jpeg_mime_data, notify_saved_path,
     report_export_cancelled, report_export_saved, set_clipboard_payload,
 )
-from utils.platform_utils import configure_native_worker_stack
 from utils.settings_store import (
     get_drag_export_format, get_last_dialog_dir, image_save_default, image_save_filter,
     remember_image_save, set_drag_export_format, set_last_dialog_dir,
@@ -62,98 +61,6 @@ _ACTIVE_STACK_THUMBNAIL_WORKERS = set()
 _ACTIVE_REGISTRATION_PREVIEW_WORKERS = set()
 _ACTIVE_REGISTRATION_REGION_WORKERS = set()
 _REGISTRATION_PREVIEW_BYTES = 128 * 1024 * 1024
-
-
-class _RegistrationPreviewWorker(QThread):
-    """Resolve a single lazy aligned frame without blocking the GUI."""
-
-    def __init__(self, frame, *, prefetch=False):
-        super().__init__()
-        configure_native_worker_stack(self)
-        self.frame, self.prefetch = frame, prefetch
-        self.image = self.error = None
-        self.is_display = False
-
-    def run(self):
-        from core.aligned_previews import can_preview, registered_preview
-        from core.resource_policy import heavy_job
-        from core.source_frames import _small, ensure_preview
-
-        try:
-            result = registered_preview(self.frame, self.isInterruptionRequested) if can_preview(self.frame) else None
-            if result is not None:
-                self.image, self.is_display = result
-            else:
-                def full_preview():
-                    pixels = (
-                        _source_frames.resolve_frame(self.frame, should_cancel=self.isInterruptionRequested)
-                        if isinstance(self.frame, _source_frames.SourceFrame) and not self.frame.preview_is_available
-                        else ensure_preview(self.frame, should_cancel=self.isInterruptionRequested)
-                    )
-                    return _small(pixels)
-
-                if self.prefetch:
-                    with heavy_job(self.isInterruptionRequested):
-                        self.image = full_preview()
-                else:
-                    self.image = full_preview()
-                self.is_display = bool(getattr(self.frame, "preview_is_display", False)) and getattr(self.frame, "preview_is_available", True)
-        except Exception as exc:
-            self.error = exc
-
-
-class _StackThumbnailWorker(QThread):
-    """Read one known frame off Qt, retaining only a tiny display image."""
-
-    def __init__(self, source, metadata):
-        super().__init__()
-        configure_native_worker_stack(self)
-        self.source, self.metadata = source, metadata
-        self.thumbnail, self.shape, self._cancelled = None, (), False
-
-    def cancel(self):
-        self._cancelled = True
-        self.requestInterruption()
-
-    def run(self):
-        from core.aligned_previews import can_preview, registered_preview
-        from core.resource_policy import heavy_job
-        from core.source_frames import ensure_preview, scan_source
-
-        def should_cancel():
-            return self._cancelled or self.isInterruptionRequested()
-
-        try:
-            with heavy_job(should_cancel):
-                if should_cancel():
-                    return
-                source = scan_source(self.source, page_index=-1, should_cancel=should_cancel)[0] if isinstance(self.source, (str, os.PathLike)) else self.source
-                self.shape = tuple(source.shape)
-                preview = registered_preview(source, should_cancel) if can_preview(source) else None
-                if preview is None:
-                    if not getattr(source, "preview_is_available", True):
-                        return
-                    pixels, is_display = ensure_preview(source, should_cancel=should_cancel), bool(getattr(source, "preview_is_display", False))
-                else:
-                    pixels, is_display = preview
-                if should_cancel():
-                    return
-                h, w = pixels.shape[:2]
-                factor = min(1.0, 40 / max(h, w))
-                if factor < 1:
-                    pixels = cv2.resize(pixels, (max(1, round(w * factor)), max(1, round(h * factor))), interpolation=cv2.INTER_AREA)
-                if self.metadata is not None and not is_display:
-                    from utils.linear_dng import develop_linear
-
-                    pixels = develop_linear(pixels, self.metadata)
-                if should_cancel():
-                    return
-                rgb = cv2.cvtColor(_thumbnail_bgr(pixels, 40), cv2.COLOR_BGR2RGB)
-                self.thumbnail = QImage(rgb.data, rgb.shape[1], rgb.shape[0], rgb.strides[0], QImage.Format.Format_RGB888).copy()
-        except Exception:
-            self.thumbnail = None
-        finally:
-            self.source = self.metadata = None
 
 
 def _merge_row_bands(bands, height: int) -> list[tuple[int, int]]:
@@ -560,6 +467,11 @@ class OutputRecord:
         return replace(self, scale_bar_config=deepcopy(self.scale_bar_config), watermark_config=deepcopy(self.watermark_config))
 
 
+def _is_batch_record(record: Optional[OutputRecord]) -> bool:
+    kind = getattr(record, "kind", None) if record is not None else None
+    return kind == "batch" or bool(kind == "aligned" and getattr(record, "exported", False) and not getattr(record, "aligned_frames", ()) and getattr(record, "export_path", ""))
+
+
 def _thumbnail_bgr(image, size: int):
     return thumbnail_bgr(source_display_image(image), size)
 
@@ -591,6 +503,8 @@ class OutputManager:
         if not getattr(self, "_registration_region_connected", False):
             view.sourceRegionRequested.connect(self._request_registration_region)
             view.sourceRegionsReleased.connect(self._release_registration_regions)
+            if (slider := getattr(self.window, "result_slider", None)) is not None and hasattr(slider, "sliderReleased"):
+                slider.sliderReleased.connect(self._finish_result_slider_drag)
             self._registration_region_connected = True
 
     @staticmethod
@@ -648,7 +562,8 @@ class OutputManager:
             cache.pop(key, None)
 
     def _queue_stack_thumbnail(self, record, source) -> None:
-        self._stack_thumbnail_queue = (self._stack_thumbnail_queue + [(record.output_id, source, record.linear_dng_metadata)])[-self.MAX_HISTORY :]
+        cap = max(self.MAX_HISTORY, self.window.output_list.count())
+        self._stack_thumbnail_queue = (self._stack_thumbnail_queue + [(record.output_id, source, record.linear_dng_metadata)])[-cap:]
         if self._stack_thumbnail_worker is None:
             self._start_stack_thumbnail()
 
@@ -660,7 +575,9 @@ class OutputManager:
             output_id, source, metadata = self._stack_thumbnail_queue.pop(0)
             if not any(rec is not None and rec.output_id == output_id for _r, _it, rec in self._iter_rows()):
                 continue
-            worker = self._stack_thumbnail_worker = _StackThumbnailWorker(source, metadata)
+            from ui.source_preview_workers import StackThumbnailWorker
+
+            worker = self._stack_thumbnail_worker = StackThumbnailWorker(source, metadata)
 
             def complete():
                 self._stack_thumbnail_worker = None
@@ -819,7 +736,7 @@ class OutputManager:
     def protected_records(self) -> list[OutputRecord]:
         return [rec for _r, _it, rec in self._iter_rows() if rec is not None and rec.protected]
 
-    def _insert_output(self, image, label: str, record: Optional[OutputRecord], tooltip: str = "", trim: bool = True) -> QListWidgetItem:
+    def _insert_output(self, image, label: str, record: Optional[OutputRecord], tooltip: str = "", trim: bool = True, select: bool = True) -> QListWidgetItem:
         window = self.window
         window.fusion_results.insert(0, image)
         if record is not None:
@@ -842,7 +759,8 @@ class OutputManager:
         if image is not None:
             try:
                 preserve_depth = bool(record is not None and record.linear_dng_metadata is not None and not getattr(image, "preview_is_display", False))
-                thumbnail = self._bounded_result_preview(image, source_display_image(image), preserve_depth=preserve_depth)
+                raw_thumb = source_display_image(image)
+                thumbnail = raw_thumb if (not preserve_depth and record is not None and record.kind == "batch") else self._bounded_result_preview(image, raw_thumb, preserve_depth=preserve_depth)
                 if preserve_depth and record is not None and record.linear_dng_metadata is not None:
                     from utils.linear_dng import develop_linear
 
@@ -855,16 +773,28 @@ class OutputManager:
             except Exception as exc:
                 logger.debug("Skipping linear thumbnail develop: %s", exc)
         window.output_list.insertItem(0, item)
-        window.output_list.clearSelection()
-        window.output_list.setCurrentRow(0)
+        self._refresh_output_tooltip(0)
+        if select:
+            window.output_list.clearSelection()
+            window.output_list.setCurrentRow(0)
         if trim:
             self._trim_history()
-        self.update_output_count()
-        self._refresh_output_tooltip(0)
-        sync = getattr(window, "_sync_watermark_actions", None)
-        if callable(sync):
-            sync()
+        if select:
+            self.update_output_count()
+            if callable(sync := getattr(window, "_sync_watermark_actions", None)):
+                sync()
         return item
+
+    def _finish_bulk_output_insert(self, display_first: bool = False) -> None:
+        window = self.window
+        with QSignalBlocker(window.output_list):
+            window.output_list.clearSelection()
+            window.output_list.setCurrentRow(0)
+        self.update_output_count()
+        if callable(sync := getattr(window, "_sync_watermark_actions", None)):
+            sync()
+        if display_first and window.fusion_results:
+            self.display_specific_fusion_result(window.fusion_results[0])
 
     def _remove_row(self, row: int) -> None:
         window = self.window
@@ -881,8 +811,14 @@ class OutputManager:
 
     def _trim_history(self) -> None:
         window = self.window
-        while window.output_list.count() > self.MAX_HISTORY or (window.output_list.count() > 1 and _export_guards.output_history_over_budget(window.fusion_results)):
-            candidates = (row for row in range(window.output_list.count() - 1, (1 if window.output_list.count() <= self.MAX_HISTORY else 0) - 1, -1) if (rec := self.record_for_row(row)) is None or not rec.protected)
+        while True:
+            history_rows = [row for row in range(window.output_list.count()) if not _is_batch_record(self.record_for_row(row))]
+            over_count = len(history_rows) > self.MAX_HISTORY
+            over_ram = len(history_rows) > 1 and _export_guards.output_history_over_budget(window.fusion_results)
+            if not over_count and not over_ram:
+                break
+            eligible = history_rows if over_count else history_rows[1:]
+            candidates = (row for row in reversed(eligible) if (rec := self.record_for_row(row)) is None or not rec.protected)
             row = min(candidates, default=-1, key=lambda i: window.output_list.item(i).data(_OUTPUT_INSERTION_ROLE) or 0)
             if row == -1:
                 break
@@ -946,42 +882,44 @@ class OutputManager:
         if _window_unavailable(window):
             return 0
         added = 0
-        for path, image in scanned:
-            try:
-                record = OutputRecord.create(image, os.path.basename(path), kind="batch", exported=True)
-                linear_meta = getattr(image, "linear_metadata", None)
-                if linear_meta is not None:
-                    record.linear_dng_metadata = deepcopy(linear_meta)
-                record.annotations_baked = record.watermark_initialized = True
-                record.watermark_baked, record.watermark_config = bool(watermark_baked), None
-                record.export_path, record.exported_image = path, image
-                self._insert_output(image, record.label, record, tooltip=path)
-                added += 1
-            except Exception as exc:
-                logger.warning("Failed to add batch output %s: %s", path, exc)
+        with QSignalBlocker(window.output_list):
+            for path, image in scanned:
+                try:
+                    record = OutputRecord.create(image, os.path.basename(path), kind="batch", exported=True)
+                    if (linear_meta := getattr(image, "linear_metadata", None)) is not None:
+                        record.linear_dng_metadata = deepcopy(linear_meta)
+                    record.annotations_baked = record.watermark_initialized = True
+                    record.watermark_baked, record.watermark_config = bool(watermark_baked), None
+                    record.export_path, record.exported_image = path, image
+                    self._insert_output(image, record.label, record, tooltip=path, trim=False, select=False)
+                    added += 1
+                except Exception as exc:
+                    logger.warning("Failed to add batch output %s: %s", path, exc)
         if added:
-            self.update_output_count()
-            self.display_specific_fusion_result(window.fusion_results[0])
+            self._finish_bulk_output_insert(display_first=True)
         return added
 
     def add_batch_aligned_stacks(self, stacks) -> int:
         added = 0
-        for stack in stacks:
-            folder = stack["path"]
-            if not os.path.isdir(folder):
-                continue
-            names = tuple(os.path.basename(p) for p in stack.get("files", ()))
-            label = os.path.basename(os.path.normpath(folder)) or stack.get("name") or folder
-            record = OutputRecord.create(None, label, kind="aligned", exported=True)
-            record.aligned_names = names
-            record.annotations_baked = record.watermark_initialized = True
-            record.watermark_baked, record.watermark_config, record.export_path = bool(stack.get("watermark_baked", False)), None, folder
-            item = self._insert_output(None, label, record, tooltip=folder)
-            item.setData(ALIGNED_DIR_ROLE, folder)
-            self.window.output_list.set_aligned_stack_icon(item)
-            if names:
-                self._queue_stack_thumbnail(record, os.path.join(folder, names[0]))
-            added += 1
+        with QSignalBlocker(self.window.output_list):
+            for stack in stacks:
+                folder = stack["path"]
+                if not os.path.isdir(folder):
+                    continue
+                names = tuple(os.path.basename(p) for p in stack.get("files", ()))
+                label = os.path.basename(os.path.normpath(folder)) or stack.get("name") or folder
+                record = OutputRecord.create(None, label, kind="aligned", exported=True)
+                record.aligned_names = names
+                record.annotations_baked = record.watermark_initialized = True
+                record.watermark_baked, record.watermark_config, record.export_path = bool(stack.get("watermark_baked", False)), None, folder
+                item = self._insert_output(None, label, record, tooltip=folder, trim=False, select=False)
+                item.setData(ALIGNED_DIR_ROLE, folder)
+                self.window.output_list.set_aligned_stack_icon(item)
+                if names:
+                    self._queue_stack_thumbnail(record, os.path.join(folder, names[0]))
+                added += 1
+        if added:
+            self._finish_bulk_output_insert(display_first=False)
         return added
 
     def _retouch_label_parts(self):
@@ -1994,16 +1932,34 @@ class OutputManager:
             cache.clear()
         self._result_region_target = None
 
+    def _is_result_slider_down(self) -> bool:
+        slider = getattr(self.window, "result_slider", None)
+        return bool(slider is not None and hasattr(slider, "isSliderDown") and slider.isSliderDown())
+
+    def _finish_result_slider_drag(self) -> None:
+        if not _window_unavailable(self.window):
+            self._flush_registration_regions()
+            self._start_registration_preview()
+
+    def _flush_registration_regions(self) -> None:
+        pending_map = getattr(self, "_registration_region_pending", None) or {}
+        pending = list(pending_map.values())
+        pending_map.clear()
+        for pending_key, pending_request in pending:
+            self._request_registration_region(pending_key, pending_request)
+
     def _prefetch_registration_preview(self):
+        from core.aligned_previews import can_preview, prefetch_order
+
         window = self.window
-        if self._registration_preview_pending is not None or window.fusion_result is not None or getattr(window, "roi_mode_active", False):
+        if self._registration_preview_pending is not None or window.fusion_result is not None or getattr(window, "roi_mode_active", False) or self._is_result_slider_down():
             return
         record = self.record_for_item(window.output_list.currentItem())
-        if record is None or record.kind != "aligned":
+        if record is None or record.kind != "aligned" or not (frames := window.registration_results):
             return
-        frames = window.registration_results
-        indices = range(max(0, window.current_result_index - 1), min(len(frames), window.current_result_index + 2)) if len(record.aligned_methods) == 1 and record.aligned_methods[0] in STACK_CROP_ALIGNMENTS else range(len(frames))
-        for index in indices:
+        center = max(0, min(len(frames) - 1, window.current_result_index))
+        radius = 1 if (len(record.aligned_methods) == 1 and record.aligned_methods[0] in STACK_CROP_ALIGNMENTS and not can_preview(frames[center])) else None
+        for index in prefetch_order(len(frames), center, radius=radius):
             frame = frames[index]
             key = self._registration_cache_key(index, frame, record)
             if key not in self._registration_prefetched and key not in self._registration_previews:
@@ -2020,7 +1976,9 @@ class OutputManager:
             return
         self._registration_preview_pending = None
         generation, index, frame, record, prefetch = request
-        worker = _RegistrationPreviewWorker(frame, prefetch=prefetch)
+        from ui.source_preview_workers import RegistrationPreviewWorker
+
+        worker = RegistrationPreviewWorker(frame, prefetch=prefetch)
         worker.record = record
         self._registration_preview_worker = worker
 
@@ -2049,6 +2007,9 @@ class OutputManager:
         worker.start()
 
     def show_registration_result(self, index: int) -> None:
+        from core.aligned_previews import instant_registered_preview
+        from core.source_frames import validate_frame_source
+
         window = self.window
         self.cancel_registration_preview()
         self._release_registration_regions(self._registration_region_key)
@@ -2060,23 +2021,30 @@ class OutputManager:
         window.result_control_bar.setVisible(True)
         frame, record = window.registration_results[index], self.record_for_item(window.output_list.currentItem())
         key = self._registration_cache_key(index, frame, record)
-        cached = self._registration_previews.get(key)
-        if cached is not None and cached[0] is frame:
-            try:
-                from core.source_frames import validate_frame_source
-
+        cached, preview = self._registration_previews.get(key), None
+        try:
+            if cached is not None and cached[0] is frame:
                 validate_frame_source(frame)
-            except Exception as exc:
+                self._registration_previews.move_to_end(key)
+                preview = (cached[1], cached[2])
+            elif (preview := instant_registered_preview(frame)) is not None:
+                self._remember_registration_preview(key, frame, preview[0], preview[1])
+                self._registration_prefetched.add(key)
+        except Exception as exc:
+            if cached is not None and cached[0] is frame and key in self._registration_previews:
                 self._registration_preview_bytes -= self._registration_previews.pop(key)[1].nbytes
-                window.lbl_result_img.set_display_pixmap(None)
-                self._registration_display_error(exc)
-                return
-            self._registration_previews.move_to_end(key)
-            self._show_registration_pixels(index, frame, record, cached[1], cached[2])
-            self._start_registration_preview()
+            window.lbl_result_img.set_display_pixmap(None)
+            self._registration_display_error(exc)
             return
-        window.lbl_result_img.set_display_pixmap(None)
-        window.lbl_result_img.setText(trans.t("msg_loading_stack"))
+        if preview is not None:
+            self._show_registration_pixels(index, frame, record, preview[0], preview[1])
+            if not self._is_result_slider_down():
+                self._start_registration_preview()
+            return
+        src_key = getattr(window.lbl_result_img, "_source_key", None)
+        if not (isinstance(src_key, tuple) and len(src_key) >= 2 and src_key[0] == "registered" and src_key[1] == getattr(record, "output_id", None) and getattr(window.lbl_result_img, "_has_pixmap", lambda: False)()):
+            window.lbl_result_img.set_display_pixmap(None)
+            window.lbl_result_img.setText(trans.t("msg_loading_stack"))
         self._registration_preview_pending = (self._registration_preview_generation, index, frame, record, False)
         self._start_registration_preview()
 
@@ -2131,6 +2099,9 @@ class OutputManager:
             else:
                 self.__dict__.setdefault("_registration_region_pending", {})[request[0]] = (key, request)
             return
+        if key[0] == "registered" and request[0] == "view" and self._is_result_slider_down():
+            self.__dict__.setdefault("_registration_region_pending", {})[request[0]] = (key, request)
+            return
         from ui.source_preview_workers import SourceRegionWorker
 
         if key[0] == "output":
@@ -2175,11 +2146,7 @@ class OutputManager:
             if self._registration_region_worker is worker:
                 self._registration_region_worker = None
             if not _window_unavailable(window):
-                pending_map = getattr(self, "_registration_region_pending", None) or {}
-                pending = list(pending_map.values())
-                pending_map.clear()
-                for pending_key, pending_request in pending:
-                    self._request_registration_region(pending_key, pending_request)
+                self._flush_registration_regions()
 
         worker.ready.connect(ready)
         worker.failed.connect(failed)

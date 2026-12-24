@@ -10,7 +10,7 @@ Authoritative index mapping user-facing OpenFocus capabilities to source entrypo
 
 - **Source Modules**: `main.py`, `ui/app_bootstrap.py`, `ui/window_shutdown.py`, `ui/source_preview.py`, `ui/roi_alignment.py`, `controllers/source_manager.py`, `controllers/transform_manager.py`, `core/image_loader.py`, `core/source_frames.py`, `core/_source_frame_exposure.py`, `core/_source_frame_preview.py`, `core/_source_frame_raw.py`, `core/_source_frame_regions.py`, `core/_source_frame_tiff.py`, `core/source_previews.py`, `core/raw_develop.py`, `core/video_import.py`, `ui/image_panels.py`, `ui/menus.py`, `ui/status_bar.py`
 - **Agent Control (`ctl`)**: `stack.load`, `stack.frames`, `stack.include`, `stack.clear`
-- **Primary Tests**: `tests/test_source_frames.py`, `tests/test_input_formats.py`, `tests/test_frame_list.py`, `tests/test_gui_lifecycle.py`
+- **Primary Tests**: `tests/test_source_frames.py`, `tests/test_input_formats.py`, `tests/test_frame_list.py`, `tests/test_gui_lifecycle.py`, `tests/test_multi_instance.py`
 
 ## 2. Registration, Fusion Algorithms & Neural Runtime
 
@@ -26,16 +26,16 @@ Authoritative index mapping user-facing OpenFocus capabilities to source entrypo
 
 ## 4. Interactive Tools (Retouch, Compare, Live Preview, Depth/3D, Mosaic, Dust Map)
 
-- **Source Modules**: `ui/wipe_compare.py`, `ui/wipe_outputs.py`, `widgets/wipe_compare.py`, `widgets/_canvas_pyramid.py`, `widgets/compare_canvas.py`, `ui/tool_dialogs.py`, `core/canvas_engine.py`, `cpp/canvas_engine.cpp`, `cpp/canvas_engine_py.cpp`, `dialogs/retouch.py`, `dialogs/_retouch_ui.py`, `dialogs/_retouch_tools.py`, `dialogs/_retouch_overlays.py`, `dialogs/_retouch_session_io.py`, `dialogs/_retouch_widgets.py`, `dialogs/_retouch_workers.py`, `dialogs/retouch_export.py`, `utils/retouch.py`, `utils/_retouch_canvas.py`, `dialogs/compare.py`, `ui/compare_worker.py`, `dialogs/live_preview.py`, `core/fusion_live_preview.py`, `dialogs/depthmap.py`, `dialogs/_depthmap_workers.py`, `dialogs/_depthmap_widgets.py`, `dialogs/_depthmap_calibration.py`, `dialogs/_depthmap_export.py`, `dialogs/depth_measurement.py`, `core/depth_map.py`, `core/depth_measurement.py`, `core/html_3d_export.py`, `core/stereo_3d_export.py`, `dialogs/mosaic.py`, `dialogs/mosaic_control_points.py`, `utils/dust_map.py`
+- **Source Modules**: `ui/wipe_compare.py`, `ui/wipe_outputs.py`, `widgets/wipe_compare.py`, `widgets/_canvas_pyramid.py`, `widgets/compare_canvas.py`, `widgets/substack_range_slider.py`, `ui/tool_dialogs.py`, `core/canvas_engine.py`, `cpp/canvas_engine.cpp`, `cpp/canvas_engine_py.cpp`, `dialogs/retouch.py`, `dialogs/_retouch_ui.py`, `dialogs/_retouch_tools.py`, `dialogs/_retouch_overlays.py`, `dialogs/_retouch_session_io.py`, `dialogs/_retouch_widgets.py`, `dialogs/_retouch_workers.py`, `dialogs/retouch_export.py`, `utils/retouch.py`, `utils/_retouch_canvas.py`, `dialogs/compare.py`, `ui/compare_worker.py`, `dialogs/live_preview.py`, `core/fusion_live_preview.py`, `dialogs/depthmap.py`, `dialogs/_depthmap_workers.py`, `dialogs/_depthmap_widgets.py`, `dialogs/_depthmap_calibration.py`, `dialogs/_depthmap_export.py`, `dialogs/depth_measurement.py`, `core/depth_map.py`, `core/depth_measurement.py`, `core/html_3d_export.py`, `core/stereo_3d_export.py`, `dialogs/mosaic.py`, `dialogs/mosaic_control_points.py`, `utils/dust_map.py`
 - **Agent Control (`ctl`)**: `dialog.open`, `dialog.list`, `dialog.close`
 - **Primary Tests**: `tests/test_canvas_engine.py`, `tests/test_canvas_ui_wiring.py`, `tests/test_canvas_main_and_compare.py`, `tests/test_wipe_compare.py`, `tests/test_retouch.py`, `tests/test_compare_dialog.py`, `tests/test_depth_dialog.py`, `tests/test_depth_map.py`, `tests/test_flat_field_workflow.py`, `tests/test_3d_stereo_and_html_export.py`
 
 ## 5. Batch Processing, Render Queue, Recipes & Watch Folder
 
-- **Source Modules**: `ui/queue_batch_bridge.py`, `controllers/batch_manager.py`, `dialogs/batch.py`, `dialogs/batch_converter.py`, `dialogs/render_queue.py`, `dialogs/render_substacks.py`, `dialogs/watch_folder.py`, `core/batch_converter.py`, `core/render_queue.py`, `ui/render_queue_manager.py`, `core/recipes.py`, `core/watch_folder.py`, `ui/watch_folder_engine.py`, `core/capture_review.py`, `ui/capture_review.py`, `core/filename_template.py`
+- **Source Modules**: `ui/queue_batch_bridge.py`, `controllers/batch_manager.py`, `dialogs/batch.py`, `dialogs/batch_frame_range.py`, `dialogs/_batch_range_worker.py`, `core/batch_frame_range.py`, `dialogs/batch_converter.py`, `dialogs/render_queue.py`, `dialogs/render_substacks.py`, `dialogs/watch_folder.py`, `core/batch_converter.py`, `core/render_queue.py`, `ui/render_queue_manager.py`, `core/recipes.py`, `core/watch_folder.py`, `ui/watch_folder_engine.py`, `core/capture_review.py`, `ui/capture_review.py`, `core/filename_template.py`
 - **CLI Subcommands**: `recipe create`, `recipe run`, `retouch replay`
 - **Agent Control (`ctl`)**: `batch.state`, `batch.cancel`
-- **Primary Tests**: `tests/test_batch_export_contract.py`, `tests/test_batch_video.py`, `tests/test_batch_video_formats.py`, `tests/test_batch_converter.py`, `tests/test_watch_folder_and_templates.py`, `tests/test_substacks_and_stack_outputs.py`
+- **Primary Tests**: `tests/test_batch_export_contract.py`, `tests/test_batch_frame_range.py`, `tests/test_batch_video.py`, `tests/test_batch_video_formats.py`, `tests/test_batch_converter.py`, `tests/test_watch_folder_and_templates.py`, `tests/test_substacks_and_stack_outputs.py`
 
 ## 6. Community Gallery, Account, Feedback & Self-Update
 

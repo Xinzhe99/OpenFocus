@@ -447,22 +447,24 @@ class RenderQueueStore(QObject):
     _storage_finished = pyqtSignal(object, object)
     _input_finished = pyqtSignal(str, bool, object, object)
 
-    def __init__(self, queue, path: Path):
+    def __init__(self, queue, path: Path, *, persist: bool = True):
         super().__init__()
         self.queue = queue
         self.path = path
-        self.restoring = True
+        self._persist = bool(persist)
+        self.restoring = self._persist
         self.write_error = self._dirty = self._writing = self.closed = False
         self._input_job = None
         self._stamps = {}
         self._save_timer = QTimer(self, singleShot=True)
         self._save_timer.timeout.connect(self.flush)
-        queue.restoring = True
+        queue.restoring = self._persist
         queue.prepare_source = self.prepare
         queue.pending_changed.connect(self._pending_changed)
         self._storage_finished.connect(self._storage_done, Qt.ConnectionType.QueuedConnection)
         self._input_finished.connect(self._input_done, Qt.ConnectionType.QueuedConnection)
-        self._start_storage(_load_pending, path)
+        if self._persist:
+            self._start_storage(_load_pending, path)
 
     @property
     def blocked_storage(self):
@@ -498,11 +500,15 @@ class RenderQueueStore(QObject):
         self._spawn('render-queue-storage', self._storage_finished, fn)
 
     def _pending_changed(self):
+        if not self._persist:
+            return
         self._dirty = True
         self.write_error = False
         self._save_timer.start(0)
 
     def flush(self):
+        if not self._persist:
+            return False
         if self._writing or self.restoring:
             return True
         if not self._dirty or self.write_error:
