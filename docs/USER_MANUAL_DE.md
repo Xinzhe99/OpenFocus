@@ -518,7 +518,7 @@ B verwendet eine Tiefenkarte (Radius 8, Glättung 4, Feather 3). C verwendet ein
 
 CLI: `--method openfocus_b --param radius=8 --param smoothing=4 --param feather=3`.
 
-Der Belichtungsabgleich verwendet bei allen Methoden standardmäßig das erste verarbeitete Bild. Wählen Sie per Rechtsklick in der Quellvorschau ein anderes Referenzbild. Die Korrektur der Helligkeitsdrift bleibt standardmäßig aus. Gespeicherte Einstellungen bleiben erhalten. In der CLI lässt sich der Belichtungsabgleich mit `--no-exposure-match` ausschalten.
+Der Belichtungsabgleich verwendet bei allen Methoden standardmäßig das erste verarbeitete Bild. Wählen Sie per Rechtsklick in der Quellvorschau ein anderes Referenzbild. Die Korrektur der Helligkeitsdrift bleibt standardmäßig aus. Gespeicherte Einstellungen bleiben erhalten. Der Abgleich gilt auch für die Ausgabe der reinen Ausrichtung. In der CLI lässt sich der Belichtungsabgleich mit `--no-exposure-match` ausschalten.
 
 OpenFocus (schnell) bleibt bei A/B/C die Standardregistrierung; ECC ist jederzeit verfügbar. Homographie und Homographie → ECC erfordern aktivierte Legacy-Funktionen. Ihre Vorgaben sind eine Verschiebung von 0,03 und eine Vergrößerung von 5 %.
 

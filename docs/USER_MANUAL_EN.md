@@ -1144,20 +1144,22 @@ Each method remembers its own settings. For example, use `--method openfocus_b
 --param radius=8 --param smoothing=4 --param feather=3` in the CLI. Existing
 saved values are converted to the new units when read.
 
-**Match exposure before fusion** remembers its on/off setting for each method.
-All methods use the first included frame in processing order by default. Move
-the input slider to a different frame and right-click the preview or its source
-list entry to set the reference. The preview shows an **Exposure matching
-reference** badge on the active frame. Projects save an explicit selection. If
-the selected frame is outside the current render, the first processed frame
-is used. Use the same menu to return to automatic selection.
+**Match exposure** remembers its on/off setting for each method and applies
+before fusion as well as before align-only output. All methods use the first
+included frame in processing order by default. Move the input slider to a
+different frame and right-click the preview or its source list entry to set
+the reference. The preview shows an **Exposure matching reference** badge on
+the active frame. Projects save an explicit selection. If the selected frame
+is outside the current render, the first processed frame is used. Use the same
+menu to return to automatic selection.
 
 **Inter-frame RGB balancing** in Render Settings is off by default. When
 exposure matching is on, this option matches each color channel's mean to the
-same reference. The default uses one gain per frame and maintains the channel
-ratios. The optional **Remove brightness drift** option adjusts the result's
-low frequencies after fusion. OpenFocus A/B/C use the first processed frame
-for that correction. Other methods use the last.
+same reference, for fusion and align-only output alike. The default uses one
+gain per frame and maintains the channel ratios. The optional **Remove
+brightness drift** option adjusts the result's low frequencies after fusion.
+OpenFocus A/B/C use the first processed frame for that correction. Other
+methods use the last.
 
 **Automatic defect repair** in Render Settings is off by default. It looks
 for isolated bright or dark pixels that recur at fixed coordinates and replaces
@@ -1178,9 +1180,13 @@ Batch processing also offers both controls. The CLI equivalents are
 
 Select **Alignment only (no fusion)** to add a registered stack to the output
 list. OpenFocus reuses the stack from a completed render if the frames and
-registration settings match. The mode initially carries over the current
-exposure matching option. If you change it here, the mode remembers that
-choice. Frames are available for review and are written on export.
+registration settings match. When **Match exposure** is on, the aligned
+frames are brightness-matched to the exposure reference before they are shown
+or exported; the cached alignment keeps the unmatched geometric frames. The
+mode initially carries over the current exposure matching option. If you
+change it here, the mode remembers that choice. Frames are available for
+review and are written on export. Matching also applies when Image
+Registration is set to **Align and crop**.
 Save the entry to create one folder inside your chosen destination. Original
 filename stems are retained, with the extension of the format you select.
 

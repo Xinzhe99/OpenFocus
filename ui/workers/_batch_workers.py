@@ -11,6 +11,7 @@ from core.registration import RegistrationCancelled
 from core.registration_errors import RejectedAlignmentFrame
 from core.resource_policy import heavy_job, PREFERENCE_DEFAULT
 from core.storage_preflight import open_render_scope
+from core.source_frames import match_align_only_exposure
 from core.workers import (
     _align_ordered, _apply_manual_sensor_cleanup, _apply_optional_sharpen, _burn_frame_annotations,
     _crop_transparent_for_gui, _materialize_pipeline_stack,
@@ -447,6 +448,10 @@ class BatchWorker(_BaseWorker):
                     if (stream := _stream_batch_bridge.try_stream_batch_align_fuse(self, aligned_images, method, settings, runtime, steps=steps)) is None and steps:
                         aligned_images, registration_width = self._align_batch_frames(
                             aligned_images, alignment, defer_warps=defer, need_fusion=has_method, reverse=reverse_reg)
+                    if not has_method and self.exposure_match:
+                        aligned_images = match_align_only_exposure(
+                            aligned_images, lambda: self.is_cancelled, exposure_match_rgb=self.exposure_match_rgb,
+                            exposure_reference_index=self.exposure_reference_index)
                     fusion_method, result, aligned_for_export = (None if method == "none" else method), None, list(aligned_images)
                     save_aligned, sharpen = bool(settings.get('save_aligned', False)), bool(runtime.get('sharpen_output', False))
                     if stream is not None: result = _finalize_fused_output(stream[0], denoise=denoise, sharpen=sharpen, strength=self.sharpen_strength, thread_count=self.thread_count, is_16bit=stream[1], transparent=None, should_cancel=lambda: self.is_cancelled)

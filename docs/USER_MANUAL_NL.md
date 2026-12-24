@@ -521,7 +521,7 @@ B gebruikt een dieptekaart (straal 8, afvlakking 4, feather 3). C gebruikt een g
 
 CLI: `--method openfocus_b --param radius=8 --param smoothing=4 --param feather=3`.
 
-Belichtingsafstemming gebruikt voor alle methoden standaard het eerste verwerkte frame. Klik met de rechtermuisknop op het bronvoorbeeld om een ander referentieframe te kiezen. Opgeslagen instellingen blijven behouden. Helderheidsdriftcorrectie staat standaard uit. In de CLI schakelt `--no-exposure-match` de belichtingsafstemming uit.
+Belichtingsafstemming gebruikt voor alle methoden standaard het eerste verwerkte frame. Klik met de rechtermuisknop op het bronvoorbeeld om een ander referentieframe te kiezen. Opgeslagen instellingen blijven behouden. Helderheidsdriftcorrectie staat standaard uit. De afstemming werkt ook voor de uitvoer van alleen uitlijnen. In de CLI schakelt `--no-exposure-match` de belichtingsafstemming uit.
 
 Bij keuze van A/B/C wordt OpenFocus-uitlijning gebruikt, tenzij expliciet een uitlijning is gekozen of een project is hersteld. De standaardwaarden zijn verschuiving 0,03 en vergroting 5%.
 

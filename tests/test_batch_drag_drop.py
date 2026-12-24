@@ -512,7 +512,7 @@ def test_batch_sharpen_strength_is_seeded_and_retained(qapp, host_window):
 
 
 def test_batch_fusion_only_options_follow_the_selected_method(qapp, monkeypatch):
-    """Alignment-only disables fusion-only inputs but keeps their drafts."""
+    """Alignment-only disables fusion-only inputs but keeps exposure matching."""
     import ui.algorithm_combo as algorithm_combo
     from dialogs.batch import BatchProcessingDialog
     from locales import trans
@@ -521,12 +521,13 @@ def test_batch_fusion_only_options_follow_the_selected_method(qapp, monkeypatch)
     dialog = BatchProcessingDialog(None)
     try:
         assert dialog.fusion_combo.currentData() == 'none'
-        for box in (dialog.chk_exposure_match, dialog.chk_base_correct,
-                    dialog.chk_sharpen_output, dialog.chk_reverse_order):
+        assert dialog.chk_exposure_match.isEnabled()
+        assert dialog.chk_exposure_match.toolTip() == trans.t('chk_exposure_match_hint')
+        for box in (dialog.chk_base_correct, dialog.chk_sharpen_output, dialog.chk_reverse_order):
             assert not box.isEnabled()
             assert box.toolTip() == trans.t('radio_no_fusion_hint')
         dialog.align_combo.setCurrentIndex(dialog.align_combo.findData('ecc'))
-        assert not dialog.chk_exposure_match.isEnabled()
+        assert dialog.chk_exposure_match.isEnabled()
 
         _select_fusion(dialog)
         for box in (dialog.chk_exposure_match, dialog.chk_base_correct,
@@ -536,7 +537,7 @@ def test_batch_fusion_only_options_follow_the_selected_method(qapp, monkeypatch)
 
         dialog.chk_exposure_match.setChecked(True)
         _select_fusion(dialog, 'none')
-        assert not dialog.chk_exposure_match.isEnabled()
+        assert dialog.chk_exposure_match.isEnabled()
         assert dialog.chk_exposure_match.isChecked()
         _select_fusion(dialog)
         assert dialog.chk_exposure_match.isEnabled()

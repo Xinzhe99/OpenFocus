@@ -484,7 +484,7 @@ B usa un mapa de profundidad (radio 8, suavizado 4, feather 3). C usa una pirám
 
 CLI: `--method openfocus_b --param radius=8 --param smoothing=4 --param feather=3`.
 
-La igualación de exposición usa el primer fotograma procesado por defecto para todos los métodos. Para elegir otro fotograma de referencia, haz clic derecho en la vista previa de origen. Se conservan las opciones guardadas. La corrección de deriva de brillo permanece desactivada por defecto. En la CLI, `--no-exposure-match` desactiva la igualación.
+La igualación de exposición usa el primer fotograma procesado por defecto para todos los métodos. Para elegir otro fotograma de referencia, haz clic derecho en la vista previa de origen. Se conservan las opciones guardadas. La corrección de deriva de brillo permanece desactivada por defecto. La igualación también se aplica a la salida de solo alineación. En la CLI, `--no-exposure-match` desactiva la igualación.
 
 El registro predeterminado para A/B/C es OpenFocus (rápida); ECC siempre está disponible. La homografía y Homografía → ECC requieren funciones heredadas activas. Sus valores predeterminados son un desplazamiento de 0,03 y un aumento del 5 %.
 

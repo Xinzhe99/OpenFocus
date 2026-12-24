@@ -212,7 +212,8 @@ def test_explicit_ifd_mapping_and_invalid_sources_are_isolated(qapp, tmp_path):
     _explicit_ome(invalid, overlap=True)
     series, = ome_tiff.inspect_ome_tiff(valid)
     assert tuple(series.page_indices) == (1, 0) and not series.regular_stack
-    result = _run_worker([invalid, valid], tmp_path / 'output', fusion_method='none')
+    result = _run_worker([invalid, valid], tmp_path / 'output', fusion_method='none',
+                         runtime_settings={'exposure_match': False})
     assert [t['status'] for t in result['tasks']] == ['failed', 'success']
     assert 'overlapping plane' in result['failed'][0]
     for z, (file, value) in enumerate(zip(result['aligned_stacks'][0]['files'], (1000, 2000), strict=True)):

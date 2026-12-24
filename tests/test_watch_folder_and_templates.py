@@ -875,6 +875,7 @@ def test_watch_dialog_alignment_only_writes_the_full_stack(qapp, tmp_path):
     engine = FolderMonitorEngine(clock=lambda: 100.0)
     parent = QWidget()
     parent.legacy_features = True
+    parent.exposure_match = False
     dialog = WatchFolderDialog(parent, engine=engine)
     completed = QSignalSpy(engine.stack_completed)
     try:

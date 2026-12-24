@@ -1672,6 +1672,9 @@ class OpenFocus(
         manager = getattr(self, 'render_manager', None)
         if manager is not None and getattr(self, 'btn_render', None) is not None:
             manager.refresh_action_labels()
+        source_manager = getattr(self, 'source_manager', None)
+        if callable(refresh_badge := getattr(source_manager, 'refresh_exposure_reference_badge', None)):
+            refresh_badge()
         if callable(invalidate := getattr(self, '_invalidate_aligned_preview', None)):
             invalidate(refresh=True)
 

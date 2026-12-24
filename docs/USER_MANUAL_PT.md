@@ -484,7 +484,7 @@ B usa um mapa de profundidade (raio 8, suavização 4, feather 3). C usa uma pir
 
 CLI: `--method openfocus_b --param radius=8 --param smoothing=4 --param feather=3`.
 
-A igualação de exposição usa por padrão o primeiro quadro processado em todos os métodos. Clique com o botão direito na prévia de origem para escolher outro quadro de referência. As configurações salvas são mantidas. A correção de deriva de brilho permanece desativada por padrão. Na CLI, `--no-exposure-match` desativa a igualação.
+A igualação de exposição usa por padrão o primeiro quadro processado em todos os métodos. Clique com o botão direito na prévia de origem para escolher outro quadro de referência. As configurações salvas são mantidas. A correção de deriva de brilho permanece desativada por padrão. A igualação também se aplica à saída de somente alinhamento. Na CLI, `--no-exposure-match` desativa a igualação.
 
 O registro padrão para A/B/C é OpenFocus (rápido); o ECC continua disponível. A homografia e Homografia → ECC exigem os recursos legados ativados. Seus valores padrão são deslocamento de 0,03 e ampliação de 5%.
 

@@ -484,7 +484,7 @@ B utilise une carte de profondeur (rayon 8, lissage 4, feather 3). C utilise une
 
 CLI: `--method openfocus_b --param radius=8 --param smoothing=4 --param feather=3`.
 
-L’égalisation d’exposition utilise par défaut la première image traitée pour toutes les méthodes. Un clic droit dans l’aperçu source permet de choisir une autre image de référence. Les réglages enregistrés sont conservés. La correction de dérive de luminosité reste désactivée par défaut. Dans la CLI, `--no-exposure-match` désactive l’égalisation.
+L’égalisation d’exposition utilise par défaut la première image traitée pour toutes les méthodes. Un clic droit dans l’aperçu source permet de choisir une autre image de référence. Les réglages enregistrés sont conservés. La correction de dérive de luminosité reste désactivée par défaut. L’égalisation s’applique aussi à la sortie de l’alignement seul. Dans la CLI, `--no-exposure-match` désactive l’égalisation.
 
 Le recalage par défaut pour A/B/C est OpenFocus (rapide) ; ECC reste toujours disponible. L’homographie et Homographie → ECC exigent les fonctions héritées activées. Ses valeurs par défaut sont un décalage de 0,03 et un grossissement de 5 %.
 
