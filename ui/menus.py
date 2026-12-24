@@ -239,7 +239,7 @@ def setup_menus(window: QMainWindow) -> None:
 
     file_menu = _add_submenu(menubar, window, "menu_file")
     _populate(file_menu, window, (
-        ("action_new_window", window.open_new_window, {"shortcut": "Ctrl+Shift+N", "trans_key": "action_new_window"}),
+        ("action_new_window", _safe_call(window, "open_new_window"), {"shortcut": "Ctrl+Shift+N", "trans_key": "action_new_window"}),
         None,
         ("action_open_folder", window.open_folder_dialog, {"shortcut": "Ctrl+O"}),
         ("action_open_frames", window.source_manager.prompt_and_load_frames),

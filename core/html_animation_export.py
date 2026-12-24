@@ -16,6 +16,7 @@ import html
 import io
 from itertools import chain
 import os
+import threading
 from typing import Callable, Optional, Sequence
 
 import cv2
@@ -82,9 +83,17 @@ def _to_bgr_uint8(
     max_width: int = 0,
     linear_dng_metadata=None,
     should_cancel: Optional[Callable[[], bool]] = None,
+    annotations: Optional[dict] = None,
+    source_index: int = 0,
+    label_lock: Optional[threading.Lock] = None,
 ) -> np.ndarray:
     """Resolve a frame or ndarray into a contiguous 3-channel BGR uint8 array."""
-    img = _try_fast_reduced_jpeg(frame, max_width)
+    ann = annotations or {}
+    label_mgr = ann.get("label_manager")
+    scale_cfg = ann.get("scale_cfg")
+    wm_cfg = ann.get("watermark_cfg")
+    has_annotations = bool(label_mgr is not None or scale_cfg or wm_cfg)
+    img = None if has_annotations else _try_fast_reduced_jpeg(frame, max_width)
     if img is None:
         from core.source_frames import resolve_frame
 
@@ -98,6 +107,29 @@ def _to_bgr_uint8(
         from utils.linear_dng import develop_linear
 
         arr = develop_linear(arr, linear_dng_metadata)
+    if label_mgr is not None:
+        target = ann.get("target_type", "registered")
+        output_id = ann.get("output_id")
+        if label_lock is not None:
+            with label_lock:
+                arr = (label_mgr.prepare_bgr_image(target, arr, source_index, output_id=output_id)
+                       if output_id is not None else label_mgr.prepare_bgr_image(target, arr, source_index))
+        else:
+            arr = (label_mgr.prepare_bgr_image(target, arr, source_index, output_id=output_id)
+                   if output_id is not None else label_mgr.prepare_bgr_image(target, arr, source_index))
+    if scale_cfg:
+        from utils import scalebar
+
+        arr = scalebar.burn(arr, scale_cfg, strict=True)
+    if wm_cfg:
+        from utils import watermark
+
+        wm_ctx = ann.get("watermark_context")
+        exif, value = wm_ctx(source_index) if callable(wm_ctx) else (ann.get("watermark_exif"), 1)
+        try:
+            arr = watermark.burn(arr, wm_cfg, exif_meta=exif, value=value, should_cancel=should_cancel)
+        except watermark.WatermarkCancelled as exc:
+            raise HtmlAnimationExportCancelled() from exc
     if arr.dtype != np.uint8:
         from utils.image_utils import to_display_uint8
 
@@ -127,19 +159,27 @@ def encode_frame_data_uri(
     image_format: str = "webp",
     linear_dng_metadata=None,
     should_cancel: Optional[Callable[[], bool]] = None,
+    annotations: Optional[dict] = None,
+    source_index: int = 0,
+    label_lock: Optional[threading.Lock] = None,
 ) -> tuple[str, int, int]:
     """Encode a single BGR/grayscale/16-bit frame into a base64 data URI."""
     encoded, mime, w, h = _encode_frame(
         frame, max_width, quality, image_format, linear_dng_metadata, should_cancel,
+        annotations=annotations, source_index=source_index, label_lock=label_lock,
     )
     return f"data:{mime};base64,{base64.b64encode(encoded).decode('ascii')}", w, h
 
 
-def _encode_frame(frame, max_width, quality, image_format, linear_dng_metadata, should_cancel):
+def _encode_frame(
+    frame, max_width, quality, image_format, linear_dng_metadata, should_cancel,
+    *, annotations=None, source_index: int = 0, label_lock=None,
+):
     max_w = int(max_width)
     bgr = _resize_for_web(
         _to_bgr_uint8(
             frame, max_width=max_w, linear_dng_metadata=linear_dng_metadata, should_cancel=should_cancel,
+            annotations=annotations, source_index=source_index, label_lock=label_lock,
         ),
         max_w,
     )
@@ -164,12 +204,15 @@ def build_html_animation(
     should_cancel: Optional[Callable[[], bool]] = None,
     max_workers: Optional[int] = None,
     linear_dng_metadata=None,
+    annotations: Optional[dict] = None,
+    fused_annotations: Optional[dict] = None,
 ) -> str:
     """Build a self-contained viewer string subject to the available RAM."""
     with io.StringIO() as handle:
         _write_html_animation(
             handle, frames, labels, fused_image, options,
             progress_callback, should_cancel, max_workers, linear_dng_metadata,
+            annotations=annotations, fused_annotations=fused_annotations,
         )
         return handle.getvalue()
 
@@ -348,6 +391,7 @@ def _ordered_encodings(frames, encode, workers, check_cancel_fn):
 def _write_html_animation(
     handle, frames, labels, fused_image, options, progress_callback,
     should_cancel, max_workers, linear_dng_metadata,
+    *, annotations=None, fused_annotations=None,
 ):
     from core.resource_policy import probe_memory, require_memory
     from core.source_frames import without_source_cache_growth
@@ -381,16 +425,24 @@ def _write_html_animation(
             require_memory(workers * per_frame_bytes + 8 * (handle.tell() + len(text)), snapshot)
             handle.write(text)
 
-    def encode(frame):
+    label_lock = threading.Lock()
+    work_items = chain(
+        ((frames[idx], idx, annotations) for idx in indices),
+        ((fused_image, 0, fused_annotations),) if extras else (),
+    )
+
+    def encode(item):
+        frame, src_idx, item_ann = item
         cancel_guard()
         with without_source_cache_growth():
             return encode_frame_data_uri(
                 frame, max_width=opts.max_width, quality=opts.quality,
                 image_format=opts.image_format, linear_dng_metadata=linear_dng_metadata,
-                should_cancel=should_cancel,
+                should_cancel=should_cancel, annotations=item_ann,
+                source_index=src_idx, label_lock=label_lock,
             )
 
-    with closing(_ordered_encodings(chain(selected_frames(), extras), encode, workers, cancel_guard)) as encodings:
+    with closing(_ordered_encodings(work_items, encode, workers, cancel_guard)) as encodings:
         for index, (uri, frame_width, frame_height) in enumerate(encodings):
             cancel_guard()
             if index == 0:
@@ -859,6 +911,25 @@ def _animation_template(opts, n_frames, width, height, include_fused):
     return prefix, suffix
 
 
+def build_fused_html_annotations(window, fused_img) -> dict:
+    """Snapshot scalebar, watermark, and label annotations for the optional fused comparison frame."""
+    from utils import scalebar, watermark
+
+    om = getattr(window, "output_manager", None)
+    rec = om.record_for_image(fused_img) if om is not None else None
+    baked = bool(rec and getattr(rec, "annotations_baked", False))
+    lm = getattr(window, "label_manager", None)
+    wm = watermark.export_cfg(window, target="output", record=rec)
+    return {
+        "label_manager": None if (baked or lm is None) else lm.snapshot(),
+        "target_type": "output",
+        "output_id": getattr(rec, "output_id", None),
+        "scale_cfg": None if baked else scalebar.export_cfg(window, target="output", record=rec),
+        "watermark_cfg": wm,
+        "watermark_exif": watermark.context_exif_meta(window, target="output", record=rec) if wm else None,
+    }
+
+
 def export_html_animation(
     path: str,
     frames: Sequence,
@@ -870,6 +941,8 @@ def export_html_animation(
     should_cancel: Optional[Callable[[], bool]] = None,
     max_workers: Optional[int] = None,
     linear_dng_metadata=None,
+    annotations: Optional[dict] = None,
+    fused_annotations: Optional[dict] = None,
 ) -> str:
     """Export a self-contained single-file HTML5 focus-stack viewer to ``path``."""
     return atomic_write_text(
@@ -877,6 +950,7 @@ def export_html_animation(
         lambda handle: _write_html_animation(
             handle, frames, labels, fused_image, options,
             progress_callback, should_cancel, max_workers, linear_dng_metadata,
+            annotations=annotations, fused_annotations=fused_annotations,
         ),
         prefix=".openfocus-htmlanim-",
         suffix=".html",

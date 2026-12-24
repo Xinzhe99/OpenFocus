@@ -1260,3 +1260,186 @@ def test_scale_preview_left_drag_pans_and_hold_opens_loupe(qapp):
     finally:
         _close_scale(qapp, dialog)
         host.deleteLater()
+
+
+@pytest.mark.parametrize("target", ["all", "registered"])
+@pytest.mark.parametrize("select_aligned", [True, False], ids=["aligned-selected", "fused-selected"])
+def test_enable_scale_bar_after_alignment_updates_aligned_record_and_burns_video(
+    qapp, tmp_path, monkeypatch, target, select_aligned,
+):
+    """Enabling/editing scale bar after alignment updates aligned OutputRecord and burns into video."""
+    from types import SimpleNamespace
+    from PyQt6.QtWidgets import QDialog
+    from controllers.export_manager import _stack_export_annotations
+    from core.stack_video_export import VideoExportOptions, export_stack_video
+    from dialogs.scalebar import ScaleBarDialog
+    from utils import recovery, scalebar, watermark
+
+    frames = [np.full((240, 320, 3), 20, np.uint8) for _ in range(3)]
+    host = _scale_dialog_host(frames[0])
+    host.raw_images = frames
+    host.registration_results = frames
+    host.scale_bar_enabled = False
+    host.scale_bar_target = "all"
+    host.scale_um_per_px_manual = 0.0
+    host.label_manager = SimpleNamespace(
+        snapshot=lambda **_kw: SimpleNamespace(
+            prepare_bgr_image=lambda _t, img, _i: img,
+            applicable_labels=lambda _t, _i: [],
+            snapshot=lambda **_k: SimpleNamespace(prepare_bgr_image=lambda _t, img, _i: img, applicable_labels=lambda _t, _i: []),
+        ),
+    )
+
+    lineage = watermark.stack_lineage(host)
+    aligned_rec = SimpleNamespace(
+        kind="aligned", label="Aligned", output_id="aligned-1", image=None, context=None,
+        aligned_frames=tuple(frames), aligned_frame_ids=("id0", "id1", "id2"),
+        stack_lineage=lineage, scale_bar_initialized=True, scale_bar_config=None,
+        annotations_baked=False, watermark_baked=False, watermark_initialized=True, watermark_config=None,
+    )
+    historical_aligned = SimpleNamespace(
+        kind="aligned", label="Old Aligned", output_id="aligned-old", image=None, context=None,
+        aligned_frames=(np.zeros((64, 64, 3), np.uint8),), aligned_frame_ids=("old0",),
+        stack_lineage=lineage + 99, scale_bar_initialized=True, scale_bar_config=None,
+        annotations_baked=False, watermark_baked=False, watermark_initialized=True, watermark_config=None,
+    )
+    fused_rec = SimpleNamespace(
+        kind="fusion", label="Fused", output_id="fused-1", image=frames[0], context=None,
+        stack_lineage=lineage, scale_bar_initialized=True, scale_bar_config=None,
+        annotations_baked=False, watermark_baked=False, watermark_initialized=True, watermark_config=None,
+    )
+    records = [aligned_rec, fused_rec, historical_aligned]
+    current = aligned_rec if select_aligned else fused_rec
+    host.output_list = SimpleNamespace(count=lambda: len(records), currentItem=lambda: current)
+    host.output_manager = SimpleNamespace(record_for_row=records.__getitem__, record_for_item=lambda item: item)
+    monkeypatch.setattr(recovery, "write_snapshot", lambda _: None)
+
+    dialog = ScaleBarDialog(host)
+    try:
+        dialog.target_combo.setCurrentIndex(dialog.target_combo.findData(target))
+        dialog.enable_chk.setChecked(True)
+        dialog.mode_combo.setCurrentIndex(dialog.mode_combo.findData("manual"))
+        dialog.px_spin.setValue(1.0)
+        dialog.color_combo.setCurrentIndex(dialog.color_combo.findData("white"))
+        _preview_scale(qapp, dialog)
+        dialog._ok_button.click()
+        assert dialog.result() == QDialog.DialogCode.Accepted
+    finally:
+        dialog.deleteLater()
+        qapp.processEvents()
+
+    # Current aligned record MUST now carry the enabled scale bar config; historical unrelated record stays None.
+    reg_cfg = scalebar.export_cfg(host, target="registered", record=aligned_rec)
+    assert reg_cfg is not None and reg_cfg["px_um"] == pytest.approx(1.0)
+    assert scalebar.export_cfg(host, target="registered", record=historical_aligned) is None
+
+    # Export registered stack video using _stack_export_annotations and verify burned white bar pixels!
+    labels, scale_cfg, wm_cfg, wm_ctx = _stack_export_annotations(host, "registered", aligned_rec)
+    assert scale_cfg is not None and scale_cfg["px_um"] == pytest.approx(1.0)
+    out_video = tmp_path / f"reg_{target}_{select_aligned}.avi"
+    export_stack_video(
+        frames, str(out_video), VideoExportOptions(container="avi", fps=10.0),
+        target_type="registered", label_manager=labels, scale_cfg=scale_cfg,
+        watermark_cfg=wm_cfg, watermark_context=wm_ctx, prefer_ffmpeg=False,
+    )
+    cap = cv2.VideoCapture(str(out_video))
+    try:
+        ok, frame = cap.read()
+        assert ok and frame is not None
+        # Dark uniform 20-level image with white bottom-right scale bar -> bright pixels present in bottom-right quadrant.
+        bottom_right = frame[frame.shape[0] // 2:, frame.shape[1] // 2:]
+        assert int(bottom_right.max()) > 180
+    finally:
+        cap.release()
+    host.deleteLater()
+
+
+def test_input_stack_folder_export_burns_source_only_scale_bar(qapp, tmp_path, monkeypatch):
+    """Save Stack -> Input Stack -> Save as Folder respects scale_bar_target='source'."""
+    from types import SimpleNamespace
+    from controllers.export_manager import ExportManager
+    from utils.image_utils import imread_unicode
+
+    frames = [np.full((200, 300, 3), 20, np.uint8) for _ in range(2)]
+    window = _scale_dialog_host(frames[0])
+    window.raw_images = frames
+    window.image_filenames = ["in_01.png", "in_02.png"]
+    window.current_folder_path = str(tmp_path)
+    window.scale_bar_enabled = True
+    window.scale_bar_target = "source"
+    window.scale_bar_color = "white"
+    window.scale_um_per_px_manual = 1.0
+    window.label_manager = SimpleNamespace(
+        snapshot=lambda **_kw: SimpleNamespace(prepare_bgr_image=lambda _t, img, _i: img, labels=()),
+    )
+    window.output_manager = None
+    window.output_list = None
+    window.statusBar = lambda: SimpleNamespace(showMessage=lambda *_a: None)
+
+    out_root = tmp_path / "exported"
+    out_root.mkdir()
+    mgr = ExportManager(window)
+    monkeypatch.setattr("controllers.export_manager.run_pixel_worker", lambda _w, _t, fn, **_kw: fn())
+    saved_dir = mgr._save_frames_as(
+        frames, window.image_filenames, "input",
+        destination=str(out_root), extension="png", show_status=False,
+    )
+    assert saved_dir is not None
+    written = sorted(os.listdir(saved_dir))
+    assert len(written) == 2
+    img = imread_unicode(os.path.join(saved_dir, written[0]))
+    assert int(img[img.shape[0] // 2:, img.shape[1] // 2:].max()) > 180
+    window.deleteLater()
+
+
+def test_html_animation_export_burns_scale_bar_on_stack_and_fused_frames(tmp_path):
+    """Interactive HTML animation export burns scale bar onto both stack frames and optional fused frame."""
+    import base64
+    import json
+    import re
+    from core.html_animation_export import HtmlAnimationOptions, export_html_animation
+
+    frames = [np.full((200, 300, 3), 20, np.uint8) for _ in range(2)]
+    fused = np.full((200, 300, 3), 25, np.uint8)
+    cfg = {"px_um": 1.0, "position": "bottom-right", "color": "white"}
+    out_html = tmp_path / "stack.html"
+    export_html_animation(
+        str(out_html), frames, fused_image=fused,
+        options=HtmlAnimationOptions(image_format="jpeg", quality=95, include_fused_frame=True, max_width=0),
+        annotations={"target_type": "registered", "scale_cfg": cfg},
+        fused_annotations={"target_type": "output", "scale_cfg": cfg},
+    )
+    text = out_html.read_text(encoding="utf-8")
+    m = re.search(r"var DATA = (\{.*?\});", text)
+    assert m is not None
+    payload = json.loads(m.group(1))
+    for uri in (payload["frames"][0]["src"], payload["fused"]["src"]):
+        b64 = uri.split(",", 1)[1]
+        arr = cv2.imdecode(np.frombuffer(base64.b64decode(b64), dtype=np.uint8), cv2.IMREAD_COLOR)
+        assert arr is not None
+        assert int(arr[arr.shape[0] // 2:, arr.shape[1] // 2:].max()) > 180
+
+
+def test_stack_export_annotations_preserves_aligned_frame_ids():
+    """_stack_export_annotations forwards aligned_frame_ids to label_manager.snapshot."""
+    from types import SimpleNamespace
+    from controllers.export_manager import _stack_export_annotations
+
+    seen = {}
+
+    class _FakeLabels:
+        def snapshot(self, *, frame_ids_override=None):
+            seen["override"] = frame_ids_override
+            return self
+
+    window = SimpleNamespace(
+        scale_bar_enabled=False,
+        label_manager=_FakeLabels(),
+    )
+    record = SimpleNamespace(
+        kind="aligned", annotations_baked=False, aligned_frame_ids=("fA", "fB"),
+        scale_bar_initialized=True, scale_bar_config=None,
+        watermark_baked=False, watermark_initialized=True, watermark_config=None,
+    )
+    _stack_export_annotations(window, "registered", record)
+    assert seen["override"] == {"registered": ("fA", "fB")}
