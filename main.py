@@ -661,7 +661,7 @@ class OpenFocus(
             (self.stack_slider.sliderReleased, self._finish_source_slider_drag),
             (self.btn_preview_roi.toggled, self.toggle_roi_mode),
             (self.btn_align_area.toggled, self.toggle_alignment_area_mode),
-            (self.btn_clear_align_area.clicked, self.clear_alignment_roi),
+            (self.btn_clear_align_area.clicked, lambda _=False: self.clear_alignment_roi()),
             (self.btn_show_aligned.toggled, self.toggle_show_aligned),
             (self.btn_fusion_mask.toggled, self._toggle_fusion_mask),
             (self.fusion_mask_editor.strokesChanged, self._commit_fusion_mask),
@@ -1294,6 +1294,8 @@ class OpenFocus(
             if switched:
                 self._show_status_message(trans.t('experimental_fallback_notice').format(methods=', '.join(switched)), 6000)
         self.refresh_method_availability()
+        if (watch_dialog := getattr(self, '_watch_folder_dialog', None)) is not None:
+            (watch_dialog.refresh_method_choices if hasattr(watch_dialog, 'refresh_method_choices') else watch_dialog.refresh_alignment_choices)()
 
     def apply_legacy_features(self, *, fallback_to_modern: bool = False) -> None:
         if getattr(self, 'combo_fusion', None) is None or getattr(self, 'combo_align', None) is None:
@@ -1328,7 +1330,7 @@ class OpenFocus(
         self.refresh_method_availability()
         self.refresh_registration_parameters()
         if (watch_dialog := getattr(self, '_watch_folder_dialog', None)) is not None:
-            watch_dialog.refresh_alignment_choices()
+            (watch_dialog.refresh_method_choices if hasattr(watch_dialog, 'refresh_method_choices') else watch_dialog.refresh_alignment_choices)()
 
     @property
     def batch_manager(self) -> 'BatchManager':
@@ -1422,11 +1424,7 @@ class OpenFocus(
         existed, previous = (option, method) in memory, self.brightness_option_for(option, method)
         memory[(option, method)] = enabled
         if method == self.current_fusion_method():
-            if option == "exposure_match":
-                self.exposure_match = enabled
-                self.source_manager.refresh_exposure_reference_badge()
-            else:
-                self.base_frame_correct = enabled
+            self._sync_brightness_checkboxes(method)
         if not existed or enabled != previous:
             self._mark_project_setting_changed()
         self.persist_settings()

@@ -130,8 +130,15 @@ class RawDevelopDialog(QDialog):
                            if sample_paths is not None else _discover_workspace_raw_paths(parent))
         self._sample_path = ""
         if self._raw_paths:
-            idx = getattr(parent, "current_img_index", 0) if parent is not None else 0
-            self._sample_path = self._raw_paths[idx] if isinstance(idx, int) and 0 <= idx < len(self._raw_paths) else self._raw_paths[0]
+            idx = getattr(parent, "current_display_index", None) if parent is not None else None
+            if not isinstance(idx, int) or idx < 0:
+                idx = getattr(parent, "current_img_index", 0) if parent is not None else 0
+            source_paths = getattr(parent, "image_source_paths", None) if (parent is not None and sample_paths is None) else None
+            if isinstance(source_paths, (list, tuple)):
+                active = source_paths[idx] if isinstance(idx, int) and 0 <= idx < len(source_paths) else ""
+                self._sample_path = active if active in self._raw_paths else self._raw_paths[0]
+            else:
+                self._sample_path = self._raw_paths[idx] if isinstance(idx, int) and 0 <= idx < len(self._raw_paths) else self._raw_paths[0]
 
         loaded = (initial_settings.normalized() if isinstance(initial_settings, RawDevelopSettings)
                   else load_raw_develop_settings(qsettings))

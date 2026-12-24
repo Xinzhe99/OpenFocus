@@ -24,7 +24,10 @@ from ui.watch_folder_engine import FolderMonitorEngine
 from locales import trans
 from ui import styles as ui_styles
 from ui._qt_builders import button_bar, make_button, make_group, make_hbox, make_vbox
-from ui.algorithm_combo import apply_method_availability, desktop_alignment_lock_reason, fill_alignment_combo, fill_fusion_combo
+from ui.algorithm_combo import (
+    apply_method_availability, desktop_alignment_lock_reason, desktop_fusion_lock_reason,
+    fill_alignment_combo, fill_fusion_combo, retranslate_fusion_combo, selected_item_enabled,
+)
 from ui.context_help import register_help_target
 from utils.design_tokens import palette, ui_font_sizes
 from ui.file_dialogs import FileDialog
@@ -266,6 +269,11 @@ class WatchFolderDialog(QDialog):
     def refresh_alignment_choices(self) -> None:
         fill_alignment_combo(self.align_combo, self.parent_window)
 
+    def refresh_method_choices(self) -> None:
+        retranslate_fusion_combo(self.fusion_combo, none_label="radio_no_fusion", none_hint="radio_no_fusion_hint", window=self.parent_window)
+        self._apply_method_availability()
+        self.refresh_alignment_choices()
+
     def _apply_method_availability(self) -> None:
         try:
             from core.multi_focus_fusion import is_ai_fusion_available
@@ -416,6 +424,15 @@ class WatchFolderDialog(QDialog):
             if invalid:
                 _qt_widgets.QMessageBox.warning(self, trans.t("watch_folder_title"), trans.t(err_key))
                 return False
+        self._apply_method_availability()
+        fusion_method = self.fusion_combo.currentData()
+        if fusion_method not in (None, "none") and (reason := desktop_fusion_lock_reason(self.parent_window, fusion_method)):
+            _qt_widgets.QMessageBox.warning(self, trans.t('watch_folder_title'), reason)
+            return False
+        if not selected_item_enabled(self.fusion_combo):
+            reason = self.fusion_combo.currentData(Qt.ItemDataRole.ToolTipRole) or trans.t("msg_error")
+            _qt_widgets.QMessageBox.warning(self, trans.t('watch_folder_title'), reason)
+            return False
         if reason := desktop_alignment_lock_reason(self.parent_window, self.align_combo.currentData()):
             _qt_widgets.QMessageBox.warning(self, trans.t('watch_folder_title'), reason)
             return False

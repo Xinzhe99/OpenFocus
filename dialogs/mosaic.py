@@ -889,7 +889,7 @@ class MosaicDialog(QDialog):
             self._invalidate_plan()
             self.connected = [False] * len(self.frames)
             for index, frame in enumerate(self.frames):
-                self.list.item(index).setText(frame.name + ("  " + trans.t("mosaic_unmatched_mark") if index else ""))
+                self.list.item(index).setText(self._frame_label(index, frame))
             self.status.setText(trans.t("mosaic_manual"))
             self._update_size()
             if item.index == self.list.currentRow():

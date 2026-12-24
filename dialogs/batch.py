@@ -995,10 +995,11 @@ class BatchProcessingDialog(QDialog):
 
     def update_single_folder_preview(self):
         self._cancel_adaptive_split()
+        ctrl = getattr(self, "frame_range_controls", None)
         if not self.single_folder_images_with_times:
             self.single_folder_stacks = []
             self.preview_label.setText(trans.t('batch_preview_no_folder'))
-            return
+            return ctrl.sync_for_dialog(self) if ctrl is not None else None
         split_method = self._current_split_method()
         from core.image_loader import ImageStackLoader
         from utils.sorting import natural_sort_key
@@ -1010,19 +1011,15 @@ class BatchProcessingDialog(QDialog):
         )
         if split_method == 'adaptive':
             if len(entries) <= 1:
-                self.single_folder_stacks = [entries] if entries else []
-                self.preview_label.setText(self._format_adaptive_preview(len(entries), self.single_folder_stacks))
-                return
-            keys = [self._adaptive_entry_key(e) for e in entries]
-            if all(k in self._adaptive_descriptor_cache for k in keys):
+                stacks = [entries] if entries else []
+            elif all(self._adaptive_entry_key(e) in self._adaptive_descriptor_cache for e in entries):
                 from core.adaptive_split import split_entries_adaptive
-                stacks, _d, _s = split_entries_adaptive(entries, descriptors=[self._adaptive_descriptor_cache[k] for k in keys])
-                self.single_folder_stacks = stacks
-                self.preview_label.setText(self._format_adaptive_preview(len(entries), stacks))
+                stacks, _d, _s = split_entries_adaptive(entries, descriptors=[self._adaptive_descriptor_cache[self._adaptive_entry_key(e)] for e in entries])
+            else:
+                self._start_adaptive_split(entries)
                 return
-            self._start_adaptive_split(entries)
-            return
-        if split_method == 'count':
+            label = self._format_adaptive_preview(len(entries), stacks)
+        elif split_method == 'count':
             p = int(self.param_spinbox.value())
             stacks = loader.split_by_count(entries, p)
             label = trans.t('batch_preview_fmt_count').format(len(entries), len(stacks), p)
@@ -1040,7 +1037,7 @@ class BatchProcessingDialog(QDialog):
             label = trans.t('batch_preview_fmt_exposure').format(len(entries), len(stacks), f"{ev_step:g}")
         self.preview_label.setText(label)
         self.single_folder_stacks = stacks
-        if (ctrl := getattr(self, "frame_range_controls", None)) is not None:
+        if ctrl is not None:
             ctrl.sync_for_dialog(self)
 
     def add_single_folder(self):

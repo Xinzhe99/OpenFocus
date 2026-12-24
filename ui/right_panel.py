@@ -873,7 +873,7 @@ def bind_right_panel(window, components: RightPanelComponents) -> None:
     if components.btn_reg_align_area is not None and hasattr(window, "toggle_alignment_area_mode"):
         connections.append((components.btn_reg_align_area.toggled, window.toggle_alignment_area_mode))
     if components.btn_reg_clear_align_area is not None and hasattr(window, "clear_alignment_roi"):
-        connections.append((components.btn_reg_clear_align_area.clicked, window.clear_alignment_roi))
+        connections.append((components.btn_reg_clear_align_area.clicked, lambda _=False: window.clear_alignment_roi()))
     if hasattr(components.file_list, "batchCheckRequested") and callable(batch_handler := getattr(window.source_manager, "on_batch_check_requested", None)):
         connections.append((components.file_list.batchCheckRequested, batch_handler))
     if callable(order_handler := getattr(window.source_manager, "apply_list_order", None)):

@@ -21,7 +21,7 @@ from PyQt6.QtWidgets import (
     QLineEdit, QProgressBar, QRadioButton, QScrollArea, QSizePolicy, QSlider, QVBoxLayout, QWidget,
 )
 
-from core.algorithms import FUSION_DEFAULT, get_fusion, live_preview_fusion_ids, resolve_fusion_parameters
+from core.algorithms import FUSION_DEFAULT, default_base_frame, get_fusion, live_preview_fusion_ids, resolve_fusion_parameters
 from core.live_preview import session_get_source_frame, session_proxy_size, session_render, unpack_render_result
 from locales import trans
 from ui import styles
@@ -995,14 +995,16 @@ class LivePreviewDialog(QDialog):
             parent = self.window_main if self.window_main is not None else self
             if callable(getter := getattr(parent, "brightness_option_for", None)):
                 exposure_match = bool(getter("exposure_match", self._method))
+                base_frame = default_base_frame(self._method, bool(getter("base_correct", self._method)))
             else:
                 exposure_match = bool(getattr(parent, "exposure_match", True))
+                base_frame = str(getattr(parent, "base_frame", default_base_frame(
+                    self._method, bool(getattr(parent, "base_frame_correct", False)))))
+            sort_mode = str(getattr(parent, "sort_mode", "desc" if getattr(parent, "stack_reverse_order", False) else "asc"))
             self._worker.request_render(self._request_seq, self._method, dict(self._method_params[self._method]), self._substack_range,
                                         draft=bool(draft), sensor_denoise=self._sensor_denoise,
                                         use_gpu=bool(getattr(parent, "use_gpu", True)),
-                                        base_frame=str(getattr(parent, "base_frame", "none")),
-                                        sort_mode=str(getattr(parent, "sort_mode", "asc")),
-                                        exposure_match=exposure_match)
+                                        base_frame=base_frame, sort_mode=sort_mode, exposure_match=exposure_match)
 
     def _schedule_render_after_edit(self) -> None:
         if self._view_mode != "fused":
