@@ -10,7 +10,7 @@ from core.source_frames import (
 
 
 def _operation(frame):
-    from core.openfocus_alignment import apply_alignment, apply_translation
+    from core.openfocus_alignment import apply_alignment, apply_alignment_region, apply_translation
     from core.registration import PerspectiveWarp
 
     if isinstance(frame, (PreparedFrame, RetainedFrame)):
@@ -22,10 +22,58 @@ def _operation(frame):
         return 'exposure', proc
     if isinstance(proc, partial):
         for fn, kind in ((_normalize_frame, 'normalize'), (apply_alignment, 'alignment'),
+                         (apply_alignment_region, 'alignment_region'),
                          (apply_translation, 'translation'), (_crop_pixels, 'crop')):
             if proc.func is fn:
                 return kind, proc
     return None, None
+
+
+def _alignment_region_params(operation):
+    args, kw = operation.args, operation.keywords
+    transform = kw['transform'] if 'transform' in kw else args[0]
+    x = kw['x'] if 'x' in kw else args[1]
+    y = kw['y'] if 'y' in kw else args[2]
+    return transform, float(x), float(y), kw.get('channels')
+
+
+def _root_frame(frame):
+    while isinstance(frame, ProcessedFrame):
+        frame = frame.source
+    return frame
+
+
+def instant_registered_preview(frame, *, edge=PREVIEW_EDGE, max_inline_pixels=8_000_000):
+    """Return a ready in-RAM registered preview without full-frame disk decode, or None."""
+    if not can_preview(frame):
+        return None
+    root = _root_frame(frame)
+    if isinstance(root, SourceFrame):
+        if root.preview is None:
+            return None
+        validate_frame_source(frame)
+    elif isinstance(root, np.ndarray) and not isinstance(root, np.memmap):
+        if root.ndim < 2 or root.shape[0] * root.shape[1] > max_inline_pixels:
+            return None
+    else:
+        return None
+    return registered_preview(frame, captured_only=True, edge=edge)
+
+
+def prefetch_order(total: int, center: int, *, radius: int | None = None):
+    """Yield frame indices outward from center: center, center+1, center-1, ..."""
+    if total <= 0:
+        return
+    center = max(0, min(total - 1, int(center)))
+    yield center
+    max_step = max(center, total - 1 - center)
+    if radius is not None:
+        max_step = min(max(0, int(radius)), max_step)
+    for step in range(1, max_step + 1):
+        if center + step < total:
+            yield center + step
+        if center - step >= 0:
+            yield center - step
 
 
 def can_preview(frame, *, is_display=False):
@@ -68,7 +116,7 @@ def _registered_preview(frame, should_cancel, captured_only, edge, source_captur
     kind, operation = _operation(frame)
     if kind is None:
         return None
-    geometry = kind in ('alignment', 'perspective', 'translation', 'crop')
+    geometry = kind in ('alignment', 'alignment_region', 'perspective', 'translation', 'crop')
     source = _registered_preview(
         frame.source, should_cancel, captured_only, PREVIEW_EDGE if geometry else edge, source_capture)
     if source is None or kind in ('snapshot', 'normalize'):
@@ -82,6 +130,11 @@ def _registered_preview(frame, should_cancel, captured_only, edge, source_captur
     out_shape = (max(1, round(h * scale)), max(1, round(w * scale)))
     if kind == 'alignment':
         inverse = operation.keywords['transform'].inverse_matrix
+    elif kind == 'alignment_region':
+        transform, left, top, channels = _alignment_region_params(operation)
+        inverse = transform.inverse_matrix @ np.array([[1., 0., left], [0., 1., top], [0., 0., 1.]])
+        if channels is not None and image.ndim == 3:
+            image = image[:, :, :channels]
     elif kind == 'translation':
         transform = operation.keywords['transform']
         inverse = np.array([[1., 0., -transform.dx], [0., 1., -transform.dy], [0., 0., 1.]])
