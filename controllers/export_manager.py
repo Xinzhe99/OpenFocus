@@ -288,13 +288,12 @@ class HtmlAnimationWorker(QThread):
     progress = pyqtSignal(int, int)
     completed = pyqtSignal(bool, str, int)
 
-    def __init__(self, path, frames, labels, fused_image, options, linear_dng_metadata=None):
+    def __init__(self, path, frames, labels, fused_image, options, linear_dng_metadata=None, annotations=None, fused_annotations=None):
         super().__init__()
         configure_native_worker_stack(self)
-        self.path, self.frames = path, tuple(frames)
-        self.labels = tuple(labels) if labels is not None else ()
+        self.path, self.frames, self.labels = path, tuple(frames), tuple(labels) if labels is not None else ()
         self.fused_image, self.options, self.linear_dng_metadata = fused_image, options, linear_dng_metadata
-        self._cancelled = threading.Event()
+        self.annotations, self.fused_annotations, self._cancelled = annotations, fused_annotations, threading.Event()
 
     def cancel(self):
         self._cancelled.set()
@@ -307,6 +306,7 @@ class HtmlAnimationWorker(QThread):
                 self.path, self.frames, labels=self.labels, fused_image=self.fused_image,
                 options=self.options, progress_callback=lambda i, n: self.progress.emit(i, n),
                 should_cancel=self._cancelled.is_set, linear_dng_metadata=self.linear_dng_metadata,
+                annotations=self.annotations, fused_annotations=self.fused_annotations,
             )
             selected = self.options.frame_range
             count = selected[1] - selected[0] if selected is not None else len(self.frames)
@@ -1138,7 +1138,7 @@ class ExportManager:
                     return None
                 raise ValueError(message)
             labels = labels.snapshot(frame_ids_override={"registered": identities})
-        cfg = _resolve_lazy("scalebar").export_cfg(window, target=target, record=record) if annotate else None
+        cfg = _resolve_lazy("scalebar").export_cfg(window, target="source" if target == "input" else target, record=record) if annotate else None
         from utils import watermark
         wm_cfg = None if getattr(record, "watermark_baked", False) else watermark.export_cfg(
             window, target="source" if target == "input" else target, record=record
@@ -1639,7 +1639,11 @@ class ExportManager:
             return
 
         self._start_pixel_progress("html_anim_progress_dialog", "action_export_html_animation", "html_anim_exporting", self._cancel_html_animation)
-        self.html_anim_worker = HtmlAnimationWorker(file_path, frames, names, fused_img if options.include_fused_frame else None, options, linear_dng_metadata=metadata)
+        from core.html_animation_export import build_fused_html_annotations
+        labels_mgr, sc_cfg, wm_cfg, wm_ctx = _stack_export_annotations(window, source_choice, record)
+        ann = {"label_manager": labels_mgr, "target_type": source_choice, "scale_cfg": sc_cfg, "watermark_cfg": wm_cfg, "watermark_context": wm_ctx}
+        fused_ann = build_fused_html_annotations(window, fused_img) if options.include_fused_frame and fused_img is not None else None
+        self.html_anim_worker = HtmlAnimationWorker(file_path, frames, names, fused_img if options.include_fused_frame else None, options, linear_dng_metadata=metadata, annotations=ann, fused_annotations=fused_ann)
         self.html_anim_worker.progress.connect(lambda d, t: (dlg := self.html_anim_progress_dialog) is not None and is_qobject_alive(dlg) and dlg.set_progress(d, t))
         self.html_anim_worker.completed.connect(self._on_html_animation_saved)
         self.html_anim_worker.finished.connect(self._html_animation_thread_finished)
@@ -1691,6 +1695,8 @@ def _stack_export_annotations(window, target, record, checked_indices=None):
     dynamic_watermark = wm_cfg and watermark.has_exif_macros(wm_cfg["text"])
     snapshot = window.label_manager.snapshot() if not baked or dynamic_watermark else None
     labels = None if baked else snapshot
+    if labels is not None and getattr(record, "kind", None) == "aligned" and callable(getattr(labels, "snapshot", None)) and (identities := tuple(getattr(record, "aligned_frame_ids", ()) or ())):
+        labels = labels.snapshot(frame_ids_override={"registered": identities})
     if labels is not None and checked_indices is not None:
         labels = _SelectedFrameLabels(labels, checked_indices)
 

@@ -763,6 +763,34 @@ class ScaleBarDialog(QDialog):
             label._zoom_factor = 1.0 / (label._fit_scale() * label.devicePixelRatioF())
             label.refresh_display()
 
+    def _aligned_targets_for_save(self, records, target: str, enabled: bool) -> list:
+        """Non-baked aligned records whose scale bar snapshot should update with this commit."""
+        if not scalebar.applies_to(target, "registered"):
+            return []
+        parent = self.parent()
+        reg_frames = tuple(getattr(parent, "registration_results", ()) or ())
+        reg_ids = {id(frame) for frame in reg_frames} if reg_frames else set()
+        from utils import watermark
+        chosen = []
+        seen = set()
+
+        def _add(item) -> None:
+            if item is not None and not getattr(item, "annotations_baked", False) and id(item) not in seen:
+                if any(r is item for r in records):
+                    seen.add(id(item))
+                    chosen.append(item)
+
+        _add(self._registered_record)
+        if enabled or self._registered_record is None:
+            for item in records:
+                if getattr(item, "kind", None) != "aligned" or getattr(item, "annotations_baked", False):
+                    continue
+                frames = tuple(getattr(item, "aligned_frames", ()) or ())
+                same_frames = bool(reg_ids and frames and len(frames) == len(reg_frames) and all(id(f) in reg_ids for f in frames))
+                if same_frames or (enabled and watermark.record_belongs_to_current_stack(parent, item)):
+                    _add(item)
+        return chosen
+
     def _save_and_accept(self) -> None:
         if (parent := self.parent()) is None:
             self.accept()
@@ -780,16 +808,13 @@ class ScaleBarDialog(QDialog):
         if target == "output" and (baked or (record is None and not self._can_remove())):
             self._error.setText(trans.t("scalebar_baked_notice") if baked else trans.t("label_preview_no_target"))
             return
-        registered = self._registered_record if (not enabled and scalebar.applies_to(target, "registered")) else None
-        if record is not None or registered is not None:
-            manager, outputs = getattr(parent, "output_manager", None), getattr(parent, "output_list", None)
-            records = (tuple(manager.record_for_row(row) for row in range(outputs.count()))
-                       if manager is not None and outputs is not None else ())
-            if record is not None and not any(item is record for item in records):
-                self._error.setText(trans.t("label_preview_no_target"))
-                return
-            if registered is not None and not any(item is registered for item in records):
-                registered = None
+        manager, outputs = getattr(parent, "output_manager", None), getattr(parent, "output_list", None)
+        records = (tuple(manager.record_for_row(row) for row in range(outputs.count()))
+                   if manager is not None and outputs is not None else ())
+        if record is not None and not any(item is record for item in records):
+            self._error.setText(trans.t("label_preview_no_target"))
+            return
+        aligned_targets = self._aligned_targets_for_save(records, target, enabled)
         self._drafts[self._draft_owner] = self._draft_values()
         stack = self._drafts["stack"]
         published, history, dirty, previous = False, {}, None, {}
@@ -810,8 +835,17 @@ class ScaleBarDialog(QDialog):
             if record is not None and not baked:
                 cfg = {**self._draw_config(), "mode": self.calibration_mode(), "manual": self.manual_value()} if enabled else None
                 candidate["outputs"][record.output_id] = {"config": cfg, "initialized": True}
-            if registered is not None and not getattr(registered, "annotations_baked", False):
-                candidate["outputs"][registered.output_id] = {"config": None, "initialized": True}
+            if aligned_targets:
+                if enabled:
+                    cal = self._draft_values() if (target == "all" or record is not None) else stack
+                    ws = float(stack.get("work_scale") or 1.0)
+                    reg_px = (cal["manual"] / ws if cal["mode"] == CALIBRATION_MANUAL and cal["manual"] > 0 else stack.get("detected"))
+                    reg_px = reg_px if (reg_px and reg_px > 0) else self._draw_config()["px_um"]
+                    reg_cfg = {**self._draw_config(), "px_um": reg_px, "mode": cal["mode"], "manual": cal["manual"]}
+                else:
+                    reg_cfg = None
+                for item in aligned_targets:
+                    candidate["outputs"][item.output_id] = {"config": dict(reg_cfg) if reg_cfg is not None else None, "initialized": True}
             if candidate == previous:
                 self.accept()
                 return
