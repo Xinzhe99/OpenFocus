@@ -2,9 +2,11 @@
 from __future__ import annotations
 
 from PyQt6.QtCore import (
-    QItemSelection, QItemSelectionModel, QPersistentModelIndex, QPoint, QRect, Qt, QTimer, pyqtSignal,
+    QItemSelection, QItemSelectionModel, QPersistentModelIndex, QPoint, QRect, QSize, Qt, QTimer, pyqtSignal,
 )
-from PyQt6.QtGui import QDragEnterEvent, QDragMoveEvent, QDropEvent, QFocusEvent, QHideEvent, QKeyEvent, QMouseEvent
+from PyQt6.QtGui import (
+    QDragEnterEvent, QDragMoveEvent, QDropEvent, QFocusEvent, QHideEvent, QKeyEvent, QMouseEvent, QWheelEvent,
+)
 from PyQt6.QtWidgets import (
     QAbstractItemView, QApplication, QListWidget, QListWidgetItem, QStyle, QStyleOptionViewItem, QWidget,
 )
@@ -17,6 +19,12 @@ class SourceListWidget(QListWidget):
 
     order_changed = pyqtSignal()
     batchCheckRequested = pyqtSignal(list, Qt.CheckState)
+    iconSizeChanged = pyqtSignal(int)
+    swipeFinished = pyqtSignal()
+    THUMB_SIZE_MIN = 24
+    THUMB_SIZE_MAX = 160
+    THUMB_SIZE_DEFAULT = 40
+    THUMB_SIZE_STEP = 8
     _AUTO_SCROLL_INTERVAL_MS = 35
 
     def __init__(self, parent: QWidget | None = None) -> None:
@@ -30,12 +38,56 @@ class SourceListWidget(QListWidget):
         self._swipe_last_row = self._ctrl_press_row = -1
         self._swipe_last_pos: QPoint | None = None
         self._ctrl_press_pos: QPoint | None = None
+        self._wheel_angle_remainder = 0.0
         self._pending_batch_check: tuple[QPersistentModelIndex, list[QPersistentModelIndex], Qt.CheckState] | None = None
         self._auto_scroll_timer = QTimer(self, interval=self._AUTO_SCROLL_INTERVAL_MS)
         self._auto_scroll_timer.timeout.connect(self._on_auto_scroll)
         if (model := self.model()) is not None:
             for sig in (model.modelReset, model.rowsRemoved, model.rowsInserted):
                 sig.connect(self._cancel_pending_gestures)
+
+    def set_thumbnail_size(self, size: int | None = None) -> int:
+        """Clamp and apply square thumbnail icon size, preserving scroll anchor."""
+        target = self.THUMB_SIZE_DEFAULT if size is None else int(round(size))
+        clamped = max(self.THUMB_SIZE_MIN, min(self.THUMB_SIZE_MAX, target))
+        current = self.iconSize()
+        if current.width() == clamped and current.height() == clamped:
+            return clamped
+        anchor_row = -1
+        if self.count() > 0:
+            if (vp := self.viewport()) is not None and not vp.rect().isEmpty():
+                anchor_item = self.itemAt(QPoint(min(8, max(0, vp.rect().center().x())), 4))
+                anchor_row = self.row(anchor_item) if anchor_item is not None else self.currentRow()
+            else:
+                anchor_row = self.currentRow()
+        self.setIconSize(QSize(clamped, clamped))
+        self.scheduleDelayedItemsLayout()
+        if 0 <= anchor_row < self.count() and (anchor := self.item(anchor_row)) is not None:
+            self.scrollToItem(anchor, QAbstractItemView.ScrollHint.PositionAtTop)
+        self.iconSizeChanged.emit(clamped)
+        return clamped
+
+    def wheelEvent(self, event: QWheelEvent | None) -> None:  # noqa: N802
+        if event is not None and (event.modifiers() & (Qt.KeyboardModifier.ControlModifier | Qt.KeyboardModifier.MetaModifier)):
+            angle = event.angleDelta().y() or event.angleDelta().x()
+            if angle:
+                self._wheel_angle_remainder += float(angle)
+                steps = int(self._wheel_angle_remainder / 120.0)
+                if steps:
+                    self._wheel_angle_remainder -= steps * 120.0
+            else:
+                pixel = event.pixelDelta().y() or event.pixelDelta().x()
+                self._wheel_angle_remainder += float(pixel) * 8.0
+                steps = int(self._wheel_angle_remainder / 120.0)
+                if steps:
+                    self._wheel_angle_remainder -= steps * 120.0
+            if steps:
+                base = self.iconSize().width() or self.THUMB_SIZE_DEFAULT
+                self.set_thumbnail_size(base + steps * self.THUMB_SIZE_STEP)
+            event.accept()
+            return
+        self._wheel_angle_remainder = 0.0
+        super().wheelEvent(event)
 
     def _cancel_pending_gestures(self, *_args: object) -> None:
         if not self._internal_reordering:
@@ -146,6 +198,7 @@ class SourceListWidget(QListWidget):
         if hovered_row != self._swipe_last_row:
             self._swipe_last_row = hovered_row
             self._select_contiguous_range(self._swipe_anchor, hovered_row)
+            self._update_row_selection(hovered_row, QItemSelectionModel.SelectionFlag.NoUpdate)
 
     def _update_auto_scroll_state(self, pos: QPoint) -> None:
         if (vp := self.viewport()) is None:
@@ -302,6 +355,7 @@ class SourceListWidget(QListWidget):
             self._stop_swipe()
             if 0 <= final_row < self.count() and final_row != self.currentRow():
                 self._update_row_selection(final_row, QItemSelectionModel.SelectionFlag.NoUpdate)
+            self.swipeFinished.emit()
             return event.accept()
         super().mouseReleaseEvent(event)
 

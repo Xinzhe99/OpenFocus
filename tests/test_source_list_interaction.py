@@ -168,8 +168,8 @@ def test_plain_drag_downward_and_upward_selects_contiguous_range_without_reorder
     drag_calls = []
     monkeypatch.setattr(view, "startDrag", lambda *args: drag_calls.append(args))
 
-    # Downward swipe from row 1 -> row 5: currentRowChanged must stay coalesced
-    # at anchor during move and jump once to final row 5 on release.
+    # Downward swipe from row 1 -> row 3 -> row 5: currentRowChanged and left preview
+    # must follow the latest hovered row live during drag without duplicate emit on release.
     row_changes: list[int] = []
     view.currentRowChanged.connect(row_changes.append)
     p1 = _item_body_pos(view, 1)
@@ -177,25 +177,32 @@ def test_plain_drag_downward_and_upward_selects_contiguous_range_without_reorder
     p5 = _item_body_pos(view, 5)
     view.mousePressEvent(_mouse_event(QEvent.Type.MouseButtonPress, p1))
     assert row_changes == [1]
+    assert window.stack_slider.value == 1
     view.mouseMoveEvent(_mouse_event(QEvent.Type.MouseMove, p3))
+    assert row_changes == [1, 3]
+    assert window.stack_slider.value == 3
     view.mouseMoveEvent(_mouse_event(QEvent.Type.MouseMove, p5))
-    assert row_changes == [1]
+    assert row_changes == [1, 3, 5]
+    assert window.stack_slider.value == 5
     assert sorted(view.row(i) for i in view.selectedItems()) == [1, 2, 3, 4, 5]
     view.mouseReleaseEvent(
         _mouse_event(QEvent.Type.MouseButtonRelease, p5, buttons=Qt.MouseButton.NoButton)
     )
 
-    assert row_changes == [1, 5]
+    assert row_changes == [1, 3, 5]
     assert sorted(view.row(i) for i in view.selectedItems()) == [1, 2, 3, 4, 5]
     assert view.currentRow() == 5
     assert window.stack_slider.value == 5
     assert drag_calls == []
 
-    # Upward swipe from row 6 -> row 2.
+    # Upward swipe from row 6 -> row 2 also tracks hovered row live.
     p6 = _item_body_pos(view, 6)
     p2 = _item_body_pos(view, 2)
     view.mousePressEvent(_mouse_event(QEvent.Type.MouseButtonPress, p6))
+    assert window.stack_slider.value == 6
     view.mouseMoveEvent(_mouse_event(QEvent.Type.MouseMove, p2))
+    assert view.currentRow() == 2
+    assert window.stack_slider.value == 2
     view.mouseReleaseEvent(
         _mouse_event(QEvent.Type.MouseButtonRelease, p2, buttons=Qt.MouseButton.NoButton)
     )
@@ -945,3 +952,123 @@ def test_real_window_1000_frames_swipe_select_and_batch_check_performance(contro
         f"swipe_500={swipe_ms:.2f}ms ({swipe_ms / 499:.3f}ms/step, peak={swipe_peak / 1024:.1f}KiB), "
         f"batch_toggle_500={batch_ms:.2f}ms (peak={batch_peak / 1024:.1f}KiB)"
     )
+
+
+def test_ctrl_wheel_resizes_source_list_thumbnails_and_persists(qapp, tmp_path, monkeypatch, control_window):
+    from PyQt6.QtCore import QPointF, QSettings
+    from PyQt6.QtGui import QWheelEvent
+    from ui.right_panel import create_right_panel
+    from utils import settings_store
+    from widgets.source_list import SourceListWidget
+
+    ini_path = str(tmp_path / "thumb_size.ini")
+    settings = QSettings(ini_path, QSettings.Format.IniFormat)
+    monkeypatch.setattr(settings_store, "_settings_singleton", settings)
+
+    window = control_window
+    view = window.file_list
+    assert isinstance(view, SourceListWidget)
+
+    # Distinctly striped frames so upgraded high-res thumbnails show crisp detail
+    frames = []
+    for i in range(40):
+        img = np.full((192, 192, 3), 20, dtype=np.uint8)
+        img[:, 0::6] = (20, 40, min(255, 60 + i * 5))
+        frames.append(img)
+    window.raw_images = frames
+    window.base_images = list(frames)
+    window.image_filenames = [f"f_{i:03d}.png" for i in range(len(frames))]
+    window.excluded_frames = set()
+    assert window.transform_manager.reload_image_stack()
+    view.resize(260, 220)
+    view.set_thumbnail_size(40)
+    QApplication.processEvents()
+
+    vp = view.viewport()
+    center = vp.rect().center()
+
+    def send_wheel(delta_y: int, modifiers: Qt.KeyboardModifier):
+        ev = QWheelEvent(
+            QPointF(center), QPointF(vp.mapToGlobal(center)),
+            QPoint(), QPoint(0, delta_y),
+            Qt.MouseButton.NoButton, modifiers, Qt.ScrollPhase.NoScrollPhase, False,
+        )
+        view.wheelEvent(ev)
+        QApplication.processEvents()
+
+    # Plain wheel does NOT resize thumbnails
+    send_wheel(120, Qt.KeyboardModifier.NoModifier)
+    assert view.iconSize() == QSize(40, 40)
+
+    # Ctrl + Wheel Up enlarges thumbnails step by step up to max (160)
+    send_wheel(120, Qt.KeyboardModifier.ControlModifier)
+    assert view.iconSize() == QSize(48, 48)
+    send_wheel(600, Qt.KeyboardModifier.ControlModifier)
+    assert view.iconSize() == QSize(88, 88)
+    assert settings_store.get_source_list_thumb_size() == 88
+
+    # Visible icons upgrade crisply to >= 88px while far offscreen items are skipped
+    window._refresh_visible_source_thumbnails()
+    upgraded_pm = view.item(0).icon().pixmap(QSize(88, 88))
+    assert upgraded_pm.width() >= 88
+    assert 0 in window._source_icon_resolutions
+    assert 39 not in window._source_icon_resolutions
+
+    # Clamp at max (160) and min (24) via Ctrl+Wheel Up / Down
+    send_wheel(2400, Qt.KeyboardModifier.ControlModifier)
+    assert view.iconSize() == QSize(SourceListWidget.THUMB_SIZE_MAX, SourceListWidget.THUMB_SIZE_MAX)
+    send_wheel(-3600, Qt.KeyboardModifier.ControlModifier)
+    assert view.iconSize() == QSize(SourceListWidget.THUMB_SIZE_MIN, SourceListWidget.THUMB_SIZE_MIN)
+
+    # Persist custom size (72) and verify new panel restores it
+    view.set_thumbnail_size(72)
+    assert settings_store.get_source_list_thumb_size() == 72
+    reopened = create_right_panel()
+    try:
+        assert reopened.file_list.iconSize() == QSize(72, 72)
+    finally:
+        reopened.widget.close()
+        reopened.widget.deleteLater()
+        if (timer := getattr(window, "_source_thumb_refresh_timer", None)) is not None:
+            timer.stop()
+        QApplication.processEvents()
+
+
+def test_swipe_multi_select_updates_left_source_canvas_live(qapp, control_window):
+    window = control_window
+    view = window.file_list
+    frames = [np.full((48, 64, 3), (0, 0, min(255, 25 + i * 25)), dtype=np.uint8) for i in range(8)]
+    window.raw_images = frames
+    window.base_images = list(frames)
+    window.image_filenames = [f"live_{i:02d}.png" for i in range(len(frames))]
+    window.excluded_frames = set()
+    assert window.transform_manager.reload_image_stack()
+    view.set_thumbnail_size(32)
+    view.resize(260, 320)
+    window.show()
+    QApplication.processEvents()
+
+    p1 = _item_body_pos(view, 1)
+    p4 = _item_body_pos(view, 4)
+    p6 = _item_body_pos(view, 6)
+    view.mousePressEvent(_mouse_event(QEvent.Type.MouseButtonPress, p1))
+    QApplication.processEvents()
+    assert window.current_display_index == 1
+    assert abs(window.lbl_source_img._base_pixmap.toImage().pixelColor(10, 10).red() - 50) <= 2
+
+    view.mouseMoveEvent(_mouse_event(QEvent.Type.MouseMove, p4))
+    QApplication.processEvents()
+    assert window.current_display_index == 4
+    assert abs(window.lbl_source_img._base_pixmap.toImage().pixelColor(10, 10).red() - 125) <= 2
+    assert sorted(view.row(i) for i in view.selectedItems()) == [1, 2, 3, 4]
+
+    view.mouseMoveEvent(_mouse_event(QEvent.Type.MouseMove, p6))
+    QApplication.processEvents()
+    assert window.current_display_index == 6
+    assert abs(window.lbl_source_img._base_pixmap.toImage().pixelColor(10, 10).red() - 175) <= 2
+    assert sorted(view.row(i) for i in view.selectedItems()) == [1, 2, 3, 4, 5, 6]
+
+    view.mouseReleaseEvent(_mouse_event(QEvent.Type.MouseButtonRelease, p6, buttons=Qt.MouseButton.NoButton))
+    QApplication.processEvents()
+    assert window.current_display_index == 6
+    assert sorted(view.row(i) for i in view.selectedItems()) == [1, 2, 3, 4, 5, 6]
