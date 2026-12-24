@@ -55,7 +55,7 @@ class RenderProcessWorker(RenderWorker):
         try:
             _rp.log_action('render_dispatch.worker_started')
             self.stage_signal.emit('waiting')
-            with heavy_job(self._check_current), storage.scratch_directory() as scratch:
+            with heavy_job(self._check_current, acquire_lease=False), storage.scratch_directory() as scratch:
                 _rp.log_action('render_dispatch.admitted')
                 if self.storage_directory is not None:
                     scratch.explicit_directory = self.storage_directory

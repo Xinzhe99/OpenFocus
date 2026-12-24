@@ -568,10 +568,18 @@ def stream_align_and_fuse(frames, *, fusion, reg_params, exposure_match=True, th
         name='stream-align', daemon=True,
     )
     worker.start()
+    caller_focus_cb = extra.get('focus_callback')
+    captured_focus = None
+    stream_extra = extra
+    if caller_focus_cb is not None:
+        def _capture_focus(positions, scale):
+            nonlocal captured_focus
+            captured_focus = (positions, scale)
+        stream_extra = {**extra, 'focus_callback': _capture_focus}
     try:
         result = fusion.fuse(frames, None, should_cancel=_cancelled, progress_callback=progress_callback,
                              live_preview=live_preview, thread_count=thread_count,
-                             _streaming_device_ingest=ingest, **extra)
+                             _streaming_device_ingest=ingest, **stream_extra)
     except GpuError:
         rgb_stop.set()
         if rgb_worker is not None:
@@ -598,12 +606,20 @@ def stream_align_and_fuse(frames, *, fusion, reg_params, exposure_match=True, th
             return _run_two_pass(existing_plan=outcome.get('plan'))
         raise ingest.error
     plan = outcome['plan']
+    crop_box = None
     if reg_params.get('auto_crop', True):
         top, bottom, left, right = _auto_crop_box(plan)
         if top >= bottom or left >= right:
             raise ValueError('Registration transforms have no common valid crop')
         if (top, bottom, left, right) != (0, result.shape[0], 0, result.shape[1]):
             result = result[top:bottom, left:right]
+            crop_box = (top, bottom, left, right)
+    if caller_focus_cb is not None and captured_focus is not None:
+        positions, scale = captured_focus
+        if crop_box is not None:
+            top, bottom, left, right = crop_box
+            positions = positions[top:bottom, left:right]
+        caller_focus_cb(positions, scale)
     return result, plan
 
 

@@ -982,7 +982,7 @@ def heavy_job_waiting() -> bool:
 
 
 @contextmanager
-def heavy_job(should_cancel=None, *, preempt_background: bool = True):
+def heavy_job(should_cancel=None, *, preempt_background: bool = True, acquire_lease: bool = True):
     """Serialize heavy job lifetimes, allowing same-thread nested stages."""
     global _HEAVY_JOB_FOREGROUND_WAITERS
 
@@ -1011,12 +1011,14 @@ def heavy_job(should_cancel=None, *, preempt_background: bool = True):
             if preempt_background:
                 with _HEAVY_JOB_WAIT_LOCK:
                     _HEAVY_JOB_FOREGROUND_WAITERS -= 1
-    _acquire_cross_process_lease()
+    if acquire_lease:
+        _acquire_cross_process_lease()
     try:
         if waited:
             log_debug('heavy_job.waited', waited_ms=waited * 50)
         check_cancel()
         yield
     finally:
-        _release_cross_process_lease()
+        if acquire_lease:
+            _release_cross_process_lease()
         _HEAVY_JOB_LOCK.release()

@@ -63,8 +63,12 @@ def _map_frames(images, fn, streaming, should_cancel):
 
 def _stream_fusion_eligible(args, images, steps, fusion_order, reference_index, *, transparent=False):
     """True when this still may skip the registration pass for single-pass streaming fusion."""
-    if getattr(args, "video_source", None) == "rendered" and not args.output:
-        return False  # rendered-video export returns before fusion ever runs
+    if getattr(args, "video_source", None) == "rendered" or getattr(args, "auto_background", None):
+        return False
+    if getattr(args, "depth_map", None):
+        spec = get_fusion(args.method)
+        if spec.depth is None or not spec.depth.render_attached:
+            return False
     from core.stream_align_fuse import check_streaming_eligibility
     return bool(check_streaming_eligibility(
         steps=steps, algorithm=args.method, use_gpu=not args.cpu, frames=images,
@@ -78,7 +82,8 @@ def _stream_fusion_eligible(args, images, steps, fusion_order, reference_index, 
         dust_map=getattr(args, "dust_map", None),
         fusion_color=getattr(args, "_fusion_color_plan", None),
         exposure_match=bool(getattr(args, "exposure_match", True)),
-        exposure_reference_index=reference_index))
+        exposure_reference_index=reference_index,
+        alignment_report=getattr(args, "alignment_report", None)))
 
 
 def _fuse_stack_admitted_body(images, args):
@@ -207,7 +212,8 @@ def _fuse_stack_admitted_body(images, args):
         from core.render_context import store_rendered_focus
 
         def capture_focus(positions, scale):
-            if (depth := store_rendered_focus(positions, scale, images[0].shape[:2], should_cancel=should_cancel)) is not None:
+            domain_shape = positions.shape[:2] if stream_fast else images[0].shape[:2]
+            if (depth := store_rendered_focus(positions, scale, domain_shape, should_cancel=should_cancel)) is not None:
                 args._rendered_depth = depth[0]
 
         fuse_kwargs["focus_callback"] = capture_focus
