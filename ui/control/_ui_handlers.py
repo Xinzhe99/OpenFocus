@@ -27,6 +27,17 @@ from utils.logging_setup import get_logger
 _log = get_logger(__name__)
 
 
+def _has_rgba(images) -> bool:
+    return any(getattr(image, "ndim", 0) == 3 and image.shape[2] == 4 for image in (images or ()))
+
+
+def _assert_no_crop_or_rgba(window, images) -> None:
+    if callable(crop := getattr(window, "_stack_crop_active", None)) and crop():
+        raise ControlError("invalid_argument", "Unavailable while stack crop mode is active")
+    if _has_rgba(images):
+        raise ControlError("invalid_argument", trans.t("transparent_desktop_unsupported").format(path="").strip())
+
+
 class _UIHandlersMixin:
     """Command handlers for dialogs, batch status, and generic UI automation."""
 
@@ -107,6 +118,8 @@ class _UIHandlersMixin:
         window = self.window
         if name == "mosaic" and not experimental_enabled(window):
             raise ControlError("invalid_argument", trans.t("experimental_locked_hint"))
+        if name in ("depth", "compare"):
+            _assert_no_crop_or_rgba(window, getattr(window, "raw_images", None))
         if (reused := self._existing_dialog(name)) is not None:
             return reused
         if name in self._SIMPLE_DIALOGS:
@@ -148,6 +161,8 @@ class _UIHandlersMixin:
         if item is None:
             raise ControlError("invalid_argument", "Select an output first")
         record = window.output_manager.record_for_item(item)
+        if record is not None and record.image is not None and _has_rgba((record.image,)):
+            raise ControlError("invalid_argument", trans.t("transparent_desktop_unsupported").format(path="").strip())
         if record is None or not record.retouchable:
             raise ControlError("invalid_argument", "The selected output has no retouchable source")
         from dialogs.retouch import RetouchDialog
@@ -199,8 +214,6 @@ class _UIHandlersMixin:
         if not hasattr(dialog, "accept"):
             raise ControlError("unsupported", f"{type(dialog).__name__} has no accept()")
         apply_button = getattr(dialog, "btn_apply", None)
-        if isinstance(apply_button, QPushButton) and apply_button.isEnabled():
-            apply_button.click()
         ok_button = getattr(dialog, "btn_start", None)
         if not isinstance(ok_button, QPushButton):
             ok_button = getattr(dialog, "btn_ok", None)
@@ -208,12 +221,22 @@ class _UIHandlersMixin:
             ok_button = next((b.button(QDialogButtonBox.StandardButton.Ok)
                               for b in dialog.findChildren(QDialogButtonBox)
                               if b.button(QDialogButtonBox.StandardButton.Ok) is not None), None)
-        if isinstance(ok_button, QPushButton):
-            if not ok_button.isEnabled():
-                raise ControlError("invalid_argument", "The dialog's OK action is disabled",
-                                   "Complete the dialog's inputs (see ui.tree), then retry.")
-            ok_button.click()
-        else:
+        has_apply = isinstance(apply_button, QPushButton)
+        has_ok = isinstance(ok_button, QPushButton)
+        if has_apply:
+            if not apply_button.isEnabled():
+                if not has_ok:
+                    raise ControlError("invalid_argument", "The dialog's Apply action is disabled",
+                                       "Complete the dialog's inputs (see ui.tree), then retry.")
+            else:
+                apply_button.click()
+        if has_ok:
+            if not has_apply or (not sip.isdeleted(dialog) and dialog.isVisible()):
+                if not ok_button.isEnabled():
+                    raise ControlError("invalid_argument", "The dialog's OK action is disabled",
+                                       "Complete the dialog's inputs (see ui.tree), then retry.")
+                ok_button.click()
+        elif not has_apply:
             dialog.accept()
         try:
             still_open = dialog.isVisible()

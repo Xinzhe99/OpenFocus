@@ -183,6 +183,8 @@ class RenderSettingsDialog(QDialog):
         if (sensor_path, sensor_denoise) != self._initial_sensor:
             self._window.defect_mask_path = sensor_path
             self._window.sensor_denoise = sensor_denoise
+            if callable(mark := getattr(self._window, "_mark_project_setting_changed", None)):
+                mark()
         self._strength_spin.interpretText()
         for source, option in self._workspace_options.items():
             if option.isChecked() != self._initial_checks[option]:
