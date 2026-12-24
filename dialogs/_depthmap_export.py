@@ -472,7 +472,8 @@ class _DepthMapExportMixin:
         if not dlg.exec() or not self._require_current_map():
             return dlg.deleteLater()
         theme = tokens()
-        bg_c, ac_c = QColor(theme["inspectionCanvas"]), QColor(theme["accent"])
+        bg_c = QColor(self.surface.bg_color() or theme["inspectionCanvas"])
+        ac_c = QColor(theme["accent"])
         wf_c = QColor(theme.get("curveLine", theme["accent"]))
         yaw, pitch, zoom = self.surface.camera_state()
         options = dlg.build_options(
@@ -526,8 +527,14 @@ class _DepthMapExportMixin:
         from dialogs.html_3d_export import Html3DExportDialog
 
         ui_theme = getattr(self.window_main, "ui_theme", None) or getattr(self.window_main, "theme_mode", None) or "dark"
-        dlg = Html3DExportDialog(self, height=self._surface_height, texture=self._surface_texture,
-                                 extent=self._surface_extent, default_render_mode=self.surface.render_mode())
+        dlg = Html3DExportDialog(
+            self, height=self._surface_height, texture=self._surface_texture,
+            extent=self._surface_extent, default_render_mode=self.surface.render_mode(),
+            default_smoothing=self.surface.smoothing(),
+            default_surface_quality=self.surface.surface_quality(),
+            default_show_bbox=self.surface.show_bbox(),
+            default_bg_color=self.surface.bg_color(),
+        )
         if (theme_idx := dlg.theme_combo.findData("light" if ui_theme == "light" else "dark")) >= 0:
             dlg.theme_combo.setCurrentIndex(theme_idx)
         if not dlg.exec() or not self._require_current_map():
@@ -543,6 +550,8 @@ class _DepthMapExportMixin:
             relief=1.0 if self.physical_chk.isChecked() else self.relief_spin.value() / 100.0,
             invert_depth=False, lighting=self.surface.lighting(), physical_z_range_um=z_range_um,
             pixel_size_um=pixel_size_um, colormap_name=str(self._selected_colormap()[0] or ""),
+            smoothing=self.surface.smoothing(), surface_quality=self.surface.surface_quality(),
+            show_bbox=self.surface.show_bbox(), bg_color=self.surface.bg_color(),
         )
         save_dir = _dm_attr("image_save_dir", image_save_dir)()
         path = self._pick_export_path(

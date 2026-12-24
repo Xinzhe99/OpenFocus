@@ -1,4 +1,4 @@
-"""Interactive 3D heightfield preview with cached geometry and adaptive LOD."""
+"""Interactive 3D heightfield preview with cached geometry, live smoothing, and adaptive LOD."""
 from __future__ import annotations
 
 from dataclasses import replace
@@ -7,10 +7,11 @@ import time
 from typing import Dict, Optional, Tuple
 
 import numpy as np
-from PyQt6.QtCore import Qt, QTimer
-from PyQt6.QtGui import QColor, QImage, QPainter
+from PyQt6.QtCore import QPointF, Qt, QTimer
+from PyQt6.QtGui import QColor, QImage, QPainter, QPen
 from PyQt6.QtWidgets import QSizePolicy, QWidget
 
+from core.html_3d_export import despike_heightfield
 from core.stereo_3d_export import (
     LightingSettings,
     PreparedHeightfield,
@@ -19,9 +20,37 @@ from core.stereo_3d_export import (
     render_heightfield,
 )
 
+SURFACE_QUALITY_STEPS: Dict[str, int] = {
+    "low": 30,
+    "medium": 45,
+    "high": 60,
+    "ultra": 100,
+}
+
+_BBOX_EDGES: Tuple[Tuple[int, int], ...] = (
+    (0, 1), (1, 2), (2, 3), (3, 0),
+    (4, 5), (5, 6), (6, 7), (7, 4),
+    (0, 4), (1, 5), (2, 6), (3, 7),
+)
+
+
+def _soft_textured_lighting(base: LightingSettings) -> LightingSettings:
+    """Gentle natural studio lighting for textured photos (avoids harsh plastic glare)."""
+    key_scale = base.key_intensity / 0.75 if base.key_intensity >= 0.0 else 1.0
+    amb_scale = base.ambient / 0.35 if base.ambient >= 0.0 else 1.0
+    return LightingSettings(
+        key_azimuth=base.key_azimuth,
+        key_elevation=base.key_elevation,
+        key_intensity=min(0.65, 0.24 * key_scale),
+        fill_intensity=min(0.35, 0.10 + 0.15 * base.fill_intensity),
+        ambient=min(0.95, 0.76 + 0.12 * min(1.4, amb_scale)),
+        specular=min(0.15, base.specular * 0.22),
+        shininess=base.shininess,
+    ).normalized()
+
 
 class DepthSurface(QWidget):
-    """Software-rasterised 3D view of a height field with multi-light shading."""
+    """Software-rasterised 3D view of a height field with live smoothing and multi-light shading."""
 
     _TARGET_INTERACTIVE_MS = 16.0
 
@@ -31,8 +60,15 @@ class DepthSurface(QWidget):
         self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Expanding)
         self.setMouseTracking(True)
         self._height = self._texture = self._extent = self._colormap_lut = self._cache = None
+        self._smoothed_height = None
+        self._smoothed_key: Optional[Tuple[int, float, bool]] = None
         self._yaw, self._pitch, self._zoom, self._pan_offset = -35.0, 45.0, 1.0, (0.0, 0.0)
         self._relief, self._invert, self._interactive = 0.15, False, False
+        self._smoothing: float = 50.0
+        self._despike: bool = True
+        self._surface_quality: str = "high"
+        self._show_bbox: bool = False
+        self._bg_color: str = QColor(0, 0, 0).name().lower()
         self._drag, self._drag_button = None, Qt.MouseButton.NoButton
         self._mesh_step, self._render_mode, self._lighting = 60, "textured", LightingSettings()
         self._prepared_cache: Dict[Tuple[int, bool], PreparedHeightfield] = {}
@@ -53,6 +89,8 @@ class DepthSurface(QWidget):
         """`height` is (h, w) in [0, 1]; `texture` is optional BGR uint8."""
         self._height = None if height is None else np.asarray(height, np.float32)
         self._texture, self._extent = texture, extent
+        self._smoothed_height = None
+        self._smoothed_key = None
         self._prepared_cache.clear()
         self._adaptive_lod_step = None
         self._invalidate()
@@ -65,6 +103,47 @@ class DepthSurface(QWidget):
         if (val := float(relief)) != self._relief:
             self._relief = val
             self._invalidate()
+
+    def set_smoothing(self, smoothing: float) -> None:
+        val = max(0.0, min(100.0, float(smoothing)))
+        if abs(val - self._smoothing) >= 0.05:
+            self._smoothing = val
+            self._smoothed_height = None
+            self._smoothed_key = None
+            self._prepared_cache.clear()
+            self._invalidate()
+
+    def smoothing(self) -> float:
+        return self._smoothing
+
+    def set_surface_quality(self, quality: str) -> None:
+        norm = str(quality or "high").strip().lower()
+        if norm not in SURFACE_QUALITY_STEPS:
+            norm = "high"
+        self._surface_quality = norm
+        self.set_detail(SURFACE_QUALITY_STEPS[norm])
+
+    def surface_quality(self) -> str:
+        return self._surface_quality
+
+    def set_show_bbox(self, show: bool) -> None:
+        if (flag := bool(show)) != self._show_bbox:
+            self._show_bbox = flag
+            self._invalidate()
+
+    def show_bbox(self) -> bool:
+        return self._show_bbox
+
+    def set_bg_color(self, hex_color: str) -> None:
+        default_bg = QColor(0, 0, 0).name().lower()
+        col = QColor(str(hex_color or default_bg))
+        norm = col.name().lower() if col.isValid() else default_bg
+        if norm != self._bg_color:
+            self._bg_color = norm
+            self._invalidate()
+
+    def bg_color(self) -> str:
+        return self._bg_color
 
     def set_invert(self, invert: bool) -> None:
         if (flag := bool(invert)) != self._invert:
@@ -179,21 +258,59 @@ class DepthSurface(QWidget):
             self._refine_timer.start()
         self.update()
 
+    def _draw_bounding_box(self, painter: QPainter, background: str) -> None:
+        if self._height is None:
+            return
+        hh, ww = self._height.shape[:2]
+        eh, ew = self._extent or (max(1, hh - 1), max(1, ww - 1))
+        aspect = ew / float(max(1, eh))
+        half_w, half_h = (1.0, 1.0 / aspect) if aspect >= 1.0 else (aspect, 1.0)
+        r = float(self._relief)
+        corners = np.array([
+            [-half_w, -half_h, -r], [half_w, -half_h, -r], [half_w, half_h, -r], [-half_w, half_h, -r],
+            [-half_w, -half_h, r], [half_w, -half_h, r], [half_w, half_h, r], [-half_w, half_h, r],
+        ], dtype=np.float32)
+        yaw_r, pit_r = math.radians(self._yaw), math.radians(self._pitch)
+        cy, sy, cp, sp = math.cos(yaw_r), math.sin(yaw_r), math.cos(pit_r), math.sin(pit_r)
+        rot = np.array([[cy, -sy, 0.0], [sy * cp, cy * cp, -sp], [sy * sp, cy * sp, cp]], dtype=np.float32)
+        pts = corners @ rot.T
+        w, h = max(1, self.width()), max(1, self.height())
+        scale = min(w, h) * 0.40 * self._zoom
+        cx = w * 0.5 + self._pan_offset[0] * min(w, h)
+        cy_px = h * 0.5 + self._pan_offset[1] * min(w, h)
+        denom = np.maximum(0.28, 1.0 - pts[:, 2] * 0.22)
+        sx = cx + (pts[:, 0] / denom) * scale
+        sy_px = cy_px - (pts[:, 1] / denom) * scale
+        bg_c = QColor(background)
+        luma = 0.299 * bg_c.red() + 0.587 * bg_c.green() + 0.114 * bg_c.blue()
+        pen_col = QColor(56, 72, 98, 195) if luma > 130 else QColor(118, 168, 245, 195)
+        painter.save()
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+        painter.setPen(QPen(pen_col, 1.25))
+        for a, b in _BBOX_EDGES:
+            painter.drawLine(QPointF(float(sx[a]), float(sy_px[a])), QPointF(float(sx[b]), float(sy_px[b])))
+        painter.restore()
+
     def paintEvent(self, event):  # noqa: N802
         from ui.styles import tokens
 
         theme = tokens()
-        background, wireframe = theme["inspectionCanvas"], theme.get("curveLine", theme["accent"])
+        background = self._bg_color or theme["inspectionCanvas"]
+        wireframe = theme.get("curveLine", theme["accent"])
         p = QPainter(self)
         p.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform, True)
         p.fillRect(self.rect(), QColor(background))
         if self._height is None:
             from locales import trans
 
-            p.setPen(QColor(theme["canvasText"]))
+            bg_c = QColor(background)
+            luma = 0.299 * bg_c.red() + 0.587 * bg_c.green() + 0.114 * bg_c.blue()
+            p.setPen(QColor(30, 41, 59) if luma > 130 else QColor(148, 163, 184))
             p.drawText(self.rect(), Qt.AlignmentFlag.AlignCenter, trans.t("depth_no_map_yet"))
         elif (image := self._render_cached(background, theme["accent"], wireframe)) is not None and not image.isNull():
             p.drawImage(self.rect(), image)
+            if self._show_bbox:
+                self._draw_bounding_box(p, background)
         p.end()
 
     def set_detail(self, percent: int) -> None:
@@ -209,15 +326,28 @@ class DepthSurface(QWidget):
             return max(20, min(base, int(round(((32_000.0 / float(pixels)) ** 0.5) * 100.0 / 5.0) * 5)))
         return base
 
-    def _get_prepared(self, mesh_step: int) -> Optional[PreparedHeightfield]:
+    def _effective_height(self) -> Optional[np.ndarray]:
         if self._height is None:
+            return None
+        key = (id(self._height), round(self._smoothing, 1), bool(self._despike))
+        if self._smoothed_key != key or self._smoothed_height is None:
+            if self._despike or self._smoothing > 0.1:
+                self._smoothed_height = despike_heightfield(self._height, smoothing=self._smoothing)
+            else:
+                self._smoothed_height = self._height
+            self._smoothed_key = key
+        return self._smoothed_height
+
+    def _get_prepared(self, mesh_step: int) -> Optional[PreparedHeightfield]:
+        eff = self._effective_height()
+        if eff is None:
             return None
         key = (int(mesh_step), bool(self._invert))
         if (prep := self._prepared_cache.get(key)) is None:
             if len(self._prepared_cache) >= 4:
                 self._prepared_cache.pop(next(iter(self._prepared_cache)))
             prep = self._prepared_cache[key] = prepare_heightfield(
-                self._height, mesh_step=mesh_step, invert=self._invert, extent=self._extent,
+                eff, mesh_step=mesh_step, invert=self._invert, extent=self._extent,
             )
         return prep
 
@@ -226,6 +356,7 @@ class DepthSurface(QWidget):
         return (
             round(self._yaw, 1), round(self._pitch, 1), round(self._zoom, 3), self._pan_offset,
             self.width(), self.height(), round(self._relief, 4), bool(self._invert),
+            round(self._smoothing, 1), bool(self._show_bbox),
             id(self._texture), id(self._colormap_lut), self._mesh_step, self.is_interactive(),
             self._render_mode, round(l.key_azimuth, 1), round(l.key_elevation, 1),
             round(l.key_intensity, 3), round(l.fill_intensity, 3), round(l.ambient, 3),
@@ -259,11 +390,17 @@ class DepthSurface(QWidget):
         step = self._mesh_step if mesh_step is None else int(mesh_step)
         if (prep := self._get_prepared(step)) is None:
             return None, None
+        eff_height = self._effective_height()
         bg_c, ac_c, wf_c = QColor(background), QColor(accent), QColor(wireframe or accent)
+        eff_light = (
+            _soft_textured_lighting(self._lighting)
+            if self._render_mode in ("textured", "textured_wireframe")
+            else self._lighting
+        )
         rgb = render_heightfield(
-            self._height, self._texture, w, h, yaw=self._yaw, pitch=self._pitch, zoom=self._zoom,
+            eff_height, self._texture, w, h, yaw=self._yaw, pitch=self._pitch, zoom=self._zoom,
             pan=self._pan_offset, relief=self._relief, invert=self._invert, extent=self._extent,
-            mesh_step=step, render_mode=self._render_mode, lighting=self._lighting,
+            mesh_step=step, render_mode=self._render_mode, lighting=eff_light,
             background_rgb=(bg_c.red(), bg_c.green(), bg_c.blue()),
             accent_rgb=(ac_c.red(), ac_c.green(), ac_c.blue()),
             wireframe_rgb=(wf_c.red(), wf_c.green(), wf_c.blue()) if self._render_mode == "wireframe" else None,

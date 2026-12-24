@@ -2079,5 +2079,18 @@
   "ts_export_done": "書き出し完了: {names}（{frames} フレーム, {width}×{height}）。",
   "ts_export_done_detail": "時系列比較動画を書き出しました（{frames} フレーム @ {fps} FPS）:\n\n{paths}",
   "ts_export_cancelled": "書き出しをキャンセルしました（不完全ファイルを削除済み）。",
-  "ts_export_cancelling": "書き出しをキャンセル中…"
+  "ts_export_cancelling": "書き出しをキャンセル中…",
+  "depth_3d_smoothing": "スムージング",
+  "depth_3d_smoothing_hint": "写真テクスチャを鮮明に保ちながら3D表面形状を滑らかにします。",
+  "depth_3d_surface_quality": "表面近似精度",
+  "depth_3d_quality_low": "低",
+  "depth_3d_quality_medium": "中",
+  "depth_3d_quality_high": "高",
+  "depth_3d_quality_ultra": "最高",
+  "depth_3d_texture_toggle": "テクスチャ",
+  "depth_3d_texture_toggle_hint": "3D表面に元画像のテクスチャを表示します（オフでクレイ表示）。",
+  "depth_3d_show_bbox": "バウンディングボックス",
+  "depth_3d_show_bbox_hint": "3D表面の周囲にワイヤーフレームの境界ボックスを描画します。",
+  "depth_3d_bg_color": "背景色",
+  "depth_3d_bg_color_hint": "3Dビューポートの背景色を選択します。"
 }

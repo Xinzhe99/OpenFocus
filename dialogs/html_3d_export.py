@@ -6,10 +6,12 @@ from typing import Optional, Tuple
 import cv2
 import numpy as np
 from PyQt6.QtCore import QLocale
-from PyQt6.QtWidgets import QCheckBox, QDialog, QLabel, QLineEdit
+from PyQt6.QtGui import QColor
+from PyQt6.QtWidgets import QCheckBox, QColorDialog, QDialog, QLabel, QLineEdit, QPushButton
 
 from core.html_3d_export import (
     HTML_3D_MOTION_MODES,
+    HTML_3D_SURFACE_QUALITIES,
     Html3DExportCancelled,
     Html3DOptions,
     estimate_html_3d_size,
@@ -31,11 +33,21 @@ class Html3DExportDialog(QDialog):
         has_texture: bool = True, height: Optional[np.ndarray] = None,
         texture: Optional[np.ndarray] = None, extent: Optional[Tuple[int, int]] = None,
         default_render_mode: str = "textured", default_title: str = "OpenFocus Interactive 3D Model",
+        default_smoothing: float = 50.0, default_surface_quality: str = "high",
+        default_show_bbox: bool = False, default_bg_color: Optional[str] = None,
+        default_rotation_angle: float = 15.0, default_rotation_speed: int = 30,
     ):
         super().__init__(parent)
         self._height, self._texture, self._extent = height, texture, extent
         self._source_shape = height.shape if height is not None else source_shape
         self._has_texture = texture is not None if height is not None else has_texture
+        self._default_surface_quality = (
+            default_surface_quality if default_surface_quality in HTML_3D_SURFACE_QUALITIES else "high"
+        )
+        self._default_show_bbox = bool(default_show_bbox)
+        self._default_rotation_angle = float(default_rotation_angle)
+        self._default_rotation_speed = int(default_rotation_speed)
+        self._bg_color = str(default_bg_color or QColor(0, 0, 0).name()).lower()
         self._estimator = AsyncEstimator(self, 150, self._build_estimate_task, self._on_estimate_finished)
 
         layout, form = init_export_form(self, "html_3d_dialog_title", 450, "html_3d_dialog_hint")
@@ -78,6 +90,16 @@ class Html3DExportDialog(QDialog):
             form, "html_3d_theme_label",
             [(trans.t(f"html_3d_theme_{t}"), t) for t in ("dark", "light", "auto")],
         )
+        sm_row, self.smoothing_slider, self.smoothing_value = make_slider_row(
+            0, 100, int(round(max(0.0, min(100.0, float(default_smoothing))))),
+            format_value=lambda v: str(v), label_width=32,
+        )
+        form.addRow(trans.t("depth_3d_smoothing"), sm_row)
+        self.bg_color_btn = QPushButton(self._bg_color.upper(), objectName="depthColorSwatch")
+        self.bg_color_btn.setAutoDefault(False)
+        self.bg_color_btn.clicked.connect(self._pick_bg_color)
+        self._apply_bg_swatch(self._bg_color)
+        form.addRow(trans.t("depth_3d_bg_color"), self.bg_color_btn)
         self.title_edit = QLineEdit(default_title or "OpenFocus Interactive 3D Model")
         form.addRow(trans.t("html_anim_title_label"), self.title_edit)
         self.footer_chk = QCheckBox(trans.t("html_anim_show_footer"), checked=True)
@@ -163,21 +185,48 @@ class Html3DExportDialog(QDialog):
         else:
             self.lbl_mesh_estimate.setText(f"≤ {preset} × {preset}")
 
+    def _apply_bg_swatch(self, hex_color: str) -> None:
+        from dialogs._depthmap_widgets import _contrasting_text_color
+        from ui.styles import depth_color_swatch_qss
+
+        col = QColor(hex_color)
+        norm = col.name().lower() if col.isValid() else QColor(0, 0, 0).name().lower()
+        self._bg_color = norm
+        self.bg_color_btn.setText(norm.upper())
+        self.bg_color_btn.setStyleSheet(depth_color_swatch_qss(norm.upper(), _contrasting_text_color(QColor(norm))))
+
+    def _pick_bg_color(self) -> None:
+        col = QColorDialog.getColor(QColor(self._bg_color), self, trans.t("depth_3d_bg_color"))
+        if col.isValid():
+            self._apply_bg_swatch(col.name())
+
     def build_options(
         self, *, initial_yaw: float = -35.0, initial_pitch: float = 42.0, initial_zoom: float = 1.0,
         relief: float = 0.15, invert_depth: bool = False, lighting: Optional[LightingSettings] = None,
         physical_z_range_um: Optional[Tuple[float, float]] = None, pixel_size_um: Optional[float] = None,
         colormap_name: str = "", pan: Tuple[float, float] = (0.0, 0.0),
+        smoothing: Optional[float] = None, surface_quality: Optional[str] = None,
+        show_bbox: Optional[bool] = None, bg_color: Optional[str] = None,
+        rotation_angle: Optional[float] = None, rotation_speed: Optional[int] = None,
     ) -> Html3DOptions:
         mode = str(self.mode_combo.currentData() or "textured")
         motion = str(self.motion_combo.currentData() or "off")
+        eff_smoothing = float(self.smoothing_slider.value()) if smoothing is None else float(self.smoothing_slider.value())
+        eff_bg = self._bg_color if bg_color is None else self._bg_color
         return Html3DOptions(
             max_grid_size=int(self.grid_combo.currentData() or 384),
             max_texture_width=int(self.tex_width_combo.currentData() or 0),
             image_format=str(self.format_combo.currentData() or "webp"),
             quality=int(self.quality_slider.value()),
             render_mode=mode if mode in RENDER_MODES else "textured",
-            relief=float(relief), initial_yaw=float(initial_yaw),
+            relief=float(relief),
+            smoothing=eff_smoothing,
+            surface_quality=surface_quality or self._default_surface_quality,
+            show_bbox=self._default_show_bbox if show_bbox is None else bool(show_bbox),
+            bg_color=eff_bg,
+            rotation_angle=self._default_rotation_angle if rotation_angle is None else float(rotation_angle),
+            rotation_speed=self._default_rotation_speed if rotation_speed is None else int(rotation_speed),
+            initial_yaw=float(initial_yaw),
             initial_pitch=float(initial_pitch), initial_zoom=float(initial_zoom),
             auto_motion=motion if motion in HTML_3D_MOTION_MODES else "off",
             lighting=lighting or LightingSettings(),

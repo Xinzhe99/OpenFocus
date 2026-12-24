@@ -406,3 +406,76 @@ def test_html_3d_estimate_supports_cancellation_independent_caching_and_help(qap
     finally:
         dlg.close()
         dlg.deleteLater()
+
+def test_html_3d_interactive_controls_despike_and_desktop_propagation(qapp):
+    from core.html_3d_export import despike_heightfield
+    from dialogs.html_3d_export import Html3DExportDialog
+    from widgets.depth_surface import DepthSurface
+
+    z, tex = _surface(96, 128, with_nans=True)
+    spiky = z.copy()
+    spiky[40, 60] = 1.0
+    spiky[42, 62] = 0.0
+    clean0 = despike_heightfield(spiky, smoothing=0.0)
+    clean50 = despike_heightfield(spiky, smoothing=50.0)
+    clean100 = despike_heightfield(spiky, smoothing=100.0)
+    assert np.isnan(clean0[:6, :8]).all()
+    assert abs(float(clean0[40, 60]) - float(z[40, 60])) < 0.15
+    g0 = float(np.nanmean(np.abs(np.diff(clean0[10:, 12:], axis=1))))
+    g50 = float(np.nanmean(np.abs(np.diff(clean50[10:, 12:], axis=1))))
+    g100 = float(np.nanmean(np.abs(np.diff(clean100[10:, 12:], axis=1))))
+    assert g0 >= g50 >= g100
+
+    opts = Html3DOptions(
+        max_grid_size=96,
+        smoothing=65.0,
+        surface_quality="ultra",
+        show_bbox=True,
+        bg_color="#112233",
+        rotation_angle=25.0,
+        rotation_speed=45,
+    )
+    html_text, _ = build_html_3d_viewer(z, tex, options=opts)
+    payload = _extract_data(html_text)
+    assert payload["smoothing"] == pytest.approx(65.0)
+    assert payload["surfaceQuality"] == "ultra"
+    assert payload["showBBox"] is True
+    assert payload["bgColor"] == "#112233"
+    assert payload["rotationAngle"] == pytest.approx(25.0)
+    assert payload["rotationSpeed"] == 45
+    assert 'id="paneView"' in html_text and 'id="paneFile"' in html_text
+    assert 'id="rngSmooth"' in html_text and 'id="selExportRes"' in html_text
+    _assert_valid_js(html_text)
+
+    surf = DepthSurface()
+    try:
+        surf.set_surface(z, tex)
+        surf.set_smoothing(70.0)
+        surf.set_surface_quality("medium")
+        surf.set_show_bbox(True)
+        surf.set_bg_color("#0a0b0c")
+        assert surf.smoothing() == pytest.approx(70.0)
+        assert surf.surface_quality() == "medium"
+        assert surf.show_bbox() is True
+        assert surf.bg_color() == "#0a0b0c"
+    finally:
+        surf.close()
+        surf.deleteLater()
+
+    dlg = Html3DExportDialog(
+        source_shape=(96, 128),
+        has_texture=True,
+        default_smoothing=70.0,
+        default_surface_quality="medium",
+        default_show_bbox=True,
+        default_bg_color="#0a0b0c",
+    )
+    try:
+        built = dlg.build_options()
+        assert built.smoothing == pytest.approx(70.0)
+        assert built.surface_quality == "medium"
+        assert built.show_bbox is True
+        assert built.bg_color == "#0a0b0c"
+    finally:
+        dlg.close()
+        dlg.deleteLater()

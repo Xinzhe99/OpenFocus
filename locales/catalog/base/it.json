@@ -2079,5 +2079,18 @@
   "ts_export_done": "Esportato: {names} ({frames} fotogrammi, {width}×{height}).",
   "ts_export_done_detail": "Video comparativo esportato ({frames} fotogrammi @ {fps} FPS):\n\n{paths}",
   "ts_export_cancelled": "Esportazione annullata (file parziali rimossi).",
-  "ts_export_cancelling": "Annullamento esportazione…"
+  "ts_export_cancelling": "Annullamento esportazione…",
+  "depth_3d_smoothing": "Levigatura",
+  "depth_3d_smoothing_hint": "Leviga la geometria 3D macro mantenendo nitida la texture fotografica.",
+  "depth_3d_surface_quality": "Approssimazione superficie",
+  "depth_3d_quality_low": "Bassa",
+  "depth_3d_quality_medium": "Media",
+  "depth_3d_quality_high": "Alta",
+  "depth_3d_quality_ultra": "Ultra",
+  "depth_3d_texture_toggle": "Texture",
+  "depth_3d_texture_toggle_hint": "Mostra la texture fotografica sulla superficie 3D (deseleziona per argilla).",
+  "depth_3d_show_bbox": "Mostra riquadro 3D",
+  "depth_3d_show_bbox_hint": "Disegna un riquadro wireframe 3D attorno alla superficie.",
+  "depth_3d_bg_color": "Sfondo",
+  "depth_3d_bg_color_hint": "Scegli il colore di sfondo della vista 3D."
 }

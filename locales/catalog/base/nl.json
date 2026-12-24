@@ -2079,5 +2079,18 @@
   "ts_export_done": "Geëxporteerd: {names} ({frames} frames, {width}×{height}).",
   "ts_export_done_detail": "Tijdreeks-vergelijkingsvideo geëxporteerd ({frames} frames @ {fps} FPS):\n\n{paths}",
   "ts_export_cancelled": "Export geannuleerd (onvolledige bestanden verwijderd).",
-  "ts_export_cancelling": "Export annuleren…"
+  "ts_export_cancelling": "Export annuleren…",
+  "depth_3d_smoothing": "Gladmaken",
+  "depth_3d_smoothing_hint": "Maakt de macro-3D-geometrie glad terwijl de fototextuur scherp blijft.",
+  "depth_3d_surface_quality": "Oppervlaktebenadering",
+  "depth_3d_quality_low": "Laag",
+  "depth_3d_quality_medium": "Gemiddeld",
+  "depth_3d_quality_high": "Hoog",
+  "depth_3d_quality_ultra": "Ultra",
+  "depth_3d_texture_toggle": "Textuur",
+  "depth_3d_texture_toggle_hint": "Toont de fototextuur op het 3D-oppervlak (uit voor kleiweergave).",
+  "depth_3d_show_bbox": "Begrenzingsvak tonen",
+  "depth_3d_show_bbox_hint": "Tekent een 3D-draadmodel-begrenzingsvak rond het oppervlak.",
+  "depth_3d_bg_color": "Achtergrond",
+  "depth_3d_bg_color_hint": "Kies de achtergrondkleur van de 3D-weergave."
 }

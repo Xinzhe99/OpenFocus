@@ -2079,5 +2079,18 @@
   "ts_export_done": "Exportado: {names} ({frames} quadros, {width}×{height}).",
   "ts_export_done_detail": "Vídeo comparativo exportado ({frames} quadros @ {fps} FPS):\n\n{paths}",
   "ts_export_cancelled": "Exportação cancelada (arquivos parciais removidos).",
-  "ts_export_cancelling": "Cancelando exportação…"
+  "ts_export_cancelling": "Cancelando exportação…",
+  "depth_3d_smoothing": "Suavização",
+  "depth_3d_smoothing_hint": "Suaviza a geometria 3D macro mantendo a textura fotográfica nítida.",
+  "depth_3d_surface_quality": "Aproximação de superfície",
+  "depth_3d_quality_low": "Baixa",
+  "depth_3d_quality_medium": "Média",
+  "depth_3d_quality_high": "Alta",
+  "depth_3d_quality_ultra": "Ultra",
+  "depth_3d_texture_toggle": "Textura",
+  "depth_3d_texture_toggle_hint": "Mostra a textura fotográfica na superfície 3D (desmarque para argila).",
+  "depth_3d_show_bbox": "Mostrar caixa delimitadora",
+  "depth_3d_show_bbox_hint": "Desenha uma caixa delimitadora 3D ao redor da superfície.",
+  "depth_3d_bg_color": "Fundo",
+  "depth_3d_bg_color_hint": "Escolha a cor de fundo do visualizador 3D."
 }
