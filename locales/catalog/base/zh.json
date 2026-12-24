@@ -2079,5 +2079,18 @@
   "ts_export_done": "已导出 {names}（{frames} 帧，{width}×{height}）。",
   "ts_export_done_detail": "时序对比视频导出完成（{frames} 帧 @ {fps} FPS）：\n\n{paths}",
   "ts_export_cancelled": "已取消导出（已清理未完成的临时文件）。",
-  "ts_export_cancelling": "正在取消导出…"
+  "ts_export_cancelling": "正在取消导出…",
+  "depth_3d_smoothing": "平滑度",
+  "depth_3d_smoothing_hint": "平滑宏观三维表面几何形状，同时保持照片纹理清晰。",
+  "depth_3d_surface_quality": "表面近似精度",
+  "depth_3d_quality_low": "低",
+  "depth_3d_quality_medium": "中",
+  "depth_3d_quality_high": "高",
+  "depth_3d_quality_ultra": "超高",
+  "depth_3d_texture_toggle": "纹理",
+  "depth_3d_texture_toggle_hint": "在三维表面显示源照片纹理（取消勾选则显示平滑白模着色）。",
+  "depth_3d_show_bbox": "绘制边界框",
+  "depth_3d_show_bbox_hint": "在三维表面周围绘制线框边界盒。",
+  "depth_3d_bg_color": "背景色",
+  "depth_3d_bg_color_hint": "选择三维视口背景颜色。"
 }

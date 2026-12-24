@@ -2079,5 +2079,18 @@
   "ts_export_done": "Wyeksportowano: {names} ({frames} klatek, {width}×{height}).",
   "ts_export_done_detail": "Wideo porównawcze wyeksportowane ({frames} klatek @ {fps} FPS):\n\n{paths}",
   "ts_export_cancelled": "Eksport anulowany (usunięto pliki częściowe).",
-  "ts_export_cancelling": "Anulowanie eksportu…"
+  "ts_export_cancelling": "Anulowanie eksportu…",
+  "depth_3d_smoothing": "Wygładzanie",
+  "depth_3d_smoothing_hint": "Wygładza makrogeometrię powierzchni 3D przy zachowaniu ostrości tekstury.",
+  "depth_3d_surface_quality": "Przybliżenie powierzchni",
+  "depth_3d_quality_low": "Niska",
+  "depth_3d_quality_medium": "Średnia",
+  "depth_3d_quality_high": "Wysoka",
+  "depth_3d_quality_ultra": "Ultra",
+  "depth_3d_texture_toggle": "Tekstura",
+  "depth_3d_texture_toggle_hint": "Wyświetla teksturę zdjęcia na powierzchni 3D (odznacz dla trybu gliny).",
+  "depth_3d_show_bbox": "Ramka ograniczająca",
+  "depth_3d_show_bbox_hint": "Rysuje trójwymiarową ramkę ograniczającą wokół powierzchni.",
+  "depth_3d_bg_color": "Tło",
+  "depth_3d_bg_color_hint": "Wybierz kolor tła widoku 3D."
 }

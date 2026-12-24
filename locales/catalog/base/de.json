@@ -2079,5 +2079,18 @@
   "ts_export_done": "Exportiert: {names} ({frames} Frames, {width}×{height}).",
   "ts_export_done_detail": "Zeitreihen-Vergleichsvideo exportiert ({frames} Frames @ {fps} FPS):\n\n{paths}",
   "ts_export_cancelled": "Export abgebrochen (unvollständige Dateien entfernt).",
-  "ts_export_cancelling": "Export wird abgebrochen…"
+  "ts_export_cancelling": "Export wird abgebrochen…",
+  "depth_3d_smoothing": "Glättung",
+  "depth_3d_smoothing_hint": "Glättet die makroskopische 3D-Oberfläche bei scharfer Fototextur.",
+  "depth_3d_surface_quality": "Oberflächennäherung",
+  "depth_3d_quality_low": "Niedrig",
+  "depth_3d_quality_medium": "Mittel",
+  "depth_3d_quality_high": "Hoch",
+  "depth_3d_quality_ultra": "Ultra",
+  "depth_3d_texture_toggle": "Textur",
+  "depth_3d_texture_toggle_hint": "Zeigt die Fototextur auf der 3D-Fläche (deaktivieren für Ton-Schattierung).",
+  "depth_3d_show_bbox": "Begrenzungsrahmen",
+  "depth_3d_show_bbox_hint": "Zeichnet einen 3D-Drahtgitter-Begrenzungsrahmen um die Fläche.",
+  "depth_3d_bg_color": "Hintergrund",
+  "depth_3d_bg_color_hint": "Hintergrundfarbe des 3D-Ansichtsfensters wählen."
 }

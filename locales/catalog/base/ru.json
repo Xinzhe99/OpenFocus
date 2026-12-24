@@ -2079,5 +2079,18 @@
   "ts_export_done": "Экспортировано: {names} ({frames} кадров, {width}×{height}).",
   "ts_export_done_detail": "Видео сравнения экспортировано ({frames} кадров @ {fps} FPS):\n\n{paths}",
   "ts_export_cancelled": "Экспорт отменён (неполные файлы удалены).",
-  "ts_export_cancelling": "Отмена экспорта…"
+  "ts_export_cancelling": "Отмена экспорта…",
+  "depth_3d_smoothing": "Сглаживание",
+  "depth_3d_smoothing_hint": "Сглаживает макрогеометрию 3D-поверхности, сохраняя чёткость текстуры.",
+  "depth_3d_surface_quality": "Точность поверхности",
+  "depth_3d_quality_low": "Низкая",
+  "depth_3d_quality_medium": "Средняя",
+  "depth_3d_quality_high": "Высокая",
+  "depth_3d_quality_ultra": "Ультра",
+  "depth_3d_texture_toggle": "Текстура",
+  "depth_3d_texture_toggle_hint": "Показывать фототекстуру на 3D-поверхности (снимите для режима глины).",
+  "depth_3d_show_bbox": "Габаритный каркас",
+  "depth_3d_show_bbox_hint": "Отобразить 3D-каркас габаритного бокса вокруг поверхности.",
+  "depth_3d_bg_color": "Фон",
+  "depth_3d_bg_color_hint": "Выбрать цвет фона 3D-просмотра."
 }

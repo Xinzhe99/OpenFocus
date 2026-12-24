@@ -2079,5 +2079,18 @@
   "ts_export_done": "Exporté : {names} ({frames} images, {width}×{height}).",
   "ts_export_done_detail": "Vidéo comparative exportée ({frames} images @ {fps} FPS) :\n\n{paths}",
   "ts_export_cancelled": "Export annulé (fichiers partiels supprimés).",
-  "ts_export_cancelling": "Annulation de l'export…"
+  "ts_export_cancelling": "Annulation de l'export…",
+  "depth_3d_smoothing": "Lissage",
+  "depth_3d_smoothing_hint": "Lisse la géométrie 3D macroscopique tout en gardant la texture nette.",
+  "depth_3d_surface_quality": "Approximation de surface",
+  "depth_3d_quality_low": "Faible",
+  "depth_3d_quality_medium": "Moyenne",
+  "depth_3d_quality_high": "Élevée",
+  "depth_3d_quality_ultra": "Ultra",
+  "depth_3d_texture_toggle": "Texture",
+  "depth_3d_texture_toggle_hint": "Affiche la texture photo sur la surface 3D (décocher pour un rendu argile).",
+  "depth_3d_show_bbox": "Afficher la boîte englobante",
+  "depth_3d_show_bbox_hint": "Dessine une boîte englobante filaire 3D autour de la surface.",
+  "depth_3d_bg_color": "Arrière-plan",
+  "depth_3d_bg_color_hint": "Choisir la couleur d’arrière-plan de la vue 3D."
 }

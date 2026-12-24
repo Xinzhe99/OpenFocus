@@ -2079,5 +2079,18 @@
   "ts_export_done": "내보내기 완료: {names} ({frames} 프레임, {width}×{height}).",
   "ts_export_done_detail": "시계열 비교 영상 내보내기 완료 ({frames} 프레임 @ {fps} FPS):\n\n{paths}",
   "ts_export_cancelled": "내보내기 취소됨 (불완전 파일 삭제됨).",
-  "ts_export_cancelling": "내보내기 취소 중…"
+  "ts_export_cancelling": "내보내기 취소 중…",
+  "depth_3d_smoothing": "스무딩",
+  "depth_3d_smoothing_hint": "사진 텍스처를 선명하게 유지하면서 3D 표면 형상을 부드럽게 합니다.",
+  "depth_3d_surface_quality": "표면 근사 품질",
+  "depth_3d_quality_low": "낮음",
+  "depth_3d_quality_medium": "보통",
+  "depth_3d_quality_high": "높음",
+  "depth_3d_quality_ultra": "최고",
+  "depth_3d_texture_toggle": "텍스처",
+  "depth_3d_texture_toggle_hint": "3D 표면에 원본 사진 텍스처를 표시합니다(해제 시 클레이 셰이딩).",
+  "depth_3d_show_bbox": "경계 상자 표시",
+  "depth_3d_show_bbox_hint": "3D 표면 주위에 와이어프레임 경계 상자를 그립니다.",
+  "depth_3d_bg_color": "배경색",
+  "depth_3d_bg_color_hint": "3D 뷰포트 배경색을 선택합니다."
 }

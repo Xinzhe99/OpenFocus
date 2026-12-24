@@ -2079,5 +2079,18 @@
   "ts_export_done": "Exported {names} ({frames} frames, {width}×{height}).",
   "ts_export_done_detail": "Time-series comparison video exported ({frames} frames @ {fps} FPS):\n\n{paths}",
   "ts_export_cancelled": "Export cancelled (partial files removed).",
-  "ts_export_cancelling": "Cancelling export…"
+  "ts_export_cancelling": "Cancelling export…",
+  "depth_3d_smoothing": "Smoothing",
+  "depth_3d_smoothing_hint": "Smooth macro-scale 3D surface geometry while keeping photo texture crisp.",
+  "depth_3d_surface_quality": "Surface approximation",
+  "depth_3d_quality_low": "Low",
+  "depth_3d_quality_medium": "Medium",
+  "depth_3d_quality_high": "High",
+  "depth_3d_quality_ultra": "Ultra",
+  "depth_3d_texture_toggle": "Texture",
+  "depth_3d_texture_toggle_hint": "Show source photo texture on the 3D surface (uncheck for smooth clay shading).",
+  "depth_3d_show_bbox": "Draw bounding box",
+  "depth_3d_show_bbox_hint": "Draw a 3D wireframe bounding box around the surface.",
+  "depth_3d_bg_color": "Background",
+  "depth_3d_bg_color_hint": "Choose the 3D viewport background color."
 }

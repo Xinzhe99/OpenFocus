@@ -13,7 +13,7 @@ import math
 import cv2
 import numpy as np
 from PyQt6.QtCore import QSignalBlocker, Qt, QTimer
-from PyQt6.QtGui import QIcon, QImage, QPixmap
+from PyQt6.QtGui import QColor, QIcon, QImage, QPixmap
 from PyQt6.QtWidgets import QDialog, QLabel
 
 from constants import RESOURCE_PREFERENCE_DEFAULT
@@ -916,8 +916,46 @@ class DepthMapDialog(_DepthMapUiBuilderMixin, _DepthMapCalibrationMixin, _DepthM
     def _on_render_mode_changed(self):
         mode = str(self.render_mode_combo.currentData() or "textured")
         self.surface.set_render_mode(mode)
+        if hasattr(self, "chk_surface_texture"):
+            with QSignalBlocker(self.chk_surface_texture):
+                self.chk_surface_texture.setChecked(mode in ("textured", "textured_wireframe"))
         if hasattr(self, "lighting_group"):
             self.lighting_group.setEnabled(mode != "wireframe")
+
+    def _on_surface_texture_toggled(self, checked: bool):
+        target = "textured" if checked else "shaded_clay"
+        if (idx := self.render_mode_combo.findData(target)) >= 0:
+            self.render_mode_combo.setCurrentIndex(idx)
+
+    def _on_surface_quality_changed(self):
+        from widgets.depth_surface import SURFACE_QUALITY_STEPS
+
+        q = str(self.surface_quality_combo.currentData() or "high")
+        self.surface.set_surface_quality(q)
+        step = SURFACE_QUALITY_STEPS.get(q, 75)
+        with QSignalBlocker(self.detail_slider):
+            self.detail_slider.setValue(step)
+        self.detail_value.setText(f"{step / 100.0:.2f}x")
+
+    def _apply_surface_bg_swatch(self, hex_color: str):
+        from PyQt6.QtGui import QColor
+        from ui.styles import depth_color_swatch_qss
+
+        col = QColor(hex_color)
+        default_bg = QColor(0, 0, 0).name().upper()
+        norm = col.name().upper() if col.isValid() else default_bg
+        self.surface.set_bg_color(norm)
+        if hasattr(self, "btn_surface_bg"):
+            self.btn_surface_bg.setText(norm)
+            self.btn_surface_bg.setStyleSheet(depth_color_swatch_qss(norm, _contrasting_text_color(QColor(norm))))
+
+    def _pick_surface_bg_color(self):
+        from PyQt6.QtGui import QColor
+        from PyQt6.QtWidgets import QColorDialog
+
+        col = QColorDialog.getColor(QColor(self.surface.bg_color()), self, trans.t("depth_3d_bg_color"))
+        if col.isValid():
+            self._apply_surface_bg_swatch(col.name().upper())
 
     def _reset_lighting(self):
         from core.stereo_3d_export import LightingSettings
@@ -954,9 +992,9 @@ class DepthMapDialog(_DepthMapUiBuilderMixin, _DepthMapCalibrationMixin, _DepthM
 
     def _surface_preference_sliders(self):
         return (
-            ("detail", self.detail_slider), ("azimuth", self.light_azimuth_slider),
-            ("elevation", self.light_elevation_slider), ("key", self.light_key_slider),
-            ("fill", self.light_fill_slider), ("ambient", self.light_ambient_slider),
+            ("detail", self.detail_slider), ("smoothing", self.surface_smooth_slider),
+            ("azimuth", self.light_azimuth_slider), ("elevation", self.light_elevation_slider),
+            ("key", self.light_key_slider), ("fill", self.light_fill_slider), ("ambient", self.light_ambient_slider),
         )
 
     def _load_prefs(self):
@@ -997,6 +1035,15 @@ class DepthMapDialog(_DepthMapUiBuilderMixin, _DepthMapCalibrationMixin, _DepthM
                 except (TypeError, ValueError, OverflowError):
                     continue
                 slider.setValue(max(slider.minimum(), min(slider.maximum(), value)))
+            if isinstance(q := view.get("quality"), str) and (qi := self.surface_quality_combo.findData(q)) >= 0:
+                with QSignalBlocker(self.surface_quality_combo):
+                    self.surface_quality_combo.setCurrentIndex(qi)
+                self.surface._surface_quality = q
+            if "show_bbox" in view:
+                self.chk_surface_bbox.setChecked(bool(view.get("show_bbox")))
+            self._apply_surface_bg_swatch(str(view.get("bg_color", QColor(0, 0, 0).name())))
+        else:
+            self._apply_surface_bg_swatch(QColor(0, 0, 0).name())
         self._refresh_preview()
 
     def _save_prefs(self):
@@ -1008,6 +1055,9 @@ class DepthMapDialog(_DepthMapUiBuilderMixin, _DepthMapCalibrationMixin, _DepthM
         s.setValue("depthmap/relief", self.relief_spin.value())
         s.setValue("depthmap/surface_view", {
             **{name: slider.value() for name, slider in self._surface_preference_sliders()},
+            "quality": self.surface.surface_quality(),
+            "show_bbox": self.surface.show_bbox(),
+            "bg_color": self.surface.bg_color(),
             "camera": list(self.surface.camera_state()), "pan": list(self.surface.pan_offset()),
         })
 

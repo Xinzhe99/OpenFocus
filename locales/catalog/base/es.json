@@ -2079,5 +2079,18 @@
   "ts_export_done": "Exportado: {names} ({frames} fotogramas, {width}×{height}).",
   "ts_export_done_detail": "Video comparativo exportado ({frames} fotogramas @ {fps} FPS):\n\n{paths}",
   "ts_export_cancelled": "Exportación cancelada (archivos parciales eliminados).",
-  "ts_export_cancelling": "Cancelando exportación…"
+  "ts_export_cancelling": "Cancelando exportación…",
+  "depth_3d_smoothing": "Suavizado",
+  "depth_3d_smoothing_hint": "Suaviza la geometría 3D a macroescala manteniendo nítida la textura fotográfica.",
+  "depth_3d_surface_quality": "Aproximación de superficie",
+  "depth_3d_quality_low": "Baja",
+  "depth_3d_quality_medium": "Media",
+  "depth_3d_quality_high": "Alta",
+  "depth_3d_quality_ultra": "Ultra",
+  "depth_3d_texture_toggle": "Textura",
+  "depth_3d_texture_toggle_hint": "Muestra la textura fotográfica sobre la superficie 3D (desactive para arcilla).",
+  "depth_3d_show_bbox": "Dibujar caja delimitadora",
+  "depth_3d_show_bbox_hint": "Dibuja una caja delimitadora 3D alrededor de la superficie.",
+  "depth_3d_bg_color": "Fondo",
+  "depth_3d_bg_color_hint": "Elige el color de fondo del visor 3D."
 }

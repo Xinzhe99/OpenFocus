@@ -1,8 +1,8 @@
 """Self-contained single-file HTML5 / WebGL 3D depth-surface exporter.
 
 Generates a standalone offline ``.html`` interactive 3D model viewer that
-requires zero external CDN or network resources: heightfield geometry is
-quantized into a lossless 16-bit RGBA PNG paired with a WebP/JPEG surface
+requires zero external CDN or network resources: despiked heightfield geometry
+is quantized into a lossless 16-bit RGBA PNG paired with a WebP/JPEG surface
 texture encoded via ``core.html_animation_export``.
 """
 from __future__ import annotations
@@ -13,13 +13,15 @@ from dataclasses import dataclass, field, replace
 import html
 import math
 import os
+import re
 from typing import Callable, Optional, Tuple
 
 import cv2
 import numpy as np
 
+from core._html_3d_runtime import JS_3D_RUNTIME
+from core._html_3d_template import build_html_3d_template
 from core._html_export_common import (
-    COMMON_VIEWER_CSS,
     COMMON_VIEWER_JS,
     atomic_write_text,
     cache_get_or_compute,
@@ -38,10 +40,64 @@ from core.stereo_3d_export import LightingSettings, RENDER_MODES
 
 HTML_3D_MOTION_MODES: Tuple[str, ...] = ("off", "turntable_360", "rock_25", "orbit_pitch")
 HTML_3D_GRID_PRESETS: Tuple[int, ...] = (256, 384, 512, 768)
+HTML_3D_SURFACE_QUALITIES: Tuple[str, ...] = ("low", "medium", "high", "ultra")
+_HEX_COLOR_RE = re.compile(r"^#[0-9a-fA-F]{6}$")
+_HTML_3D_TEMPLATE = build_html_3d_template(COMMON_VIEWER_JS, JS_3D_RUNTIME)
 
 
 class Html3DExportCancelled(Exception):
     """Raised when an HTML5 WebGL 3D export is cancelled."""
+
+
+def _normalize_hex_color(value: str, default: str = "#000000") -> str:
+    raw = str(value or "").strip()
+    return raw.lower() if _HEX_COLOR_RE.match(raw) else default
+
+
+def despike_heightfield(height: np.ndarray, *, smoothing: float = 0.0) -> np.ndarray:
+    """Despike (and optionally smooth) a 2D heightfield while preserving NaNs.
+
+    Uses ``core._surface_smooth.smooth_height_field`` when available, falling
+    back to a fast built-in OpenCV median + MAD outlier clamp + separable
+    normalized Gaussian blur so standalone callers remain self-contained.
+    """
+    arr = np.asarray(height, dtype=np.float32)
+    if arr.ndim != 2 or arr.size == 0:
+        return arr.copy()
+    try:
+        from core._surface_smooth import smooth_height_field
+
+        return np.asarray(
+            smooth_height_field(arr, smoothing=float(smoothing), despike=True),
+            dtype=np.float32,
+        )
+    except ImportError:
+        pass
+
+    valid = np.isfinite(arr)
+    if not valid.any():
+        return arr.copy()
+    med_fill = float(np.median(arr[valid]))
+    filled = np.where(valid, arr, np.float32(med_fill)).astype(np.float32)
+    # 5x5 median filter removes isolated needle spikes without smearing domes.
+    med5 = cv2.medianBlur(filled, 5)
+    diff = np.abs(filled - med5)
+    mad = float(np.median(diff[valid]))
+    thresh = max(0.06, 3.5 * 1.4826 * mad)
+    out = np.where(diff > thresh, med5, filled).astype(np.float32)
+    # Suppress extreme p1..p99 perimeter spikes.
+    p1, p99 = np.percentile(out[valid], (1.0, 99.0))
+    if p99 > p1 + 1e-5:
+        out = np.clip(out, float(p1), float(p99)).astype(np.float32)
+    sm = max(0.0, min(100.0, float(smoothing)))
+    if sm > 0.5:
+        s_norm = sm / 100.0
+        sigma = max(0.5, max(out.shape) * (0.002 + 0.038 * (s_norm ** 1.45)))
+        w_f = valid.astype(np.float32)
+        num = cv2.GaussianBlur(out * w_f, (0, 0), sigmaX=sigma, sigmaY=sigma, borderType=cv2.BORDER_REPLICATE)
+        den = cv2.GaussianBlur(w_f, (0, 0), sigmaX=sigma, sigmaY=sigma, borderType=cv2.BORDER_REPLICATE)
+        out = np.where(den > 1e-5, num / np.maximum(den, 1e-5), out).astype(np.float32)
+    return np.where(valid, out, np.float32(np.nan))
 
 
 @dataclass(frozen=True)
@@ -54,6 +110,13 @@ class Html3DOptions:
     quality: int = 86
     render_mode: str = "textured"
     relief: float = 0.15
+    smoothing: float = 50.0
+    despike: bool = True
+    surface_quality: str = "high"
+    show_bbox: bool = False
+    bg_color: str = "#000000"
+    rotation_angle: float = 15.0
+    rotation_speed: int = 30
     initial_yaw: float = -35.0
     initial_pitch: float = 42.0
     initial_zoom: float = 1.0
@@ -88,6 +151,13 @@ class Html3DOptions:
             quality=max(1, min(100, int(self.quality))),
             render_mode=normalize_choice(self.render_mode, RENDER_MODES, "textured"),
             relief=max(0.01, min(2.0, float(self.relief))),
+            smoothing=max(0.0, min(100.0, float(self.smoothing))),
+            despike=bool(self.despike),
+            surface_quality=normalize_choice(self.surface_quality, HTML_3D_SURFACE_QUALITIES, "high"),
+            show_bbox=bool(self.show_bbox),
+            bg_color=_normalize_hex_color(self.bg_color, "#000000"),
+            rotation_angle=max(0.0, min(180.0, float(self.rotation_angle))),
+            rotation_speed=max(0, min(100, int(self.rotation_speed))),
             initial_yaw=float(self.initial_yaw),
             initial_pitch=math.remainder(pitch, 360.0) if math.isfinite(pitch) else 42.0,
             initial_zoom=max(0.25, min(6.0, float(self.initial_zoom))),
@@ -133,6 +203,7 @@ def encode_heightfield_png_data_uri(
     *,
     max_grid_size: int = 384,
     invert_depth: bool = False,
+    despike: bool = False,
     extent: Optional[Tuple[int, int]] = None,
     should_cancel: Optional[Callable[[], bool]] = None,
 ) -> Tuple[str, int, int, float, float]:
@@ -162,6 +233,9 @@ def encode_heightfield_png_data_uri(
         z01 = np.where(valid_ds, h_arr, np.float32(0.0))
 
     _check_cancel(should_cancel)
+    if despike:
+        z_masked = np.where(valid_ds, z01, np.float32(np.nan))
+        z01 = np.nan_to_num(despike_heightfield(z_masked, smoothing=0.0), nan=0.0)
     z01 = np.clip(np.asarray(z01, dtype=np.float32), 0.0, 1.0)
     if invert_depth:
         z01 = 1.0 - z01
@@ -230,7 +304,7 @@ def _estimate_texture_uri_bytes(texture, opts, should_cancel=None):
 def _html_3d_estimate_keys(height: np.ndarray, texture: Optional[np.ndarray],
                            extent: Optional[Tuple[int, int]], opts: Html3DOptions):
     return (
-        ("height", id(height), height.shape, opts.max_grid_size, opts.invert_depth, extent),
+        ("height", id(height), height.shape, opts.max_grid_size, opts.invert_depth, opts.despike, extent),
         ("texture", id(texture) if texture is not None else None,
          texture.shape if texture is not None else None, opts.max_texture_width, opts.image_format, opts.quality),
     )
@@ -261,7 +335,7 @@ def estimate_html_3d_size(
     def compute_height():
         uri, gw, gh, hw, hh = encode_heightfield_png_data_uri(
             height, max_grid_size=opts.max_grid_size, invert_depth=opts.invert_depth,
-            extent=extent, should_cancel=should_cancel,
+            despike=opts.despike, extent=extent, should_cancel=should_cancel,
         )
         return len(uri), gw, gh, hw, hh
 
@@ -293,7 +367,7 @@ def build_html_3d_viewer(
         fut_h = pool.submit(
             encode_heightfield_png_data_uri, h_arr,
             max_grid_size=opts.max_grid_size, invert_depth=opts.invert_depth,
-            extent=extent, should_cancel=should_cancel,
+            despike=opts.despike, extent=extent, should_cancel=should_cancel,
         )
         fut_t = pool.submit(_encode_texture_uri, texture, opts, should_cancel)
         height_uri, grid_w, grid_h, half_w, half_h = fut_h.result()
@@ -317,7 +391,7 @@ def build_html_3d_viewer(
     }
 
 
-def _render_viewer(opts, height_uri, tex_uri, has_photo_texture, lut_hex,
+def _render_viewer(opts: Html3DOptions, height_uri, tex_uri, has_photo_texture, lut_hex,
                    grid_w, grid_h, half_w, half_h, tex_w, tex_h):
     effective_mode = opts.render_mode
     if not has_photo_texture and effective_mode in ("textured", "textured_wireframe"):
@@ -327,6 +401,9 @@ def _render_viewer(opts, height_uri, tex_uri, has_photo_texture, lut_hex,
         "hasTexture": bool(has_photo_texture), "lutHex": lut_hex,
         "gridW": grid_w, "gridH": grid_h, "halfW": round(half_w, 6), "halfH": round(half_h, 6),
         "texW": tex_w, "texH": tex_h, "mode": effective_mode, "relief": round(float(opts.relief), 4),
+        "smoothing": round(float(opts.smoothing), 1), "surfaceQuality": opts.surface_quality,
+        "showBBox": bool(opts.show_bbox), "bgColor": opts.bg_color, "invertDepth": False,
+        "rotationAngle": round(float(opts.rotation_angle), 1), "rotationSpeed": int(opts.rotation_speed),
         "yaw": round(float(opts.initial_yaw), 2), "pitch": round(float(opts.initial_pitch), 2),
         "zoom": round(float(opts.initial_zoom), 3), "pan": [round(float(v), 6) for v in opts.pan],
         "motion": opts.auto_motion, "theme": opts.theme, "showFooter": bool(opts.show_footer),
@@ -382,659 +459,3 @@ def export_html_3d(
         should_cancel=should_cancel, cancel_exc=Html3DExportCancelled,
     )
     return {"files": [out_path], **stats}
-
-
-def _slider_html(rng_id: str, val_id: str, i18n_key: str, label: str, val: str, lo: int, hi: int, init: int) -> str:
-    return (
-        f'<div class="ctrl-row"><div class="ctrl-head"><span data-i18n="{i18n_key}">{label}</span>'
-        f'<span class="ctrl-val" id="{val_id}">{val}</span></div>'
-        f'<input type="range" id="{rng_id}" min="{lo}" max="{hi}" step="1" value="{init}"></div>'
-    )
-
-
-_LIGHT_SLIDERS_HTML = "".join([
-    _slider_html("rngAz", "valAz", "azLbl", "Key Azimuth", "315°", 0, 360, 315),
-    _slider_html("rngEl", "valEl", "elLbl", "Key Elevation", "50°", 5, 90, 50),
-    _slider_html("rngKey", "valKey", "keyLbl", "Key Light", "75%", 0, 150, 75),
-    _slider_html("rngAmb", "valAmb", "ambLbl", "Fill / Ambient", "35%", 0, 100, 35),
-    _slider_html("rngSpec", "valSpec", "specLbl", "Specular Sheen", "16%", 0, 100, 16),
-])
-
-_TOGGLES_HTML = "".join([
-    '<div class="toggle-row" style="margin-top:4px;"><label for="chkInvert" data-i18n="invertLbl">Invert Depth</label><input type="checkbox" id="chkInvert"></div>',
-    '<div class="toggle-row"><label for="chkPersp" data-i18n="perspLbl">Perspective Projection</label><input type="checkbox" id="chkPersp" checked></div>',
-    '<div class="toggle-row" id="contourRow"><label for="chkContours" data-i18n="contoursLbl">Elevation Contours</label><input type="checkbox" id="chkContours" checked></div>',
-])
-
-_PRESETS_HTML = "".join(
-    f'<button class="icon-btn" data-preset="{k}" data-i18n="{k}">{lbl}</button>'
-    for k, lbl in (("iso", "Iso"), ("top", "Top"), ("front", "Front"), ("side", "Side"))
-)
-
-_MODES_HTML = "".join(
-    f'<button class="icon-btn" data-mode="{m}" data-i18n="{k}">{lbl}</button>'
-    for m, k, lbl in (
-        ("textured", "modeTextured", "Textured"), ("shaded_clay", "modeClay", "Clay"),
-        ("depth_color", "modeDepth", "Depth"), ("wireframe", "modeWire", "Wireframe"),
-        ("textured_wireframe", "modeTexWire", "Tex+Wire"),
-    )
-)
-
-_HELP_ROWS_HTML = "".join(
-    f'<span class="kbd" data-i18n="{kk}">{kl}</span><span data-i18n="{dk}">{dl}</span>'
-    for kk, kl, dk, dl in (
-        ("kOrbit", "Left Drag", "dOrbit", "Orbit 3D surface"),
-        ("kPan", "Right / Shift Drag", "dPan", "Pan view"),
-        ("kZoom", "Wheel / Pinch", "dZoom", "Zoom in / out"),
-        ("kLight", "Alt + Drag", "dLight", "Move studio light"),
-        ("kReset", "Double Click / R", "dReset", "Reset camera"),
-        ("kPreset", "1 – 4", "dPreset", "Iso / Top / Front / Side"),
-        ("kPlay", "Space", "dPlay", "Play / Pause turntable"),
-        ("kMisc", "S / F / T / H", "dMisc", "Snapshot / Fullscreen / Theme / HUD"),
-    )
-)
-
-_CSS_3D = (
-    ':root{--bg:#0d1117;--bg2:#151b23;--panel:rgba(20,26,35,.84);--panel-solid:#141a23;--border:rgba(240,246,252,.12);'
-    '--text:#e6edf3;--muted:#8b949e;--accent:#4c8dff;--accent-soft:rgba(76,141,255,.18);--btn:rgba(255,255,255,.06);'
-    '--btn-hover:rgba(255,255,255,.13);--shadow:0 10px 32px rgba(0,0,0,.45);}'
-    'html[data-theme="light"]{--bg:#eef2f7;--bg2:#f8fafc;--panel:rgba(255,255,255,.88);--panel-solid:#fff;'
-    '--border:rgba(15,23,42,.12);--text:#0f172a;--muted:#64748b;--accent:#2563eb;--accent-soft:rgba(37,99,235,.14);'
-    '--btn:rgba(15,23,42,.05);--btn-hover:rgba(15,23,42,.10);--shadow:0 10px 28px rgba(15,23,42,.12);}'
-    + COMMON_VIEWER_CSS
-    + 'html,body{width:100%;overflow:hidden;background:radial-gradient(circle at 50% 42%,var(--bg2) 0%,var(--bg) 82%);font-size:12px;user-select:none;}'
-    '#stage{position:fixed;inset:0;width:100%;height:100%;display:block;touch-action:none;cursor:grab;}'
-    '#stage.dragging{cursor:grabbing;}#stage.lightdrag{cursor:crosshair;}'
-    '.hud-item{transition:opacity .25s ease,transform .25s ease;}body.hud-hidden .hud-item{opacity:0;pointer-events:none;}'
-    '.topbar{position:fixed;top:14px;left:14px;right:14px;display:flex;align-items:flex-start;justify-content:space-between;gap:10px;pointer-events:none;z-index:10;}'
-    '.brand-pill,.actions-pill{pointer-events:auto;background:var(--panel);backdrop-filter:blur(14px);-webkit-backdrop-filter:blur(14px);'
-    'border:1px solid var(--border);border-radius:12px;box-shadow:var(--shadow);display:flex;align-items:center;gap:8px;padding:7px 11px;}'
-    '.brand-pill{max-width:min(62vw,460px);flex-direction:column;align-items:flex-start;gap:2px;}'
-    '.title-row{display:flex;align-items:center;gap:7px;width:100%;}'
-    '.dot{width:8px;height:8px;border-radius:50%;background:var(--accent);flex:0 0 auto;box-shadow:0 0 0 3px var(--accent-soft);}'
-    '.title-text{font-weight:600;font-size:13px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;}'
-    '.meta-row{font-size:11px;color:var(--muted);display:flex;flex-wrap:wrap;gap:8px;}'
-    '.icon-btn{appearance:none;border:1px solid transparent;background:var(--btn);color:var(--text);border-radius:8px;height:28px;min-width:28px;'
-    'padding:0 9px;font-size:11.5px;font-weight:500;cursor:pointer;display:inline-flex;align-items:center;justify-content:center;gap:5px;transition:background .15s,border-color .15s,color .15s;}'
-    '.icon-btn:hover{background:var(--btn-hover);}.icon-btn.active{background:var(--accent-soft);border-color:var(--accent);color:var(--accent);}'
-    '.icon-btn svg{width:14px;height:14px;stroke:currentColor;fill:none;stroke-width:1.8;stroke-linecap:round;stroke-linejoin:round;}'
-    '.lang-select{background:var(--btn);color:var(--text);border:1px solid var(--border);border-radius:8px;height:28px;padding:0 6px;font-size:11px;cursor:pointer;width:auto;max-width:106px;}'
-    '.dock{position:fixed;bottom:16px;left:50%;transform:translateX(-50%);z-index:10;background:var(--panel);backdrop-filter:blur(14px);'
-    '-webkit-backdrop-filter:blur(14px);border:1px solid var(--border);border-radius:14px;box-shadow:var(--shadow);padding:6px;display:flex;align-items:center;gap:4px;max-width:calc(100vw - 24px);overflow-x:auto;}'
-    '.dock-sep{width:1px;height:20px;background:var(--border);margin:0 3px;flex:0 0 auto;}'
-    '.drawer{position:fixed;top:64px;right:14px;width:268px;max-height:calc(100vh - 144px);overflow-y:auto;background:var(--panel);'
-    'backdrop-filter:blur(16px);-webkit-backdrop-filter:blur(16px);border:1px solid var(--border);border-radius:14px;box-shadow:var(--shadow);padding:12px;z-index:11;display:flex;flex-direction:column;gap:11px;}'
-    '.drawer.collapsed{display:none;}.sec-title{font-size:10.5px;text-transform:uppercase;letter-spacing:.06em;color:var(--muted);font-weight:600;margin-bottom:4px;display:flex;justify-content:space-between;align-items:center;}'
-    '.ctrl-row{display:flex;flex-direction:column;gap:4px;}.ctrl-head{display:flex;justify-content:space-between;align-items:center;font-size:11.5px;}'
-    '.ctrl-val{color:var(--muted);font-variant-numeric:tabular-nums;}input[type="range"]{width:100%;height:4px;margin:3px 0;}'
-    'select{width:100%;background:var(--btn);color:var(--text);border:1px solid var(--border);border-radius:8px;padding:5px 8px;font-size:11.5px;outline:none;cursor:pointer;}'
-    'select option{background:var(--panel-solid);color:var(--text);}.preset-grid{display:grid;grid-template-columns:repeat(4,1fr);gap:5px;}'
-    '.toggle-row{display:flex;align-items:center;justify-content:space-between;gap:8px;padding:2px 0;}.toggle-row input[type="checkbox"]{accent-color:var(--accent);width:14px;height:14px;cursor:pointer;}'
-    '.depth-legend{position:fixed;left:14px;bottom:68px;z-index:9;background:var(--panel);backdrop-filter:blur(12px);border:1px solid var(--border);border-radius:10px;padding:7px 9px;box-shadow:var(--shadow);display:none;flex-direction:column;gap:4px;min-width:150px;}'
-    '.depth-legend.visible{display:flex;}.legend-bar{height:10px;border-radius:4px;width:100%;border:1px solid var(--border);}'
-    '.legend-labels{display:flex;justify-content:space-between;font-size:10px;color:var(--muted);font-variant-numeric:tabular-nums;}'
-    '.footer-badge{position:fixed;right:14px;bottom:14px;z-index:8;color:var(--muted);font-size:10.5px;opacity:.78;pointer-events:none;}'
-    '.toast{position:fixed;top:64px;left:50%;transform:translateX(-50%);z-index:15;background:var(--panel-solid);border:1px solid var(--border);border-radius:10px;padding:7px 13px;box-shadow:var(--shadow);font-size:11.5px;opacity:0;pointer-events:none;transition:opacity .2s ease;}'
-    '.toast.show{opacity:1;}.help-modal{position:fixed;inset:0;z-index:20;background:rgba(0,0,0,.48);display:none;align-items:center;justify-content:center;padding:16px;}'
-    '.help-modal.open{display:flex;}.help-card{background:var(--panel-solid);border:1px solid var(--border);border-radius:14px;box-shadow:var(--shadow);max-width:390px;width:100%;padding:16px;display:flex;flex-direction:column;gap:10px;}'
-    '.help-grid{display:grid;grid-template-columns:auto 1fr;gap:6px 14px;font-size:11.5px;align-items:center;}.kbd{background:var(--btn);border:1px solid var(--border);border-radius:5px;padding:2px 6px;font-family:ui-monospace,Consolas,monospace;font-size:10.5px;text-align:center;}'
-    '@media (max-width:720px){.footer-badge{display:none;}.drawer{left:12px;right:12px;width:auto;top:auto;bottom:68px;max-height:52vh;}}'
-)
-
-_JS_3D = r"""
-const DATA = __PAYLOAD_JSON__;
-const $ = (id) => document.getElementById(id);
-const canvas = $("stage"), inspector = $("inspector"), toastEl = $("toast"), helpModal = $("helpModal"), depthLegend = $("depthLegend");
-
-function showToast(msg){
-  toastEl.textContent = msg; toastEl.classList.add("show");
-  clearTimeout(showToast._t); showToast._t = setTimeout(() => toastEl.classList.remove("show"), 2000);
-}
-const root = document.documentElement;
-let activeTheme = DATA.theme === "auto"
-  ? (window.matchMedia && window.matchMedia("(prefers-color-scheme: light)").matches ? "light" : "dark")
-  : (DATA.theme === "light" ? "light" : "dark");
-function applyTheme(theme){ activeTheme = theme; root.setAttribute("data-theme", theme); if(state.gl) scheduleDraw(); }
-
-let i18n;
-function t(k){ return i18n.t(k); }
-function updateMetaLine(){
-  const parts = [`${DATA.gridW}×${DATA.gridH} ${t("gridWord")}`, `${((DATA.gridW - 1) * (DATA.gridH - 1) * 2).toLocaleString()} ${t("trisWord")}`];
-  if(DATA.physicalZ) parts.push(`Z ${Math.abs(DATA.physicalZ[1] - DATA.physicalZ[0]).toFixed(1)} µm`);
-  if(DATA.pixelSizeUm) parts.push(`${DATA.pixelSizeUm.toFixed(2)} µm/px`);
-  $("metaLine").textContent = parts.join(" · ");
-}
-i18n = createViewerI18n(DATA, () => { updateMetaLine(); syncUI(); });
-
-if(!DATA.showFooter) $("footerBadge").style.display = "none";
-if(window.innerWidth < 760){ inspector.classList.add("collapsed"); $("btnInspector").classList.remove("active"); }
-if(!DATA.hasTexture){
-  ["textured", "textured_wireframe"].forEach((m) => { const b = document.querySelector(`[data-mode="${m}"]`); if(b) b.style.display = "none"; });
-}
-
-const MODE_INDEX = {textured:0, shaded_clay:1, depth_color:2, wireframe:3, textured_wireframe:4};
-const initialYaw = DATA.yaw ?? -35, initialPitch = DATA.pitch ?? 42, initialZoom = DATA.zoom ?? 1.0;
-const initialPanX = 2 * (DATA.pan?.[0] ?? 0), initialPanY = -2 * (DATA.pan?.[1] ?? 0);
-const state = {
-  gl:null, isWebGL2:false, hasDeriv:false, mode:DATA.mode||"textured", relief:DATA.relief||0.15,
-  invert:false, persp:true, contours:true, lightDrag:false,
-  yaw:initialYaw, pitch:initialPitch, zoom:initialZoom, panX:initialPanX, panY:initialPanY,
-  tYaw:initialYaw, tPitch:initialPitch, tZoom:initialZoom, tPanX:initialPanX, tPanY:initialPanY,
-  motion:DATA.motion||"off", lastSavedMotion:(DATA.motion&&DATA.motion!=="off")?DATA.motion:"turntable_360",
-  speed:1.0, motionT:0, lastTs:0,
-  az:DATA.light.azimuth, el:DATA.light.elevation, key:DATA.light.key, fill:DATA.light.fill,
-  ambient:DATA.light.ambient, specular:DATA.light.specular, shininess:DATA.light.shininess||24,
-  interacting:false, rafId:0, batches:[], program:null, uniforms:{}, texColor:null, texLut:null,
-};
-applyTheme(activeTheme);
-
-const lutBytes = (() => {
-  const hex = DATA.lutHex || "", out = new Uint8Array(256 * 4);
-  for(let i = 0; i < 256; i++){
-    const o = i * 6;
-    out[i*4] = parseInt(hex.slice(o, o+2), 16) || 0; out[i*4+1] = parseInt(hex.slice(o+2, o+4), 16) || 0;
-    out[i*4+2] = parseInt(hex.slice(o+4, o+6), 16) || 0; out[i*4+3] = 255;
-  }
-  return out;
-})();
-
-function drawLegend(){
-  const ctx = $("legendCanvas").getContext("2d"), img = ctx.createImageData(256, 10);
-  for(let y = 0; y < 10; y++){
-    for(let x = 0; x < 256; x++){
-      const di = (y * 256 + x) * 4, si = x * 4;
-      img.data[di]=lutBytes[si]; img.data[di+1]=lutBytes[si+1]; img.data[di+2]=lutBytes[si+2]; img.data[di+3]=255;
-    }
-  }
-  ctx.putImageData(img, 0, 0);
-  if(DATA.physicalZ){
-    const [z0, z1] = DATA.physicalZ;
-    $("legLow").textContent = `${(state.invert ? z1 : z0).toFixed(1)} µm`;
-    $("legHigh").textContent = `${(state.invert ? z0 : z1).toFixed(1)} µm`;
-  } else {
-    $("legLow").textContent = state.invert ? "1.0" : "0.0"; $("legHigh").textContent = state.invert ? "0.0" : "1.0";
-  }
-}
-drawLegend();
-
-const SLIDERS = [
-  ["rngRelief", "valRelief", "relief", 100, "%"],
-  ["rngAz", "valAz", "az", 1, "°"],
-  ["rngEl", "valEl", "el", 1, "°"],
-  ["rngKey", "valKey", "key", 100, "%"],
-  ["rngAmb", "valAmb", "ambient", 100, "%"],
-  ["rngSpec", "valSpec", "specular", 100, "%"],
-];
-
-function syncUI(){
-  document.querySelectorAll("[data-mode]").forEach((b) => b.classList.toggle("active", b.dataset.mode === state.mode));
-  depthLegend.classList.toggle("visible", state.mode === "depth_color");
-  $("contourRow").style.display = state.mode === "depth_color" ? "flex" : "none";
-  SLIDERS.forEach(([rId, vId, prop, mul, unit]) => {
-    const val = Math.round(state[prop] * mul);
-    $(rId).value = String(val); $(vId).textContent = `${val}${unit}`;
-  });
-  $("chkInvert").checked = state.invert; $("chkPersp").checked = state.persp; $("chkContours").checked = state.contours;
-  $("selMotion").value = state.motion;
-  $("btnPlay").classList.toggle("active", state.motion !== "off");
-  $("btnPlay").textContent = t(state.motion !== "off" ? "pause" : "play");
-  $("btnLightDrag").classList.toggle("active", state.lightDrag);
-  canvas.classList.toggle("lightdrag", state.lightDrag);
-}
-
-function loadImage(src){
-  return new Promise((resolve, reject) => {
-    const im = new Image();
-    im.onload = () => resolve(im);
-    im.onerror = () => reject(new Error("Failed to decode embedded asset"));
-    im.src = src;
-  });
-}
-
-function smooth1D(src, dst, valid, W, H, horizontal){
-  for(let r = 0; r < H; r++){
-    for(let c = 0; c < W; c++){
-      const idx = r * W + c;
-      if(!valid[idx]) continue;
-      let s = src[idx] * 2.0, w = 2.0;
-      const prev = horizontal ? (c > 0 ? idx - 1 : -1) : (r > 0 ? idx - W : -1);
-      const next = horizontal ? (c + 1 < W ? idx + 1 : -1) : (r + 1 < H ? idx + W : -1);
-      if(prev >= 0 && valid[prev]){ s += src[prev]; w += 1.0; }
-      if(next >= 0 && valid[next]){ s += src[next]; w += 1.0; }
-      dst[idx] = s / w;
-    }
-  }
-}
-
-function decodeHeightfieldMesh(img){
-  const W = DATA.gridW, H = DATA.gridH, off = document.createElement("canvas");
-  off.width = W; off.height = H;
-  const ctx = off.getContext("2d", {willReadFrequently:true});
-  ctx.drawImage(img, 0, 0, W, H);
-  const px = ctx.getImageData(0, 0, W, H).data, n = W * H;
-  const z01 = new Float32Array(n), valid = new Uint8Array(n);
-  for(let i = 0; i < n; i++){
-    const o = i * 4;
-    if(px[o+2] >= 128){ const q = (px[o] << 8) | px[o+1]; z01[i] = q > 0 ? (q - 1) / 65534.0 : 0.0; valid[i] = 1; }
-  }
-  const tmp = new Float32Array(n), sm = new Float32Array(n);
-  smooth1D(z01, tmp, valid, W, H, true);
-  smooth1D(tmp, sm, valid, W, H, false);
-
-  const dx = (2.0 * DATA.halfW) / Math.max(1, W - 1), dy = (2.0 * DATA.halfH) / Math.max(1, H - 1);
-  const verts = new Float32Array(n * 8);
-  for(let r = 0; r < H; r++){
-    const y = DATA.halfH - r * dy, v = r / Math.max(1, H - 1);
-    for(let c = 0; c < W; c++){
-      const idx = r * W + c, x = -DATA.halfW + c * dx, u = c / Math.max(1, W - 1);
-      let gx = 0.0, gy = 0.0, ao = 1.0;
-      if(valid[idx]){
-        const l = c > 0 && valid[idx-1] ? sm[idx-1] : sm[idx], rr = c + 1 < W && valid[idx+1] ? sm[idx+1] : sm[idx];
-        const up = r > 0 && valid[idx-W] ? sm[idx-W] : sm[idx], dn = r + 1 < H && valid[idx+W] ? sm[idx+W] : sm[idx];
-        gx = (rr - l) / (((c > 0 && valid[idx-1] ? 1 : 0) + (c + 1 < W && valid[idx+1] ? 1 : 0) || 1) * dx);
-        gy = (up - dn) / (((r > 0 && valid[idx-W] ? 1 : 0) + (r + 1 < H && valid[idx+W] ? 1 : 0) || 1) * dy);
-        ao = clampVal(1.0 - Math.max(0.0, 0.25 * (l + rr + up + dn) - sm[idx]) * 10.0, 0.55, 1.0);
-      }
-      const o = idx * 8;
-      verts[o]=x; verts[o+1]=y; verts[o+2]=u; verts[o+3]=v;
-      verts[o+4]=z01[idx]; verts[o+5]=gx; verts[o+6]=gy; verts[o+7]=ao;
-    }
-  }
-  return {verts, valid, W, H};
-}
-
-function createShader(gl, type, src){
-  const sh = gl.createShader(type);
-  gl.shaderSource(sh, src); gl.compileShader(sh);
-  if(!gl.getShaderParameter(sh, gl.COMPILE_STATUS)) throw new Error(gl.getShaderInfoLog(sh) || "Shader compile error");
-  return sh;
-}
-
-function buildProgram(gl, isWebGL2, hasDeriv){
-  const vHead = isWebGL2 ? "#version 300 es\n#define IN in\n#define OUT out\n" : "#define IN attribute\n#define OUT varying\n";
-  const fHead = isWebGL2
-    ? "#version 300 es\nprecision highp float;\n#define VARY in\n#define TEX2D texture\n#define HAS_DERIV 1\nout vec4 outColor;\n#define FRAG_OUT outColor\n"
-    : (hasDeriv ? "#extension GL_OES_standard_derivatives : enable\n#define HAS_DERIV 1\n" : "#define HAS_DERIV 0\n")
-      + "precision highp float;\n#define VARY varying\n#define TEX2D texture2D\n#define FRAG_OUT gl_FragColor\n";
-  const vsSrc = vHead + `
-IN vec2 a_xy; IN vec2 a_uv; IN vec4 a_zga;
-uniform mat3 u_rot; uniform float u_relief, u_invert, u_persp, u_zoom; uniform vec2 u_pan, u_aspect;
-OUT vec2 v_uv; OUT vec3 v_norm; OUT float v_z01, v_ao; OUT vec3 v_posV;
-void main(){
-  float z01 = mix(a_zga.x, 1.0 - a_zga.x, u_invert), flip = mix(1.0, -1.0, u_invert);
-  vec3 p = u_rot * vec3(a_xy, (z01 - 0.5) * 2.0 * u_relief);
-  v_norm = u_rot * normalize(vec3(-a_zga.y * 2.0 * u_relief * flip, -a_zga.z * 2.0 * u_relief * flip, 1.0));
-  v_uv = a_uv; v_z01 = z01; v_ao = a_zga.w; v_posV = p;
-  float denom = max(0.28, 1.0 - p.z * u_persp), s = u_zoom / 1.25;
-  gl_Position = vec4(vec2(p.x / denom * s + u_pan.x, p.y / denom * s + u_pan.y) / u_aspect, -p.z * 0.35, 1.0);
-}`;
-  const fsSrc = fHead + `
-uniform sampler2D u_tex, u_lut; uniform int u_mode; uniform vec2 u_gridDims;
-uniform vec3 u_lightDir, u_fillDir, u_accent, u_wireCol; uniform vec4 u_lightP; uniform float u_shininess, u_contours;
-VARY vec2 v_uv; VARY vec3 v_norm; VARY float v_z01, v_ao; VARY vec3 v_posV;
-void main(){
-  vec3 N = normalize(v_norm); if(N.z < 0.0) N = -N;
-  vec3 V = normalize(vec3(0.0, 0.0, 1.0) - v_posV * 0.15), L1 = normalize(u_lightDir), L2 = normalize(u_fillDir);
-  float rim = pow(1.0 - max(N.z, 0.0), 2.2) * 0.18;
-  float specPow = (u_mode == 1) ? u_lightP.w * 1.3 : (u_mode == 2 ? u_lightP.w * 0.7 : u_lightP.w * 0.55);
-  float spec = pow(max(dot(N, normalize(L1 + V)), 0.0), max(2.0, u_shininess)) * specPow;
-  float shade = (u_lightP.z + u_lightP.x * max(dot(N, L1), 0.0) + u_lightP.y * max(dot(N, L2), 0.0) + rim) * v_ao;
-  vec3 baseCol;
-  if(u_mode == 1) baseCol = vec3(0.84, 0.85, 0.88);
-  else if(u_mode == 2){
-    baseCol = TEX2D(u_lut, vec2(clamp(v_z01, 0.0, 1.0), 0.5)).rgb;
-    if(u_contours > 0.5){
-#if HAS_DERIV
-      float cC = v_z01 * 12.0, cL = 1.0 - smoothstep(0.0, 1.35, abs(fract(cC - 0.5) - 0.5) / max(fwidth(cC), 1e-4));
-#else
-      float cL = abs(fract(v_z01 * 12.0 - 0.5) - 0.5) < 0.045 ? 1.0 : 0.0;
-#endif
-      baseCol = mix(baseCol, vec3(0.06, 0.08, 0.11), cL * 0.42);
-    }
-  } else baseCol = TEX2D(u_tex, v_uv).rgb;
-  vec3 lit = clamp(baseCol * shade + vec3(spec), 0.0, 1.0);
-  if(u_mode == 3 || u_mode == 4){
-#if HAS_DERIV
-    vec2 g = v_uv * (u_gridDims - 1.0), gd = abs(fract(g - 0.5) - 0.5) / max(fwidth(g), vec2(1e-4));
-    float wLine = 1.0 - smoothstep(0.0, 1.25, min(gd.x, gd.y));
-#else
-    vec2 gd = abs(fract(v_uv * (u_gridDims - 1.0) - 0.5) - 0.5);
-    float wLine = min(gd.x, gd.y) < 0.06 ? 1.0 : 0.0;
-#endif
-    if(u_mode == 3){
-      FRAG_OUT = vec4(mix(lit * 0.16, mix(baseCol * 0.28, u_wireCol * (0.45 + 0.55 * shade), wLine), max(0.35, wLine)), 1.0);
-      return;
-    }
-    lit = mix(lit, u_accent, wLine * 0.55);
-  }
-  FRAG_OUT = vec4(lit, 1.0);
-}`;
-  const prog = gl.createProgram();
-  gl.attachShader(prog, createShader(gl, gl.VERTEX_SHADER, vsSrc));
-  gl.attachShader(prog, createShader(gl, gl.FRAGMENT_SHADER, fsSrc));
-  gl.linkProgram(prog);
-  if(!gl.getProgramParameter(prog, gl.LINK_STATUS)) throw new Error(gl.getProgramInfoLog(prog) || "Program link error");
-  return prog;
-}
-
-function uploadGeometry(gl, mesh, useUint32){
-  const {verts, valid, W, H} = mesh, batches = [];
-  function buildBatch(subVerts, r0, r1, ArrayCtor, idxType){
-    const raw = new ArrayCtor((r1 - r0) * (W - 1) * 6);
-    let ptr = 0;
-    for(let r = r0; r < r1; r++){
-      const localRow = (r - r0) * W, globRow = r * W;
-      for(let c = 0; c < W - 1; c++){
-        const ga = globRow + c;
-        if(valid[ga] && valid[ga+1] && valid[ga+W] && valid[ga+W+1]){
-          const la = localRow + c, lb = la + 1, ld = la + W, le = ld + 1;
-          raw[ptr++]=la; raw[ptr++]=ld; raw[ptr++]=lb; raw[ptr++]=lb; raw[ptr++]=ld; raw[ptr++]=le;
-        }
-      }
-    }
-    if(!ptr) return;
-    const vbo = gl.createBuffer(); gl.bindBuffer(gl.ARRAY_BUFFER, vbo); gl.bufferData(gl.ARRAY_BUFFER, subVerts, gl.STATIC_DRAW);
-    const ibo = gl.createBuffer(); gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, ibo); gl.bufferData(gl.ELEMENT_ARRAY_BUFFER, raw.subarray(0, ptr), gl.STATIC_DRAW);
-    batches.push({vbo, ibo, count:ptr, type:idxType});
-  }
-  if(useUint32){
-    buildBatch(verts, 0, H - 1, Uint32Array, gl.UNSIGNED_INT);
-  } else {
-    const maxRows = Math.max(2, Math.floor(65535 / W));
-    for(let r0 = 0; r0 < H - 1; r0 += maxRows - 1){
-      const r1 = Math.min(H - 1, r0 + maxRows - 1);
-      buildBatch(verts.subarray(r0 * W * 8, (r1 + 1) * W * 8), r0, r1, Uint16Array, gl.UNSIGNED_SHORT);
-    }
-  }
-  return batches;
-}
-
-function createTexture2D(gl, src, w, h){
-  const tex = gl.createTexture();
-  gl.bindTexture(gl.TEXTURE_2D, tex);
-  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
-  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
-  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
-  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
-  if(src instanceof Uint8Array) gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, w, h, 0, gl.RGBA, gl.UNSIGNED_BYTE, src);
-  else gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, src);
-  return tex;
-}
-
-function render2DFallback(texImg){
-  const dpr = Math.min(window.devicePixelRatio || 1, 2), w = Math.max(1, window.innerWidth), h = Math.max(1, window.innerHeight);
-  canvas.width = Math.round(w * dpr); canvas.height = Math.round(h * dpr);
-  const ctx = canvas.getContext("2d");
-  ctx.setTransform(dpr, 0, 0, dpr, 0, 0); ctx.clearRect(0, 0, w, h);
-  const s = Math.min((w * 0.8) / texImg.width, (h * 0.72) / texImg.height), dw = texImg.width * s, dh = texImg.height * s;
-  ctx.drawImage(texImg, (w - dw) * 0.5, (h - dh) * 0.5, dw, dh);
-  showToast(t("toastNoGl"));
-}
-
-function drawFrame(){
-  const gl = state.gl;
-  if(!gl || !state.program) return;
-  const dpr = Math.min(window.devicePixelRatio || 1, 2);
-  const cw = Math.max(1, Math.round(window.innerWidth * dpr)), ch = Math.max(1, Math.round(window.innerHeight * dpr));
-  if(canvas.width !== cw || canvas.height !== ch){ canvas.width = cw; canvas.height = ch; }
-  gl.viewport(0, 0, cw, ch);
-  gl.clearColor(...(activeTheme === "light" ? [0.933, 0.949, 0.969, 1.0] : [0.055, 0.071, 0.094, 1.0]));
-  gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
-  gl.useProgram(state.program);
-
-  const yawR = state.yaw * Math.PI / 180.0, pitR = state.pitch * Math.PI / 180.0;
-  const cy = Math.cos(yawR), sy = Math.sin(yawR), cp = Math.cos(pitR), sp = Math.sin(pitR);
-  const rotMat = new Float32Array([cy, sy * cp, sy * sp, -sy, cy * cp, cy * sp, 0.0, -sp, cp]);
-  const azR = state.az * Math.PI / 180.0, elR = state.el * Math.PI / 180.0;
-  const lx = Math.cos(elR) * Math.cos(azR), ly = Math.cos(elR) * Math.sin(azR), lz = Math.sin(elR);
-  const aspect = cw / Math.max(1, ch);
-  const U = state.uniforms;
-  gl.uniformMatrix3fv(U.rot, false, rotMat);
-  gl.uniform1f(U.relief, state.relief); gl.uniform1f(U.invert, state.invert ? 1.0 : 0.0);
-  gl.uniform1f(U.persp, state.persp ? 0.22 : 0.0); gl.uniform1f(U.zoom, state.zoom);
-  gl.uniform2f(U.pan, state.panX, state.panY); gl.uniform2f(U.aspect, aspect >= 1.0 ? aspect : 1.0, aspect >= 1.0 ? 1.0 : 1.0 / aspect);
-  gl.uniform1i(U.mode, MODE_INDEX[state.mode] ?? 0); gl.uniform2f(U.gridDims, DATA.gridW, DATA.gridH);
-  gl.uniform3f(U.lightDir, lx, ly, lz); gl.uniform3f(U.fillDir, -lx * 0.7, -ly * 0.7, 0.55);
-  gl.uniform4f(U.lightP, state.key, state.fill, state.ambient, state.specular);
-  gl.uniform1f(U.shininess, state.shininess); gl.uniform1f(U.contours, state.contours ? 1.0 : 0.0);
-  gl.uniform3f(U.accent, ...(activeTheme === "light" ? [0.145, 0.388, 0.922] : [0.298, 0.553, 1.0]));
-  gl.uniform3f(U.wireCol, ...(activeTheme === "light" ? [0.145, 0.388, 0.922] : [0.45, 0.68, 1.0]));
-
-  gl.activeTexture(gl.TEXTURE0); gl.bindTexture(gl.TEXTURE_2D, state.texColor); gl.uniform1i(U.tex, 0);
-  gl.activeTexture(gl.TEXTURE1); gl.bindTexture(gl.TEXTURE_2D, state.texLut); gl.uniform1i(U.lut, 1);
-
-  for(const b of state.batches){
-    gl.bindBuffer(gl.ARRAY_BUFFER, b.vbo);
-    [[U.a_xy, 2, 0], [U.a_uv, 2, 8], [U.a_zga, 4, 16]].forEach(([loc, sz, off]) => {
-      gl.enableVertexAttribArray(loc); gl.vertexAttribPointer(loc, sz, gl.FLOAT, false, 32, off);
-    });
-    gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, b.ibo);
-    gl.drawElements(gl.TRIANGLES, b.count, b.type, 0);
-  }
-}
-
-function tick(ts){
-  state.rafId = 0;
-  const cont = state.lastTs !== 0, dt = cont ? Math.min(0.05, (ts - state.lastTs) / 1000.0) : 0.016;
-  state.lastTs = ts;
-  if(cont && state.motion !== "off" && !state.interacting){
-    state.motionT += dt * state.speed;
-    if(state.motion === "turntable_360"){ state.tYaw += dt * 28.0 * state.speed; state.yaw = state.tYaw; }
-    else if(state.motion === "rock_25"){ state.tYaw = initialYaw + Math.sin(state.motionT * 1.35) * 25.0; state.yaw = state.tYaw; }
-    else if(state.motion === "orbit_pitch"){
-      state.tYaw += dt * 26.0 * state.speed;
-      const p = initialPitch + Math.sin(state.motionT * 1.1) * 12.0;
-      state.tPitch = Math.abs(initialPitch) <= 85 ? clampVal(p, -85, 85) : p;
-      state.yaw = state.tYaw; state.pitch = state.tPitch;
-    }
-  }
-  const damp = 1.0 - Math.exp(-16.0 * dt);
-  state.yaw += (state.tYaw - state.yaw) * damp; state.pitch += (state.tPitch - state.pitch) * damp;
-  state.zoom += (state.tZoom - state.zoom) * damp; state.panX += (state.tPanX - state.panX) * damp; state.panY += (state.tPanY - state.panY) * damp;
-  drawFrame();
-  const settled = Math.abs(state.tYaw - state.yaw) < 0.01 && Math.abs(state.tPitch - state.pitch) < 0.01
-    && Math.abs(state.tZoom - state.zoom) < 0.0005 && Math.abs(state.tPanX - state.panX) < 0.0005 && Math.abs(state.tPanY - state.panY) < 0.0005;
-  if(state.motion !== "off" || state.interacting || !settled) state.rafId = requestAnimationFrame(tick);
-  else state.lastTs = 0;
-}
-function scheduleDraw(){ if(!state.rafId && state.gl) state.rafId = requestAnimationFrame(tick); }
-
-const PRESETS = { iso:[-35,42,1.0], top:[0,0,1.05], front:[0,78,1.05], side:[90,78,1.05] };
-function setPreset(name){
-  const p = PRESETS[name];
-  if(p){ state.tPanX = state.tPanY = 0; [state.tYaw, state.tPitch, state.tZoom] = p; scheduleDraw(); }
-}
-
-const pointers = new Map();
-let lastPinchDist = 0, lastCenter = null;
-canvas.addEventListener("contextmenu", (e) => e.preventDefault());
-canvas.addEventListener("pointerdown", (e) => {
-  canvas.setPointerCapture(e.pointerId);
-  pointers.set(e.pointerId, {x:e.clientX, y:e.clientY, btn:e.button});
-  state.interacting = true; canvas.classList.add("dragging");
-  if(pointers.size === 2){
-    const pts = Array.from(pointers.values());
-    lastPinchDist = Math.hypot(pts[1].x - pts[0].x, pts[1].y - pts[0].y);
-    lastCenter = {x:(pts[0].x + pts[1].x) * 0.5, y:(pts[0].y + pts[1].y) * 0.5};
-  }
-});
-canvas.addEventListener("pointermove", (e) => {
-  const prev = pointers.get(e.pointerId);
-  if(!prev) return;
-  const dx = e.clientX - prev.x, dy = e.clientY - prev.y;
-  prev.x = e.clientX; prev.y = e.clientY;
-  if(pointers.size === 1){
-    if(state.lightDrag || e.altKey){
-      state.az = (state.az + dx * 0.6 + 360) % 360; state.el = clampVal(state.el - dy * 0.45, 5, 90);
-      syncUI(); scheduleDraw();
-    } else if(prev.btn === 2 || prev.btn === 1 || e.shiftKey){
-      const sc = 2.0 / Math.max(1, Math.min(window.innerWidth, window.innerHeight));
-      state.tPanX += dx * sc; state.tPanY -= dy * sc; scheduleDraw();
-    } else {
-      state.tYaw += dx * 0.48;
-      state.tPitch = clampVal(state.tPitch + dy * 0.48, Math.min(-89, state.tPitch), Math.max(89, state.tPitch));
-      scheduleDraw();
-    }
-  } else if(pointers.size === 2){
-    const pts = Array.from(pointers.values());
-    const dist = Math.hypot(pts[1].x - pts[0].x, pts[1].y - pts[0].y);
-    const center = {x:(pts[0].x + pts[1].x) * 0.5, y:(pts[0].y + pts[1].y) * 0.5};
-    if(lastPinchDist > 4 && dist > 4) state.tZoom = clampVal(state.tZoom * (dist / lastPinchDist), 0.25, 6.0);
-    if(lastCenter){
-      const sc = 2.0 / Math.max(1, Math.min(window.innerWidth, window.innerHeight));
-      state.tPanX += (center.x - lastCenter.x) * sc; state.tPanY -= (center.y - lastCenter.y) * sc;
-    }
-    lastPinchDist = dist; lastCenter = center; scheduleDraw();
-  }
-});
-function endPointer(e){
-  pointers.delete(e.pointerId);
-  if(pointers.size === 0){
-    state.interacting = false; canvas.classList.remove("dragging"); lastPinchDist = 0; lastCenter = null; scheduleDraw();
-  }
-}
-canvas.addEventListener("pointerup", endPointer);
-canvas.addEventListener("pointercancel", endPointer);
-canvas.addEventListener("wheel", (e) => {
-  e.preventDefault();
-  state.tZoom = clampVal(state.tZoom * (e.deltaY < 0 ? 1.12 : 1.0 / 1.12), 0.25, 6.0);
-  scheduleDraw();
-}, {passive:false});
-
-function resetView(){
-  state.yaw = state.tYaw = initialYaw; state.pitch = state.tPitch = initialPitch;
-  state.zoom = state.tZoom = initialZoom; state.panX = state.tPanX = initialPanX;
-  state.panY = state.tPanY = initialPanY; state.motionT = 0; state.lastTs = 0; scheduleDraw();
-}
-canvas.addEventListener("dblclick", resetView);
-
-document.querySelectorAll("[data-mode]").forEach((b) => b.addEventListener("click", () => { state.mode = b.dataset.mode; syncUI(); scheduleDraw(); }));
-document.querySelectorAll("[data-preset]").forEach((b) => b.addEventListener("click", () => setPreset(b.dataset.preset)));
-SLIDERS.forEach(([rId, , prop, mul]) => $(rId).addEventListener("input", (e) => { state[prop] = Number(e.target.value) / mul; syncUI(); scheduleDraw(); }));
-[["chkInvert", "invert", () => { drawLegend(); scheduleDraw(); }],
- ["chkPersp", "persp", scheduleDraw],
- ["chkContours", "contours", scheduleDraw]].forEach(([id, prop, cb]) => $(id).addEventListener("change", (e) => { state[prop] = e.target.checked; cb(); }));
-$("selMotion").addEventListener("change", (e) => { state.motion = e.target.value; if(state.motion !== "off") state.lastSavedMotion = state.motion; syncUI(); scheduleDraw(); });
-$("rngSpeed").addEventListener("input", (e) => { state.speed = Number(e.target.value) / 10.0; $("valSpeed").textContent = `${state.speed.toFixed(1)}×`; });
-[
-  ["btnResetLight", () => { Object.assign(state, {az:DATA.light.azimuth, el:DATA.light.elevation, key:DATA.light.key, fill:DATA.light.fill, ambient:DATA.light.ambient, specular:DATA.light.specular}); syncUI(); scheduleDraw(); }],
-  ["btnResetView", resetView],
-  ["btnPlay", () => { state.motion = state.motion === "off" ? state.lastSavedMotion : "off"; syncUI(); scheduleDraw(); }],
-  ["btnLightDrag", () => { state.lightDrag = !state.lightDrag; syncUI(); }],
-  ["btnTheme", () => applyTheme(activeTheme === "dark" ? "light" : "dark")],
-  ["btnInspector", () => $("btnInspector").classList.toggle("active", !inspector.classList.toggle("collapsed"))],
-  ["btnHideHud", () => { document.body.classList.toggle("hud-hidden"); showToast(t("hudTitle")); }],
-  ["btnFullscreen", () => !document.fullscreenElement ? document.documentElement.requestFullscreen?.() : document.exitFullscreen?.()],
-  ["btnSnapshot", () => {
-    if(!state.gl){ showToast(t("toastNoSnap")); return; }
-    drawFrame();
-    const a = document.createElement("a"); a.href = canvas.toDataURL("image/png"); a.download = "openfocus_3d_view.png"; a.click();
-    showToast(t("toastSnap"));
-  }],
-  ["btnHelp", () => helpModal.classList.add("open")],
-  ["btnCloseHelp", () => helpModal.classList.remove("open")],
-].forEach(([id, fn]) => $(id).addEventListener("click", fn));
-helpModal.addEventListener("click", (e) => { if(e.target === helpModal) helpModal.classList.remove("open"); });
-
-const KEY_ACTIONS = { r: () => $("btnResetView").click(), h: () => document.body.classList.toggle("hud-hidden"),
-  f: () => $("btnFullscreen").click(), s: () => $("btnSnapshot").click(), t: () => $("btnTheme").click(),
-  "?": () => helpModal.classList.toggle("open"), "1": () => setPreset("iso"), "2": () => setPreset("top"),
-  "3": () => setPreset("front"), "4": () => setPreset("side") };
-window.addEventListener("keydown", (e) => {
-  if(e.target && (e.target.tagName === "INPUT" || e.target.tagName === "SELECT")) return;
-  if(e.key === " "){ e.preventDefault(); $("btnPlay").click(); }
-  else if(e.key === "Escape") helpModal.classList.remove("open");
-  else if(KEY_ACTIONS[e.key.toLowerCase()]) KEY_ACTIONS[e.key.toLowerCase()]();
-});
-window.addEventListener("resize", () => scheduleDraw());
-
-i18n.initLangSelect();
-i18n.applyLang(i18n.getLang());
-
-async function init(){
-  i18n.applyLang(i18n.getLang());
-  const [hImg, tImg] = await Promise.all([loadImage(DATA.heightUri), loadImage(DATA.textureUri)]);
-  const mesh = decodeHeightfieldMesh(hImg);
-  let gl = canvas.getContext("webgl2", {antialias:true, alpha:false, powerPreference:"high-performance"});
-  const isWebGL2 = Boolean(gl);
-  if(!gl) gl = canvas.getContext("webgl", {antialias:true, alpha:false}) || canvas.getContext("experimental-webgl");
-  if(!gl){ render2DFallback(tImg); return; }
-  const hasUint32 = isWebGL2 || Boolean(gl.getExtension("OES_element_index_uint"));
-  const hasDeriv = isWebGL2 || Boolean(gl.getExtension("OES_standard_derivatives"));
-  state.gl = gl; state.isWebGL2 = isWebGL2; state.hasDeriv = hasDeriv;
-
-  const prog = buildProgram(gl, isWebGL2, hasDeriv);
-  state.program = prog; gl.useProgram(prog);
-  ["a_xy","a_uv","a_zga"].forEach((n) => { state.uniforms[n] = gl.getAttribLocation(prog, n); });
-  ["rot","relief","invert","persp","zoom","pan","aspect","tex","lut","mode","gridDims",
-   "lightDir","fillDir","lightP","shininess","accent","wireCol","contours"].forEach((n) => {
-    state.uniforms[n] = gl.getUniformLocation(prog, "u_" + n);
-  });
-  state.batches = uploadGeometry(gl, mesh, hasUint32);
-  state.texColor = createTexture2D(gl, tImg);
-  state.texLut = createTexture2D(gl, lutBytes, 256, 1);
-  gl.enable(gl.DEPTH_TEST); gl.depthFunc(gl.LESS); scheduleDraw();
-}
-
-init().catch((err) => showToast(String(err && err.message ? err.message : err)));
-})();
-"""
-
-_HTML_3D_TEMPLATE = f"""<!DOCTYPE html>
-<html lang="__LANG__">
-<head>
-<meta charset="utf-8">
-<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no">
-<title>__TITLE__</title>
-<style>{_CSS_3D}</style>
-</head>
-<body>
-<canvas id="stage"></canvas>
-<div class="topbar hud-item">
-  <div class="brand-pill">
-    <div class="title-row"><span class="dot"></span><span class="title-text" id="viewerTitle">__TITLE__</span></div>
-    <div class="meta-row" id="metaLine"></div>
-  </div>
-  <div class="actions-pill">
-    <select id="selLang" class="lang-select" aria-label="Language" data-i18n-title="langTip"></select>
-    <button class="icon-btn" id="btnLightDrag" title="Drag on canvas to move studio light (or Alt+Drag)" data-i18n-title="lightDragTitle"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41"/></svg><span data-i18n="lightBtn">Light</span></button>
-    <button class="icon-btn" id="btnSnapshot" title="Save PNG Snapshot (S)" data-i18n-title="snapTitle"><svg viewBox="0 0 24 24"><path d="M23 19a2 2 0 0 1-2 2H3a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h4l2-3h6l2 3h4a2 2 0 0 1 2 2z"/><circle cx="12" cy="13" r="4"/></svg></button>
-    <button class="icon-btn" id="btnTheme" title="Toggle Dark / Light Theme (T)" data-i18n-title="themeTitle"><svg viewBox="0 0 24 24"><path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"/></svg></button>
-    <button class="icon-btn" id="btnFullscreen" title="Fullscreen (F)" data-i18n-title="fullTitle"><svg viewBox="0 0 24 24"><path d="M15 3h6v6M9 21H3v-6M21 3l-7 7M3 21l7-7"/></svg></button>
-    <button class="icon-btn" id="btnHelp" title="Controls & Shortcuts (?)" data-i18n-title="helpTitle">?</button>
-    <button class="icon-btn active" id="btnInspector" title="Inspector Panel" data-i18n-title="inspectorTitle"><svg viewBox="0 0 24 24"><line x1="4" y1="6" x2="20" y2="6"/><line x1="4" y1="12" x2="20" y2="12"/><line x1="4" y1="18" x2="20" y2="18"/><circle cx="9" cy="6" r="2"/><circle cx="15" cy="12" r="2"/><circle cx="10" cy="18" r="2"/></svg></button>
-  </div>
-</div>
-<div class="drawer hud-item" id="inspector">
-  <div>
-    <div class="sec-title"><span data-i18n="surfSec">Surface &amp; Relief</span><button class="icon-btn" id="btnResetView" data-i18n="resetView" style="height:22px;padding:0 7px;font-size:10.5px;">Reset (R)</button></div>
-    {_slider_html("rngRelief", "valRelief", "reliefLbl", "Relief (Z)", "15%", 1, 150, 15)}{_TOGGLES_HTML}
-  </div>
-  <div><div class="sec-title"><span data-i18n="presetsSec">Camera Presets</span></div><div class="preset-grid">{_PRESETS_HTML}</div></div>
-  <div>
-    <div class="sec-title"><span data-i18n="lightSec">Studio Lighting</span><button class="icon-btn" id="btnResetLight" data-i18n="resetLight" style="height:22px;padding:0 7px;font-size:10.5px;">Reset</button></div>
-    {_LIGHT_SLIDERS_HTML}
-  </div>
-  <div>
-    <div class="sec-title"><span data-i18n="motionSec">Turntable Motion</span></div>
-    <select id="selMotion">
-      <option value="off" data-i18n="mOff">Manual (Paused)</option>
-      <option value="turntable_360" data-i18n="m360">360° Turntable</option>
-      <option value="rock_25" data-i18n="mRock">±25° Rock Sweep</option>
-      <option value="orbit_pitch" data-i18n="mOrbit">360° Orbit + Pitch</option>
-    </select>
-    <div class="ctrl-row" style="margin-top:6px;"><div class="ctrl-head"><span data-i18n="speedLbl">Motion Speed</span><span class="ctrl-val" id="valSpeed">1.0×</span></div><input type="range" id="rngSpeed" min="2" max="30" step="1" value="10"></div>
-  </div>
-</div>
-<div class="depth-legend hud-item" id="depthLegend"><canvas class="legend-bar" id="legendCanvas" width="256" height="10"></canvas><div class="legend-labels"><span id="legLow" data-i18n="near">Near</span><span id="legHigh" data-i18n="far">Far</span></div></div>
-<div class="dock hud-item" id="modeDock">{_MODES_HTML}<span class="dock-sep"></span><button class="icon-btn" id="btnPlay" title="Play / Pause Auto-Rotate (Space)" data-i18n-title="playTitle">Play</button><button class="icon-btn" id="btnHideHud" title="Hide HUD (H)" data-i18n="hudBtn" data-i18n-title="hudTitle">HUD</button></div>
-<div class="footer-badge hud-item" id="footerBadge" data-i18n="footer">Exported with OpenFocus</div>
-<div class="toast" id="toast"></div>
-<div class="help-modal" id="helpModal"><div class="help-card"><div class="sec-title" style="margin:0;"><span data-i18n="helpHdr">3D Viewer Controls</span><button class="icon-btn" id="btnCloseHelp" data-i18n="closeBtn">Close</button></div><div class="help-grid">{_HELP_ROWS_HTML}</div></div></div>
-<script>
-(function(){{
-"use strict";{COMMON_VIEWER_JS}{_JS_3D}
-</script>
-</body>
-</html>
-"""

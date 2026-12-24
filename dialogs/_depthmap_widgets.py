@@ -345,6 +345,37 @@ class _DepthMapUiBuilderMixin:
         relief_lbl.setBuddy(self.relief_spin)
         geom_row.addWidget(self.relief_row)
 
+        self.surface_smooth_slider = QSlider(Qt.Orientation.Horizontal)
+        self.surface_smooth_slider.setRange(0, 100)
+        self.surface_smooth_slider.setSingleStep(5)
+        self.surface_smooth_slider.setPageStep(10)
+        self.surface_smooth_slider.setValue(50)
+        self.surface_smooth_slider.setToolTip(trans.t("depth_3d_smoothing_hint"))
+        self.surface_smooth_val = QLabel("50")
+        self.surface_smooth_val.setMinimumWidth(max(32, self.surface_smooth_val.fontMetrics().horizontalAdvance("100") + 6))
+        self.surface_smooth_val.setAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
+        self.surface_smooth_slider.sliderPressed.connect(lambda: self.surface.set_interactive(True))
+        self.surface_smooth_slider.sliderReleased.connect(lambda: self.surface.set_interactive(False))
+        self.surface_smooth_slider.valueChanged.connect(
+            lambda v: (self.surface_smooth_val.setText(str(v)), self.surface.set_smoothing(float(v))))
+        smooth_row = make_hbox(margins=0, spacing=6)
+        smooth_row.addWidget(QLabel(trans.t("depth_3d_smoothing")))
+        smooth_row.addWidget(self.surface_smooth_slider, 1)
+        smooth_row.addWidget(self.surface_smooth_val)
+        geom_row.addLayout(smooth_row, 1)
+
+        self.surface_quality_combo = QComboBox()
+        for q_id, q_key in (
+            ("low", "depth_3d_quality_low"), ("medium", "depth_3d_quality_medium"),
+            ("high", "depth_3d_quality_high"), ("ultra", "depth_3d_quality_ultra"),
+        ):
+            self.surface_quality_combo.addItem(trans.t(q_key), q_id)
+        self.surface_quality_combo.setCurrentIndex(2)
+        self.surface_quality_combo.setToolTip(trans.t("depth_3d_detail_hint"))
+        self.surface_quality_combo.currentIndexChanged.connect(self._on_surface_quality_changed)
+        qual_lay, _ = labeled_row(trans.t("depth_3d_surface_quality"), self.surface_quality_combo, stretch=0, spacing=4)
+        geom_row.addLayout(qual_lay)
+
         self.detail_slider = QSlider(Qt.Orientation.Horizontal)
         self.detail_slider.setRange(20, 100)
         self.detail_slider.setSingleStep(5)
@@ -364,6 +395,29 @@ class _DepthMapUiBuilderMixin:
         detail_row.addWidget(self.detail_value)
         geom_row.addLayout(detail_row, 1)
 
+        surf_lay.addLayout(geom_row)
+
+        opts_3d_row = make_hbox(margins=0, spacing=10)
+        self.chk_surface_texture = _cfg_widget(
+            QCheckBox(trans.t("depth_3d_texture_toggle")), tip=trans.t("depth_3d_texture_toggle_hint"))
+        self.chk_surface_texture.setChecked(True)
+        self.chk_surface_texture.toggled.connect(self._on_surface_texture_toggled)
+        opts_3d_row.addWidget(self.chk_surface_texture)
+
+        self.chk_surface_bbox = _cfg_widget(
+            QCheckBox(trans.t("depth_3d_show_bbox")), tip=trans.t("depth_3d_show_bbox_hint"))
+        self.chk_surface_bbox.toggled.connect(self.surface.set_show_bbox)
+        opts_3d_row.addWidget(self.chk_surface_bbox)
+
+        self.btn_surface_bg = _cfg_widget(
+            QPushButton(QColor(0, 0, 0).name().upper()), obj="depthColorSwatch",
+            tip=trans.t("depth_3d_bg_color_hint"), max_w=88)
+        self.btn_surface_bg.setAutoDefault(False)
+        self.btn_surface_bg.clicked.connect(self._pick_surface_bg_color)
+        bg_lay, _ = labeled_row(trans.t("depth_3d_bg_color"), self.btn_surface_bg, stretch=0, spacing=4)
+        opts_3d_row.addLayout(bg_lay)
+        opts_3d_row.addStretch(1)
+
         self.btn_lighting_toggle = QToolButton()
         self.btn_lighting_toggle.setObjectName("paramDisclosureButton")
         self.btn_lighting_toggle.setCheckable(True)
@@ -371,8 +425,8 @@ class _DepthMapUiBuilderMixin:
         self.btn_lighting_toggle.setArrowType(Qt.ArrowType.RightArrow)
         self.btn_lighting_toggle.setText(trans.t("depth_3d_lighting_group"))
         self.btn_lighting_toggle.toggled.connect(self._set_lighting_expanded)
-        geom_row.addWidget(self.btn_lighting_toggle)
-        surf_lay.addLayout(geom_row)
+        opts_3d_row.addWidget(self.btn_lighting_toggle)
+        surf_lay.addLayout(opts_3d_row)
 
         self.lighting_group = QGroupBox(trans.t("depth_3d_lighting_group"))
         light_grid = QGridLayout(self.lighting_group)
@@ -617,7 +671,9 @@ class _DepthMapUiBuilderMixin:
                                     "method_combo", "fusion_parameter_panel", "compute_btn"),
             "depth_postprocess": ("map_combo", "invert_chk", "gamma_spin", "smooth_spin", "physical_chk",
                                   "physical_panel", "texture_combo", "overlay_chk", "opacity_spin"),
-            "depth_3d_surface": ("surface", "render_mode_combo", "relief_spin", "detail_slider", "btn_surface_reset"),
+            "depth_3d_surface": ("surface", "render_mode_combo", "relief_spin", "surface_smooth_slider",
+                                 "surface_quality_combo", "detail_slider", "chk_surface_texture",
+                                 "chk_surface_bbox", "btn_surface_bg", "btn_surface_reset"),
             "depth_3d_lighting": ("lighting_group", "btn_light_reset"),
             "depth_export": ("_export_maps_card", "_export_mesh_card", "mesh_size", "btn_save_3d",
                              "btn_save_color", "btn_save_raw", "btn_save_indices", "btn_save_render",
