@@ -469,6 +469,11 @@
       "Interface Text Size",
       "Adjusts global desktop UI font size (in points) with live side-by-side comparison against the default system scale.",
       "• Helpful on high-DPI 4K monitors when compact labels feel too small."
+    ],
+    "batch_frame_range": [
+      "Batch Frame Range",
+      "Restricts every stack in a batch job to a middle slice range or trims leading and trailing out-of-focus frames before decoding, alignment, and fusion.",
+      "• Fixed frame range keeps 1-based Start–End slices (shorter stacks clamp cleanly).|• Trim mode drops a fixed number of leading and trailing frames from every stack.|• Use Preview & Select Range to inspect sample stacks with a sharpness curve and dual-handle slider."
     ]
   },
   "zh_topics": {
@@ -941,6 +946,11 @@
       "界面字体大小调节",
       "调节桌面端全局界面字体大小（pt），并在右侧直接并排预览调整前后文字排版与可读性对比。",
       "• 高分辨率 4K 屏幕上若觉得面板标签偏小，适当提高字号后点击确定即可全局生效。"
+    ],
+    "batch_frame_range": [
+      "批处理帧范围",
+      "在解码、配准和融合之前，对批处理中的每一组图像栈仅保留中间有效帧，或裁掉首尾多余的虚焦帧。",
+      "• 指定起止帧：按原始输入顺序保留第起始–结束帧（较短的栈会自动截断至末帧）。|• 首尾裁剪：每组开头和结尾各跳过固定帧数。|• 点击「预览并选择范围」可结合清晰度曲线与双向滑动条抽检首/中/末样本栈。"
     ]
   },
   "extra_keys": {
