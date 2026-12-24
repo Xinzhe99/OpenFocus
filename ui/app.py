@@ -334,7 +334,14 @@ def _serve_instance_request(connection, handle_request):
         except UnicodeDecodeError:
             connection.disconnectFromServer()
             return
-        if handle_request(request):
+        outcome = handle_request(request)
+        if isinstance(outcome, (bytes, str)):
+            wire = outcome.encode('utf-8') if isinstance(outcome, str) else outcome
+            if not wire.endswith(b'\n'):
+                wire += b'\n'
+            connection.write(wire)
+            connection.flush()
+        elif outcome:
             connection.write(b'OK\n')
             connection.flush()
         else:
