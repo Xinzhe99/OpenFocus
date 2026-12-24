@@ -10,7 +10,7 @@ Authoritative index mapping user-facing OpenFocus capabilities to source entrypo
 
 - **Source Modules**: `main.py`, `ui/app_bootstrap.py`, `ui/window_shutdown.py`, `ui/source_preview.py`, `ui/roi_alignment.py`, `controllers/source_manager.py`, `controllers/transform_manager.py`, `core/image_loader.py`, `core/source_frames.py`, `core/_source_frame_exposure.py`, `core/_source_frame_preview.py`, `core/_source_frame_raw.py`, `core/_source_frame_regions.py`, `core/_source_frame_tiff.py`, `core/source_previews.py`, `core/raw_develop.py`, `core/video_import.py`, `ui/image_panels.py`, `ui/menus.py`, `ui/status_bar.py`
 - **Agent Control (`ctl`)**: `stack.load`, `stack.frames`, `stack.include`, `stack.clear`
-- **Primary Tests**: `tests/test_source_frames.py`, `tests/test_input_formats.py`, `tests/test_frame_list.py`, `tests/test_gui_lifecycle.py`
+- **Primary Tests**: `tests/test_source_frames.py`, `tests/test_input_formats.py`, `tests/test_frame_list.py`, `tests/test_gui_lifecycle.py`, `tests/test_multi_instance.py`
 
 ## 2. Registration, Fusion Algorithms & Neural Runtime
 

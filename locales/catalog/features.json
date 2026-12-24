@@ -10371,5 +10371,55 @@
       "batch_range_summary_too_few": "Остаётся {kept} / {total} кадр(ов) (нужно минимум {min_frames})",
       "batch_range_too_few_error": "После обрезки осталось {kept} из {total} кадр(ов); требуется минимум {min_frames}"
     }
+  },
+  "multi_instance": {
+    "en": {
+      "action_new_window": "New Window",
+      "new_window_launch_failed": "Could not open a new OpenFocus window."
+    },
+    "zh": {
+      "action_new_window": "新建窗口",
+      "new_window_launch_failed": "无法打开新的 OpenFocus 窗口。"
+    },
+    "ja": {
+      "action_new_window": "新しいウィンドウ",
+      "new_window_launch_failed": "新しい OpenFocus ウィンドウを開けませんでした。"
+    },
+    "ko": {
+      "action_new_window": "새 창",
+      "new_window_launch_failed": "새 OpenFocus 창을 열 수 없습니다."
+    },
+    "de": {
+      "action_new_window": "Neues Fenster",
+      "new_window_launch_failed": "Es konnte kein neues OpenFocus-Fenster geöffnet werden."
+    },
+    "fr": {
+      "action_new_window": "Nouvelle fenêtre",
+      "new_window_launch_failed": "Impossible d'ouvrir une nouvelle fenêtre OpenFocus."
+    },
+    "es": {
+      "action_new_window": "Nueva ventana",
+      "new_window_launch_failed": "No se pudo abrir una nueva ventana de OpenFocus."
+    },
+    "it": {
+      "action_new_window": "Nuova finestra",
+      "new_window_launch_failed": "Impossibile aprire una nuova finestra di OpenFocus."
+    },
+    "nl": {
+      "action_new_window": "Nieuw venster",
+      "new_window_launch_failed": "Kan geen nieuw OpenFocus-venster openen."
+    },
+    "pl": {
+      "action_new_window": "Nowe okno",
+      "new_window_launch_failed": "Nie udało się otworzyć nowego okna OpenFocus."
+    },
+    "pt": {
+      "action_new_window": "Nova janela",
+      "new_window_launch_failed": "Não foi possível abrir uma nova janela do OpenFocus."
+    },
+    "ru": {
+      "action_new_window": "Новое окно",
+      "new_window_launch_failed": "Не удалось открыть новое окно OpenFocus."
+    }
   }
 }

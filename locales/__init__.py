@@ -186,6 +186,7 @@ _KEYED_FEATURE_PACKS = (
     "sharpness_curve",
     "advanced_settings",
     "batch_frame_range",
+    "multi_instance",
 )
 
 
