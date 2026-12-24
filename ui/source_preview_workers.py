@@ -450,3 +450,62 @@ class RegistrationPreviewWorker(QThread):
                 )
         except Exception as exc:
             self.error = exc
+
+
+class StackThumbnailWorker(QThread):
+    """Read one known frame off Qt, retaining only a tiny display image."""
+
+    def __init__(self, source, metadata):
+        super().__init__()
+        configure_native_worker_stack(self)
+        self.source, self.metadata = source, metadata
+        self.thumbnail, self.shape, self._cancelled = None, (), False
+
+    def cancel(self):
+        self._cancelled = True
+        self.requestInterruption()
+
+    def run(self):
+        import os
+        import cv2
+        from PyQt6.QtGui import QImage
+        from core.aligned_previews import can_preview, registered_preview
+        from core.resource_policy import heavy_job
+        from core.source_frames import ensure_preview, scan_source
+        from ui.frame_pixels import preview_pixels as source_display_image
+        from utils.image_utils import thumbnail_bgr
+
+        def should_cancel():
+            return self._cancelled or self.isInterruptionRequested()
+
+        try:
+            with heavy_job(should_cancel):
+                if should_cancel():
+                    return
+                source = scan_source(self.source, page_index=-1, should_cancel=should_cancel)[0] if isinstance(self.source, (str, os.PathLike)) else self.source
+                self.shape = tuple(source.shape)
+                preview = registered_preview(source, should_cancel) if can_preview(source) else None
+                if preview is None:
+                    if not getattr(source, "preview_is_available", True):
+                        return
+                    pixels, is_display = ensure_preview(source, should_cancel=should_cancel), bool(getattr(source, "preview_is_display", False))
+                else:
+                    pixels, is_display = preview
+                if should_cancel():
+                    return
+                h, w = pixels.shape[:2]
+                factor = min(1.0, 40 / max(h, w))
+                if factor < 1:
+                    pixels = cv2.resize(pixels, (max(1, round(w * factor)), max(1, round(h * factor))), interpolation=cv2.INTER_AREA)
+                if self.metadata is not None and not is_display:
+                    from utils.linear_dng import develop_linear
+
+                    pixels = develop_linear(pixels, self.metadata)
+                if should_cancel():
+                    return
+                rgb = cv2.cvtColor(thumbnail_bgr(source_display_image(pixels), 40), cv2.COLOR_BGR2RGB)
+                self.thumbnail = QImage(rgb.data, rgb.shape[1], rgb.shape[0], rgb.strides[0], QImage.Format.Format_RGB888).copy()
+        except Exception:
+            self.thumbnail = None
+        finally:
+            self.source = self.metadata = None
