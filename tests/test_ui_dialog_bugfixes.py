@@ -2,14 +2,16 @@
 from __future__ import annotations
 
 import os
+import time
 from types import SimpleNamespace
 from unittest.mock import MagicMock
 
 import cv2
 import numpy as np
 import pytest
-from PyQt6.QtCore import QPointF
-from PyQt6.QtWidgets import QApplication, QDialog, QDialogButtonBox, QGraphicsItem, QPushButton, QVBoxLayout
+from PyQt6.QtCore import QPointF, QSettings
+from PyQt6.QtTest import QTest
+from PyQt6.QtWidgets import QDialog, QDialogButtonBox, QGraphicsItem, QPushButton, QVBoxLayout
 
 from core.adaptive_split import compute_frame_descriptor
 from core.algorithms import FUSION_DEFAULT, default_base_frame, fusion_algorithms
@@ -25,22 +27,27 @@ from ui.algorithm_combo import desktop_fusion_lock_reason, selected_item_enabled
 from ui.control.server import ControlServer
 
 
-@pytest.fixture(scope="module")
-def qapp():
-    app = QApplication.instance()
-    if app is None:
-        app = QApplication([])
-    return app
-
-
 @pytest.fixture
-def window(qapp):
+def window(qapp, monkeypatch, tmp_path):
+    from utils import recovery, settings_store
+
+    settings = QSettings(str(tmp_path / "settings.ini"), QSettings.Format.IniFormat)
+    settings.clear()
+    settings.setValue("ui/first_run_done", True)
+    settings.setValue("updates/last_check_epoch", 9999999999)
+    monkeypatch.setattr(settings_store, "_settings_singleton", settings)
+    monkeypatch.setattr(recovery, "_base_dir", lambda: str(tmp_path / "recovery"))
+    monkeypatch.setenv("OPENFOCUS_CONTROL_FILE", str(tmp_path / "control.json"))
+
     win = OpenFocus()
     yield win
     win._project_dirty = False
     win.project_path = None
-    win._shutting_down = True
+    win._force_quit = True
     win.close()
+    deadline = time.monotonic() + 5.0
+    while not getattr(win, "_shutdown_complete", False) and time.monotonic() < deadline:
+        QTest.qWait(10)
     win.deleteLater()
     qapp.processEvents()
 
@@ -89,6 +96,8 @@ def test_live_preview_forwards_base_frame_and_sort_mode_from_window(window, monk
         assert captured["sort_mode"] == "desc"
     finally:
         dlg.close()
+        if getattr(dlg, "_worker", None) is not None and dlg._worker.isRunning():
+            dlg._worker.wait(2000)
         dlg.deleteLater()
 
 
