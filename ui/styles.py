@@ -578,6 +578,15 @@ def watch_folder_qss(theme: str) -> str:
     ])
 
 
+def timeseries_compare_qss(theme: str) -> str:
+    t = palette(theme)
+    return _rules([
+        ("QDialog#timeseriesCompareDialog", f"background-color: {t['bg']}; color: {t['text']};"),
+        ("QFrame#tsPathsCard, QFrame#tsControlCard", f"background-color: {t['surface']}; border: 1px solid {t['border']}; border-radius: {RADIUS['md']}px;"),
+        ('QLineEdit#tsPathInput[dropActive="true"]', f"background-color: {t['accentSoft']}; border: 2px dashed {t['accent']}; color: {t['accentSoftText']};"),
+    ])
+
+
 def onboarding_coach_qss(theme: str) -> str:
     t = palette(theme)
     return _rules([
