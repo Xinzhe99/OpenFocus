@@ -235,10 +235,16 @@ def reset_settings_singleton() -> None:
         _settings_singleton = None
 
 
+def settings_write_ok(settings: Any) -> bool:
+    """Return whether a QSettings-compatible backend reported a clean write."""
+    status = settings.status()
+    no_error = getattr(getattr(settings, "Status", None), "NoError", 0)
+    return status == no_error or status == 0 or getattr(status, "value", None) == 0
+
+
 def _sync_checked(settings: Any) -> None:
     settings.sync()
-    status = settings.status()
-    if getattr(status, "value", status) != 0:
+    if not settings_write_ok(settings):
         raise OSError("Could not write OpenFocus settings")
 
 
@@ -821,8 +827,9 @@ def get_source_list_thumb_size(default: int = 40) -> int:
     """Return persisted source-list thumbnail size clamped to [24, 160]."""
     raw = get_settings().value(SOURCE_LIST_THUMB_SIZE_KEY, default)
     try:
-        val = int(round(float(raw)))
-    except (TypeError, ValueError):
+        parsed = float(raw)
+        val = int(round(parsed)) if math.isfinite(parsed) else default
+    except (TypeError, ValueError, OverflowError):
         val = default
     return max(24, min(160, val))
 

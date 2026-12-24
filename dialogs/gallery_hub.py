@@ -524,7 +524,10 @@ class GalleryHubDialog(_GalleryPublishMixin, _GalleryBaseDialog):
             return
         visible_before = sum(1 for w in self._square_works if self._matches_search(w))
         added = _append_unique_works(self._square_works, incoming)
-        for offset, work in enumerate(w for w in added if self._matches_search(w)):
+        matching_added = [w for w in added if self._matches_search(w)]
+        if visible_before == 0 and matching_added:
+            _clear_layout(self._square_grid)
+        for offset, work in enumerate(matching_added):
             idx = visible_before + offset
             self._square_grid.addWidget(self._build_work_card(work), idx // 3, idx % 3, Qt.AlignmentFlag.AlignTop)
         self.load_more_btn.setVisible(bool(self._square_next_cursor))

@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import configparser
+from enum import IntEnum
 from pathlib import Path
 import threading
 from typing import Any
@@ -10,13 +11,17 @@ from typing import Any
 class IniSettings:
     """Minimal QSettings-compatible INI store for headless execution."""
 
-    NO_ERROR = 0
-    ACCESS_ERROR = 1
+    class Status(IntEnum):
+        NoError = 0
+        AccessError = 1
+
+    NO_ERROR = Status.NoError
+    ACCESS_ERROR = Status.AccessError
 
     def __init__(self, path: str | Path) -> None:
         self._path = Path(path)
         self._lock = threading.RLock()
-        self._status = self.NO_ERROR
+        self._status = self.Status.NoError
         self._groups: list[str] = []
         self._data: dict[str, Any] = {}
         self._load()
