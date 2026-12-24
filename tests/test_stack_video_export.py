@@ -912,11 +912,15 @@ def test_export_manager_save_as_video_and_menu_wiring(qapp, tmp_path, monkeypatc
         )
 
         # Empty-stack warnings for both registered and input
+        from locales import trans
         warnings: list[tuple[str, str]] = []
         monkeypatch.setattr(em_mod, "show_warning_box", lambda _w, t, m: warnings.append((t, m)))
         win.ui_objs["action_save_video_reg"].trigger()
         win.ui_objs["action_save_video_input"].trigger()
-        assert len(warnings) == 2
+        assert [t for t, _ in warnings] == [
+            trans.t("msg_no_registered_images_title"),
+            trans.t("msg_no_input_images_title"),
+        ]
 
         # End-to-end save_as_video("registered") and save_as_video("input")
         win.registration_results = _solid_stack(4, h=64, w=96)
@@ -1888,4 +1892,197 @@ def test_video_dialog_handles_probe_exception_and_layout_fit(qapp, tmp_path, mon
     finally:
         dialog.close()
         dialog.deleteLater()
+        qapp.processEvents()
+
+
+def test_menu_actions_preserve_stack_targets_and_burn_input_labels_into_video(qapp, tmp_path, monkeypatch):
+    from PyQt6.QtWidgets import QMainWindow
+    from controllers import export_manager as em_mod
+    from controllers.label_manager import LabelManager
+    from ui.menus import setup_menus
+    from utils.label_model import Label, normalize_target
+    from utils.validators import LabelConfig
+
+    assert normalize_target("source") == "input"
+
+    class _MenuWindow(QMainWindow):
+        def __init__(self):
+            super().__init__()
+            self.ui_objs = {}
+            self.raw_images = []
+            self.registration_results = []
+            self.image_filenames = []
+            self.registration_filenames = []
+            self.image_source_paths = []
+            self.excluded_frames = set()
+            self.current_folder_path = str(tmp_path)
+            self.linear_dng_metadata = None
+            self.strip_exif_on_export = False
+            self.output_list = SimpleNamespace(currentItem=lambda: None, count=lambda: 0)
+            self.output_manager = SimpleNamespace(
+                record_for_item=lambda _item: None,
+                export_all_results=lambda: None,
+                center_crop_stack=lambda: None,
+            )
+            self.source_manager = SimpleNamespace(
+                prompt_and_load_frames=lambda: None,
+                clear_image_stack=lambda: None,
+                reset_current_stack=lambda: None,
+            )
+            self.render_manager = SimpleNamespace(start_align_crop_stack=lambda: None)
+            self.label_manager = LabelManager(self)
+            self.scale_calls = []
+            self.watermark_calls = []
+            self.retouch_calls = []
+            self.batch_calls = []
+            self.icc_calls = []
+
+        def remove_scale_bar(self, target="all"):
+            self.scale_calls.append(target)
+
+        def remove_watermark(self, target="all"):
+            self.watermark_calls.append(target)
+
+        def show_retouch_dialog(self, item=None):
+            self.retouch_calls.append(item)
+
+        def show_batch_processing_dialog(self, preload_folder_paths=None, scale_factor=1.0):
+            self.batch_calls.append(preload_folder_paths)
+
+        def set_ui_icc_preview(self, checked):
+            self.icc_calls.append(checked)
+
+        def current_fusion_method(self):
+            return "dct"
+
+        def current_alignment_method(self):
+            return "ecc"
+
+    win = _MenuWindow()
+    for name in (
+        "open_folder_dialog", "open_video_dialog", "open_project_dialog", "save_project_dialog",
+        "open_template_dialog", "save_template_dialog", "undo", "redo", "rotate_stack",
+        "flip_stack", "resize_all_images", "show_standalone_retouch", "show_compare_dialog",
+        "show_depth_map_dialog", "show_scale_bar_dialog", "show_watermark_dialog",
+        "show_advanced_settings_dialog", "set_use_gpu", "apply_theme", "set_ui_font_size",
+        "restore_default_settings", "show_feedback_dialog", "show_contact_info",
+        "check_for_updates", "install_update_now", "show_account_dialog",
+    ):
+        setattr(win, name, lambda *a, **k: None)
+
+    manager = em_mod.ExportManager(win)
+    win.export_manager = manager
+    setup_menus(win)
+
+    try:
+        # 1. Remove scale bar / watermark / retouch / batch / checkable actions preserve exact args
+        for key in ("action_scale_remove_source", "action_scale_remove_output", "action_scale_remove_all"):
+            win.ui_objs[key].trigger()
+        assert win.scale_calls == ["source", "output", "all"]
+
+        for key in (
+            "action_watermark_remove_source", "action_watermark_remove_registered",
+            "action_watermark_remove_output", "action_watermark_remove_all",
+        ):
+            win.ui_objs[key].trigger()
+        assert win.watermark_calls == ["source", "registered", "output", "all"]
+
+        win.ui_objs["action_retouch"].trigger()
+        win.ui_objs["action_batch_process"].trigger()
+        assert win.retouch_calls == [None]
+        assert win.batch_calls == [None]
+
+        # Checkable actions still receive their boolean checked state
+        icc_action = win.ui_objs["action_ui_icc_preview"]
+        icc_action.trigger()
+        assert len(win.icc_calls) == 1 and isinstance(win.icc_calls[0], bool)
+
+        # 2. GIF and Multi-page TIFF menu triggers forward canonical "registered" / "input"
+        gif_targets, mtiff_targets = [], []
+        monkeypatch.setattr(manager, "save_as_gif", lambda target_type="registered": gif_targets.append(target_type))
+        monkeypatch.setattr(
+            manager, "save_stack_as_multipage_tiff",
+            lambda target_type="registered": mtiff_targets.append(target_type),
+        )
+        win.ui_objs["action_save_gif_reg"].trigger()
+        win.ui_objs["action_save_gif_input"].trigger()
+        win.ui_objs["action_save_mtiff_reg"].trigger()
+        win.ui_objs["action_save_mtiff_input"].trigger()
+        assert gif_targets == ["registered", "input"]
+        assert mtiff_targets == ["registered", "input"]
+
+        # 3. End-to-end menu trigger for Input Stack -> Save as Video burns top-left "input" label
+        #    and Registered Stack -> Save as Video exports registration_results with "registered" label
+        win.raw_images = [np.full((128, 192, 3), 20, dtype=np.uint8) for _ in range(3)]
+        win.registration_results = [np.full((128, 192, 3), (40, 20, 10), dtype=np.uint8) for _ in range(3)]
+        win.image_filenames = [f"in_{i}.png" for i in range(3)]
+        win.registration_filenames = [f"reg_{i}.png" for i in range(3)]
+
+        inp_cfg = LabelConfig()
+        inp_cfg.target = "input"
+        inp_cfg.format = "IN-{value}"
+        inp_cfg.font_size = 28
+        inp_cfg.x_location = 10
+        inp_cfg.y_location = 44
+        inp_cfg.font_color = (255, 255, 255)
+        inp_cfg.bg_color = (0, 0, 255)
+        inp_cfg.transparent_bg = False
+        win.label_manager.labels.add(Label(inp_cfg))
+
+        reg_cfg = LabelConfig()
+        reg_cfg.target = "registered"
+        reg_cfg.format = "REG-{value}"
+        reg_cfg.font_size = 28
+        reg_cfg.x_location = 10
+        reg_cfg.y_location = 110
+        reg_cfg.font_color = (255, 255, 255)
+        reg_cfg.bg_color = (0, 255, 0)
+        reg_cfg.transparent_bg = False
+        win.label_manager.labels.add(Label(reg_cfg))
+
+        monkeypatch.setattr(sve, "find_ffmpeg_exe", lambda: None)
+
+        class _AcceptVideoDialog:
+            def __init__(self, _parent, **kwargs):
+                self.kwargs = kwargs
+
+            def exec(self):
+                return True
+
+            def options(self):
+                return VideoExportOptions(container="avi", fps=10.0)
+
+        monkeypatch.setattr(
+            em_mod, "_resolve_lazy",
+            lambda name, orig=em_mod._resolve_lazy: _AcceptVideoDialog if name == "StackVideoExportDialog" else orig(name),
+        )
+        monkeypatch.setattr(em_mod, "_show_saved_box_with_open_folder", lambda *a, **k: None)
+
+        inp_video = tmp_path / "input_labeled.avi"
+        reg_video = tmp_path / "reg_labeled.avi"
+        for action_key, dest in (("action_save_video_input", inp_video), ("action_save_video_reg", reg_video)):
+            monkeypatch.setattr(
+                em_mod.FileDialog, "getSaveFileName",
+                lambda *_a, p=str(dest), **_k: (p, "AVI (*.avi)"),
+            )
+            win.ui_objs[action_key].trigger()
+            deadline = time.monotonic() + 15.0
+            while manager.video_worker is not None and time.monotonic() < deadline:
+                qapp.processEvents()
+                time.sleep(0.01)
+            assert manager.video_worker is None
+            assert dest.is_file()
+
+        in_frames, _, _, _ = _read_video_frames(inp_video)
+        reg_frames, _, _, _ = _read_video_frames(reg_video)
+        assert len(in_frames) == 3 and len(reg_frames) == 3
+        # Input video has bright red-backed top-left label (y<55) and NO bottom-left green label (y>75)
+        assert int(in_frames[0][:55, :140, 2].max()) > 180
+        assert int(in_frames[0][75:, :140, 1].max()) < 60
+        # Registered video has bright green-backed bottom-left label (y>75) and NO top-left red label (y<55)
+        assert int(reg_frames[0][75:, :140, 1].max()) > 180
+        assert int(reg_frames[0][:55, :140, 2].max()) < 60
+    finally:
+        win.close()
+        win.deleteLater()
         qapp.processEvents()

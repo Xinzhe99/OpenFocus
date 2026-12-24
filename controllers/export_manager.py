@@ -1293,7 +1293,7 @@ class ExportManager:
     def _resolve_stack_target(self, target_type: str, *, no_raw_text_key: str = "msg_no_input_images_text",
                               no_raw_title_key: str = "msg_no_input_images_title"):
         window = self.window
-        if target_type == "registered":
+        if str(target_type).strip().lower() == "registered":
             if not window.registration_results:
                 show_warning_box(window, trans.t("msg_no_registered_images_title"), trans.t("msg_no_registered_images_text"))
                 return None
@@ -1338,13 +1338,13 @@ class ExportManager:
         window = self.window
         if self.gif_worker is not None or (resolved := self._resolve_stack_target(target_type)) is None:
             return
-        images_to_save, _, record, checked_indices, metadata = resolved
+        images_to_save, label_target, record, checked_indices, metadata = resolved
         if checked_indices == ():
             show_warning_box(window, trans.t("action_save_gif"), trans.t("video_export_no_frames"))
             return
         if checked_indices is not None:
             images_to_save = tuple(images_to_save[i] for i in checked_indices)
-        labels, scale_cfg, wm_cfg, wm_context = _stack_export_annotations(window, target_type, record, checked_indices)
+        labels, scale_cfg, wm_cfg, wm_context = _stack_export_annotations(window, label_target, record, checked_indices)
 
         gif_dialog = _resolve_lazy("DurationDialog")(window)
         if not gif_dialog.exec():
@@ -1360,7 +1360,7 @@ class ExportManager:
 
         self._start_pixel_progress("gif_progress_dialog", "msg_gif_processing_title", "msg_gif_saving_text", self._cancel_gif)
         self.gif_worker = _resolve_lazy("GifSaverWorker")(
-            images_to_save, file_path, duration_ms / 1000.0, labels, target_type,
+            images_to_save, file_path, duration_ms / 1000.0, labels, label_target,
             scale_cfg=scale_cfg, watermark_cfg=wm_cfg, linear_dng_metadata=metadata,
             watermark_context=wm_context, resolution=resolution,
         )
@@ -1392,16 +1392,16 @@ class ExportManager:
         window = self.window
         if self.video_worker is not None or (resolved := self._resolve_stack_target(target_type)) is None:
             return
-        images_to_save, _, record, checked_indices, metadata = resolved
+        images_to_save, label_target, record, checked_indices, metadata = resolved
         frame_names = tuple(
-            getattr(window, "image_filenames", ()) if target_type == "input"
+            getattr(window, "image_filenames", ()) if label_target == "input"
             else (getattr(window, "registration_filenames", ()) or getattr(record, "aligned_names", ()))
         )
-        labels, scale_cfg, wm_cfg, wm_context = _stack_export_annotations(window, target_type, record)
+        labels, scale_cfg, wm_cfg, wm_context = _stack_export_annotations(window, label_target, record)
 
         from core.stack_video_export import VIDEO_FORMAT_ORDER, VIDEO_FORMAT_SPECS, infer_source_dimensions
         video_dialog = _resolve_lazy("StackVideoExportDialog")(
-            window, target_type=target_type, frame_count=len(images_to_save),
+            window, target_type=label_target, frame_count=len(images_to_save),
             source_size=infer_source_dimensions(images_to_save),
             checked_frame_count=None if checked_indices is None else len(checked_indices),
             checked_source_size=infer_source_dimensions((images_to_save[checked_indices[0]],)) if checked_indices else None,
@@ -1415,7 +1415,7 @@ class ExportManager:
         lock_container = options.codec != "auto" or options.custom_crf is not None or options.bitrate_kbps is not None
         spec = options.format_spec
         default_filename = (
-            self.generate_default_filename() if target_type == "registered"
+            self.generate_default_filename() if label_target == "registered"
             else self._input_stack_filename(images_to_save, checked_indices if options.skip_unchecked else None, stride=options.stride)
         ) + spec.extension
         ordered_specs = [spec] + ([] if lock_container else [VIDEO_FORMAT_SPECS[fmt] for fmt in VIDEO_FORMAT_ORDER if fmt != spec.id])
@@ -1470,7 +1470,7 @@ class ExportManager:
 
         self._start_pixel_progress("video_progress_dialog", "msg_video_processing_title", "msg_video_saving_text", self._cancel_video)
         self.video_worker = _resolve_lazy("VideoSaverWorker")(
-            images_to_save, file_path, options, labels, target_type,
+            images_to_save, file_path, options, labels, label_target,
             scale_cfg=scale_cfg, watermark_cfg=wm_cfg, watermark_context=wm_context,
             linear_dng_metadata=metadata, checked_indices=checked_indices,
             frame_names=frame_names if options.filename_timestamp else None,
