@@ -87,7 +87,9 @@ class _RetouchSessionIOMixin:
                     trans.t("retouch_missing_replace").format(files="\n".join(existing))):
                 return
             from dialogs.retouch_export import MissingDataExportDialog
-            dialog = MissingDataExportDialog(self.doc.working, fill.missing, targets, self)
+            dialog = MissingDataExportDialog(
+                self.doc.working, fill.missing, targets, self,
+                linear_dng_metadata=getattr(getattr(self.doc, "context", None), "linear_dng_metadata", None))
             accepted = self._exec_modal_child("_edit_dialog", dialog, lock_controls=True)
             if dialog.worker.error is not None:
                 raise dialog.worker.error

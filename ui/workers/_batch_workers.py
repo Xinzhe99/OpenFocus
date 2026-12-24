@@ -196,6 +196,7 @@ class BatchWorker(_BaseWorker):
             runtime_settings=self.runtime_settings, folder_count=len(self.folder_paths), import_mode=self.import_mode,
             split_method=self.split_method, split_param=self.split_param, **self._pipeline_log_fields())
         with log_operation("batch", **settings) as operation, ExitStack() as ome_readers, ExitStack() as video_stack:
+            total = 0
             try:
                 if self.processing_settings.get('group_size', 0) and self.import_mode != 'multiple_folders':
                     raise ValueError('Grouped fusion supports multiple folder mode only; split mode preloads frames')
@@ -285,6 +286,19 @@ class BatchWorker(_BaseWorker):
                     'aligned_stacks': [item for item in self.aligned_stacks if item['files']],
                     'watermark_outputs': bool(self._stack_watermark('output')),
                     'retry_tasks': retry_tasks if not self.is_cancelled else [],
+                    'tasks': list(self.task_results), 'counts': counts,
+                })
+            except RegistrationCancelled:
+                operation.cancel()
+                self.is_cancelled = True
+                counts = _count_task_states(self.task_results, total)
+                self.finished.emit({
+                    'success': counts['success'], 'total': total,
+                    'failed': [f"{t['name']}: {t['error']}" for t in self.task_results if 'error' in t],
+                    'cancelled': True, 'outputs': list(self.written_paths),
+                    'aligned_stacks': [item for item in self.aligned_stacks if item['files']],
+                    'watermark_outputs': bool(self._stack_watermark('output')),
+                    'retry_tasks': [],
                     'tasks': list(self.task_results), 'counts': counts,
                 })
             except Exception as exc:

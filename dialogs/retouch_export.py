@@ -16,9 +16,10 @@ from utils.file_modes import apply_destination_mode
 class _MissingDataExportWorker(QThread):
     progressed = pyqtSignal(int)
 
-    def __init__(self, image, missing, targets, parent=None):
+    def __init__(self, image, missing, targets, parent=None, linear_dng_metadata=None):
         super().__init__(parent)
         self.image, self.missing, self.targets = image, missing, tuple(targets)
+        self.linear_dng_metadata = linear_dng_metadata
         self.error = self.warning = None
         self.status = "cancelled"
 
@@ -27,13 +28,18 @@ class _MissingDataExportWorker(QThread):
         from core.registration import RegistrationCancelled
         from core.resource_policy import heavy_job, require_memory
         from utils.image_utils import imwrite_auto
+        from utils.linear_dng import develop_linear
 
         records = []
         preserve_recovery = committed = False
         try:
             with heavy_job(self.isInterruptionRequested):
                 require_memory(self.image.shape[0] * self.image.shape[1] * 96 + 1024 * 1024)
-                preview = missing_data_overlay(self.image, self.missing)
+                image = self.image
+                if self.linear_dng_metadata is not None:
+                    image = develop_linear(image, self.linear_dng_metadata,
+                                           should_cancel=self.isInterruptionRequested)
+                preview = missing_data_overlay(image, self.missing)
                 layers = (preview, *(layer for _name, layer, _colour in self.missing.layers()))
                 for index, (target, pixels) in enumerate(zip(self.targets, layers)):
                     if self.isInterruptionRequested():
@@ -114,13 +120,13 @@ class _MissingDataExportWorker(QThread):
                     self.error, self.status = OSError(msg), "failed"
                 else:
                     self.error = RuntimeError(f"{self.error}; cleanup failed: {msg}")
-            self.image = self.missing = None
+            self.image = self.missing = self.linear_dng_metadata = None
 
 
 class MissingDataExportDialog(QDialog):
     """Own the export worker until all native pixel I/O has finished."""
 
-    def __init__(self, image, missing, targets, parent=None):
+    def __init__(self, image, missing, targets, parent=None, linear_dng_metadata=None):
         super().__init__(parent)
         self.setWindowTitle(trans.t("retouch_missing_save"))
         self.setModal(True)
@@ -145,7 +151,8 @@ class MissingDataExportDialog(QDialog):
         layout.addLayout(btn_row)
         register_help_target(self, "retouch_export")
 
-        self.worker = _MissingDataExportWorker(image, missing, targets, self)
+        self.worker = _MissingDataExportWorker(
+            image, missing, targets, self, linear_dng_metadata=linear_dng_metadata)
         self.worker.progressed.connect(self._progress)
         self.worker.finished.connect(self._finished)
         self.resize(400, self.sizeHint().height())

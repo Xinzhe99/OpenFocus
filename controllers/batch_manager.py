@@ -346,13 +346,14 @@ class BatchManager:
             return
         self._finishing_batch = True
         try:
-            title = trans.t("batch_error_title")
-            self._show_message(
-                title=title,
-                text=title,
-                info=trans.t("batch_error_info").format(error=error_msg),
-                icon=QMessageBox.Icon.Critical,
-            )
+            if not is_cancelled:
+                title = trans.t("batch_error_title")
+                self._show_message(
+                    title=title,
+                    text=title,
+                    info=trans.t("batch_error_info").format(error=error_msg),
+                    icon=QMessageBox.Icon.Critical,
+                )
         finally:
             self._finishing_batch = False
             if self._thread is None:
