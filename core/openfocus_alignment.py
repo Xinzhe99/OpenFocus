@@ -1355,16 +1355,16 @@ class AlignmentTransform:
         fields = gpu_params(self.f8)
         if self.f8[4] == 0:
             left = _first_valid_index(w, lambda m: map_coords(fields, np.float32(m), np.float32(0))[0].item() < 0)
-            right = _first_valid_index(w, lambda m: map_coords(fields, np.float32(m), np.float32(0))[0].item() < w)
+            right = _first_valid_index(w, lambda m: map_coords(fields, np.float32(m), np.float32(0))[0].item() <= w - 1)
             top = _first_valid_index(h, lambda m: map_coords(fields, np.float32(0), np.float32(m))[1].item() < 0)
-            bottom = _first_valid_index(h, lambda m: map_coords(fields, np.float32(0), np.float32(m))[1].item() < h)
+            bottom = _first_valid_index(h, lambda m: map_coords(fields, np.float32(0), np.float32(m))[1].item() <= h - 1)
             return (left, top, right, bottom) if left < right and top < bottom else (0, 0, 0, 0)
 
         def valid(left, top, right, bottom):
             x = np.array([left, right - 1], np.float32)
             y = np.array([top, bottom - 1], np.float32)
             u, v = map_coords(fields, x[None, :], y[:, None])
-            return bool(((u >= 0) & (u < w) & (v >= 0) & (v < h)).all())
+            return bool(((u >= 0) & (u <= w - 1) & (v >= 0) & (v <= h - 1)).all())
 
         inset = _first_valid_index(
             (min(h, w) - 1) // 2,

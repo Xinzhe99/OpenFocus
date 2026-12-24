@@ -170,13 +170,15 @@ class StreamingDeviceIngest:
 
     def __init__(self, count: int, *, chain=None, interpolation: str = 'lanczos',
                  exposure_gains: Optional[list] = None, should_cancel: Optional[Callable[[], bool]] = None,
-                 handles_exposure: bool = False, async_rgb_gains: bool = False):
+                 handles_exposure: bool = False, async_rgb_gains: bool = False,
+                 border_replicate: bool = False):
         self._cond = threading.Condition()
         self._finished = False
         self.chain = chain
         self.interpolation = interpolation
         self.passthrough = True
         self.is_streaming = True
+        self.border_replicate = bool(border_replicate)
         self.crop_rect = None
         self.should_cancel = should_cancel
         self.inverse_matrices: list[Optional[np.ndarray]] = [None] * int(count)
@@ -461,7 +463,8 @@ def stream_align_and_fuse(frames, *, fusion, reg_params, exposure_match=True, th
     ingest = StreamingDeviceIngest(
         len(frames), chain=chain, interpolation=align_kwargs['interpolation'] or 'lanczos',
         exposure_gains=gains, should_cancel=should_cancel, handles_exposure=handles_exposure,
-        async_rgb_gains=(async_rgb_ref is not None))
+        async_rgb_gains=(async_rgb_ref is not None),
+        border_replicate=bool(reg_params.get('auto_crop', True)))
     if async_rgb_ref is not None:
         ref_mean = async_rgb_ref[0]
         ingest.publish_gain(0, (1.0,) * len(ref_mean) if isinstance(ref_mean, tuple) else 1.0)
