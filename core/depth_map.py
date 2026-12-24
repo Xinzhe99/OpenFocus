@@ -499,8 +499,27 @@ def compute_focus_index(images: Sequence[np.ndarray], method: str, parameters=No
         raise DepthMapCancelled() from exc
 
 
-def smooth_index_map(index01: np.ndarray, strength: int = 0) -> np.ndarray:
+def smooth_index_map(
+    index01: np.ndarray,
+    strength: int = 0,
+    *,
+    smoothing: Optional[float] = None,
+    despike: bool = False,
+    confidence: Optional[np.ndarray] = None,
+) -> np.ndarray:
     """Edge-aware smoothing for display; returns float32 in [0, 1]."""
+    if smoothing is not None or despike or confidence is not None:
+        from core._surface_smooth import smooth_height_field
+        out = smooth_height_field(
+            index01,
+            smoothing=0.0 if smoothing is None else float(smoothing),
+            despike=bool(despike),
+            confidence=confidence,
+        )
+        valid = np.isfinite(out)
+        if valid.any():
+            out[valid] = np.clip(out[valid], 0.0, 1.0)
+        return out
     m = index01.astype(np.float32)
     if strength <= 0:
         return m

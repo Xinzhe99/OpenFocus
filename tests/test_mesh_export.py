@@ -175,3 +175,99 @@ def test_binary_stl_bounds_hole_and_normals(tmp_path, pixel_size, xy_scale, z_sc
     winding = np.cross(vertices[:, 1] - vertices[:, 0], vertices[:, 2] - vertices[:, 0])
     assert np.all(winding[:, 2] > 0) and all(record[-1] == 0 for record in records)
     np.testing.assert_allclose(normals, winding / np.linalg.norm(winding, axis=1, keepdims=True))
+
+
+def test_smooth_height_field_despikes_isolated_and_clustered_outliers():
+    yy, xx = np.mgrid[0:80, 0:100].astype(np.float32)
+    dome = np.exp(-(((xx - 50.0) / 30.0) ** 2 + ((yy - 40.0) / 25.0) ** 2)).astype(np.float32)
+    noisy = dome.copy()
+    noisy[20, 20] = 1.0
+    noisy[40, 50] = 0.0
+    noisy[55:58, 65:68] = 0.0  # 3x3 outlier cluster
+
+    cleaned = mesh.smooth_height_field(noisy, smoothing=0.0, despike=True)
+    assert cleaned.dtype == np.float32
+    assert abs(float(cleaned[20, 20] - dome[20, 20])) < 0.05
+    assert abs(float(cleaned[40, 50] - dome[40, 50])) < 0.05
+    assert float(np.max(np.abs(cleaned[55:58, 65:68] - dome[55:58, 65:68]))) < 0.1
+
+
+def test_smooth_height_field_preserves_step_edge_when_despike_only():
+    step = np.full((64, 64), 0.2, dtype=np.float32)
+    step[:, 32:] = 0.8
+    spiked = step.copy()
+    spiked[16, 16] = 0.95
+    spiked[48, 48] = 0.05
+
+    cleaned = mesh.smooth_height_field(spiked, smoothing=0.0, despike=True)
+    assert abs(float(cleaned[16, 16]) - 0.2) < 0.02
+    assert abs(float(cleaned[48, 48]) - 0.8) < 0.02
+    # Step edge itself stays sharp (no blurring across x=31 -> x=32).
+    assert float(cleaned[32, 31]) == pytest.approx(0.2, abs=1e-4)
+    assert float(cleaned[32, 32]) == pytest.approx(0.8, abs=1e-4)
+
+
+def test_smooth_height_field_preserves_nan_mask_without_edge_bleed():
+    base = np.full((64, 80), 0.75, dtype=np.float32)
+    base[:4, :] = np.nan
+    base[28:36, 36:44] = np.nan
+    nan_mask = np.isnan(base)
+
+    out = mesh.smooth_height_field(base, smoothing=50.0, despike=True)
+    np.testing.assert_array_equal(np.isnan(out), nan_mask)
+    np.testing.assert_allclose(out[~nan_mask], 0.75, atol=1e-4)
+
+
+def test_smooth_height_field_monotonic_smoothness():
+    rng = np.random.default_rng(7)
+    yy, xx = np.mgrid[0:120, 0:160].astype(np.float32)
+    dome = 0.7 * np.exp(-(((xx - 80.0) / 45.0) ** 2 + ((yy - 60.0) / 35.0) ** 2))
+    noisy = (dome + rng.normal(0.0, 0.08, dome.shape)).astype(np.float32)
+
+    energies = []
+    for level in (0.0, 20.0, 50.0, 80.0, 100.0):
+        out = mesh.smooth_height_field(noisy, smoothing=level, despike=True)
+        gx, gy = np.diff(out, axis=1), np.diff(out, axis=0)
+        energies.append(float(np.mean(gx * gx) + np.mean(gy * gy)))
+    assert all(a > b for a, b in zip(energies, energies[1:])), f"Expected strictly decreasing energy: {energies}"
+
+
+def test_smooth_height_field_confidence_regularization():
+    height = np.full((64, 64), 0.7, dtype=np.float32)
+    confidence = np.ones((64, 64), dtype=np.float32)
+    height[24:40, 24:40] = 0.0
+    confidence[24:40, 24:40] = 0.0
+
+    reg = mesh.smooth_height_field(height, smoothing=20.0, despike=False, confidence=confidence)
+    assert float(reg[32, 32]) > 0.55
+    assert float(reg[5, 5]) == pytest.approx(0.7, abs=1e-3)
+
+
+def test_build_height_field_backward_compat_and_smoothing_options():
+    arr = np.full((32, 32), 0.5, dtype=np.float32)
+    arr[16, 16] = 1.0
+    arr[0, 0] = np.nan
+
+    # Default call preserves exact legacy behavior (single-pixel spike untouched).
+    legacy = mesh.build_height_field(arr, max_side=64, smooth=0)
+    assert float(legacy[16, 16]) == pytest.approx(1.0)
+    assert np.isnan(legacy[0, 0])
+
+    # New options despike & smooth while preserving NaNs.
+    modern = mesh.build_height_field(arr, max_side=64, smoothing_level=50.0, despike=True)
+    assert abs(float(modern[16, 16]) - 0.5) < 0.05
+    assert np.isnan(modern[0, 0])
+
+
+def test_smooth_height_field_performance_budget():
+    import time
+
+    rng = np.random.default_rng(11)
+    hf = rng.uniform(0.0, 1.0, (400, 600)).astype(np.float32)
+    # Warm up OpenCV threadpool/kernels once before timing.
+    mesh.smooth_height_field(hf, smoothing=50.0, despike=True)
+    t0 = time.perf_counter()
+    out = mesh.smooth_height_field(hf, smoothing=50.0, despike=True)
+    elapsed = time.perf_counter() - t0
+    assert out.shape == hf.shape
+    assert elapsed < 0.5, f"Expected fast smoothing on 600x400 grid, took {elapsed:.3f}s"
