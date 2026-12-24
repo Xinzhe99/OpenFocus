@@ -21,7 +21,7 @@ __kernel void k_opencl_ingest_lanczos4_$tag(
         double a, double b, double c, double d, double e, double f,
         double g, double h, double i, __global const $coeff *weights,
         float g0, float g1, float g2, float g3, int src_h, int src_w, int channels,
-        int dst_h, int dst_w, float hi) {
+        int dst_h, int dst_w, float hi, int border_replicate) {
     int x = get_global_id(0), y = get_global_id(1);
     if (x >= dst_w || y >= dst_h) return;
     // Match OpenCV's block-row origin so half-phase ties need no host repair.
@@ -71,11 +71,13 @@ __kernel void k_opencl_ingest_lanczos4_$tag(
         } else {
             for (int j = 0; j < 8; ++j) {
                 int yy = sy + j;
-                if (yy < 0 || yy >= src_h) continue;
+                if (border_replicate) { yy = clamp(yy, 0, src_h - 1); }
+                else if (yy < 0 || yy >= src_h) continue;
                 __global const $pixel *row = src + (size_t)yy * src_w * channels + ch;
                 for (int k = 0; k < 8; ++k) {
                     int xx = sx + k;
-                    if (xx < 0 || xx >= src_w) continue;
+                    if (border_replicate) { xx = clamp(xx, 0, src_w - 1); }
+                    else if (xx < 0 || xx >= src_w) continue;
                     sum += row[xx * channels] * coeffs[j * 8 + k];
                 }
             }
@@ -92,7 +94,7 @@ __kernel void k_opencl_ingest_lanczos4_gray_$tag(
         double a, double b, double c, double d, double e, double f,
         double g, double h, double i, __global const $coeff *weights,
         float g0, float g1, float g2, int src_h, int src_w, int channels,
-        int dst_h, int dst_w, int scale) {
+        int dst_h, int dst_w, int scale, int border_replicate) {
     int x = get_global_id(0), y = get_global_id(1);
     if (x >= dst_w || y >= dst_h) return;
     int dx = dst_h >= 16 ? (x & 63) : x % (1024 / dst_h);
@@ -126,11 +128,13 @@ __kernel void k_opencl_ingest_lanczos4_gray_$tag(
         } else {
             for (int j = 0; j < 8; ++j) {
                 int yy = sy + j;
-                if (yy < 0 || yy >= src_h) continue;
+                if (border_replicate) { yy = clamp(yy, 0, src_h - 1); }
+                else if (yy < 0 || yy >= src_h) continue;
                 __global const $pixel *row = src + (size_t)yy * src_w * 3;
                 for (int k = 0; k < 8; ++k) {
                     int xx = sx + k;
-                    if (xx < 0 || xx >= src_w) continue;
+                    if (border_replicate) { xx = clamp(xx, 0, src_w - 1); }
+                    else if (xx < 0 || xx >= src_w) continue;
                     $coeff wk = coeffs[j * 8 + k];
                     __global const $pixel *p = row + (size_t)xx * 3;
                     s0 += p[0] * wk; s1 += p[1] * wk; s2 += p[2] * wk;
@@ -161,11 +165,13 @@ __kernel void k_opencl_ingest_lanczos4_gray_$tag(
         } else {
             for (int j = 0; j < 8; ++j) {
                 int yy = sy + j;
-                if (yy < 0 || yy >= src_h) continue;
+                if (border_replicate) { yy = clamp(yy, 0, src_h - 1); }
+                else if (yy < 0 || yy >= src_h) continue;
                 __global const $pixel *row = src + (size_t)yy * src_w * channels + ch;
                 for (int k = 0; k < 8; ++k) {
                     int xx = sx + k;
-                    if (xx < 0 || xx >= src_w) continue;
+                    if (border_replicate) { xx = clamp(xx, 0, src_w - 1); }
+                    else if (xx < 0 || xx >= src_w) continue;
                     sum += row[xx * channels] * coeffs[j * 8 + k];
                 }
             }
@@ -269,7 +275,7 @@ __kernel void k_opencl_merge_lanczos4_${tag}_${dtag}(
         double g, double h, double i, __global const $coeff *weights,
         float g0, float g1, float g2, int src_full_h, int src_w, int channels,
         int dst_full_h, int dst_w, int step, int index, int scale, int reverse,
-        int dst_y_off, int band_h, int src_y_off, int src_band_h) {
+        int dst_y_off, int band_h, int src_y_off, int src_band_h, int border_replicate) {
     int x = get_global_id(0), yl = get_global_id(1);
     if (x >= dst_w || yl >= band_h) return;
     int y = yl + dst_y_off;
@@ -317,11 +323,15 @@ __kernel void k_opencl_merge_lanczos4_${tag}_${dtag}(
         } else {
             for (int j = 0; j < 8; ++j) {
                 int yy = sy + j;
-                if (yy < 0 || yy >= src_full_h || yy < src_y_off || yy >= src_y_end) continue;
+                if (border_replicate) {
+                    yy = clamp(yy, 0, src_full_h - 1);
+                    if (yy < src_y_off || yy >= src_y_end) continue;
+                } else if (yy < 0 || yy >= src_full_h || yy < src_y_off || yy >= src_y_end) continue;
                 __global const $pixel *row = src + (size_t)(yy - src_y_off) * src_w * 3;
                 for (int k = 0; k < 8; ++k) {
                     int xx = sx + k;
-                    if (xx < 0 || xx >= src_w) continue;
+                    if (border_replicate) { xx = clamp(xx, 0, src_w - 1); }
+                    else if (xx < 0 || xx >= src_w) continue;
                     $coeff wk = coeffs[j * 8 + k];
                     __global const $pixel *p = row + (size_t)xx * 3;
                     s0 += p[0] * wk; s1 += p[1] * wk; s2 += p[2] * wk;
@@ -360,11 +370,15 @@ __kernel void k_opencl_merge_lanczos4_${tag}_${dtag}(
         } else {
             for (int j = 0; j < 8; ++j) {
                 int yy = sy + j;
-                if (yy < 0 || yy >= src_full_h || yy < src_y_off || yy >= src_y_end) continue;
+                if (border_replicate) {
+                    yy = clamp(yy, 0, src_full_h - 1);
+                    if (yy < src_y_off || yy >= src_y_end) continue;
+                } else if (yy < 0 || yy >= src_full_h || yy < src_y_off || yy >= src_y_end) continue;
                 __global const $pixel *row = src + (size_t)(yy - src_y_off) * src_w * channels + ch;
                 for (int k = 0; k < 8; ++k) {
                     int xx = sx + k;
-                    if (xx < 0 || xx >= src_w) continue;
+                    if (border_replicate) { xx = clamp(xx, 0, src_w - 1); }
+                    else if (xx < 0 || xx >= src_w) continue;
                     sum += row[xx * channels] * coeffs[j * 8 + k];
                 }
             }
@@ -478,15 +492,17 @@ def lanczos_program(cl, device, context, *, verify: bool = True):
         return _program(cl, device, context, verify).program
 
 
-def _enqueue(kernel, queue, src, dst, matrix, weights, gain, src_shape, dst_shape, hi, wait_for=None):
+def _enqueue(kernel, queue, src, dst, matrix, weights, gain, src_shape, dst_shape, hi,
+             border_replicate=False, wait_for=None):
     height, width = dst_shape
     return _enqueue_kernel(kernel, queue, (width, height), None, src, dst, *matrix.flat, weights,
                            *gain[:4], *map(np.int32, src_shape), np.int32(height), np.int32(width),
-                           np.float32(hi), wait_for=wait_for, pad=True)
+                           np.float32(hi), np.int32(1 if border_replicate else 0),
+                           wait_for=wait_for, pad=True)
 
 
 def run_lanczos_ingest(chain, queue, src_dev_buf, dst_dev_buf, *, src_shape, dst_shape, src_dtype,
-                       matrix=None, gain=None, hi=None, wait_for=None):
+                       matrix=None, gain=None, hi=None, border_replicate: bool = False, wait_for=None):
     """Enqueue a dst-to-src warp. Pass gain / peak and hi=1 for normalized ingest.
 
     By default the output stays in source units. Channel four always has unity gain.
@@ -508,12 +524,12 @@ def run_lanczos_ingest(chain, queue, src_dev_buf, dst_dev_buf, *, src_shape, dst
         entry = _program(chain.cl, chain.device, chain.ctx, True)
         return _enqueue(entry.kernels[index], queue if queue is not None else chain.q,
                         src_dev_buf, dst_dev_buf, inverse, entry.weights[index], gain,
-                        src_shape, dst_shape, hi, wait_for)
+                        src_shape, dst_shape, hi, border_replicate, wait_for)
 
 
 def run_lanczos_depth_gray(chain, queue, src_dev_buf, gray_dev_buf, *, src_shape, dst_shape,
                            src_dtype, matrix, gain=None, scale: int = 1, reverse: bool = False,
-                           wait_for=None):
+                           border_replicate: bool = False, wait_for=None):
     """Fused Lanczos4 warp + exposure gain + pack + OpenFocus B gray16 in one kernel."""
     from fusion_methods._openfocus_gpu_post import _gain_vector, _is_identity_matrix
 
@@ -534,16 +550,18 @@ def run_lanczos_depth_gray(chain, queue, src_dev_buf, gray_dev_buf, *, src_shape
             n_pixels = height * width
             event = _enqueue_kernel(
                 entry.identity_gray_kernels[t_idx], queue if queue is not None else chain.q,
-                (n_pixels,), None, src_dev_buf, gray_dev_buf, *gain_vec[:3],
+                (n_pixels,), None, src_dev_buf, gray_buf_arg := gray_dev_buf, *gain_vec[:3],
                 np.int32(src_shape[2]), np.uint64(n_pixels), np.int32(scale),
                 wait_for=wait_for, pad=True,
             )
+            del gray_buf_arg
         else:
             event = _enqueue_kernel(
                 entry.gray_kernels[t_idx], queue if queue is not None else chain.q,
                 (width, height), None, src_dev_buf, gray_dev_buf, *inverse.flat,
                 entry.weights[t_idx], *gain_vec[:3], *map(np.int32, src_shape),
-                np.int32(height), np.int32(width), np.int32(scale), wait_for=wait_for, pad=True,
+                np.int32(height), np.int32(width), np.int32(scale),
+                np.int32(1 if border_replicate else 0), wait_for=wait_for, pad=True,
             )
     return event
 
@@ -594,6 +612,7 @@ def try_lanczos_merge(ingest, queue, acc_buf, src_buf, depth_buf, *, u16_depth,
                 np.int32(src_shape[2]), np.int32(height), np.int32(width), np.int32(step),
                 np.int32(index), np.int32(scale), np.int32(1 if reverse else 0),
                 np.int32(dst_y_off), np.int32(bh), np.int32(src_y_off), np.int32(src_band_h),
+                np.int32(1 if getattr(ingest, 'border_replicate', False) else 0),
                 wait_for=wait_for, pad=True,
             )
     chain.note_frame_upload()
@@ -633,7 +652,9 @@ def merge_device_ingest_frame(merge_gpu, src_buf, image, index, step, scale, bgr
         src_shape=(image.shape[0], image.shape[1], channels), dst_shape=(height, width),
         src_dtype=image.dtype, matrix=ingest.matrix(index),
         gain=ingest.gain(index), interpolation=ingest.interpolation,
-        reverse_rgb=bool(bgr_rev), wait_for=wait_upload,
+        reverse_rgb=bool(bgr_rev),
+        border_replicate=bool(getattr(ingest, 'border_replicate', False)),
+        wait_for=wait_upload,
         base_small_dev_buf=merge_gpu._device_base if is_base else None,
         base_scale=epilogue.base_scale if epilogue is not None else 8,
     )
@@ -673,10 +694,12 @@ def _self_check(cl, queue, program, weights_u8, weights_u16):
         image = rng.integers(0, hi + 1, shape, dtype)
         src = cl.Buffer(queue.context, cl.mem_flags.READ_ONLY | cl.mem_flags.COPY_HOST_PTR, hostbuf=image)
         for matrix in _CHECK_MATRICES:
-            _enqueue(kernel, queue, src, dst, matrix, weights, gain, shape, shape[:2], hi)
-            cl.enqueue_copy(queue, actual, dst, is_blocking=True)
-            expected = cv2.warpPerspective(image, matrix, (width, height),
-                                           flags=cv2.INTER_LANCZOS4 | cv2.WARP_INVERSE_MAP)
-            diff = np.abs(actual - expected)
-            if not np.all(diff <= 1) or np.any(diff[~_rounding_edges(matrix, height, width)]):
-                raise GpuError(f'OpenCL Lanczos4 {tag} self-check differed from OpenCV (max {diff.max()})')
+            for border_rep, cv_border in ((False, cv2.BORDER_CONSTANT), (True, cv2.BORDER_REPLICATE)):
+                _enqueue(kernel, queue, src, dst, matrix, weights, gain, shape, shape[:2], hi, border_rep)
+                cl.enqueue_copy(queue, actual, dst, is_blocking=True)
+                expected = cv2.warpPerspective(image, matrix, (width, height),
+                                               flags=cv2.INTER_LANCZOS4 | cv2.WARP_INVERSE_MAP,
+                                               borderMode=cv_border)
+                diff = np.abs(actual - expected)
+                if not np.all(diff <= 1) or np.any(diff[~_rounding_edges(matrix, height, width)]):
+                    raise GpuError(f'OpenCL Lanczos4 {tag} self-check differed from OpenCV (max {diff.max()})')

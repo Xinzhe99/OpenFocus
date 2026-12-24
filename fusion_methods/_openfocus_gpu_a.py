@@ -516,7 +516,9 @@ class GpuA(GpuBase):
                             src_shape=(up_h, up_w, channels), dst_shape=(height, width),
                             src_dtype=host_src.dtype, matrix=matrix, gain=gain,
                             interpolation=device_ingest.interpolation,
-                            reverse_rgb=bool(bgr_rev), wait_for=wait_upload,
+                            reverse_rgb=bool(bgr_rev),
+                            border_replicate=bool(getattr(device_ingest, 'border_replicate', False)),
+                            wait_for=wait_upload,
                             base_small_dev_buf=base_buf,
                             base_scale=device_epilogue.base_scale if device_epilogue is not None else 8,
                         )

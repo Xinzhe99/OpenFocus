@@ -128,7 +128,8 @@ def run_device_ingest(device_ingest, queue, raw_buf, work_buf, code_buf,
         src_shape=(up_h, up_w, channels), dst_shape=(height, width),
         src_dtype=host_src.dtype, matrix=mat,
         gain=gain,
-        interpolation=device_ingest.interpolation, reverse_gain=bool(bgr_rev), wait_for=wait_for,
+        interpolation=device_ingest.interpolation, reverse_gain=bool(bgr_rev),
+        border_replicate=bool(getattr(device_ingest, 'border_replicate', False)), wait_for=wait_for,
     )
     chain.pack_to_codes(
         queue, work_buf, code_buf, pixels=int(height) * int(width),
@@ -185,6 +186,7 @@ def stream_depth_ingest(gpu_b, stream_ingest, prepared, gray_buf, dev_work, dev_
     mat = stream_ingest.matrix(idx)
     gain = stream_ingest.gain(idx)
     chain = stream_ingest.chain
+    border_rep = bool(getattr(stream_ingest, 'border_replicate', False))
     if tag == 'half':
         sh, sw = int(host_buf.shape[0]), int(host_buf.shape[1])
         half_mat = np.diag([sw / float(width), sh / float(height), 1.0]) @ mat @ np.diag([width / float(ow), height / float(oh), 1.0])
@@ -193,14 +195,15 @@ def stream_depth_ingest(gpu_b, stream_ingest, prepared, gray_buf, dev_work, dev_
             from fusion_methods._openfocus_gpu_lanczos import run_lanczos_depth_gray
             if run_lanczos_depth_gray(
                 chain, gpu_b.q, ib, gray_buf, src_shape=(sh, sw, 1), dst_shape=(oh, ow),
-                src_dtype=np.uint16, matrix=half_mat, gain=luma_gain, scale=1, wait_for=wait_upload,
+                src_dtype=np.uint16, matrix=half_mat, gain=luma_gain, scale=1,
+                border_replicate=border_rep, wait_for=wait_upload,
             ) is not None:
                 gpu_b.gpu.used = True
                 return upload, None
         chain.ingest_to_device_buffer(
             gpu_b.q, ib, dev_work, src_shape=(sh, sw, 1), dst_shape=(oh, ow),
             src_dtype=np.uint16, matrix=half_mat, gain=luma_gain,
-            interpolation=stream_ingest.interpolation, wait_for=wait_upload,
+            interpolation=stream_ingest.interpolation, border_replicate=border_rep, wait_for=wait_upload,
         )
         chain.pack_to_codes(gpu_b.q, dev_work, gray_buf, pixels=oh * ow, channels=1, dtype=np.uint16, reverse=False)
         gpu_b.gpu.used = True
@@ -214,14 +217,15 @@ def stream_depth_ingest(gpu_b, stream_ingest, prepared, gray_buf, dev_work, dev_
         if run_lanczos_depth_gray(
             chain, gpu_b.q, ib, gray_buf, src_shape=(src_h, src_w, channels), dst_shape=(height, width),
             src_dtype=src_dtype, matrix=mat, gain=gain, scale=256 if is_u8 else 1,
-            reverse=bgr_rev, wait_for=wait_upload,
+            reverse=bgr_rev, border_replicate=border_rep, wait_for=wait_upload,
         ) is not None:
             gpu_b.gpu.used = True
             return upload, None
     chain.ingest_to_device_buffer(
         gpu_b.q, ib, dev_work, src_shape=(src_h, src_w, channels), dst_shape=(height, width),
         src_dtype=src_dtype, matrix=mat, gain=gain,
-        interpolation=stream_ingest.interpolation, reverse_gain=bgr_rev, wait_for=wait_upload,
+        interpolation=stream_ingest.interpolation, reverse_gain=bgr_rev,
+        border_replicate=border_rep, wait_for=wait_upload,
     )
     chain.pack_to_codes(gpu_b.q, dev_work, dev_codes, pixels=height * width, channels=channels, dtype=src_dtype, reverse=False)
     kern = gpu_b.kernels['gray_u8' if is_u8 else 'gray_u16']

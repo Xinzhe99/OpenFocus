@@ -58,20 +58,29 @@ static float channel_gain(const float4 gain, int c) {
     return c == 0 ? gain.x : (c == 1 ? gain.y : (c == 2 ? gain.z : gain.w));
 }
 
-// OpenCV-compatible bilinear (float weights) with zero border.
+// OpenCV-compatible bilinear (float weights) with zero or replicated border.
 #define SAMPLE_BILINEAR(NAME, T, CONV) \
-static float NAME(__global const T* src, int H, int W, int C, int c, float sx, float sy) { \
+static float NAME(__global const T* src, int H, int W, int C, int c, float sx, float sy, int border_replicate) { \
     int ix = (int)floor(sx), iy = (int)floor(sy); \
     float fx = sx - (float)ix, fy = sy - (float)iy; \
     float v00 = 0.0f, v01 = 0.0f, v10 = 0.0f, v11 = 0.0f; \
-    if (ix >= 0 && iy >= 0 && ix < W && iy < H) \
-        v00 = CONV(src[((size_t)iy * W + ix) * C + c]); \
-    if (ix + 1 >= 0 && iy >= 0 && ix + 1 < W && iy < H) \
-        v01 = CONV(src[((size_t)iy * W + ix + 1) * C + c]); \
-    if (ix >= 0 && iy + 1 >= 0 && ix < W && iy + 1 < H) \
-        v10 = CONV(src[((size_t)(iy + 1) * W + ix) * C + c]); \
-    if (ix + 1 >= 0 && iy + 1 >= 0 && ix + 1 < W && iy + 1 < H) \
-        v11 = CONV(src[((size_t)(iy + 1) * W + ix + 1) * C + c]); \
+    if (border_replicate) { \
+        int x0 = clamp(ix, 0, W - 1), x1 = clamp(ix + 1, 0, W - 1); \
+        int y0 = clamp(iy, 0, H - 1), y1 = clamp(iy + 1, 0, H - 1); \
+        v00 = CONV(src[((size_t)y0 * W + x0) * C + c]); \
+        v01 = CONV(src[((size_t)y0 * W + x1) * C + c]); \
+        v10 = CONV(src[((size_t)y1 * W + x0) * C + c]); \
+        v11 = CONV(src[((size_t)y1 * W + x1) * C + c]); \
+    } else { \
+        if (ix >= 0 && iy >= 0 && ix < W && iy < H) \
+            v00 = CONV(src[((size_t)iy * W + ix) * C + c]); \
+        if (ix + 1 >= 0 && iy >= 0 && ix + 1 < W && iy < H) \
+            v01 = CONV(src[((size_t)iy * W + ix + 1) * C + c]); \
+        if (ix >= 0 && iy + 1 >= 0 && ix < W && iy + 1 < H) \
+            v10 = CONV(src[((size_t)(iy + 1) * W + ix) * C + c]); \
+        if (ix + 1 >= 0 && iy + 1 >= 0 && ix + 1 < W && iy + 1 < H) \
+            v11 = CONV(src[((size_t)(iy + 1) * W + ix + 1) * C + c]); \
+    } \
     float top = v00 + (v01 - v00) * fx; \
     float bottom = v10 + (v11 - v10) * fx; \
     return top + (bottom - top) * fy; \
@@ -85,20 +94,22 @@ static float cubic_weight(float x) {
     return 0.0f;
 }
 
-// OpenCV-compatible bicubic (Catmull-Rom, A = -0.75) with zero border.
+// OpenCV-compatible bicubic (Catmull-Rom, A = -0.75) with zero or replicated border.
 #define SAMPLE_BICUBIC(NAME, T, CONV) \
-static float NAME(__global const T* src, int H, int W, int C, int c, float sx, float sy) { \
+static float NAME(__global const T* src, int H, int W, int C, int c, float sx, float sy, int border_replicate) { \
     int ix = (int)floor(sx), iy = (int)floor(sy); \
     float fx = sx - (float)ix, fy = sy - (float)iy; \
     float acc = 0.0f; \
     for (int j = -1; j <= 2; ++j) { \
         int yy = iy + j; \
         float wy = cubic_weight((float)j - fy); \
-        if (yy < 0 || yy >= H) continue; \
+        if (border_replicate) { yy = clamp(yy, 0, H - 1); } \
+        else if (yy < 0 || yy >= H) continue; \
         float row = 0.0f; \
         for (int i = -1; i <= 2; ++i) { \
             int xx = ix + i; \
-            if (xx < 0 || xx >= W) continue; \
+            if (border_replicate) { xx = clamp(xx, 0, W - 1); } \
+            else if (xx < 0 || xx >= W) continue; \
             row += cubic_weight((float)i - fx) * CONV(src[((size_t)yy * W + xx) * C + c]); \
         } \
         acc += wy * row; \
@@ -116,7 +127,8 @@ SAMPLE_BICUBIC(sample_bicubic_f32, float, CL_CONV_F32)
 #define DEFINE_INGEST(NAME, T, BILIN, BICUB) \
 __kernel void NAME(__global const T* src, __global float* dst, __constant float* M, \
                    const float4 gain, const int H, const int W, const int C, \
-                   const int OW, const int OH, const int interp, const float hi) { \
+                   const int OW, const int OH, const int interp, const float hi, \
+                   const int border_replicate) { \
     int x = get_global_id(0), y = get_global_id(1); \
     if (x >= OW || y >= OH) return; \
     float w = M[6] * x + M[7] * y + M[8]; \
@@ -124,8 +136,8 @@ __kernel void NAME(__global const T* src, __global float* dst, __constant float*
     float sx = (M[0] * x + M[1] * y + M[2]) * inv; \
     float sy = (M[3] * x + M[4] * y + M[5]) * inv; \
     for (int c = 0; c < C; ++c) { \
-        float v = interp == 0 ? BILIN(src, H, W, C, c, sx, sy) \
-                             : BICUB(src, H, W, C, c, sx, sy); \
+        float v = interp == 0 ? BILIN(src, H, W, C, c, sx, sy, border_replicate) \
+                             : BICUB(src, H, W, C, c, sx, sy, border_replicate); \
         dst[((size_t)y * OW + x) * C + c] = clamp(v * channel_gain(gain, c), 0.0f, hi); \
     } \
 }
@@ -510,6 +522,7 @@ class DeviceIngestPlan:
     exposure_gains: list = field(default_factory=list)
     interpolation: str = 'bicubic'
     passthrough: bool = False
+    border_replicate: bool = False
     chain: GpuPostChain | None = None
 
     def matrix(self, index: int):
@@ -620,7 +633,7 @@ class GpuPostChain(GpuBase):
     def ingest_to_device_buffer(self, queue, src_dev_buf, dst_dev_buf, *,
                                 src_shape, dst_shape, src_dtype,
                                 matrix=None, gain=None, interpolation='bicubic',
-                                reverse_gain=False, wait_for=None):
+                                reverse_gain=False, border_replicate=False, wait_for=None):
         """Warp + expose + normalize one raw device frame into a working buffer.
 
         ``src_dev_buf`` holds the raw frame already uploaded to this chain's
@@ -651,7 +664,8 @@ class GpuPostChain(GpuBase):
             from fusion_methods._openfocus_gpu_lanczos import run_lanczos_ingest
             event = run_lanczos_ingest(self, queue, src_dev_buf, dst_dev_buf,
                                        src_shape=src_shape, dst_shape=dst_shape, src_dtype=src_dtype,
-                                       matrix=matrix, gain=gain_vec, hi=np.float32(1.0), wait_for=wait_for)
+                                       matrix=matrix, gain=gain_vec, hi=np.float32(1.0),
+                                       border_replicate=border_replicate, wait_for=wait_for)
             self.frames_seen += 1
             return event
         matrix_arr = np.ascontiguousarray(np.asarray(
@@ -669,6 +683,7 @@ class GpuPostChain(GpuBase):
                 np.int32(height), np.int32(width), np.int32(channels),
                 np.int32(dst_width), np.int32(dst_height),
                 np.int32(0 if interpolation == 'linear' else 1), np.float32(1.0),
+                np.int32(1 if border_replicate else 0),
                 wait_for=wait_for)
             self.frames_seen += 1
             return event
@@ -733,7 +748,7 @@ class GpuPostChain(GpuBase):
         self, queue, src_dev_buf, dst_dev_buf, *,
         src_shape, dst_shape, src_dtype, matrix, gain=None,
         interpolation: str = 'lanczos', reverse_rgb: bool = False,
-        wait_for=None, base_small_dev_buf=None, base_scale: int = 8,
+        border_replicate: bool = False, wait_for=None, base_small_dev_buf=None, base_scale: int = 8,
         base_value_scale: float = 255.0,
     ):
         """Ingest one raw frame and optionally capture its downsampled base in matching channel order.
@@ -747,7 +762,8 @@ class GpuPostChain(GpuBase):
             queue, src_dev_buf, dst_dev_buf,
             src_shape=src_shape, dst_shape=dst_shape,
             src_dtype=src_dtype, matrix=matrix, gain=gain,
-            interpolation=interpolation, reverse_gain=rev, wait_for=wait_for,
+            interpolation=interpolation, reverse_gain=rev,
+            border_replicate=border_replicate, wait_for=wait_for,
         )
         if base_small_dev_buf is not None:
             height, width = int(dst_shape[0]), int(dst_shape[1])
@@ -858,7 +874,8 @@ class GpuPostChain(GpuBase):
                           src_buf, dst_buf, m_buf, _gain_vector(gain),
                           np.int32(height), np.int32(width), np.int32(channels),
                           np.int32(width), np.int32(height),
-                          np.int32(0 if interpolation == 'linear' else 1), np.float32(clamp_max))
+                          np.int32(0 if interpolation == 'linear' else 1), np.float32(clamp_max),
+                          np.int32(0))
                 self.frame_uploads += 1
                 self.cl.enqueue_copy(self.q, out, dst_buf)
                 self.q.finish()
@@ -927,7 +944,8 @@ class GpuPostChain(GpuBase):
                                   src_buf, work_buf, m_buf, gain,
                                   np.int32(frame.shape[0]), np.int32(frame.shape[1]), np.int32(channels),
                                   np.int32(width), np.int32(height),
-                                  np.int32(0 if interpolation == 'linear' else 1), np.float32(clamp_max))
+                                  np.int32(0 if interpolation == 'linear' else 1), np.float32(clamp_max),
+                                  np.int32(0))
                         self.frame_uploads += 1
                         self._run(self.k['k_opencl_exposure_mean'], (wg * groups,), work_buf, partials,
                                   self.cl.LocalMemory(wg * 4), np.int32(work_elements), lsize=wg)
