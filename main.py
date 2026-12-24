@@ -392,7 +392,7 @@ def update_manager_for(window) -> 'UpdateManager':
 def _peek_lazy_attr(window, attr: str, private_attr: str):
     if getattr(type(window), attr, None) is getattr(OpenFocus, attr, None):
         return window.__dict__.get(private_attr)
-    return getattr(window, attr, None)
+    return getattr(window, attr, getattr(window, private_attr, None))
 
 
 def _lazy_fn(module_name: str, attr: str):

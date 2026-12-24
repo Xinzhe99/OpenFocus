@@ -50,6 +50,12 @@ def _wait_for(signal, action, terminal):
 
 def run(source, installed, full, patch, reconstructed):
     sys.path.insert(0, str(source))
+    try:
+        from ui.qt_runtime import install_qt_bridges
+    except ImportError:
+        pass
+    else:
+        install_qt_bridges()
     from constants import app_display_version
     from controllers.update_manager import STATE_CANCELLED, STATE_FAILED, STATE_READY, UpdateManager
     from utils import release_delta, self_update, updater

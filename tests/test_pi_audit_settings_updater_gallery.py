@@ -240,8 +240,10 @@ def _indicator_host(manager):
 
 
 def test_update_indicator_hides_dead_cancel_and_retry_actions(qapp):
+    import main  # ensure main._peek_lazy_attr hook is active (matches full-suite import order)
     from controllers import update_manager as um
     from ui.update_ui import UpdateUIMixin
+    assert hasattr(main, "_peek_lazy_attr")
 
     def fake_manager(state, zip_url=""):
         return SimpleNamespace(

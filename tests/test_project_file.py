@@ -138,7 +138,8 @@ def _dirty_host():
         _DirtyHost(), "_update_project_title", "_mark_project_dirty", "_clear_project_dirty",
         "_mark_project_setting_changed", "_restore_scope", "set_fusion_method", "set_alignment_method",
         "set_fusion_parameters", "set_registration_parameters", "set_brightness_option", "brightness_option_for",
-        "_set_brightness_option", "set_reverse_order", "set_sharpen_output", "set_sharpen_strength",
+        "_set_brightness_option", "_sync_brightness_checkboxes", "set_reverse_order", "set_sharpen_output",
+        "set_sharpen_strength",
         "_capture_parameter_state", "_restore_parameter_state", "_restore_stack_state",
         "reset_parameter_memories", "reset_to_default",
     )

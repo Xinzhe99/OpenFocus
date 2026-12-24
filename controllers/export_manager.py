@@ -1719,7 +1719,8 @@ def _stack_export_annotations(window, target, record, checked_indices=None):
     scale = None if baked else _resolve_lazy("scalebar").export_cfg(window, target=annotation_target, record=record)
     wm_cfg = watermark.export_cfg(window, target=annotation_target, record=record)
     dynamic_watermark = wm_cfg and watermark.has_exif_macros(wm_cfg["text"])
-    snapshot = window.label_manager.snapshot() if not baked or dynamic_watermark else None
+    label_manager = getattr(window, "label_manager", None)
+    snapshot = label_manager.snapshot() if label_manager is not None and (not baked or dynamic_watermark) else None
     labels = None if baked else snapshot
     if labels is not None and getattr(record, "kind", None) == "aligned" and callable(getattr(labels, "snapshot", None)) and (identities := tuple(getattr(record, "aligned_frame_ids", ()) or ())):
         labels = labels.snapshot(frame_ids_override={"registered": identities})
@@ -1728,7 +1729,7 @@ def _stack_export_annotations(window, target, record, checked_indices=None):
 
     def watermark_context(index):
         source_index = index if checked_indices is None else checked_indices[index]
-        return snapshot._exif_meta_for(target, source_index), source_index + 1
+        return (snapshot._exif_meta_for(target, source_index) if snapshot is not None else None), source_index + 1
 
     return labels, scale, wm_cfg, watermark_context if dynamic_watermark else None
 

@@ -8,7 +8,7 @@ circular imports.
 import sys
 
 from PyQt6 import QtWidgets as _qt_widgets
-from PyQt6.QtCore import QSignalBlocker
+from PyQt6.QtCore import QObject, QSignalBlocker
 from PyQt6.QtWidgets import QMessageBox, QWidget
 
 from locales import trans
@@ -156,7 +156,10 @@ def log_suppressed(context: str) -> None:
 
 def set_checked_quiet(widget, checked: bool) -> None:
     if widget is not None:
-        with QSignalBlocker(widget):
+        if isinstance(widget, QObject):
+            with QSignalBlocker(widget):
+                widget.setChecked(bool(checked))
+        else:
             widget.setChecked(bool(checked))
 
 

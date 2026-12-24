@@ -153,7 +153,8 @@ class SourcePreviewMixin:
                     br[index] = (res_id, None, score)
             item = self.file_list.item(index)
             if item is not None and (getattr(self, "linear_dng_metadata", None) is None or item.icon().isNull()):
-                if self._source_list_target_thumb_px() > 40 and self._upgrade_source_item_icon(index):
+                target_px_fn = getattr(self, "_source_list_target_thumb_px", None)
+                if callable(target_px_fn) and target_px_fn() > 40 and self._upgrade_source_item_icon(index):
                     pass
                 else:
                     item.setIcon(QIcon(cv2_to_pixmap(thumb)))

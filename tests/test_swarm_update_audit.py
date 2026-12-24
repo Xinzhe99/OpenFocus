@@ -38,12 +38,12 @@ def test_channel_switch_cancellation_clears_state_on_latest(isolated_manager, qa
     assert isolated_manager.state == um.STATE_CANCELLING
     assert isolated_manager.tag == ""
 
-    # Download worker finishes cancelled; manager triggers re-check on stable channel.
+    # Download worker finishes cancelled; manager clears beta state to IDLE and re-checks stable.
     isolated_manager._on_download_done(False, "cancelled", "v999-beta.1", generation=1)
-    assert isolated_manager.state == um.STATE_CANCELLED
+    assert isolated_manager.state == um.STATE_IDLE
     assert len(calls) == 2 and calls[1][1] is False
 
-    # Stable channel reports up-to-date: must reset STATE_CANCELLED -> STATE_IDLE.
+    # Stable channel reports up-to-date: state stays STATE_IDLE.
     calls[1][0]("latest", "v2.0.0", updater.RELEASES_PAGE_URL)
     qapp.processEvents()
     assert isolated_manager.state == um.STATE_IDLE
