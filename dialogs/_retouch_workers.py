@@ -452,7 +452,7 @@ class _ToneWorker(_TaskWorker):
             self.status = self.doc.adjust_tones(
                 self.exposure, self.contrast, self.isInterruptionRequested, **self.adjustments)
         except Exception as exc:
-            self.error = str(exc)
+            self.error = str(exc) or type(exc).__name__
 
 
 class _CheckpointWorker(_TaskWorker):
