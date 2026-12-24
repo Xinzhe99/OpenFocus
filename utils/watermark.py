@@ -481,7 +481,16 @@ def analyze(config, width: int, height: int, *, exif_meta=None, value=None) -> d
             "resolved_text": effective_text(cfg)}
 
 
-def _blend_patch(base: np.ndarray, ring: np.ndarray, fill: np.ndarray, config: WatermarkConfig) -> None:
+def _float_scale_max(arr: np.ndarray) -> float:
+    import numpy as np
+    if arr.size == 0:
+        return 1.0
+    peak = float(np.nanmax(arr))
+    return 1.0 if (not math.isfinite(peak) or peak <= 1.0 + 1e-6) else 255.0
+
+
+def _blend_patch(base: np.ndarray, ring: np.ndarray, fill: np.ndarray, config: WatermarkConfig, *,
+                 maximum: Optional[float] = None) -> None:
     import numpy as np
     alpha = config.opacity
     ring_a, fill_a = ring.astype(np.float32) * (alpha / 255.0), fill.astype(np.float32) * (alpha / 255.0)
@@ -490,8 +499,9 @@ def _blend_patch(base: np.ndarray, ring: np.ndarray, fill: np.ndarray, config: W
         touched &= base[..., 3] > 0
     if not touched.any():
         return
-    maximum = ((1.0 if float(np.nanmax(base)) <= 1.0 + 1e-6 else 255.0)
-               if np.issubdtype(base.dtype, np.floating) else float(np.iinfo(base.dtype).max))
+    is_float = np.issubdtype(base.dtype, np.floating)
+    if maximum is None:
+        maximum = _float_scale_max(base) if is_float else float(np.iinfo(base.dtype).max)
     ink, edge = (maximum, 0.0) if config.color == "white" else (0.0, maximum)
     work = base[touched].astype(np.float32, copy=False)
     color = work[:, None] if base.ndim == 2 else work[:, :3]
@@ -500,7 +510,8 @@ def _blend_patch(base: np.ndarray, ring: np.ndarray, fill: np.ndarray, config: W
     color += edge * ring_a
     color *= 1.0 - fill_a
     color += ink * fill_a
-    base[touched] = np.clip(np.rint(work).astype(np.float64), 0, maximum).astype(base.dtype, copy=False)
+    blended = work.astype(np.float64) if is_float else np.rint(work).astype(np.float64)
+    base[touched] = np.clip(blended, 0.0, maximum).astype(base.dtype, copy=False)
 
 
 def burn(image: np.ndarray, config, *, canvas_size: Optional[Sequence[int]] = None,
@@ -530,6 +541,8 @@ def burn(image: np.ndarray, config, *, canvas_size: Optional[Sequence[int]] = No
     stroke = max(1, int(round(font_px * 0.035)))
     fill, ring, _actual, _sub = _render_stamp_checked(effective_text(cfg), font_px, cfg.font_family, cfg.angle, stroke)
     stamp_h, stamp_w = fill.shape
+    import numpy as np
+    patch_max = _float_scale_max(image) if np.issubdtype(image.dtype, np.floating) else float(np.iinfo(image.dtype).max)
     result, height, width = None, int(image.shape[0]), int(image.shape[1])
     for cell_index, (cell_x, cell_y) in enumerate(base.cells):
         if cell_index % 64 == 0:
@@ -550,7 +563,8 @@ def burn(image: np.ndarray, config, *, canvas_size: Optional[Sequence[int]] = No
         sub_fill = fill[src_top:src_top + copy_h, src_left:src_left + copy_w]
         sub_ring = ring[src_top:src_top + copy_h, src_left:src_left + copy_w]
         if sub_fill.any() or sub_ring.any():
-            _blend_patch(result[dst_top:dst_top + copy_h, dst_left:dst_left + copy_w], sub_ring, sub_fill, cfg)
+            _blend_patch(result[dst_top:dst_top + copy_h, dst_left:dst_left + copy_w], sub_ring, sub_fill, cfg,
+                         maximum=patch_max)
     return image if result is None else result
 
 
