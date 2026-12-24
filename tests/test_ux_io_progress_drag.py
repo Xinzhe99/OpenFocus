@@ -569,3 +569,83 @@ def test_unimported_drop_keeps_existing_feedback(qapp, tmp_path, monkeypatch, ca
     finally:
         window.deleteLater()
         qapp.processEvents()
+
+
+def test_batch_outputs_and_aligned_stacks_are_not_capped_by_max_history(qapp, tmp_path, monkeypatch):
+    from utils import scalebar, watermark
+
+    window = QMainWindow()
+    window.output_list = OutputListWidget(window)
+    window.output_list.set_window(window)
+    window.fusion_results = []
+    window.fusion_result = None
+    window.result_control_bar = QWidget(window)
+    window.result_slider = QSlider(window)
+    window.lbl_result_img = SimpleNamespace(clear=lambda: None, setText=lambda _t: None,
+                                            set_display_pixmap=lambda _p: None)
+    window.lbl_result_info = SimpleNamespace(setText=lambda _t: None)
+    window.output_label = SimpleNamespace(setText=lambda _t: None)
+    window.label_manager = SimpleNamespace(
+        _labels=SimpleNamespace(any_enabled=lambda _t: False),
+        display_bgr_image=lambda _target, img, _idx, **kw: img,
+    )
+    manager = OutputManager(window)
+    window.output_manager = manager
+    monkeypatch.setattr(scalebar, "export_cfg", lambda *a, **kw: None)
+    monkeypatch.setattr(watermark, "export_cfg", lambda *a, **kw: None)
+
+    row_changes = []
+    window.output_list.currentRowChanged.connect(row_changes.append)
+    display_calls = []
+    monkeypatch.setattr(manager, "display_specific_fusion_result", lambda img: display_calls.append(img))
+    queued_thumbs = []
+    monkeypatch.setattr(manager, "_start_stack_thumbnail", lambda: queued_thumbs.append(len(manager._stack_thumbnail_queue)))
+
+    batch_count = OutputManager.MAX_HISTORY + 15
+    paths = []
+    for i in range(batch_count):
+        p = tmp_path / f"batch_{i:03d}.png"
+        assert cv2.imwrite(str(p), np.full((16, 16, 3), (i * 7) % 255, np.uint8))
+        paths.append(str(p))
+
+    try:
+        added = manager.add_batch_outputs(paths)
+        assert added == batch_count
+        assert window.output_list.count() == batch_count
+        assert len(window.fusion_results) == batch_count
+        assert row_changes == []
+        assert len(display_calls) == 1
+        assert window.output_list.currentRow() == 0
+
+        # Subsequent interactive fusion history is still bounded by MAX_HISTORY without evicting batch outputs
+        manager.MAX_HISTORY = 3
+        for i in range(5):
+            window.fusion_result = np.full((16, 16, 3), 20 + i * 10, np.uint8)
+            manager.update_output_list_for_fusion(f"interactive {i}")
+        records = [manager.record_for_row(r) for r in range(window.output_list.count())]
+        batch_records = [r for r in records if r is not None and r.kind == "batch"]
+        fusion_records = [r for r in records if r is not None and r.kind == "fusion"]
+        assert len(batch_records) == batch_count
+        assert len(fusion_records) == 3
+
+        # Batch aligned stacks also bypass MAX_HISTORY and retain all thumbnail queue entries
+        stacks = []
+        for i in range(25):
+            stack_dir = tmp_path / f"aligned_{i:02d}"
+            stack_dir.mkdir()
+            frame_path = stack_dir / "f0.png"
+            assert cv2.imwrite(str(frame_path), np.full((16, 16, 3), 80, np.uint8))
+            stacks.append({"path": str(stack_dir), "files": [str(frame_path)]})
+        added_stacks = manager.add_batch_aligned_stacks(stacks)
+        assert added_stacks == 25
+        aligned_records = [
+            manager.record_for_row(r) for r in range(window.output_list.count())
+            if manager.record_for_row(r) is not None and manager.record_for_row(r).kind == "aligned"
+        ]
+        assert len(aligned_records) == 25
+        assert len(manager._stack_thumbnail_queue) == 25
+    finally:
+        manager._stack_thumbnail_queue.clear()
+        window.close()
+        window.deleteLater()
+        qapp.processEvents()
