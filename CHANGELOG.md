@@ -5,7 +5,7 @@ Format based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
-## [2.3.0] - 2026-12-24
+## [2.2.3] - 2026-12-24
 
 ### Added
 - **Multi-instance desktop windows**: launching OpenFocus without arguments,
@@ -30,6 +30,10 @@ Format based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   and persistent settings; drag-sweeping across source rows updates the left
   source canvas live while deferring full-resolution zoomed region decoding
   until pointer release (#902).
+- **Time-Series Fused vs. Unfused Comparison Video tool**: added a dedicated
+  comparison video workflow for building side-by-side and split-view videos
+  comparing fused focus-stacked outputs against unfused source frames across
+  time-series sequences (#910).
 
 ### Changed
 - **Instant, flicker-free registered stack scrubbing**: enabled fast
@@ -51,7 +55,7 @@ Format based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   canonical unmatched aligned frames cached for reuse (#895).
 - Incremental in-app updates cover the five most recent published stable
   releases: eligible OpenFocus 2.1.8–2.2.2 installations on Windows x64,
-  macOS Apple silicon, macOS Intel, and Linux x86-64 can update to 2.3.0 with a
+  macOS Apple silicon, macOS Intel, and Linux x86-64 can update to 2.2.3 with a
   smaller download.
 
 ### Fixed
@@ -89,6 +93,9 @@ Format based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   headless `IniSettings` status contract compatibility, beta-cancel update
   indicator cleanup, Gallery Hub empty-search placeholder clearing on page
   append, and non-finite thumbnail-size guards (#904, #905, #906, #907).
+- **OpenFocus B/A 4-edge border sharpness under focus breathing**: eliminated
+  border blur along all four edges in OpenFocus B/A streaming GPU align+fuse
+  when source frames shift or scale due to focus breathing (#911).
 
 ## [2.2.2] - 2026-12-22
 
