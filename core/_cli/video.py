@@ -155,7 +155,10 @@ def _save_stack_video(args, frames, paths):
             method_label = ""
             if args.video_source == "rendered" and getattr(args, "align", "none") != "none":
                 try:
-                    method_label = get_registration(args.align).display_name
+                    spec = get_registration(args.align)
+                    from locales import trans
+                    translated = trans.t(spec.label_key)
+                    method_label = translated if translated and translated != spec.label_key else (spec.file_tag or spec.id)
                 except ValueError:
                     method_label = str(args.align)
             total_frames = len(frames)
