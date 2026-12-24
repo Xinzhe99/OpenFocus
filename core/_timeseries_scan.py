@@ -9,12 +9,14 @@ export that processes strictly one timepoint at a time.
 from __future__ import annotations
 
 from collections import OrderedDict
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 import datetime as _dt
 from functools import lru_cache
 import math
 import os
 import re
+import struct
 import threading
 from typing import Any, Callable, Iterable, Optional, Sequence
 
@@ -103,19 +105,11 @@ class FusedImage:
         return os.path.splitext(self.name)[0]
 
 
-def _is_hidden(name: str) -> bool:
-    return name.startswith((".", "~", "$")) or name.casefold() in _HIDDEN_NAMES
-
-
-def _norm_path(path: str) -> str:
-    return os.path.normcase(os.path.abspath(path))
-
-
+def _is_hidden(name: str) -> bool: return name.startswith((".", "~", "$")) or name.casefold() in _HIDDEN_NAMES
+def _norm_path(path: str) -> str: return os.path.normcase(os.path.abspath(path))
 def _entry_is_dir(entry) -> bool:
-    try:
-        return entry.is_dir()
-    except OSError:
-        return False
+    try: return entry.is_dir()
+    except OSError: return False
 
 
 @lru_cache(maxsize=1)
@@ -127,21 +121,46 @@ def still_image_extensions() -> frozenset[str]:
 
 def _probe_video(path: str) -> tuple[int, int, int]:
     """Read ``(frame_count, width, height)`` from container headers without decoding."""
-    from core.video_import import _open_video_capture
+    from core._mkv_mjpg_fast import probe_mkv_mjpg
+    fast = probe_mkv_mjpg(path)
+    if fast is not None and 0 < fast[0] < _VIDEO_COUNT_LIMIT and fast[1] > 0 and fast[2] > 0:
+        return fast
+    from core.video_import import _open_video_capture, probe_video_metadata
     cap, _ = _open_video_capture(path)
     try:
         if not cap.isOpened():
             raise ValueError("unreadable")
-        count = int(cap.get(cv2.CAP_PROP_FRAME_COUNT) or 0)
-        width = int(cap.get(cv2.CAP_PROP_FRAME_WIDTH) or 0)
-        height = int(cap.get(cv2.CAP_PROP_FRAME_HEIGHT) or 0)
+        count, width, height = (int(cap.get(p) or 0) for p in (cv2.CAP_PROP_FRAME_COUNT, cv2.CAP_PROP_FRAME_WIDTH, cv2.CAP_PROP_FRAME_HEIGHT))
     finally:
         cap.release()
     if 0 < count < _VIDEO_COUNT_LIMIT and width > 0 and height > 0:
         return count, width, height
-    from core.video_import import probe_video_metadata
     meta = probe_video_metadata(path)
     return int(meta["frame_count"]), int(meta["width"]), int(meta["height"])
+
+
+def _probe_video_stack(name: str, path: str) -> RawStack:
+    try:
+        return RawStack(name, path, KIND_VIDEO, (), *_probe_video(path))
+    except (OSError, ValueError, cv2.error) as exc:
+        logger.debug("Video stack unreadable %s: %s", path, exc)
+        return RawStack(name, path, KIND_VIDEO, error="unreadable")
+
+
+def _probe_videos_parallel(items: Sequence[tuple[str, str]],
+                           should_cancel: Optional[Callable[[], bool]] = None) -> dict[str, RawStack]:
+    if not items:
+        return {}
+    workers = min(6, max(2, (os.cpu_count() or 2) // 2), len(items))
+    if workers <= 1:
+        return {p: (_check(should_cancel), _probe_video_stack(n, p))[1] for n, p in items}
+    with ThreadPoolExecutor(max_workers=workers, thread_name_prefix="openfocus-ts-probe") as pool:
+        futures = [(path, pool.submit(_probe_video_stack, name, path)) for name, path in items]
+        try:
+            return {path: (_check(should_cancel), fut.result())[1] for path, fut in futures}
+        finally:
+            for _, fut in futures:
+                fut.cancel()
 
 
 def _scan_folder_stack(name: str, path: str, loader) -> RawStack:
@@ -155,9 +174,8 @@ def _scan_folder_stack(name: str, path: str, loader) -> RawStack:
     return RawStack(name, path, KIND_FOLDER, frames, len(frames), error="" if frames else "empty")
 
 
-def scan_raw_folder(folder: str, *, exclude: Iterable[str] = (),
-                    should_cancel: Optional[Callable[[], bool]] = None) -> tuple[RawStack, ...]:
-    """List per-timepoint stacks (image subfolders and video files), naturally sorted."""
+def _list_raw_entries(folder: str, *, exclude: Iterable[str] = (), probe_videos: bool = True,
+                      should_cancel: Optional[Callable[[], bool]] = None) -> tuple[RawStack, ...]:
     if not folder or not os.path.isdir(folder):
         raise FileNotFoundError(folder)
     from core.image_loader import ImageStackLoader
@@ -166,22 +184,28 @@ def scan_raw_folder(folder: str, *, exclude: Iterable[str] = (),
     with os.scandir(folder) as it:
         entries = sorted((e for e in it if not _is_hidden(e.name)), key=lambda e: natural_sort_key(e.name))
     dir_names = {e.name.casefold() for e in entries if _entry_is_dir(e)}
-    loader, stacks = ImageStackLoader(), []
+    loader, raw_items, videos = ImageStackLoader(), [], []
     for entry in entries:
         _check(should_cancel)
         if _entry_is_dir(entry):
             low = entry.name.casefold()
             if _norm_path(entry.path) in excluded or (low.endswith("_aligned") and low[:-8] in dir_names):
                 continue
-            stacks.append(_scan_folder_stack(entry.name, entry.path, loader))
+            raw_items.append(_scan_folder_stack(entry.name, entry.path, loader))
         elif is_video_file(entry.name):
-            try:
-                count, width, height = _probe_video(entry.path)
-                stacks.append(RawStack(entry.name, entry.path, KIND_VIDEO, (), count, width, height))
-            except (OSError, ValueError, cv2.error) as exc:
-                logger.debug("Video stack unreadable %s: %s", entry.path, exc)
-                stacks.append(RawStack(entry.name, entry.path, KIND_VIDEO, error="unreadable"))
-    return tuple(stacks)
+            if probe_videos:
+                videos.append((entry.name, entry.path))
+            raw_items.append(None if probe_videos else RawStack(entry.name, entry.path, KIND_VIDEO, (), 1))
+    if not videos:
+        return tuple(raw_items)
+    probed, it_v = _probe_videos_parallel(videos, should_cancel), iter(videos)
+    return tuple(probed[next(it_v)[1]] if item is None else item for item in raw_items)
+
+
+def scan_raw_folder(folder: str, *, exclude: Iterable[str] = (),
+                    should_cancel: Optional[Callable[[], bool]] = None) -> tuple[RawStack, ...]:
+    """List per-timepoint stacks (image subfolders and video files), naturally sorted."""
+    return _list_raw_entries(folder, exclude=exclude, probe_videos=True, should_cancel=should_cancel)
 
 
 def scan_fused_folder(folder: str, *, should_cancel: Optional[Callable[[], bool]] = None) -> tuple[FusedImage, ...]:
@@ -359,22 +383,36 @@ def match_stacks(raws: Sequence[RawStack], fuseds: Sequence[FusedImage]) -> Matc
                        order(invalid), order(dup_raw), order(dup_fused))
 
 
+def _fast_png_size(path: str) -> Optional[tuple[int, int]]:
+    if os.path.splitext(path)[1].lower() != ".png":
+        return None
+    try:
+        with open(path, "rb") as f:
+            hdr = f.read(24)
+        if len(hdr) == 24 and hdr[:8] == b"\x89PNG\r\n\x1a\n" and hdr[12:16] == b"IHDR":
+            w, h = struct.unpack(">II", hdr[16:24])
+            return (w, h) if w > 0 and h > 0 else None
+    except OSError:
+        pass
+    return None
+
+
 def probe_pair_dimensions(pairs: Sequence[MatchedPair], *, should_cancel: Optional[Callable[[], bool]] = None) -> tuple[MatchedPair, ...]:
     """Fill raw/fused ``(width, height)`` from image headers (no pixel decode)."""
     from core.image_loader import source_dimensions
+    dims_of = lambda p: _fast_png_size(p) or tuple(map(int, source_dimensions(p)))
     out = []
     for pair in pairs:
         _check(should_cancel)
         raw, fused = pair.raw, pair.fused
         try:
             if not fused.width:
-                fused = FusedImage(fused.name, fused.path, *map(int, source_dimensions(fused.path)))
+                fused = FusedImage(fused.name, fused.path, *dims_of(fused.path))
         except Exception as exc:
             logger.debug("Fused header unreadable %s: %s", fused.path, exc)
         try:
             if raw.kind == KIND_FOLDER and not raw.width and raw.frames:
-                w, h = map(int, source_dimensions(raw.frames[0]))
-                raw = RawStack(raw.name, raw.path, raw.kind, raw.frames, raw.frame_count, w, h)
+                raw = RawStack(raw.name, raw.path, raw.kind, raw.frames, raw.frame_count, *dims_of(raw.frames[0]))
         except Exception as exc:
             logger.debug("Stack header unreadable %s: %s", raw.path, exc)
         out.append(MatchedPair(raw, fused, pair.rule))
@@ -383,14 +421,24 @@ def probe_pair_dimensions(pairs: Sequence[MatchedPair], *, should_cancel: Option
 
 def scan_and_match(raw_folder: str, fused_folder: str, *,
                    should_cancel: Optional[Callable[[], bool]] = None) -> MatchReport:
-    """Scan both folders, match by name and probe dimensions of matched pairs only."""
+    """Scan both folders, match by name and probe video/image headers of matched pairs only."""
     exclude = (fused_folder,) if fused_folder and raw_folder and _norm_path(fused_folder) != _norm_path(raw_folder) else ()
-    raws = scan_raw_folder(raw_folder, exclude=exclude, should_cancel=should_cancel)
+    raws = _list_raw_entries(raw_folder, exclude=exclude, probe_videos=False, should_cancel=should_cancel)
     fuseds = scan_fused_folder(fused_folder, should_cancel=should_cancel)
     report = match_stacks(raws, fuseds)
-    pairs = probe_pair_dimensions(report.pairs, should_cancel=should_cancel)
-    return MatchReport(pairs, report.unmatched_raw, report.unmatched_fused, report.invalid_raw,
-                       report.duplicate_raw, report.duplicate_fused)
+    video_pairs = [(p.raw.name, p.raw.path) for p in report.pairs if p.raw.kind == KIND_VIDEO]
+    if video_pairs:
+        probed = _probe_videos_parallel(video_pairs, should_cancel)
+        if any(not probed[path].valid for _, path in video_pairs):
+            report = match_stacks(tuple(probed.get(r.path, r) for r in raws), fuseds)
+        else:
+            report = MatchReport(
+                tuple(MatchedPair(probed.get(p.raw.path, p.raw), p.fused, p.rule) for p in report.pairs),
+                report.unmatched_raw, report.unmatched_fused, report.invalid_raw,
+                report.duplicate_raw, report.duplicate_fused,
+            )
+    return MatchReport(probe_pair_dimensions(report.pairs, should_cancel=should_cancel), report.unmatched_raw,
+                       report.unmatched_fused, report.invalid_raw, report.duplicate_raw, report.duplicate_fused)
 
 
 # ---------------------------------------------------------------------------
@@ -430,8 +478,35 @@ def to_bgr8(image: Any) -> np.ndarray:
     return np.ascontiguousarray(arr[:, :, :3])
 
 
+_CV2_DIRECT_EXTS = frozenset({".png", ".bmp"})
+_CV2_EXIF_EXTS = frozenset({".jpg", ".jpeg", ".jpe", ".jfif", ".tif", ".tiff", ".webp"})
+
+
+def _decode_still_cv2(path: str, ext: str) -> Optional[np.ndarray]:
+    if ext not in _CV2_DIRECT_EXTS:
+        if ext not in _CV2_EXIF_EXTS:
+            return None
+        try:
+            from PIL import Image
+            with Image.open(path) as im:
+                if im.mode in ("CMYK", "F", "I") or (ext in (".tif", ".tiff") and im.mode == "P") or im.getexif().get(274, 1) not in (None, 1):
+                    return None
+        except (OSError, ValueError):
+            return None
+    try:
+        buf = np.fromfile(path, dtype=np.uint8)
+        img = cv2.imdecode(buf, cv2.IMREAD_UNCHANGED) if buf.size else None
+        return to_bgr8(img) if img is not None and img.size > 0 and img.dtype in (np.uint8, np.uint16) else None
+    except Exception as exc:
+        logger.debug("Fast cv2 decode fallback for %s: %s", path, exc)
+        return None
+
+
 def decode_still(path: str) -> np.ndarray:
-    """Decode one still image (EXIF-oriented) to 8-bit BGR via the native loader."""
+    """Decode one still image (EXIF-oriented) to 8-bit BGR with fast OpenCV path."""
+    fast = _decode_still_cv2(path, os.path.splitext(path)[1].lower())
+    if fast is not None:
+        return fast
     from core.image_loader import decode_image
     image = decode_image(path, allow_transparent_png=True)
     if image is None:
@@ -477,17 +552,11 @@ class VideoReaderPool:
     def _seek_read(cap, path: str, index: int) -> np.ndarray:
         if not cap.isOpened():
             raise ValueError(f"could not open {os.path.basename(path)}")
-        cap.set(cv2.CAP_PROP_POS_FRAMES, float(index))
-        ok, frame = cap.read()
-        if ok and frame is not None and frame.size:
-            return frame
-        # Fast backoff for VFR/MP4 streams where CAP_PROP_FRAME_COUNT over-reports by 1-3 frames.
-        for fallback_idx in range(index - 1, max(-1, index - 4), -1):
-            cap.set(cv2.CAP_PROP_POS_FRAMES, float(fallback_idx))
+        for candidate in (index, *range(index - 1, max(-1, index - 4), -1)):
+            cap.set(cv2.CAP_PROP_POS_FRAMES, float(candidate))
             ok, frame = cap.read()
             if ok and frame is not None and frame.size:
                 return frame
-        # Container seeking failed: decode sequentially and clamp to the last real frame.
         cap.set(cv2.CAP_PROP_POS_FRAMES, 0.0)
         last = None
         for _ in range(index + 1):
@@ -509,6 +578,10 @@ def read_raw_layer(stack: RawStack, layer: int, pool: Optional[VideoReaderPool] 
     """Decode only the selected single layer of one raw stack as 8-bit BGR."""
     if stack.kind == KIND_FOLDER:
         return decode_still(stack.frames[min(max(0, layer), len(stack.frames) - 1)])
+    from core._mkv_mjpg_fast import read_mkv_mjpg_frame
+    fast = read_mkv_mjpg_frame(stack.path, max(0, int(layer)))
+    if fast is not None:
+        return to_bgr8(fast)
     reader = pool if pool is not None else VideoReaderPool(0)
     return to_bgr8(reader.read(stack.path, layer))
 
@@ -573,6 +646,10 @@ def _has_time(meta: dict) -> bool:
 
 def _source_meta(path: str, names: Sequence[str], read_exif: bool) -> dict[str, str]:
     from core.exif_macros import extract_exif_metadata, parse_filename_timestamp
+    if read_exif and names and os.path.splitext(path)[1].lower() in _CV2_DIRECT_EXTS:
+        fn_meta = parse_filename_timestamp(names[0])
+        if _has_time(fn_meta):
+            return fn_meta
     exif = b""
     if read_exif:
         try:

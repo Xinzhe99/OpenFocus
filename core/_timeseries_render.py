@@ -42,7 +42,7 @@ class BadgeStyle:
     raw_text: str = "Raw single layer ({layer}/{layers})"
     fused_text: str = "Full depth-of-field fusion"
     position: str = "auto"
-    size_percent: float = 3.0
+    size_percent: Optional[float] = None
 
 
 @dataclass(frozen=True)
@@ -86,14 +86,37 @@ class PanelAnnotator:
         self.width, self.height, self.settings = int(width), int(height), settings
         cfg = settings.scale_bar
         px_um = float(cfg.get("px_um") or 0.0) if cfg else 0.0
-        self.scale_cfg = dict(cfg, px_um=px_um * float(px_scale)) if cfg and px_um > 0 else None
+        if cfg and px_um > 0:
+            scale_cfg = dict(cfg, px_um=px_um * float(px_scale))
+            raw_fs = float(cfg.get("font_size") or 0.0)
+            if raw_fs > 0 and px_scale > 0:
+                scale_cfg["font_size"] = max(6.0, raw_fs / float(px_scale))
+            self.scale_cfg = scale_cfg
+        else:
+            self.scale_cfg = None
         self.scale_bar_too_small = False
         self._bar_bounds: Optional[tuple[int, int, int, int]] = None
+        self._bar_mean_rect: Optional[tuple[int, int, int, int]] = None
+        self._bar_overlays: dict[str, tuple[np.ndarray, np.ndarray]] = {}
+        self._cache_lock = threading.Lock()
+        self._font_cache: dict[tuple[int, str, frozenset], object] = {}
+        self._patch_cache: OrderedDict[tuple, tuple] = OrderedDict()
         self._margin = min(max(10, int(round(min(self.height, self.width) * 0.02))), max(1, self.height // 4), max(1, self.width // 4))
         self._label_px = max(8, int(round(self.height * float(settings.label.size_percent) / 100.0)))
-        self._badge_px = max(8, int(round(self.height * float(settings.badges.size_percent) / 100.0)))
+        badge_pct = settings.label.size_percent if settings.badges.size_percent is None else settings.badges.size_percent
+        self._badge_px = max(8, int(round(self.height * float(badge_pct) / 100.0)))
         if self.scale_cfg:
             self._plan_scale_bar()
+
+    def _render_scale_overlay(self, color_name: str, roi_w: int, roi_h: int, origin: tuple[int, int]) -> tuple[np.ndarray, np.ndarray]:
+        from utils import scalebar
+        cfg = dict(self.scale_cfg, color=color_name)
+        black = np.zeros((roi_h, roi_w, 3), dtype=np.uint8)
+        white = np.full((roi_h, roi_w, 3), 255, dtype=np.uint8)
+        on_black = scalebar.burn(black, cfg, canvas_size=(self.width, self.height), origin=origin)
+        on_white = scalebar.burn(white, cfg, canvas_size=(self.width, self.height), origin=origin)
+        inv_alpha = np.clip(on_white.astype(np.int16) - on_black.astype(np.int16), 0, 255).astype(np.uint16)
+        return np.ascontiguousarray(on_black), np.ascontiguousarray(inv_alpha)
 
     def _plan_scale_bar(self) -> None:
         from utils import scalebar
@@ -112,19 +135,49 @@ class PanelAnnotator:
         x0, y0, x1, y1 = (int(math.floor(bounds[0])) - 2, int(math.floor(bounds[1])) - 2,
                           int(math.ceil(bounds[2])) + 2, int(math.ceil(bounds[3])) + 2)
         self._bar_bounds = (max(0, x0), max(0, y0), min(self.width, x1), min(self.height, y1))
+        bx0, by0, bx1, by1 = self._bar_bounds
+        bar_rect = info.get("bar_rect")
+        if bar_rect is not None:
+            rx, ry, rw, rh = bar_rect
+            m = self._margin
+            self._bar_mean_rect = (
+                max(0, int(round(rx - m))), max(0, int(round(ry - m))),
+                min(self.width, int(round(rx + rw + m))), min(self.height, int(round(ry + rh + m))),
+            )
+        color = cfg.get("color", "auto")
+        variants = ("white", "black") if color == "auto" else (color if color in ("white", "black") else "white",)
+        for variant in variants:
+            self._bar_overlays[variant] = self._render_scale_overlay(variant, bx1 - bx0, by1 - by0, (bx0, by0))
 
     def _burn_scale_bar(self, panel: np.ndarray) -> None:
-        from utils import scalebar
         x0, y0, x1, y1 = self._bar_bounds
+        color = self.scale_cfg.get("color", "auto")
+        if color == "auto":
+            mx0, my0, mx1, my1 = self._bar_mean_rect or self._bar_bounds
+            mean = float(panel[my0:my1, mx0:mx1].mean()) if mx1 > mx0 and my1 > my0 else 128.0
+            variant = "white" if mean < 128.0 else "black"
+        else:
+            variant = "black" if color == "black" else "white"
+        premul, inv_alpha = self._bar_overlays[variant]
         roi = panel[y0:y1, x0:x1]
-        drawn = scalebar.burn(roi, self.scale_cfg, canvas_size=(self.width, self.height), origin=(x0, y0))
-        if drawn is not roi:
-            panel[y0:y1, x0:x1] = drawn
+        roi[:] = premul + ((roi.astype(np.uint16) * inv_alpha + 127) // 255).astype(np.uint8)
+
+    def _get_font(self, font_px: int, family: str, text: str):
+        key = (int(font_px), family or "", frozenset(text))
+        with self._cache_lock:
+            if key in self._font_cache:
+                return self._font_cache[key]
+        from utils.fonts import covers_text, load_font_for_text
+        font, _family, _sub = load_font_for_text(font_px, family, text)
+        if font is not None and not covers_text(font, text):
+            font = None
+        with self._cache_lock:
+            self._font_cache[key] = font
+        return font
 
     def _text_box(self, text: str, font_px: int, family: str, corner: str, pad: int,
                   occupied: Sequence[tuple[int, int, int, int]], push: bool) -> Optional[tuple[int, int, int, int, int, int]]:
-        from utils.fonts import load_font_for_text
-        font, _family, _sub = load_font_for_text(font_px, family, text)
+        font = self._get_font(font_px, family, text)
         if font is None:
             return None
         left, top, right, bottom = font.getbbox(text)
@@ -149,18 +202,55 @@ class PanelAnnotator:
 
     def _draw_text(self, panel: np.ndarray, text: str, font_px: int, placed, style_bg, style_fg,
                    family: str, transparent: bool) -> None:
-        from utils.validators import LabelAdder
+        font = self._get_font(font_px, family, text)
+        if font is None:
+            return
         x, y, bx0, by0, bx1, by1 = placed
-        x0, y0, x1, y1 = max(0, bx0), max(0, by0), min(self.width, bx1 + 1), min(self.height, by1 + 1)
-        adder = LabelAdder()
-        cfg = adder.config
-        cfg.format, cfg.text, cfg.range, cfg.starting_value, cfg.interval = text, "", "All", 0, 0
-        cfg.x_location, cfg.y_location, cfg.font_size, cfg.font_family = x - x0, y - y0, font_px, family
-        cfg.font_color, cfg.bg_color, cfg.transparent_bg = tuple(style_fg), tuple(style_bg), bool(transparent)
-        roi = panel[y0:y1, x0:x1]
-        drawn = adder.add_label_to_image(roi, 0, exif_meta={})
-        if drawn is not roi:
-            panel[y0:y1, x0:x1] = drawn
+        rx0, ry0, rx1, ry1 = max(0, bx0), max(0, by0), min(self.width, bx1 + 1), min(self.height, by1 + 1)
+        left, top, right, bottom = font.getbbox(text)
+        tw, th = max(1, right - left), max(1, bottom - top)
+        inner_pad = 0 if transparent else max(3, font_px // 10)
+        ix0 = max(rx0, x - inner_pad)
+        iy0 = max(ry0, y - th - inner_pad)
+        ix1 = min(rx1, x + tw + inner_pad)
+        iy1 = min(ry1, y + inner_pad)
+        if ix0 >= ix1 or iy0 >= iy1:
+            return
+        pw, ph = ix1 - ix0, iy1 - iy0
+        ox, oy = x - ix0 - left, (y - th) - iy0 - top
+        fg = tuple(max(0, min(255, int(round(float(c))))) for c in style_fg[:3])
+        bg = tuple(max(0, min(255, int(round(float(c))))) for c in style_bg[:3])
+        cache_key = (text, font_px, family or "", fg, bg, bool(transparent), pw, ph, ox, oy)
+        with self._cache_lock:
+            cached = self._patch_cache.get(cache_key)
+            if cached is not None:
+                self._patch_cache.move_to_end(cache_key)
+        if cached is None:
+            from PIL import Image, ImageDraw
+            mask = Image.new("L", (pw, ph), 0)
+            ImageDraw.Draw(mask).text((ox, oy), text, font=font, fill=255)
+            alpha_u8 = np.asarray(mask, dtype=np.uint8)
+            if not alpha_u8.any():
+                return
+            a16 = alpha_u8[:, :, None].astype(np.uint16)
+            fg16 = np.asarray(fg, dtype=np.uint16).reshape(1, 1, 3)
+            if transparent:
+                cached = (np.ascontiguousarray((fg16 * a16).astype(np.uint16)),
+                          np.ascontiguousarray((255 - a16).astype(np.uint16)))
+            else:
+                bg16 = np.asarray(bg, dtype=np.uint16).reshape(1, 1, 3)
+                patch = np.ascontiguousarray(((fg16 * a16 + bg16 * (255 - a16) + 127) // 255).astype(np.uint8))
+                cached = (patch,)
+            with self._cache_lock:
+                self._patch_cache[cache_key] = cached
+                if len(self._patch_cache) > 64:
+                    self._patch_cache.popitem(last=False)
+        roi = panel[iy0:iy1, ix0:ix1]
+        if transparent:
+            fg_mul, inv_a = cached
+            roi[:] = ((fg_mul + roi.astype(np.uint16) * inv_a + 127) // 255).astype(np.uint8)
+        else:
+            roi[:] = cached[0]
 
     def badge_corner_order(self, side: str, wipe: bool, *, swap_sides: bool = False) -> tuple[str, ...]:
         pos = self.settings.badges.position
@@ -199,7 +289,7 @@ class PanelAnnotator:
         badges = self.settings.badges
         template = badges.raw_text if side == "raw" else badges.fused_text
         if badges.enabled and (text := expand_text(template, info)):
-            pad = max(3, self._badge_px // 3)
+            pad = 0 if label.transparent_bg else max(3, self._badge_px // 3)
             order = self.badge_corner_order(side, wipe, swap_sides=swap_sides)
             placed = next((p for corner in order
                            if (p := self._text_box(text, self._badge_px, label.font_family, corner, pad, (), False)) is not None
@@ -207,7 +297,8 @@ class PanelAnnotator:
             if placed is None:
                 placed = self._text_box(text, self._badge_px, label.font_family, order[0], pad, occupied, True)
             if placed is not None:
-                self._draw_text(panel, text, self._badge_px, placed, (24, 24, 24), (255, 255, 255), label.font_family, False)
+                self._draw_text(panel, text, self._badge_px, placed, label.bg_color, label.font_color,
+                                label.font_family, label.transparent_bg)
         return panel
 
 
