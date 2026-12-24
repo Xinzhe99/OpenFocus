@@ -5,6 +5,91 @@ Format based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+## [2.3.0] - 2026-12-24
+
+### Added
+- **Multi-instance desktop windows**: launching OpenFocus without arguments,
+  passing `--new-window`, or choosing **File → New Window (`Ctrl+Shift+N`)**
+  opens an independent secondary desktop window so multiple projects can be
+  opened or edited while another window runs rendering or batch processing.
+  Secondary windows use isolated OS-locked crash-recovery slots, session-only
+  render queues, and cross-process heavy-job resource leases (`1 / k` CPU, RAM,
+  and VRAM budget scaling across concurrent active jobs), while preserving
+  Windows Explorer multi-file shell import and `OPENFOCUS_SINGLE_INSTANCE=1`
+  opt-out (#897).
+- **Batch per-stack frame range and head/tail trim with interactive preview**:
+  added optional **Fixed frame range (`start`–`end`)** and **Head/tail trim
+  (`trim_start` / `trim_end`)** controls in Batch Processing, paired with a
+  resizable **Batch Frame Range Preview** dialog featuring a sharpness curve,
+  dual-handle range slider, sample-stack switcher, and pre-decode worker
+  slicing across multi-folder, Linear DNG, grouped fusion, OME-TIFF Z-stack,
+  and video stacks (#896).
+- **Ctrl+Wheel source thumbnail zoom and live swipe preview**: scroll with
+  `Ctrl+Wheel` (`⌘+Wheel` on macOS) over the source list to resize thumbnails
+  between `24 px` and `160 px` with crisp viewport-only high-DPI icon refreshes
+  and persistent settings; drag-sweeping across source rows updates the left
+  source canvas live while deferring full-resolution zoomed region decoding
+  until pointer release (#902).
+
+### Changed
+- **Instant, flicker-free registered stack scrubbing**: enabled fast
+  bounded-preview warping and direct viewport region resolution for
+  `apply_alignment_region` (`Align & Crop`) stacks, added synchronous in-RAM
+  preview rendering (~2.2 ms/frame, 34.6× faster with 37% lower peak RAM on
+  137-frame stacks), kept the previous frame visible instead of flashing a
+  blank loading canvas during scrubbing, and deferred background prefetch and
+  zoomed region workers until slider release (#899).
+- **Keep all batch outputs in the Output list**: exempted disk-backed batch
+  outputs and batch-aligned stacks from the 20-item interactive history cap,
+  lifted the aligned-stack thumbnail queue limit, and blocked intermediate
+  selection signals during bulk insertion so large batch runs stay complete
+  without repeated transient preview decodes (#900).
+- **Honor exposure matching for alignment-only outputs**: applied Render
+  Settings **Match exposure** and **Inter-frame RGB balancing** across standard
+  align-only, `Align & Crop`, Batch Processing, Watch Folder, and Render Queue
+  snapshots by matching displayed and exported frames lazily while keeping
+  canonical unmatched aligned frames cached for reuse (#895).
+- Incremental in-app updates cover the five most recent published stable
+  releases: eligible OpenFocus 2.1.8–2.2.2 installations on Windows x64,
+  macOS Apple silicon, macOS Intel, and Linux x86-64 can update to 2.3.0 with a
+  smaller download.
+
+### Fixed
+- **Dual-stack HTTPS IPv6-to-IPv4 fallback and updater diagnostics**: added
+  automatic IPv6-to-IPv4 fallback (capped 3 s IPv6 probe, bounded 5-minute IPv4
+  preference cache, never bypassing certificate verification) across updater,
+  account, config, gallery, and telemetry clients, and logged classified update
+  check network errors instead of silently discarding them (#893).
+- **Menu actions, stack exports, scale bars, and annotations**: prevented
+  `QAction.triggered(bool)` from overwriting default target arguments in stack
+  export and annotation-removal menu actions (with a structural guard for
+  non-checkable actions), restored missing scale bars, watermarks, and
+  per-frame labels across registered/input stack video, GIF, multi-page TIFF,
+  folder, and HTML5 animation exports, fixed Linear DNG macro expansion,
+  unit-range float32 `[0.0, 1.0]` watermark/scale-bar rendering, EXIF stripping
+  on baked aligned exports, layered PSD Linear DNG/ICC preservation, clean
+  export/watermark cancellation, and `.ofproj` `alignment_roi` persistence
+  (#898, #901, #904).
+- **Core streaming align+fuse, resource leases, and CLI**: prevented
+  single-instance GUI renders from double-counting cross-process heavy-job
+  leases alongside child render workers, preserved cropped render-attached
+  depth maps during single-pass streaming align+fuse in GUI, Render Queue, and
+  CLI, fixed batch streaming manual tiling flags, guarded `Align & Crop` starts
+  when the pipeline is busy, and fixed CLI rendered-video EXIF-macro watermark
+  lookup and mixed-size `openfocus inspect` guidance (#903).
+- **UI, dialogs, control channel, retouch, depth map, recovery, and settings**:
+  fixed Alignment Area clear buttons, Live Preview brightness/order resolution,
+  Method Comparison brightness checkbox synchronization, control-channel
+  `dialog.accept` / `dialog.open` gates, Watch Folder feature-gate refresh,
+  Batch adaptive-split frame-range sync and clean cancellation handling, Render
+  Settings sensor-cleanup dirty tracking, RAW Develop initial sample selection,
+  Mosaic drag list labels, secondary crash-recovery sidecar and update-restore
+  lifetimes, corrupt `depthmap/*` preference guards, Linear DNG development in
+  Retouch missing-data overlay exports, non-empty Retouch tone error messages,
+  headless `IniSettings` status contract compatibility, beta-cancel update
+  indicator cleanup, Gallery Hub empty-search placeholder clearing on page
+  append, and non-finite thumbnail-size guards (#904, #905, #906, #907).
+
 ## [2.2.2] - 2026-12-22
 
 ### Added
