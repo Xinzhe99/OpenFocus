@@ -750,14 +750,36 @@ def test_depth_surface_uses_the_new_theme_without_moving_camera(qapp, theme_envi
     surface = DepthSurface()
     surface.resize(390, 260)
     surface.set_surface(np.full((120, 160), 0.5, np.float32))
+    surface.set_camera_state(25.0, 30.0, 1.4, (0.05, -0.05))
+    expected_camera = surface.camera_state()
+    expected_pan = surface.pan_offset()
+    studio_bg = QColor("#000000")
     try:
-        for theme, surround in (("light", "#F9FAFB"), ("gray", "#606060"),
-                                ("dark", "#12161B")):
+        center_colors = {}
+        for theme in ("light", "gray", "dark"):
             set_current_theme(theme)
             qapp.setStyleSheet(get_theme_style(theme))
             image = surface.grab().toImage()
-            assert image.pixelColor(4, 4) == QColor(surround)
-            assert image.pixelColor(image.rect().center()) != QColor(surround)
+            assert surface.bg_color() == "#000000"
+            assert image.pixelColor(4, 4) == studio_bg
+            center = image.pixelColor(image.rect().center())
+            assert center != studio_bg
+            center_colors[theme] = center.name().lower()
+            assert surface.camera_state() == expected_camera
+            assert surface.pan_offset() == expected_pan
+        assert len(set(center_colors.values())) == 3
+
+        custom_bg = "#203040"
+        surface.set_bg_color(custom_bg)
+        for theme in ("light", "dark"):
+            set_current_theme(theme)
+            qapp.setStyleSheet(get_theme_style(theme))
+            image = surface.grab().toImage()
+            assert surface.bg_color() == custom_bg
+            assert image.pixelColor(4, 4) == QColor(custom_bg)
+            assert image.pixelColor(image.rect().center()) != QColor(custom_bg)
+            assert surface.camera_state() == expected_camera
+            assert surface.pan_offset() == expected_pan
     finally:
         surface.deleteLater()
         qapp.processEvents()
