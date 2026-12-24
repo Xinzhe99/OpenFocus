@@ -159,7 +159,11 @@ def draw_scale_bar(img: np.ndarray, px_um: float, position: str = "bottom-right"
     if text_align not in ("auto", "left", "center", "right"):
         text_align = "auto"
     if img.dtype != np.uint8:
+        is_float = np.issubdtype(img.dtype, np.floating)
+        peak = float(np.nanmax(img)) if (is_float and img.size) else 0.0
+        is_unit_float = bool(is_float and (not math.isfinite(peak) or peak <= 1.0 + 1e-6))
         img8 = (cv2.convertScaleAbs(img, alpha=255.0 / 65535.0) if img.dtype == np.uint16
+                else np.clip(np.rint(img * 255.0), 0, 255).astype(np.uint8) if is_unit_float
                 else np.clip(img, 0, 255).astype(np.uint8))
         drawn = draw_scale_bar(
             img8, px_um, position, color, font_family=font_family, font_size=font_size, font_bold=font_bold,
@@ -170,7 +174,12 @@ def draw_scale_bar(img: np.ndarray, px_um: float, position: str = "bottom-right"
             return img
         mask = drawn != img8 if img.ndim == 2 else np.any(drawn != img8, axis=2)
         out = img.copy()
-        out[mask] = drawn[mask].astype(np.uint16) * 257 if img.dtype == np.uint16 else drawn[mask].astype(img.dtype)
+        if img.dtype == np.uint16:
+            out[mask] = drawn[mask].astype(np.uint16) * 257
+        elif is_unit_float:
+            out[mask] = (drawn[mask].astype(np.float32) / 255.0).astype(img.dtype)
+        else:
+            out[mask] = drawn[mask].astype(img.dtype)
         return out
 
     layout = _scale_bar_layout(img, px_um, position, font_family, font_size, font_bold,

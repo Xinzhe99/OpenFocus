@@ -311,6 +311,13 @@ def _validated_roi_selection(selection):
     return {"active": True, "size": size, "rect": rect}
 
 
+def _validated_alignment_roi(rect):
+    if not isinstance(rect, (list, tuple)) or len(rect) != 4 or any(type(v) is not int for v in rect):
+        return None
+    x, y, w, h = rect
+    return [x, y, w, h] if x >= 0 and y >= 0 and w >= 8 and h >= 8 else None
+
+
 def _scalebar_cast(val, default):
     if type(default) is bool:
         return bool(val)
@@ -402,6 +409,7 @@ def _collect_state(window, *, should_cancel=None) -> Dict[str, Any]:
         frame_order.append(frame)
     capture_roi = getattr(window, "capture_roi_selection", None)
     roi = _validated_roi_selection(capture_roi()) if capture_roi is not None else None
+    align_roi = _validated_alignment_roi(getattr(window, "alignment_roi", None))
     return {
         "openfocus_project": FORMAT_VERSION, "app_version": app_display_version(),
         "sources": sources, "source_folders": [os.path.dirname(p) for p in sources],
@@ -412,6 +420,7 @@ def _collect_state(window, *, should_cancel=None) -> Dict[str, Any]:
         "source_transforms": list(getattr(window, "source_transforms", [])),
         "unrecoverable_source_changes": list(getattr(window, "unrecoverable_source_changes", [])),
         **({"roi_selection": roi} if roi is not None else {}),
+        **({"alignment_roi": align_roi} if align_roi is not None else {}),
     }
 
 
@@ -703,6 +712,8 @@ def _validate_project_body(path: str, state: Any, source_root: Optional[str],
         raise ValueError("invalid source_px_um")
     if (roi := _validated_roi_selection(state.pop("roi_selection", None))) is not None:
         state["roi_selection"] = roi
+    if (align_roi := _validated_alignment_roi(state.pop("alignment_roi", None))) is not None:
+        state["alignment_roi"] = align_roi
     settings = state.setdefault("settings", {})
     for key, msg in (("exposure_match_rgb", "invalid inter-frame RGB balancing setting"),
                      ("auto_defect_repair", "invalid automatic defect repair setting"),
@@ -942,6 +953,14 @@ def apply_project(window, state: Dict[str, Any], on_loaded=None, on_error=None, 
         _apply_after_load(window, state)
         if (roi := _validated_roi_selection(state.get("roi_selection"))) and roi["active"]:
             window.restore_roi_selection(roi)
+        align_roi = _validated_alignment_roi(state.get("alignment_roi"))
+        if align_roi is not None:
+            if callable(set_align := getattr(window, "set_alignment_roi", None)):
+                set_align(tuple(align_roi))
+            else:
+                window.alignment_roi = tuple(align_roi)
+        elif callable(clear_align := getattr(window, "clear_alignment_roi", None)):
+            clear_align(refresh=False)
         if on_loaded is not None:
             on_loaded()
 

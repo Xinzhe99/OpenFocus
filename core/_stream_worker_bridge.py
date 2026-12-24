@@ -8,10 +8,13 @@ from core.algorithms import get_fusion
 from core.frame_storage import is_mapped_frame, store_frame
 from core.fusion_diagnostics import log_effective_fusion
 from core.registration import RegistrationCancelled, apply_alignment_plan
-from core.render_context import RegistrationDetails
+from core.render_context import RegistrationDetails, RenderAlignmentMask, store_rendered_focus
 from core.stream_align_fuse import check_streaming_eligibility, stream_align_and_fuse
 from utils import performance_profile, sensor_cleanup
 from utils.image_utils import prepare_fusion_input, quantize_fuse_output
+from utils.logging_setup import get_logger
+
+logger = get_logger(__name__)
 
 
 def try_stream_render_align_fuse(worker, *, manual_cleanup: bool):
@@ -69,6 +72,24 @@ def try_stream_render_align_fuse(worker, *, manual_cleanup: bool):
         from core.fusion_live_preview import LiveFusionPreview
         live_preview = LiveFusionPreview(worker.live_preview_sink)
 
+    fusion_kwargs = {'cpu_fallback_callback': worker.cpu_fallback_signal.emit}
+    if not worker.preview and spec.depth is not None and spec.depth.render_attached:
+        def capture(positions, scale):
+            try:
+                depth = store_rendered_focus(
+                    positions, scale, positions.shape[:2], should_cancel=should_cancel)
+            except (OSError, MemoryError):
+                logger.warning('could not retain rendered focus positions', exc_info=True)
+                return
+            if depth is not None:
+                depth[0].flags.writeable = False
+                worker.rendered_depth = {
+                    'index': depth[0], 'valid_rect': depth[1], 'frame_count': len(images),
+                    'reverse_order': fusion.descriptor.sort_frames and fusion.sort_mode == 'desc',
+                    'parameters': dict(worker.fusion_parameters),
+                }
+        fusion_kwargs['focus_callback'] = capture
+
     worker.stage_signal.emit('fuse')
     started = time.monotonic()
     with profile.stage('fusion', resources=True), profile.stage('fuse'):
@@ -78,7 +99,7 @@ def try_stream_render_align_fuse(worker, *, manual_cleanup: bool):
             should_cancel=should_cancel,
             progress_callback=worker._fusion_progress(len(images)),
             live_preview=live_preview,
-            fusion_kwargs={'cpu_fallback_callback': worker.cpu_fallback_signal.emit},
+            fusion_kwargs=fusion_kwargs,
         )
     fusion_time = time.monotonic() - started
     if should_cancel():
@@ -92,6 +113,9 @@ def try_stream_render_align_fuse(worker, *, manual_cleanup: bool):
     worker.registration_details = RegistrationDetails(dispatch=())
     processed_images = apply_alignment_plan(
         frames, plan, defer_warps=True, should_cancel=should_cancel)
+    if worker.rendered_depth is not None:
+        validity = RenderAlignmentMask(processed_images, None, should_cancel)
+        worker._resolve_depth_validity(validity, None, profile, None)
     if worker.sensor_denoise and result is not None:
         result = sensor_cleanup.denoise_fused_frame(result, is_16bit=is_16bit, should_cancel=should_cancel)
     if worker.sharpen_output and result is not None:

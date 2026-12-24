@@ -420,12 +420,18 @@ class RenderManager(
         return False
 
     def start_align_crop_stack(self) -> str:
-        if self._handle_active_or_queued_start(interactive=True):
+        if self.is_pipeline_busy():
+            self._start_status = "busy"
             return "busy"
-        frames, names, included = self.window.effective_stack()
-        self._start_status = "started"
-        _run_align_crop_render_impl(self, frames, names, included, None, None, True)
-        return self._start_status
+        self._render_pending = True
+        try:
+            frames, names, included = self.window.effective_stack()
+            self._start_status = "started"
+            _run_align_crop_render_impl(self, frames, names, included, None, None, True)
+            return self._start_status
+        finally:
+            self._render_pending = False
+            self._notify_queue_idle()
 
     def _run_crop_only_render(self, stack_images, stack_filenames, included_idx, restored, queue_item, interactive) -> None:
         _run_crop_only_render_impl(self, stack_images, stack_filenames, included_idx, restored, queue_item, interactive)

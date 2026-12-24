@@ -283,20 +283,8 @@ class LabelManager:
 
     def _selected_registered_record(self):
         """Return the owning aligned OutputRecord for the active registration stack."""
-        reg_frames = getattr(self.window, "registration_results", None) or ()
-
-        def _matches(record) -> bool:
-            if record is None or getattr(record, "kind", None) != "aligned":
-                return False
-            aligned = getattr(record, "aligned_frames", None) or ()
-            return not reg_frames or (len(aligned) == len(reg_frames) and all(a is b for a, b in zip(aligned, reg_frames)))
-
-        selected = self._selected_output()
-        if _matches(selected):
-            return selected
-        if not reg_frames:
-            return None
-        return next((c for c in self._iter_output_records(reverse=True) if _matches(c)), None)
+        from controllers._export_helpers import _match_registered_record
+        return _match_registered_record(self.window, self._selected_output())
 
     def _output_record(self, output_id):
         record = self._selected_output()
@@ -1294,7 +1282,7 @@ class LabelManager:
         if target == "registered":
             images = list(getattr(window, "registration_results", None) or [])
             names = list(getattr(window, "registration_filenames", None) or names)
-            record = self._selected_output()
+            record = self._selected_registered_record()
             metadata = (
                 self._record_linear_metadata(record)
                 if record is not None and getattr(record, "kind", None) == "aligned"

@@ -85,7 +85,7 @@ def _accepts_kwarg(fn, name: str) -> bool:
     return any(p.name == name or p.kind == inspect.Parameter.VAR_KEYWORD for p in inspect.signature(fn).parameters.values())
 
 
-def _prepare_label_adder(label, labels, output_id, exif_meta, *, y_offset: int = 0):
+def _prepare_label_adder(label, labels, output_id, exif_meta_by_mode, *, y_offset: int = 0):
     from core.exif_macros import has_exif_macros
     from utils.validators import LabelAdder
 
@@ -93,13 +93,17 @@ def _prepare_label_adder(label, labels, output_id, exif_meta, *, y_offset: int =
     adder.config = _copy_cfg(label.config) if y_offset else label.config
     if y_offset:
         adder.config.y_location -= y_offset
+    extract_fn = bool(getattr(adder.config, "extract_time_from_filename", True))
+    exif_meta = exif_meta_by_mode.get(extract_fn) if isinstance(exif_meta_by_mode, dict) else exif_meta_by_mode
     if exif_meta is None and (has_exif_macros(adder.config.format) or has_exif_macros(adder.config.text)):
-        exif_meta = labels._exif_meta_for("output", 0, output_id)
+        exif_meta = labels._exif_meta_for("output", 0, output_id, extract_time_from_filename=extract_fn)
+        if isinstance(exif_meta_by_mode, dict):
+            exif_meta_by_mode[extract_fn] = exif_meta
     adder.exif_meta = exif_meta
-    return adder, exif_meta
+    return adder, exif_meta_by_mode
 
 
-def _annotation_row_bands(image_shape, record, labels, state):
+def _annotation_row_bands(image_shape, record, labels, state, *, watermark_exif=None):
     height, width = int(image_shape[0]), int(image_shape[1])
     bands, label_entries = [], []
     shape_view = np.broadcast_to(np.zeros((1, 1, 3), dtype=np.uint8), (height, width, 3))
@@ -109,9 +113,9 @@ def _annotation_row_bands(image_shape, record, labels, state):
             return None, ()
         applicable = labels.applicable_labels("output", 0, output_id=record.output_id)
         if applicable:
-            exif_meta = None
+            exif_meta_by_mode: dict[bool, dict] = {}
             for label in applicable:
-                adder, exif_meta = _prepare_label_adder(label, labels, record.output_id, exif_meta)
+                adder, exif_meta_by_mode = _prepare_label_adder(label, labels, record.output_id, exif_meta_by_mode)
                 adder.add_label_to_image(shape_view, 0, validate_only=True)
                 if adder.last_error:
                     raise ValueError(trans.t("msg_label_draw_failed_title") + ": " + adder.last_error)
@@ -145,7 +149,7 @@ def _annotation_row_bands(image_shape, record, labels, state):
     if state.get("watermark"):
         if not _accepts_kwarg(watermark.burn, "canvas_size"):
             return None, ()
-        wm_cfg = watermark._resolve_config_with_macros(state["watermark"], None, None)
+        wm_cfg = watermark._resolve_config_with_macros(state["watermark"], watermark_exif, 1)
         base = watermark.plan(wm_cfg, width, height)
         fill, _ring, _actual, _sub = watermark._stamp(
             watermark.effective_text(wm_cfg), base.font_px, wm_cfg.font_family, wm_cfg.angle, max(1, int(round(base.font_px * 0.035)))
@@ -159,7 +163,7 @@ def _annotation_row_bands(image_shape, record, labels, state):
     return _merge_row_bands(bands, height), label_entries
 
 
-def _linear_dng_annotated_image(record, labels, state, should_cancel=None):
+def _linear_dng_annotated_image(record, labels, state, should_cancel=None, *, watermark_exif=None):
     from core.registration import RegistrationCancelled
     from core.resource_policy import require_memory
     from utils.linear_dng import _RGB_TO_XYZ
@@ -174,8 +178,10 @@ def _linear_dng_annotated_image(record, labels, state, should_cancel=None):
         raise ValueError(trans.t("linear_dng_complex_annotations"))
     check_cancel()
 
+    if state.get("watermark") and watermark_exif is None:
+        watermark_exif = watermark.context_exif_meta(None, target="output", record=record)
     height, width = image.shape[:2]
-    bands, label_entries = _annotation_row_bands(image.shape, record, labels, state)
+    bands, label_entries = _annotation_row_bands(image.shape, record, labels, state, watermark_exif=watermark_exif)
     matrix = np.asarray(metadata.color_matrix, dtype=np.float64) @ _RGB_TO_XYZ
     matrix /= matrix.sum(axis=1)[:, None]
     wb = 1.0 / np.asarray(metadata.as_shot_neutral, dtype=np.float64)
@@ -199,7 +205,7 @@ def _linear_dng_annotated_image(record, labels, state, should_cancel=None):
         if not bands:
             return image.copy()
         require_memory(image.nbytes * 2 + max(y1 - y0 for y0, y1 in bands) * width * 80)
-        result, exif_meta = image.copy(), None
+        result, exif_meta_by_mode = image.copy(), {}
         for y0, y1 in bands:
             check_cancel()
             original = _develop_linear_fast(image[y0:y1], metadata, should_cancel=check_cancel)
@@ -207,14 +213,17 @@ def _linear_dng_annotated_image(record, labels, state, should_cancel=None):
             painted = original
             if state.get("labels") and label_entries:
                 for lbl in (lbl for by0, by1, lbl in label_entries if by1 > y0 and by0 < y1):
-                    adder, exif_meta = _prepare_label_adder(lbl, labels, record.output_id, exif_meta, y_offset=y0)
+                    adder, exif_meta_by_mode = _prepare_label_adder(lbl, labels, record.output_id, exif_meta_by_mode, y_offset=y0)
                     painted = adder.add_label_to_image(painted, 0)
                     if adder.last_error:
                         raise ValueError(trans.t("msg_label_draw_failed_title") + ": " + adder.last_error)
             if state.get("scale"):
                 painted = scalebar.burn(painted, state["scale"], strict=True, canvas_size=(width, height), origin=(0, y0))
             if state.get("watermark"):
-                painted = watermark.burn(painted, state["watermark"], canvas_size=(width, height), origin=(0, y0), should_cancel=check_cancel)
+                painted = watermark.burn(
+                    painted, state["watermark"], canvas_size=(width, height), origin=(0, y0),
+                    exif_meta=watermark_exif, value=1, should_cancel=check_cancel,
+                )
             apply_band_diff(result, y0, y1, original, painted)
         return result
 
@@ -223,7 +232,7 @@ def _linear_dng_annotated_image(record, labels, state, should_cancel=None):
     check_cancel()
     annotated = scalebar.burn(labels.prepare_bgr_image("output", display, 0, output_id=record.output_id), state["scale"], strict=True)
     if state.get("watermark"):
-        annotated = watermark.burn(annotated, state["watermark"], should_cancel=check_cancel)
+        annotated = watermark.burn(annotated, state["watermark"], exif_meta=watermark_exif, value=1, should_cancel=check_cancel)
     check_cancel()
     result = image.copy()
     apply_band_diff(result, 0, height, display, annotated)
@@ -233,11 +242,11 @@ def _linear_dng_annotated_image(record, labels, state, should_cancel=None):
 class LinearDngExportWorker(QThread):
     completed = pyqtSignal(bool, str)
 
-    def __init__(self, path, record, labels, annotation_state, *, px_size_um=None, exif=b""):
+    def __init__(self, path, record, labels, annotation_state, *, px_size_um=None, exif=b"", watermark_exif=None):
         super().__init__()
         self.path, self.record, self.labels = path, record, labels
         self.annotation_state, self.px_size_um, self._cancelled = annotation_state, px_size_um, threading.Event()
-        self.exif = exif
+        self.exif, self.watermark_exif = exif, watermark_exif
 
     def cancel(self):
         self._cancelled.set()
@@ -247,7 +256,9 @@ class LinearDngExportWorker(QThread):
             image = _source_frames.resolve_frame(self.record.image)
             if self.annotation_state.get("labels") or self.annotation_state.get("scale") or self.annotation_state.get("watermark"):
                 try:
-                    image = _linear_dng_annotated_image(self.record, self.labels, self.annotation_state, self._cancelled.is_set)
+                    image = _linear_dng_annotated_image(
+                        self.record, self.labels, self.annotation_state, self._cancelled.is_set, watermark_exif=self.watermark_exif,
+                    )
                 except Exception as exc:
                     raise ValueError(f"{trans.t('linear_dng_annotations')}: {exc}") from exc
             from utils.linear_dng import write_linear_dng
@@ -730,7 +741,13 @@ class OutputManager:
     def refresh_annotation_export_state(self):
         for row, _item, record in self._iter_rows():
             if record is not None:
-                record.annotations_changed = bool(record.exported_annotations is not None and record.exported_annotations != self._annotation_state(record))
+                if record.exported_annotations is not None:
+                    try:
+                        record.annotations_changed = record.exported_annotations != self._annotation_state(record)
+                    except ValueError:
+                        record.annotations_changed = True
+                else:
+                    record.annotations_changed = False
                 self._refresh_output_tooltip(row)
 
     def protected_records(self) -> list[OutputRecord]:
@@ -1064,13 +1081,14 @@ class OutputManager:
         for original, record in snapshots:
             name = window.export_manager.filename_from_label(record.label)
             path = os.path.join(folder, os.path.splitext(name)[0] + (extension or ".png"))
-            state = self._annotation_state(record, labels)
-            if record.kind == "aligned":
-                aligned_entries.append((original, record, path, state))
-                continue
             try:
+                state = self._annotation_state(record, labels)
+                if record.kind == "aligned":
+                    aligned_entries.append((original, record, path, state))
+                    continue
                 self._validate_export_path(path, record)
-                prepared_images.append((original, record, path, scalebar.export_cfg(window, record=record), scalebar.calibration_px_um(window, record), state))
+                wm_exif = watermark.context_exif_meta(window, target="output", record=record) if state.get("watermark") else None
+                prepared_images.append((original, record, path, scalebar.export_cfg(window, record=record), scalebar.calibration_px_um(window, record), state, wm_exif))
             except Exception as exc:
                 failed.append((path or record.label, image_write_error_text(exc)))
 
@@ -1082,12 +1100,12 @@ class OutputManager:
 
             def write_all_images():
                 outcomes, total = [], len(prepared_images)
-                for idx, (original, record, path, cfg, calibration, state) in enumerate(prepared_images):
+                for idx, (original, record, path, cfg, calibration, state, wm_exif) in enumerate(prepared_images):
                     if progress.cancelled:
                         break
                     try:
                         saved = publish_unique(
-                            path, lambda staged, r=record, c=cfg, cal=calibration, s=state: self._write_record_pixels(r, staged, labels, c, cal, s, should_cancel=should_cancel),
+                            path, lambda staged, r=record, c=cfg, cal=calibration, s=state, we=wm_exif: self._write_record_pixels(r, staged, labels, c, cal, s, should_cancel=should_cancel, wm_exif=we),
                             should_cancel=should_cancel,
                         )
                         outcomes.append((original, record, saved, state, None))
@@ -1133,8 +1151,9 @@ class OutputManager:
         self._validate_export_path(path, record)
         progress = PixelProgress()
         cfg, calibration, state = scalebar.export_cfg(self.window, record=record), scalebar.calibration_px_um(self.window, record), self._annotation_state(record, labels)
+        wm_exif = watermark.context_exif_meta(self.window, target="output", record=record) if state.get("watermark") else None
         return run_pixel_worker(self.window, trans.t("action_save"),
-            lambda: self._write_record_pixels(record, path, labels, cfg, calibration, state, should_cancel=lambda: progress.cancelled, float32_tiff=float32_tiff),
+            lambda: self._write_record_pixels(record, path, labels, cfg, calibration, state, should_cancel=lambda: progress.cancelled, float32_tiff=float32_tiff, wm_exif=wm_exif),
             progress=progress, cancellable=True)
 
     def _record_export_exif(self, record):
@@ -1143,7 +1162,7 @@ class OutputManager:
         context = getattr(record, "context", None)
         return getattr(context, "source_exif", b"") or getattr(record, "source_exif", b"") or b""
 
-    def _write_record_pixels(self, record, path, labels, cfg, calibration, state, *, should_cancel=None, float32_tiff: bool = False):
+    def _write_record_pixels(self, record, path, labels, cfg, calibration, state, *, should_cancel=None, float32_tiff: bool = False, wm_exif=None):
         image = _source_frames.resolve_frame(record.image, should_cancel=should_cancel)
         if image is None: raise ValueError(trans.t("msg_no_valid_image_text"))
         metadata, ext = record.linear_dng_metadata, os.path.splitext(path)[1].lower()
@@ -1153,7 +1172,7 @@ class OutputManager:
                 raise ValueError(trans.t("linear_dng_export_failed"))
             if state["labels"] or state["scale"] or state.get("watermark"):
                 try:
-                    image = _linear_dng_annotated_image(record, labels, state, should_cancel=should_cancel)
+                    image = _linear_dng_annotated_image(record, labels, state, should_cancel=should_cancel, watermark_exif=wm_exif)
                 except Exception as exc:
                     raise ValueError(f"{trans.t('linear_dng_annotations')}: {exc}") from exc
             try:
@@ -1170,7 +1189,12 @@ class OutputManager:
         if not record.annotations_baked:
             image = scalebar.burn(labels.prepare_bgr_image("output", image, 0, output_id=record.output_id), cfg, strict=True)
         if (wm_cfg := state.get("watermark")):
-            image = watermark.burn(image, wm_cfg, exif_meta=watermark.context_exif_meta(self.window, target="output", record=record), value=1)
+            exif_meta = wm_exif if wm_exif is not None else watermark.context_exif_meta(self.window, target="output", record=record)
+            try:
+                image = watermark.burn(image, wm_cfg, exif_meta=exif_meta, value=1, should_cancel=should_cancel)
+            except watermark.WatermarkCancelled as exc:
+                from core.registration import RegistrationCancelled
+                raise RegistrationCancelled() from exc
         strip_exif = bool(getattr(self.window, "strip_exif_on_export", False))
         baked_path = record.export_path if record.annotations_baked else ""
         if baked_path:
@@ -1291,7 +1315,7 @@ class OutputManager:
                     return ""
         return path
 
-    def _share_preview_pixels(self, record, labels):
+    def _share_preview_pixels(self, record, labels, *, wm_exif=None):
         image = _source_frames.resolve_frame(record.image)
         if image is None:
             raise ValueError(trans.t("msg_no_valid_image_text"))
@@ -1306,7 +1330,8 @@ class OutputManager:
         if not record.annotations_baked:
             image = scalebar.burn(labels.prepare_bgr_image("output", image, 0, output_id=record.output_id), scalebar.export_cfg(self.window, record=record), strict=True)
         if wm_cfg is not None:
-            image = watermark.burn(image, wm_cfg)
+            exif_meta = wm_exif if wm_exif is not None else watermark.context_exif_meta(self.window, target="output", record=record)
+            image = watermark.burn(image, wm_cfg, exif_meta=exif_meta, value=1)
         if alpha is not None:
             image = composite_transparent_for_display(image, alpha=alpha)
         display = to_display_uint8(image)
@@ -1366,7 +1391,8 @@ class OutputManager:
         self._share_preview_active, window = True, self.window
         try:
             labels, snapshot = window.label_manager.snapshot(), record.snapshot_for_export()
-            jpeg = run_pixel_worker(window, trans.t("share_copy_preview"), lambda: encode_jpeg_preview(self._share_preview_pixels(snapshot, labels)), show_progress=True)
+            wm_exif = watermark.context_exif_meta(window, target="output", record=snapshot) if watermark.export_cfg(window, target="output", record=snapshot) else None
+            jpeg = run_pixel_worker(window, trans.t("share_copy_preview"), lambda: encode_jpeg_preview(self._share_preview_pixels(snapshot, labels, wm_exif=wm_exif)), show_progress=True)
             if not set_clipboard_payload(jpeg_mime_data(jpeg)):
                 show_error_box(window, trans.t("msg_share_failed_title"), trans.t("msg_share_clipboard_failed"))
                 return
@@ -1624,7 +1650,8 @@ class OutputManager:
         self._validate_export_path(path, record)
         px_size_um = scalebar.calibration_px_um(self.window, record) if px_size_um is None else px_size_um
         state = self._annotation_state(record, labels)
-        worker, progress = LinearDngExportWorker(path, record, labels, state, px_size_um=px_size_um, exif=self._record_export_exif(record)), None
+        wm_exif = watermark.context_exif_meta(self.window, target="output", record=record) if state.get("watermark") else None
+        worker, progress = LinearDngExportWorker(path, record, labels, state, px_size_um=px_size_um, exif=self._record_export_exif(record), watermark_exif=wm_exif), None
         if show_progress:
             progress = QProgressDialog(trans.t("action_save"), trans.t("btn_cancel"), 0, 0, self.window)
             show_waiting(progress)
@@ -1708,8 +1735,14 @@ class OutputManager:
                 self.start_linear_dng_export(record, original, file_path, labels)
                 return
             started = monotonic()
+            from core.registration import RegistrationCancelled
             try:
                 self._write_record(record, file_path, labels, float32_tiff=(selected_filter == tiff32_filter))
+            except (RegistrationCancelled, watermark.WatermarkCancelled):
+                record_feature("export_image", "cancelled")
+                if not _window_unavailable(window):
+                    window.statusBar().showMessage(trans.t("compare_cancelled"), 8000)
+                return
             except Exception as exc:
                 record_feature("export_image", "failed", error_code=exc)
                 raise
