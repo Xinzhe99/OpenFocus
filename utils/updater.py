@@ -540,7 +540,14 @@ def check_async(current_version: str, on_result: Callable[..., None], quiet: boo
                     on_result(*args)
             elif not quiet:
                 on_result("latest", tag or "", url)
-        except Exception:
+        except Exception as exc:
+            from utils.tls import classify_network_error
+            _logger.warning(
+                "Update check failed (%s: %s)",
+                classify_network_error(exc),
+                type(exc).__name__,
+            )
+            _logger.debug("Update check failure details", exc_info=True)
             if not quiet:
                 on_result("error", "", RELEASES_PAGE_URL)
     threading.Thread(target=worker, daemon=True, name="update-check").start()

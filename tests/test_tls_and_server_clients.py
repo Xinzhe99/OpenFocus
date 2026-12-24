@@ -563,3 +563,195 @@ def test_create_ssl_context_builds_once_under_concurrent_calls(monkeypatch):
     assert not errors
     assert builds == 1
     assert len(results) == 4 and all(item is sentinel for item in results)
+
+
+def _dual_stack_infos():
+    return [
+        (socket.AF_INET6, socket.SOCK_STREAM, 6, "", ("2606:4700:3033::6815:9cf", 443, 0, 0)),
+        (socket.AF_INET6, socket.SOCK_STREAM, 6, "", ("2606:4700:3032::ac43:8307", 443, 0, 0)),
+        (socket.AF_INET, socket.SOCK_STREAM, 6, "", ("104.21.9.207", 443)),
+    ]
+
+
+def test_dual_stack_falls_back_from_ipv6_tls_eof_to_ipv4_and_caches_preference(monkeypatch):
+    tls.clear_ipv4_fallback_cache()
+    attempts = []
+    closed_sockets = []
+
+    class FakeSocket:
+        def __init__(self, family, socktype, proto):
+            self.family = family
+            self.timeouts = []
+            self.peer = None
+            self.closed = False
+
+        def settimeout(self, value):
+            self.timeouts.append(value)
+
+        def setsockopt(self, level, optname, value):
+            pass
+
+        def connect(self, sockaddr):
+            self.peer = sockaddr
+
+        def close(self):
+            self.closed = True
+            closed_sockets.append(self)
+
+    class FakeContext:
+        def wrap_socket(self, sock, server_hostname=None):
+            assert server_hostname == "openfocus.top"
+            attempts.append((sock.family, sock.peer, list(sock.timeouts)))
+            if sock.family == socket.AF_INET6:
+                raise ssl.SSLEOFError(8, "EOF occurred in violation of protocol")
+            return sock
+
+    monkeypatch.setattr(socket, "getaddrinfo", lambda *a, **k: _dual_stack_infos())
+    monkeypatch.setattr(socket, "socket", FakeSocket)
+    try:
+        conn1 = tls._DualStackHTTPSConnection("openfocus.top", 443, timeout=10.0, context=FakeContext())
+        conn1.connect()
+        assert [a[0] for a in attempts] == [socket.AF_INET6, socket.AF_INET]
+        assert attempts[0][2] == [tls._IPV6_PROBE_TIMEOUT_S]
+        assert conn1.sock.timeouts[-1] == 10.0
+        assert len(closed_sockets) == 1 and closed_sockets[0].family == socket.AF_INET6
+
+        attempts.clear()
+        conn2 = tls._DualStackHTTPSConnection("openfocus.top", 443, timeout=10.0, context=FakeContext())
+        conn2.connect()
+        assert [a[0] for a in attempts] == [socket.AF_INET]
+    finally:
+        tls.clear_ipv4_fallback_cache()
+
+
+def test_dual_stack_does_not_fallback_on_cert_verification_error(monkeypatch):
+    tls.clear_ipv4_fallback_cache()
+    attempts = []
+    closed = []
+
+    class FakeSocket:
+        def __init__(self, family, socktype, proto):
+            self.family = family
+
+        def settimeout(self, value):
+            pass
+
+        def setsockopt(self, level, optname, value):
+            pass
+
+        def connect(self, sockaddr):
+            pass
+
+        def close(self):
+            closed.append(self.family)
+
+    class FakeContext:
+        def wrap_socket(self, sock, server_hostname=None):
+            attempts.append(sock.family)
+            raise ssl.SSLCertVerificationError(1, "unable to get local issuer")
+
+    monkeypatch.setattr(socket, "getaddrinfo", lambda *a, **k: _dual_stack_infos())
+    monkeypatch.setattr(socket, "socket", FakeSocket)
+    try:
+        conn = tls._DualStackHTTPSConnection("openfocus.top", 443, timeout=10.0, context=FakeContext())
+        with pytest.raises(ssl.SSLCertVerificationError):
+            conn.connect()
+        assert attempts == [socket.AF_INET6]
+        assert closed == [socket.AF_INET6]
+        assert not tls._prefer_ipv4("openfocus.top", 443)
+    finally:
+        tls.clear_ipv4_fallback_cache()
+
+
+def test_dual_stack_cached_ipv4_falls_back_to_ipv6_and_clears_cache(monkeypatch):
+    tls.clear_ipv4_fallback_cache()
+    tls._remember_ipv4_fallback("openfocus.top", 443)
+    attempts = []
+
+    class FakeSocket:
+        def __init__(self, family, socktype, proto):
+            self.family = family
+
+        def settimeout(self, value):
+            pass
+
+        def setsockopt(self, level, optname, value):
+            pass
+
+        def connect(self, sockaddr):
+            attempts.append(self.family)
+            if self.family == socket.AF_INET:
+                raise ConnectionRefusedError("ipv4 down")
+
+        def close(self):
+            pass
+
+    class FakeContext:
+        def wrap_socket(self, sock, server_hostname=None):
+            return sock
+
+    monkeypatch.setattr(socket, "getaddrinfo", lambda *a, **k: _dual_stack_infos())
+    monkeypatch.setattr(socket, "socket", FakeSocket)
+    try:
+        conn = tls._DualStackHTTPSConnection("openfocus.top", 443, timeout=5.0, context=FakeContext())
+        conn.connect()
+        assert attempts == [socket.AF_INET, socket.AF_INET6]
+        assert conn.sock.family == socket.AF_INET6
+        assert not tls._prefer_ipv4("openfocus.top", 443)
+    finally:
+        tls.clear_ipv4_fallback_cache()
+
+
+def test_dual_stack_stops_retrying_when_timeout_budget_exhausted(monkeypatch):
+    tls.clear_ipv4_fallback_cache()
+    clock = [100.0]
+    attempts = []
+
+    class FakeSocket:
+        def __init__(self, family, socktype, proto):
+            self.family = family
+
+        def settimeout(self, value):
+            pass
+
+        def setsockopt(self, level, optname, value):
+            pass
+
+        def connect(self, sockaddr):
+            attempts.append(self.family)
+            clock[0] += 6.0
+            raise TimeoutError("timed out")
+
+        def close(self):
+            pass
+
+    monkeypatch.setattr(socket, "getaddrinfo", lambda *a, **k: _dual_stack_infos())
+    monkeypatch.setattr(socket, "socket", FakeSocket)
+    monkeypatch.setattr(tls.time, "monotonic", lambda: clock[0])
+    try:
+        conn = tls._DualStackHTTPSConnection("openfocus.top", 443, timeout=5.0, context=SimpleNamespace())
+        with pytest.raises(TimeoutError):
+            conn.connect()
+        assert attempts == [socket.AF_INET6]
+    finally:
+        tls.clear_ipv4_fallback_cache()
+
+
+def test_open_url_with_real_stdlib_urlopen_uses_dual_stack_https_handler(monkeypatch):
+    seen_handlers = []
+
+    class FakeOpener:
+        def open(self, request, timeout=None):
+            return SimpleNamespace(status=200)
+
+    monkeypatch.setattr(urllib.request, "getproxies", lambda: {})
+    monkeypatch.setattr(
+        urllib.request,
+        "build_opener",
+        lambda *handlers: seen_handlers.extend(handlers) or FakeOpener(),
+    )
+    req = urllib.request.Request("https://openfocus.top/api/updates")
+    resp = tls.open_url(tls._REAL_STDLIB_URLOPEN, req, timeout=5)
+    assert resp.status == 200
+    assert any(isinstance(h, tls._DualStackHTTPSHandler) for h in seen_handlers)
+    assert any(isinstance(h, tls._HTTPProxyHandler) for h in seen_handlers)

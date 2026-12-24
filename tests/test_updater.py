@@ -392,6 +392,22 @@ class TestCheckAsyncContract:
         assert seen[0][0] == "latest"
         assert seen[0][2] == "https://x/releases/tag/v1.0"
 
+    def test_error_state_logs_classified_network_failure(self, monkeypatch, caplog):
+        import logging
+        import ssl
+        import urllib.error
+
+        def boom(*_args, **_kwargs):
+            raise urllib.error.URLError(ssl.SSLEOFError(8, "EOF occurred in violation of protocol"))
+
+        monkeypatch.setattr("utils.updater.fetch_latest_release", boom)
+        seen = []
+        with caplog.at_level(logging.WARNING, logger="openfocus.utils.updater"):
+            check_async("2.2.1", lambda *args: seen.append(args))
+            _wait_for(seen)
+        assert seen[0][0] == "error"
+        assert any("tls" in rec.message and "URLError" in rec.message for rec in caplog.records)
+
 
 def _wait_for(events, timeout_s=5.0):
     import time
