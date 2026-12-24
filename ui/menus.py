@@ -187,15 +187,15 @@ def _stack_export_entries(window: QMainWindow, suffix: str, target_type: str, fo
         folder_opts["shortcut"] = folder_shortcut
     return (
         (f"action_save_folder_{suffix}", folder_slot, folder_opts),
-        (f"action_save_gif_{suffix}", lambda t=target_type: window.export_manager.save_as_gif(target_type=t), {"text_key": "action_save_gif", "trans_key": "action_save_gif"}),
-        (f"action_save_mtiff_{suffix}", lambda t=target_type: window.export_manager.save_stack_as_multipage_tiff(t), {"text_key": "action_save_multipage_tiff", "trans_key": "action_save_multipage_tiff"}),
-        (f"action_save_video_{suffix}", lambda t=target_type: window.export_manager.save_as_video(target_type=t), {"text_key": "action_save_video", "trans_key": "action_save_video"}),
+        (f"action_save_gif_{suffix}", lambda _checked=False, t=target_type: window.export_manager.save_as_gif(target_type=t), {"text_key": "action_save_gif", "trans_key": "action_save_gif"}),
+        (f"action_save_mtiff_{suffix}", lambda _checked=False, t=target_type: window.export_manager.save_stack_as_multipage_tiff(t), {"text_key": "action_save_multipage_tiff", "trans_key": "action_save_multipage_tiff"}),
+        (f"action_save_video_{suffix}", lambda _checked=False, t=target_type: window.export_manager.save_as_video(target_type=t), {"text_key": "action_save_video", "trans_key": "action_save_video"}),
     )
 
 
 def _target_remove_entries(action_prefix: str, text_prefix: str, remover, targets: tuple[str, ...]) -> tuple:
     entries: list = [
-        (f"{action_prefix}{where}", lambda w=where: remover(w), {"text_key": f"{text_prefix}{where}", "trans_key": f"{text_prefix}{where}"})
+        (f"{action_prefix}{where}", lambda _checked=False, w=where: remover(w), {"text_key": f"{text_prefix}{where}", "trans_key": f"{text_prefix}{where}"})
         for where in targets
     ]
     entries.append(None)
@@ -239,6 +239,8 @@ def setup_menus(window: QMainWindow) -> None:
 
     file_menu = _add_submenu(menubar, window, "menu_file")
     _populate(file_menu, window, (
+        ("action_new_window", _safe_call(window, "open_new_window"), {"shortcut": "Ctrl+Shift+N", "trans_key": "action_new_window"}),
+        None,
         ("action_open_folder", window.open_folder_dialog, {"shortcut": "Ctrl+O"}),
         ("action_open_frames", window.source_manager.prompt_and_load_frames),
         ("action_open_video", window.open_video_dialog, {"shortcut": "Ctrl+Shift+O"}),

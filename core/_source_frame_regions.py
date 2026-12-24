@@ -246,6 +246,18 @@ def _try_resolve_region_direct(frame, x, y, width, height, *, channels=None, sho
                 return None
             region = processor(pixels, should_cancel=should_cancel)
         return region if tc is None else region[..., :tc]
+    if isinstance(processor, partial) and processor.func is _oa.apply_alignment_region:
+        kw = processor.keywords
+        target_obj = kw.get('transform')
+        if isinstance(target_obj, _oa.AlignmentTransform) and 'x' in kw and 'y' in kw:
+            region = _oa.apply_alignment_region(
+                target.source, target_obj, int(kw['x']) + tx, int(kw['y']) + ty, tw, th,
+                channels=tc, interpolation=kw.get('interpolation'),
+                should_cancel=_merge_cancel_callbacks(should_cancel, kw.get('should_cancel')),
+                canvas_shape=kw.get('canvas_shape'),
+            )
+            _sf._check_resolution_cancel(should_cancel)
+            return region
     if (warp := _sf._match_alignment_processor(processor)) is None:
         return None
     kind, target_obj, interp, proc_cancel = warp

@@ -213,12 +213,19 @@ def _downscale_video_frame(frame: np.ndarray, scale_factor: float) -> np.ndarray
     return frame
 
 
-def _decode_video_file(video_path: str, scale: float, pixels_path: Path, on_progress=None):
+def _decode_video_file(video_path: str, scale: float, pixels_path: Path, on_progress=None,
+                       frame_range=None, min_frames: int = 1):
+    from core.batch_frame_range import BatchFrameRange, MODE_RANGE, MODE_TRIM
     video_path = os.fspath(video_path)
     if not os.path.isfile(video_path):
         return False, "Video file does not exist", []
     if not is_video_file(video_path):
         return False, f"Unsupported video format: {os.path.splitext(video_path)[1].lower()}", []
+    range_cfg = BatchFrameRange.from_dict(frame_range)
+    active_range = range_cfg.is_active
+    skip_leading = (range_cfg.start - 1) if range_cfg.mode == MODE_RANGE else (range_cfg.trim_start if range_cfg.mode == MODE_TRIM else 0)
+    stop_exclusive = range_cfg.end if (range_cfg.mode == MODE_RANGE and range_cfg.end > 0) else 0
+    trim_trailing = range_cfg.trim_end if range_cfg.mode == MODE_TRIM else 0
     cap, used_ffmpeg = _open_video_capture(video_path)
     layouts, frame_index, verified_bytes, written_bytes, directory = [], 0, 0, 0, pixels_path.parent
     total_frames = 0
@@ -231,15 +238,31 @@ def _decode_video_file(video_path: str, scale: float, pixels_path: Path, on_prog
         total_frames = _safe_frame_count(cap)
         if on_progress is not None:
             on_progress(0, total_frames)
+        if ret and frame is not None and frame.size > 0 and skip_leading > 0:
+            # Frame 0 was already read; advance remaining leading frames cheaply via grab().
+            frame_index = 1
+            while frame_index < skip_leading and frame_index < _MAX_STREAM_FRAMES:
+                if not cap.grab():
+                    ret, frame = False, None
+                    break
+                frame_index += 1
+            if ret:
+                ret, frame = cap.read()
         with pixels_path.open('wb', buffering=0) as stream:
             fd = stream.fileno()
             while ret and frame is not None and frame.size > 0 and frame_index < _MAX_STREAM_FRAMES:
+                if stop_exclusive > 0 and frame_index >= stop_exclusive:
+                    break
                 scaled = _downscale_video_frame(frame, scale)
                 needed = scaled.nbytes
                 if written_bytes + needed > verified_bytes:
+                    remaining_est = (
+                        (stop_exclusive - frame_index) if stop_exclusive > 0
+                        else (max(0, total_frames - frame_index) if 1 < total_frames <= _MAX_STREAM_FRAMES else 0)
+                    )
                     reserve_ahead = max(
                         needed, _SPACE_CHECK_QUANTUM,
-                        needed * total_frames if frame_index == 0 and 1 < total_frames <= _MAX_STREAM_FRAMES else 0,
+                        needed * remaining_est if len(layouts) == 0 and remaining_est > 1 else 0,
                     )
                     try:
                         _ensure_disk_space(directory, reserve_ahead)
@@ -252,13 +275,22 @@ def _decode_video_file(video_path: str, scale: float, pixels_path: Path, on_prog
                 frame_index += 1
                 if on_progress is not None:
                     on_progress(frame_index, max(total_frames, frame_index) if total_frames > 0 else 0)
+                if stop_exclusive > 0 and frame_index >= stop_exclusive:
+                    break
                 ret, frame = cap.read()
     finally:
         cap.release()
-    if not frame_index:
+    if not frame_index and not layouts:
         return False, "No frames could be extracted from the video", []
-    message = f"Loaded {frame_index} frame(s) from video" + (
-        f" (expected: {total_frames})" if 0 < total_frames and frame_index < total_frames else "")
+    if trim_trailing > 0:
+        layouts = layouts[:-trim_trailing] if len(layouts) > trim_trailing else []
+    if active_range and len(layouts) < max(1, int(min_frames)):
+        actual_total = max(total_frames, frame_index)
+        return False, f"Frame range left {len(layouts)} of {actual_total} frame(s); at least {max(1, int(min_frames))} required", []
+    if not layouts:
+        return False, "No frames could be extracted from the video", []
+    message = f"Loaded {len(layouts)} frame(s) from video" + (
+        f" (expected: {total_frames})" if not active_range and 0 < total_frames and frame_index < total_frames else "")
     if on_progress is not None:
         on_progress(frame_index, frame_index)
     return True, message, layouts
@@ -368,19 +400,26 @@ def _run_child(target, args, should_cancel, *, on_poll=None):
     finally:
         _reap_process(process)
 
-def _write_decode_result(video_path, scale, pixels_path, result_path, on_progress):
+def _write_decode_result(video_path, scale, pixels_path, result_path, on_progress,
+                         frame_range=None, min_frames: int = 1):
     try:
-        ok, message, layouts = _decode_video_file(video_path, scale, Path(pixels_path), on_progress)
+        ok, message, layouts = _decode_video_file(
+            video_path, scale, Path(pixels_path), on_progress,
+            frame_range=frame_range, min_frames=min_frames,
+        )
     except Exception as exc:
         ok, message, layouts = False, str(exc), []
     with Path(result_path).open('w', encoding='utf-8') as stream:
         json.dump((ok, message, layouts if ok else []), stream)
 
-def _decode_video_child(video_path, scale, pixels_path, result_path, progress=None):
+def _decode_video_child(video_path, scale, pixels_path, result_path, progress=None,
+                        frame_range=None, min_frames: int = 1):
     def report(done, total):
         progress[1] = min(max(0, int(total)), _MAX_REPORTED_FRAMES)
         progress[0] = min(max(0, int(done)), _MAX_REPORTED_FRAMES)
-    _write_decode_result(video_path, scale, pixels_path, result_path, report if progress is not None else None)
+    _write_decode_result(video_path, scale, pixels_path, result_path,
+                         report if progress is not None else None,
+                         frame_range=frame_range, min_frames=min_frames)
 
 def _video_session_child(connection):
     try:
@@ -392,7 +431,9 @@ def _video_session_child(connection):
             if request is None or request[0] == 'shutdown':
                 break
             if request[0] == 'decode':
-                _, video_path, scale, pixels_path, result_path, want_progress = request
+                _, video_path, scale, pixels_path, result_path, want_progress, *extra = request
+                frame_range = extra[0] if len(extra) >= 1 else None
+                min_frames = int(extra[1]) if len(extra) >= 2 else 1
                 last_emit = 0.0
 
                 def on_progress(done, total):
@@ -402,7 +443,8 @@ def _video_session_child(connection):
                         connection.send(('progress', int(done), int(total)))
 
                 _write_decode_result(video_path, scale, pixels_path, result_path,
-                                     on_progress if want_progress else None)
+                                     on_progress if want_progress else None,
+                                     frame_range=frame_range, min_frames=min_frames)
                 connection.send(('done',))
             elif request[0] == 'thumbnail':
                 _, video_path, scale_factor, max_edge = request
@@ -498,12 +540,14 @@ class VideoDecodeSession:
         return None, None
 
     def decode(self, video_path: str, scale: float, pixels_path: Path,
-               result_path: Path, should_cancel, progress_callback=None):
+               result_path: Path, should_cancel, progress_callback=None, *,
+               frame_range=None, min_frames: int = 1):
         """Run one decode inside the warm child. Return exit code or None on cancel."""
         if should_cancel():
             return None
         self._send(('decode', os.fspath(video_path), float(scale),
-                    str(pixels_path), str(result_path), progress_callback is not None))
+                    str(pixels_path), str(result_path), progress_callback is not None,
+                    frame_range, int(min_frames)))
 
         def handle(msg):
             if msg[0] == 'progress' and progress_callback is not None:
@@ -543,7 +587,8 @@ def extract_video_thumbnail(video_path: str, scale_factor: float = 1.0, should_c
     with VideoDecodeSession() as own_session:
         return own_session.thumbnail(video_path, scale_factor, should_cancel, max_edge=max_edge)
 
-def load_video(video_path, scale, should_cancel, progress_callback=None, *, session=None):
+def load_video(video_path, scale, should_cancel, progress_callback=None, *, session=None,
+               frame_range=None, min_frames: int = 1):
     """Return ordered video frames in storage owned by the stack on success."""
     from core import frame_storage, scratch_registry
     directory = Path(tempfile.mkdtemp(prefix='openfocus-video-', dir=frame_storage.storage_directory()))
@@ -567,11 +612,13 @@ def load_video(video_path, scale, should_cancel, progress_callback=None, *, sess
             scratch_registry.register(path)
         if session is not None:
             code = session.decode(video_path, scale, pixels_path, result_path,
-                                  should_cancel, progress_callback=progress_callback)
+                                  should_cancel, progress_callback=progress_callback,
+                                  frame_range=frame_range, min_frames=min_frames)
         else:
             if progress_callback is not None:
                 progress = _SPAWN.Array('i', 2, lock=False)
-            code = _run_child(_decode_video_child, (video_path, scale, pixels_path, result_path, progress),
+            code = _run_child(_decode_video_child,
+                              (video_path, scale, pixels_path, result_path, progress, frame_range, int(min_frames)),
                               should_cancel, on_poll=poll_progress if progress is not None else None)
         if code is None or should_cancel():
             return False, 'CANCELLED', []

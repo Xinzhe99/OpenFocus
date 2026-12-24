@@ -329,6 +329,8 @@ class ToolDialogsMixin:
                 restore_default_settings(self)
                 self.lbl_source_img.reset_magnifier_settings()
                 self.lbl_result_img.reset_magnifier_settings()
+                if hasattr(self, "file_list") and hasattr(self.file_list, "set_thumbnail_size"):
+                    self.file_list.set_thumbnail_size()
                 self.wipe_widget.set_divider_ratio()
                 configure_storage_directory(self.storage_directory)
                 self.drag_export_format = ".jpg"

@@ -18,6 +18,14 @@ from utils.settings_store import get_last_dialog_dir, set_last_dialog_dir
 class ProjectSessionMixin:
     """Project/template open & save dialogs, demo stack loading, and recent menus."""
 
+    def open_new_window(self) -> None:
+        from ui.app_bootstrap import spawn_new_window
+        from utils.logging_setup import log_action
+        ok = spawn_new_window()
+        log_action("new_window", launched=ok)
+        if not ok:
+            show_warning_box(self, trans.t("msg_error"), trans.t("new_window_launch_failed"))
+
     def open_project_dialog(self) -> None:
         from utils.project_file import PROJECT_SUFFIX
         if not self._confirm_discard_project_changes("msg_discard_unsaved_project"):

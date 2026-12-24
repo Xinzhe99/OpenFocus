@@ -5,7 +5,7 @@ import os
 import tempfile
 from typing import Any, Optional, Tuple
 
-from PyQt6.QtCore import QSignalBlocker, QSize, Qt, QThread, QTimer, pyqtSignal
+from PyQt6.QtCore import QSignalBlocker, QSize, Qt, QThread, pyqtSignal
 from PyQt6.QtGui import QIcon, QKeySequence, QShortcut
 import PyQt6.QtWidgets as _qt_widgets
 from PyQt6.QtWidgets import (
@@ -20,6 +20,7 @@ from core.algorithms import (
 )
 from core.video_import import expand_batch_video_folders, is_video_file, video_file_dialog_filter
 from dialogs import batch_controls
+from dialogs.batch_frame_range import BatchFrameRangeControls
 from locales import trans
 from ui._qt_builders import button_bar, labeled_row, make_button, make_group, make_hbox, make_vbox
 from ui.algorithm_combo import apply_method_availability, fill_alignment_combo, fill_fusion_combo, selected_item_enabled
@@ -376,7 +377,9 @@ class BatchProcessingDialog(QDialog):
         strength_label = QLabel(trans.t('render_sharpen_strength'))
         strength_label.setBuddy(self.sharpen_strength_spin)
         self.sharpen_strength_row = self._indented_row(post_lay, strength_label, self.sharpen_strength_spin, stretch=True)
-        _add_all(adv_lay, order_card, post_card)
+        self.frame_range_controls = BatchFrameRangeControls(advanced)
+        self.frame_range_controls.btn_preview.clicked.connect(lambda: self.frame_range_controls.open_preview(self))
+        _add_all(adv_lay, order_card, post_card, self.frame_range_controls)
 
         if last_dir := self._last_pick_dir():
             self.path_input.setText(last_dir)
@@ -470,6 +473,8 @@ class BatchProcessingDialog(QDialog):
         placeholder.setVisible(empty)
         self.folder_list.setVisible(not empty)
         self._fit_folder_list()
+        if (ctrl := getattr(self, "frame_range_controls", None)) is not None:
+            ctrl.sync_for_dialog(self)
 
     def dragEnterEvent(self, event) -> None:
         event.acceptProposedAction() if self._dragged_folders(event) else event.ignore()
@@ -496,16 +501,6 @@ class BatchProcessingDialog(QDialog):
 
     def showEvent(self, event):
         super().showEvent(event)
-        if not getattr(self, "_import_module_ready", False):
-            self._import_module_ready = True
-            QTimer.singleShot(0, self._warm_import_module)
-
-    @staticmethod
-    def _warm_import_module() -> None:
-        try:
-            pass
-        except Exception as exc:
-            _logger.debug("BatchImportWorker warm import skipped: %s", exc)
 
     def add_path_from_field(self) -> None:
         if not (raw := self.path_input.text().strip()):
@@ -659,6 +654,8 @@ class BatchProcessingDialog(QDialog):
             series = [item for items in self._ome_series.values() for item in items]
             summary = trans.t('batch_ome_summary').format(files=len(self._ome_paths), series=len(series), groups=sum(i.group_count for i in series))
         self.ome_summary.setText(summary)
+        if (ctrl := getattr(self, "frame_range_controls", None)) is not None:
+            ctrl.sync_for_dialog(self)
 
     def _last_pick_dir(self) -> str:
         val = str(get_settings().value(BATCH_PICK_DIR_KEY, "") or "")
@@ -764,6 +761,8 @@ class BatchProcessingDialog(QDialog):
             self._update_ome_controls() if self.get_import_mode() == 'ome_tiff' else btn_start.setEnabled(not stack_busy)
         if (btn_single := getattr(self, "btn_add_single_folder", None)) is not None:
             btn_single.setEnabled(not stack_import_busy)
+        if (ctrl := getattr(self, "frame_range_controls", None)) is not None:
+            ctrl.sync_for_dialog(self)
         self._update_import_status_labels()
 
     def _cancel_adaptive_split(self) -> None:
@@ -1025,7 +1024,7 @@ class BatchProcessingDialog(QDialog):
             return
         if split_method == 'count':
             p = int(self.param_spinbox.value())
-            stacks, label = loader.split_by_count(entries, p), trans.t('batch_preview_fmt_count').format(len(entries), 0, p)
+            stacks = loader.split_by_count(entries, p)
             label = trans.t('batch_preview_fmt_count').format(len(entries), len(stacks), p)
         elif split_method == 'time_threshold':
             p = float(self.param_spinbox.value())
@@ -1041,6 +1040,8 @@ class BatchProcessingDialog(QDialog):
             label = trans.t('batch_preview_fmt_exposure').format(len(entries), len(stacks), f"{ev_step:g}")
         self.preview_label.setText(label)
         self.single_folder_stacks = stacks
+        if (ctrl := getattr(self, "frame_range_controls", None)) is not None:
+            ctrl.sync_for_dialog(self)
 
     def add_single_folder(self):
         if fp := FileDialog.getExistingDirectory(self, trans.t('batch_btn_select_split'), ""):
@@ -1279,6 +1280,7 @@ class BatchProcessingDialog(QDialog):
             'output_filename_template': str(getattr(self.parent_window, 'output_filename_template', '') or ''),
             'output_name_prefix': str(getattr(self.parent_window, 'output_name_prefix', '') or ''),
             'frozen_stacks': [list(s) for s in self.single_folder_stacks],
+            'frame_range': self.frame_range_controls.frame_range_dict(),
         }
 
     def preload_single_folder(self, folder_path: str, scale_factor: float = 1.0) -> None:

@@ -288,13 +288,12 @@ class HtmlAnimationWorker(QThread):
     progress = pyqtSignal(int, int)
     completed = pyqtSignal(bool, str, int)
 
-    def __init__(self, path, frames, labels, fused_image, options, linear_dng_metadata=None):
+    def __init__(self, path, frames, labels, fused_image, options, linear_dng_metadata=None, annotations=None, fused_annotations=None):
         super().__init__()
         configure_native_worker_stack(self)
-        self.path, self.frames = path, tuple(frames)
-        self.labels = tuple(labels) if labels is not None else ()
+        self.path, self.frames, self.labels = path, tuple(frames), tuple(labels) if labels is not None else ()
         self.fused_image, self.options, self.linear_dng_metadata = fused_image, options, linear_dng_metadata
-        self._cancelled = threading.Event()
+        self.annotations, self.fused_annotations, self._cancelled = annotations, fused_annotations, threading.Event()
 
     def cancel(self):
         self._cancelled.set()
@@ -307,6 +306,7 @@ class HtmlAnimationWorker(QThread):
                 self.path, self.frames, labels=self.labels, fused_image=self.fused_image,
                 options=self.options, progress_callback=lambda i, n: self.progress.emit(i, n),
                 should_cancel=self._cancelled.is_set, linear_dng_metadata=self.linear_dng_metadata,
+                annotations=self.annotations, fused_annotations=self.fused_annotations,
             )
             selected = self.options.frame_range
             count = selected[1] - selected[0] if selected is not None else len(self.frames)
@@ -1138,7 +1138,7 @@ class ExportManager:
                     return None
                 raise ValueError(message)
             labels = labels.snapshot(frame_ids_override={"registered": identities})
-        cfg = _resolve_lazy("scalebar").export_cfg(window, target=target, record=record) if annotate else None
+        cfg = _resolve_lazy("scalebar").export_cfg(window, target="source" if target == "input" else target, record=record) if annotate else None
         from utils import watermark
         wm_cfg = None if getattr(record, "watermark_baked", False) else watermark.export_cfg(
             window, target="source" if target == "input" else target, record=record
@@ -1293,7 +1293,7 @@ class ExportManager:
     def _resolve_stack_target(self, target_type: str, *, no_raw_text_key: str = "msg_no_input_images_text",
                               no_raw_title_key: str = "msg_no_input_images_title"):
         window = self.window
-        if target_type == "registered":
+        if str(target_type).strip().lower() == "registered":
             if not window.registration_results:
                 show_warning_box(window, trans.t("msg_no_registered_images_title"), trans.t("msg_no_registered_images_text"))
                 return None
@@ -1338,13 +1338,13 @@ class ExportManager:
         window = self.window
         if self.gif_worker is not None or (resolved := self._resolve_stack_target(target_type)) is None:
             return
-        images_to_save, _, record, checked_indices, metadata = resolved
+        images_to_save, label_target, record, checked_indices, metadata = resolved
         if checked_indices == ():
             show_warning_box(window, trans.t("action_save_gif"), trans.t("video_export_no_frames"))
             return
         if checked_indices is not None:
             images_to_save = tuple(images_to_save[i] for i in checked_indices)
-        labels, scale_cfg, wm_cfg, wm_context = _stack_export_annotations(window, target_type, record, checked_indices)
+        labels, scale_cfg, wm_cfg, wm_context = _stack_export_annotations(window, label_target, record, checked_indices)
 
         gif_dialog = _resolve_lazy("DurationDialog")(window)
         if not gif_dialog.exec():
@@ -1360,7 +1360,7 @@ class ExportManager:
 
         self._start_pixel_progress("gif_progress_dialog", "msg_gif_processing_title", "msg_gif_saving_text", self._cancel_gif)
         self.gif_worker = _resolve_lazy("GifSaverWorker")(
-            images_to_save, file_path, duration_ms / 1000.0, labels, target_type,
+            images_to_save, file_path, duration_ms / 1000.0, labels, label_target,
             scale_cfg=scale_cfg, watermark_cfg=wm_cfg, linear_dng_metadata=metadata,
             watermark_context=wm_context, resolution=resolution,
         )
@@ -1392,16 +1392,16 @@ class ExportManager:
         window = self.window
         if self.video_worker is not None or (resolved := self._resolve_stack_target(target_type)) is None:
             return
-        images_to_save, _, record, checked_indices, metadata = resolved
+        images_to_save, label_target, record, checked_indices, metadata = resolved
         frame_names = tuple(
-            getattr(window, "image_filenames", ()) if target_type == "input"
+            getattr(window, "image_filenames", ()) if label_target == "input"
             else (getattr(window, "registration_filenames", ()) or getattr(record, "aligned_names", ()))
         )
-        labels, scale_cfg, wm_cfg, wm_context = _stack_export_annotations(window, target_type, record)
+        labels, scale_cfg, wm_cfg, wm_context = _stack_export_annotations(window, label_target, record)
 
         from core.stack_video_export import VIDEO_FORMAT_ORDER, VIDEO_FORMAT_SPECS, infer_source_dimensions
         video_dialog = _resolve_lazy("StackVideoExportDialog")(
-            window, target_type=target_type, frame_count=len(images_to_save),
+            window, target_type=label_target, frame_count=len(images_to_save),
             source_size=infer_source_dimensions(images_to_save),
             checked_frame_count=None if checked_indices is None else len(checked_indices),
             checked_source_size=infer_source_dimensions((images_to_save[checked_indices[0]],)) if checked_indices else None,
@@ -1415,7 +1415,7 @@ class ExportManager:
         lock_container = options.codec != "auto" or options.custom_crf is not None or options.bitrate_kbps is not None
         spec = options.format_spec
         default_filename = (
-            self.generate_default_filename() if target_type == "registered"
+            self.generate_default_filename() if label_target == "registered"
             else self._input_stack_filename(images_to_save, checked_indices if options.skip_unchecked else None, stride=options.stride)
         ) + spec.extension
         ordered_specs = [spec] + ([] if lock_container else [VIDEO_FORMAT_SPECS[fmt] for fmt in VIDEO_FORMAT_ORDER if fmt != spec.id])
@@ -1470,7 +1470,7 @@ class ExportManager:
 
         self._start_pixel_progress("video_progress_dialog", "msg_video_processing_title", "msg_video_saving_text", self._cancel_video)
         self.video_worker = _resolve_lazy("VideoSaverWorker")(
-            images_to_save, file_path, options, labels, target_type,
+            images_to_save, file_path, options, labels, label_target,
             scale_cfg=scale_cfg, watermark_cfg=wm_cfg, watermark_context=wm_context,
             linear_dng_metadata=metadata, checked_indices=checked_indices,
             frame_names=frame_names if options.filename_timestamp else None,
@@ -1639,7 +1639,11 @@ class ExportManager:
             return
 
         self._start_pixel_progress("html_anim_progress_dialog", "action_export_html_animation", "html_anim_exporting", self._cancel_html_animation)
-        self.html_anim_worker = HtmlAnimationWorker(file_path, frames, names, fused_img if options.include_fused_frame else None, options, linear_dng_metadata=metadata)
+        from core.html_animation_export import build_fused_html_annotations
+        labels_mgr, sc_cfg, wm_cfg, wm_ctx = _stack_export_annotations(window, source_choice, record)
+        ann = {"label_manager": labels_mgr, "target_type": source_choice, "scale_cfg": sc_cfg, "watermark_cfg": wm_cfg, "watermark_context": wm_ctx}
+        fused_ann = build_fused_html_annotations(window, fused_img) if options.include_fused_frame and fused_img is not None else None
+        self.html_anim_worker = HtmlAnimationWorker(file_path, frames, names, fused_img if options.include_fused_frame else None, options, linear_dng_metadata=metadata, annotations=ann, fused_annotations=fused_ann)
         self.html_anim_worker.progress.connect(lambda d, t: (dlg := self.html_anim_progress_dialog) is not None and is_qobject_alive(dlg) and dlg.set_progress(d, t))
         self.html_anim_worker.completed.connect(self._on_html_animation_saved)
         self.html_anim_worker.finished.connect(self._html_animation_thread_finished)
@@ -1691,6 +1695,8 @@ def _stack_export_annotations(window, target, record, checked_indices=None):
     dynamic_watermark = wm_cfg and watermark.has_exif_macros(wm_cfg["text"])
     snapshot = window.label_manager.snapshot() if not baked or dynamic_watermark else None
     labels = None if baked else snapshot
+    if labels is not None and getattr(record, "kind", None) == "aligned" and callable(getattr(labels, "snapshot", None)) and (identities := tuple(getattr(record, "aligned_frame_ids", ()) or ())):
+        labels = labels.snapshot(frame_ids_override={"registered": identities})
     if labels is not None and checked_indices is not None:
         labels = _SelectedFrameLabels(labels, checked_indices)
 

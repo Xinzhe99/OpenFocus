@@ -20,7 +20,7 @@ def _is_cli_invocation(argv):
             skip_value = False
         elif arg == "--control-socket":
             skip_value = True
-        elif arg.startswith("-") and arg not in {"--control", "--restore-session", "--ai-runtime"}:
+        elif arg.startswith("-") and arg not in {"--control", "--restore-session", "--ai-runtime", "--new-window"}:
             return True
     return False
 
@@ -119,9 +119,8 @@ if __name__ == "__main__":
         from core.cli import run_cli
         sys.exit(run_cli(_argv))
     _ai_runtime_flag = '--ai-runtime' in _argv
-    if _ai_runtime_flag:
-        _argv.remove('--ai-runtime')
-    _argv = [arg for arg in _argv if arg != "--control"]
+    _new_window_flag = '--new-window' in _argv
+    _argv = [arg for arg in _argv if arg not in ('--ai-runtime', '--new-window', '--control')]
     _control_socket = None
     if "--control-socket" in _argv:
         _index = _argv.index("--control-socket")
@@ -138,7 +137,8 @@ if __name__ == "__main__":
     from ui.app_bootstrap import acquire_single_instance
     app = OpenFocusApplication(sys.argv)
     _single_server, _instance_lock = acquire_single_instance(
-        app, shell_paths=_shell_paths, shell_request=_shell_request, ai_runtime_flag=_ai_runtime_flag,
+        app, shell_paths=_shell_paths, shell_request=_shell_request,
+        ai_runtime_flag=_ai_runtime_flag, new_window_flag=_new_window_flag,
     )
 
 from typing import TYPE_CHECKING
@@ -517,7 +517,10 @@ class OpenFocus(
             parent=self)
         self.render_queue.queue_changed.connect(self._refresh_render_queue_badge)
         self.render_queue.all_jobs_finished.connect(self._on_render_queue_all_finished)
-        self._render_queue_store = RenderQueueStore(self.render_queue, user_data_dir() / 'render-queue.json')
+        from ui.app_bootstrap import is_secondary_instance
+        self._is_secondary_instance = is_secondary_instance()
+        self._render_queue_store = RenderQueueStore(
+            self.render_queue, user_data_dir() / 'render-queue.json', persist=not self._is_secondary_instance)
 
         self.output_manager, self.source_manager = _resolve_lazy('OutputManager')(self), _resolve_lazy('SourceManager')(self)
         self.label_manager, self.export_manager = _resolve_lazy('LabelManager')(self), _resolve_lazy('ExportManager')(self)

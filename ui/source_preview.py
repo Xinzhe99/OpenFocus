@@ -1,6 +1,7 @@
 """Bounded source-frame preview cache, region decode, and source canvas view mixin."""
 from collections import OrderedDict
 
+from PyQt6.QtCore import QPoint, QSignalBlocker, QTimer
 from PyQt6.QtGui import QIcon
 from PyQt6.QtWidgets import QMessageBox
 
@@ -152,7 +153,10 @@ class SourcePreviewMixin:
                     br[index] = (res_id, None, score)
             item = self.file_list.item(index)
             if item is not None and (getattr(self, "linear_dng_metadata", None) is None or item.icon().isNull()):
-                item.setIcon(QIcon(cv2_to_pixmap(thumb)))
+                if self._source_list_target_thumb_px() > 40 and self._upgrade_source_item_icon(index):
+                    pass
+                else:
+                    item.setIcon(QIcon(cv2_to_pixmap(thumb)))
             if (index == getattr(self, "current_display_index", -1) and index not in self.excluded_frames
                     and (selected_index is None or key[3] == getattr(self, "_source_display_key", None))
                     and self.stack_images[index] is None):
@@ -209,7 +213,9 @@ class SourcePreviewMixin:
             existing.submit(request)
             return
         slider = getattr(self, "stack_slider", None)
-        if workers or (request[0] == "view" and slider is not None and slider.isSliderDown()):
+        file_list = getattr(self, "file_list", None)
+        scrubbing = bool((slider is not None and slider.isSliderDown()) or getattr(file_list, "_swipe_active", False))
+        if workers or (request[0] == "view" and scrubbing):
             pending = getattr(self, "_source_region_pending", None)
             if pending is None or pending[0] != key:
                 pending = self._source_region_pending = (key, {})
@@ -309,7 +315,8 @@ class SourcePreviewMixin:
         if not preview_ready(frame) or (not getattr(frame, "preview_is_available", True) and is_raw_source(frame.path)):
             self.lbl_source_img.clear()
             self.lbl_source_img.setText(trans.t("msg_loading_stack"))
-            self._start_source_previews(selected_index=None if self.stack_slider.isSliderDown() else index)
+            scrubbing = bool(self.stack_slider.isSliderDown() or getattr(getattr(self, "file_list", None), "_swipe_active", False))
+            self._start_source_previews(selected_index=None if scrubbing else index)
             return
         try:
             aligned_pixmap = (self._get_aligned_source_pixmap(index)
@@ -334,3 +341,95 @@ class SourcePreviewMixin:
         except Exception as e:
             show_message_box(self, trans.t("msg_display_error_title"),
                              trans.t("msg_display_source_failed_text"), f"Error: {e}", QMessageBox.Icon.Critical)
+
+    def _source_list_target_thumb_px(self) -> int:
+        file_list = getattr(self, "file_list", None)
+        if file_list is None:
+            return 40
+        from core.source_frames import PREVIEW_EDGE
+        dpr = min(2.0, max(1.0, float(file_list.devicePixelRatioF()))) if hasattr(file_list, "devicePixelRatioF") else 1.0
+        return min(PREVIEW_EDGE, max(40, int(round(file_list.iconSize().width() * dpr))))
+
+    def _on_source_list_icon_size_changed(self, size: int) -> None:
+        if not getattr(self, "_restore_depth", 0):
+            from utils.settings_store import set_source_list_thumb_size
+            set_source_list_thumb_size(size)
+        self._schedule_visible_source_thumbnails()
+
+    def _schedule_visible_source_thumbnails(self, *_args) -> None:
+        if getattr(self, "_shutting_down", False) or self._source_list_target_thumb_px() <= 40:
+            return
+        timer = self.__dict__.get("_source_thumb_refresh_timer")
+        if timer is None:
+            timer = QTimer(self)
+            timer.setSingleShot(True)
+            timer.setInterval(40)
+            timer.timeout.connect(self._refresh_visible_source_thumbnails)
+            self._source_thumb_refresh_timer = timer
+        timer.start()
+
+    def _upgrade_source_item_icon(self, row: int, *, target_px: int | None = None) -> bool:
+        file_list = getattr(self, "file_list", None)
+        raw_images = getattr(self, "raw_images", None) or ()
+        if file_list is None or not (0 <= row < len(raw_images) and row < file_list.count()):
+            return False
+        target = self._source_list_target_thumb_px() if target_px is None else target_px
+        if target <= 40:
+            return False
+        frame = raw_images[row]
+        from core.source_frames import display_image, preview_ready
+        if not preview_ready(frame):
+            return False
+        rev = getattr(self, "source_revision", 0)
+        state = self.__dict__.setdefault("_source_icon_resolutions", {})
+        if state.get(row) == (rev, id(frame), target):
+            return True
+        prev = state.get(row)
+        if prev is not None and prev[0] == rev and prev[1] == id(frame) and prev[2] >= target:
+            return True
+        bounded = self.__dict__.get("_bounded_source_previews")
+        entry = bounded.get(id(frame)) if bounded else None
+        img = entry[1] if (entry is not None and entry[0] is frame and entry[1] is not None) else display_image(frame)
+        if img is None or getattr(img, "size", 0) == 0:
+            return False
+        from utils.image_utils import thumbnail_bgr, to_display_uint8
+        thumb = thumbnail_bgr(img, target)
+        lin_meta = getattr(frame, "linear_metadata", None) or getattr(self, "linear_dng_metadata", None)
+        if lin_meta is not None and not getattr(frame, "preview_is_display", False):
+            from utils.linear_dng import develop_linear
+            thumb = develop_linear(thumb, lin_meta)
+        thumb = to_display_uint8(thumb)
+        if (item := file_list.item(row)) is None:
+            return False
+        with QSignalBlocker(file_list):
+            item.setIcon(QIcon(cv2_to_pixmap(thumb)))
+        state[row] = (rev, id(frame), target)
+        return True
+
+    def _refresh_visible_source_thumbnails(self) -> None:
+        from PyQt6 import sip
+        if getattr(self, "_shutting_down", False) or sip.isdeleted(self):
+            return
+        file_list = getattr(self, "file_list", None)
+        raw_images = getattr(self, "raw_images", None) or ()
+        if file_list is None or sip.isdeleted(file_list) or not raw_images or file_list.count() == 0:
+            return
+        target = self._source_list_target_thumb_px()
+        if target <= 40:
+            return
+        vp = file_list.viewport()
+        count = min(file_list.count(), len(raw_images))
+        if vp is not None and not vp.rect().isEmpty():
+            top_idx = file_list.indexAt(QPoint(4, 2))
+            bot_idx = file_list.indexAt(QPoint(4, max(2, vp.rect().bottom() - 2)))
+            first = top_idx.row() if top_idx.isValid() else 0
+            last = bot_idx.row() if bot_idx.isValid() else min(count - 1, first + 24)
+        else:
+            first, last = 0, min(count - 1, 24)
+        lo, hi = max(0, first - 6), min(count - 1, last + 6)
+        rev = getattr(self, "source_revision", 0)
+        state = self.__dict__.get("_source_icon_resolutions")
+        if state and next(iter(state.values()))[0] != rev:
+            state.clear()
+        for row in range(lo, hi + 1):
+            self._upgrade_source_item_icon(row, target_px=target)
