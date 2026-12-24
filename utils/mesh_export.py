@@ -5,9 +5,12 @@ import stat
 import struct
 import tempfile
 
+from typing import Optional
+
 import cv2
 import numpy as np
 
+from core._surface_smooth import smooth_height_field
 from utils.file_modes import apply_destination_mode
 from utils.image_utils import imwrite_auto, to_display_uint8
 
@@ -30,14 +33,32 @@ def physical_depth(index01, capture_indices, z0_um, step_um, direction=1):
     return depth.astype(np.float32), positions.tolist()
 
 
-def build_height_field(index01: np.ndarray, max_side: int = 600,
-                       smooth: int = 0) -> np.ndarray:
-    """Sample the shared height field without quantizing or filling missing data."""
+def build_height_field(
+    index01: np.ndarray,
+    max_side: int = 600,
+    smooth: int = 0,
+    *,
+    smoothing_level: Optional[float] = None,
+    despike: bool = False,
+    confidence: Optional[np.ndarray] = None,
+) -> np.ndarray:
+    """Sample the shared height field without quantizing or filling missing data.
+
+    When ``smoothing_level`` is ``None``, ``despike`` is ``False``, and
+    ``confidence`` is ``None``, preserves the exact legacy sampling and optional
+    repeated 5x5 median behavior. Otherwise applies confidence-aware despiking
+    and macro surface smoothing via :func:`smooth_height_field`.
+    """
     h, w = index01.shape[:2]
     if min(h, w) < 2 or max_side < 2:
         raise ValueError("A surface needs at least a 2 by 2 domain")
     s = min(1.0, float(max_side) / max(h, w))
     hf = np.asarray(index01, np.float32)
+    conf_ds = None
+    if confidence is not None:
+        conf_ds = np.asarray(confidence, np.float32)
+        if conf_ds.ndim != 2:
+            raise ValueError("Confidence map must be 2D")
     if s < 1.0:
         shape = (max(2, int(round(w * s))), max(2, int(round(h * s))))
         valid = np.isfinite(hf)
@@ -45,6 +66,17 @@ def build_height_field(index01: np.ndarray, max_side: int = 600,
         hf = cv2.resize(np.where(valid, hf, 0), shape, interpolation=cv2.INTER_AREA)
         hf = np.divide(hf, weights, out=np.full_like(hf, np.nan), where=weights > 0)
         hf[weights < 1.0 - 1e-6] = np.nan
+        if conf_ds is not None:
+            conf_ds = cv2.resize(conf_ds, shape, interpolation=cv2.INTER_AREA)
+    elif conf_ds is not None and conf_ds.shape != hf.shape:
+        conf_ds = cv2.resize(conf_ds, (hf.shape[1], hf.shape[0]), interpolation=cv2.INTER_AREA)
+    if smoothing_level is not None or despike or conf_ds is not None:
+        return smooth_height_field(
+            hf,
+            smoothing=0.0 if smoothing_level is None else float(smoothing_level),
+            despike=bool(despike),
+            confidence=conf_ds,
+        )
     if smooth:
         from utils.ndimage import median_filter_nearest
         mask = np.isfinite(hf)
