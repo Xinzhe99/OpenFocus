@@ -5,6 +5,7 @@ from contextlib import ExitStack
 from typing import Optional
 from core import _stream_batch_bridge, frame_storage as _fs, image_loader
 from core.algorithms import alignment_steps, desktop_registration_parameters, get_fusion, resolve_fusion_parameters
+from core.batch_frame_range import BatchFrameRange, FrameRangeError
 from core.frame_storage import scratch_directory
 from core.fusion_diagnostics import log_effective_fusion
 from core.registration import RegistrationCancelled
@@ -47,6 +48,7 @@ class BatchWorker(_BaseWorker):
         self.folder_paths = [t.data for t in retry_tasks] if retry_tasks is not None and import_mode == 'multiple_folders' else list(folder_paths)
         settings = processing_settings or {}
         self.processing_settings = deepcopy({k: v for k, v in settings.items() if k != 'frozen_stacks'})
+        self._frame_range = BatchFrameRange.from_dict(self.processing_settings.get('frame_range'))
         self._frozen_stacks = [list(s) for s in (settings['frozen_stacks'] or ())] if 'frozen_stacks' in settings else None
         self._excluded_frame_paths = PathIdentitySet((
             self.processing_settings.get('flat_field_path', ''),
@@ -70,6 +72,20 @@ class BatchWorker(_BaseWorker):
             exposure_reference_index=self.runtime_settings.get('exposure_reference_index'),
             exposure_match_rgb=self.runtime_settings.get('exposure_match_rgb', False),
             resource_preference=resource_preference, thread_count=thread_count, min_batch=2)
+
+    def _min_frames_for_stack(self, *, single_ome_plane: bool = False) -> int:
+        method = self.processing_settings.get('fusion_method')
+        return 1 if (not method or method == 'none' or single_ome_plane) else 2
+
+    def _apply_frame_range(self, items, *, min_frames: Optional[int] = None):
+        if not self._frame_range.is_active:
+            return list(items)
+        req = self._min_frames_for_stack() if min_frames is None else int(min_frames)
+        try:
+            return self._frame_range.slice_sequence(items, min_frames=req)
+        except FrameRangeError as exc:
+            raise ValueError(trans.t('batch_range_too_few_error').format(
+                kept=exc.kept, total=exc.total, min_frames=exc.min_frames)) from exc
 
     def _registration_width(self, images) -> int | None:
         if (ratio := self.processing_settings.get('reg_scale_percent', 100)) is None or int(ratio) >= 100:
@@ -221,11 +237,12 @@ class BatchWorker(_BaseWorker):
                                 raise missing_groups[source_path, name]
                             with heavy_job(lambda: self.is_cancelled), scratch_directory(separate=True):
                                 if split:
+                                    sliced = self._apply_frame_range(data)
                                     if self.processing_settings.get('format', 'png').lstrip('.').lower() == 'dng':
                                         self._source_icc_profile = b''
                                     else:
-                                        self._sync_loader_metadata(list(dict.fromkeys(item[0] for item in data)))
-                                    self._process_single_stack(data, self._get_output_path_for_single_folder(task_source), name, index)
+                                        self._sync_loader_metadata(list(dict.fromkeys(item[0] for item in sliced)))
+                                    self._process_single_stack(sliced, self._get_output_path_for_single_folder(task_source), name, index)
                                 elif group is not None:
                                     if source_path != ome_reader_path:
                                         ome_readers.close()
@@ -276,7 +293,16 @@ class BatchWorker(_BaseWorker):
     def _process_ome_group(self, tif, group, name, index):
         from core.ome_tiff import load_ome_group
         scale = float(self.processing_settings.get('load_scale_factor', 1.0))
-        entries, self._source_icc_profile, x_scale, y_scale, transposed = load_ome_group(tif, group, scale, lambda: self.is_cancelled)
+        z_slice = None
+        if self._frame_range.is_active:
+            req = self._min_frames_for_stack(single_ome_plane=group.series.depth == 1)
+            try:
+                z_slice = self._frame_range.resolve_slice(group.series.depth, min_frames=req)
+            except FrameRangeError as exc:
+                raise ValueError(trans.t('batch_range_too_few_error').format(
+                    kept=exc.kept, total=exc.total, min_frames=exc.min_frames)) from exc
+        entries, self._source_icc_profile, x_scale, y_scale, transposed = load_ome_group(
+            tif, group, scale, lambda: self.is_cancelled, z_slice=z_slice)
         physical_x = group.series.physical_sizes.get('Y' if transposed else 'X')
         micrometres = physical_x.as_micrometres() if physical_x else None
         self.image_loader.px_size_um = micrometres * scale / x_scale if micrometres else None
@@ -543,12 +569,26 @@ class BatchWorker(_BaseWorker):
             return self._process_grouped_folder(folder_path)
         scale = float(self.processing_settings.get('load_scale_factor', 1.0))
         self.image_loader.should_cancel = lambda: self.is_cancelled
+        pre_sliced = False
         if self.processing_settings.get('format', 'png').lstrip('.').lower() == 'dng':
-            source_paths = self._collect_folder_image_paths(folder_path)
+            source_paths = self._apply_frame_range(self._collect_folder_image_paths(folder_path))
+            pre_sliced = True
             images, filenames = self._load_linear_raw_checked(source_paths, scale)
         else:
             self._linear_dng_metadata = None
-            success, message, images, filenames = self.image_loader.load_from_folder(folder_path, scale_factor=scale, thread_count=self.thread_count, resource_preference=getattr(self, 'resource_preference', PREFERENCE_DEFAULT), exclude_paths=self._excluded_frame_paths)
+            def _filter_folder_paths(paths):
+                nonlocal pre_sliced
+                if not self._frame_range.is_active:
+                    return paths
+                if len(paths) == 1 and os.path.splitext(paths[0])[1].lower() in ('.tif', '.tiff'):
+                    return paths
+                pre_sliced = True
+                return self._apply_frame_range(paths)
+            success, message, images, filenames = self.image_loader.load_from_folder(
+                folder_path, scale_factor=scale, thread_count=self.thread_count,
+                resource_preference=getattr(self, 'resource_preference', PREFERENCE_DEFAULT),
+                exclude_paths=self._excluded_frame_paths,
+                filter_paths=_filter_folder_paths if self._frame_range.is_active else None)
             self._raise_if_cancelled()
             self._folder_load_outcome = getattr(self.image_loader, 'last_load_outcome', None)
             if getattr(self.image_loader, 'failed_count', 0) or not success or not images:
@@ -561,6 +601,8 @@ class BatchWorker(_BaseWorker):
         pad = lambda attr: (vals if len(vals := tuple(getattr(self.image_loader, attr, ()) or ())) == len(images) else (None,) * len(images))
         entries = [(sp, img, None, name, ex, icc)
                    for name, img, sp, ex, icc in zip(filenames, images, source_paths, pad('source_exifs'), pad('source_icc_profiles'))]
+        if self._frame_range.is_active and not pre_sliced:
+            entries = self._apply_frame_range(entries)
         self._process_single_stack(entries, self._get_output_path_for_single_folder(folder_path),
                                    os.path.basename(os.path.normpath(folder_path)), 0)
 
@@ -574,7 +616,10 @@ class BatchWorker(_BaseWorker):
             if cond:
                 raise ValueError(msg)
         scale = float(self.processing_settings.get('load_scale_factor', 1.0))
-        success, message, images = load_video(video_path, scale, lambda: self.is_cancelled, session=video_session)
+        range_dict = self._frame_range.to_dict() if self._frame_range.is_active else None
+        success, message, images = load_video(
+            video_path, scale, lambda: self.is_cancelled, session=video_session,
+            frame_range=range_dict, min_frames=self._min_frames_for_stack())
         if self.is_cancelled or message == 'CANCELLED':
             raise RegistrationCancelled()
         if not success or not images:
@@ -609,6 +654,7 @@ class BatchWorker(_BaseWorker):
             if cond:
                 raise ValueError(msg)
         files = sorted(self.image_loader.folder_image_files(folder_path, self._excluded_frame_paths), key=lambda item: natural_sort_key(item[0]))
+        files = self._apply_frame_range(files, min_frames=2)
         if len(paths := [p for _, p in files]) < 2:
             raise ValueError('Fusion requires at least two frames')
         scale, mask_path, denoise = float(settings.get('load_scale_factor', 1.0)), settings.get('defect_mask_path', ''), bool(settings.get('sensor_denoise', False))

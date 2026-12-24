@@ -43,6 +43,7 @@ _ORPHAN_POOL_SPECS = (
     ("dialogs.retouch", "_DEPTH_MAP_WORKERS", "requestInterruption", True),
     ("dialogs.retouch", "_SOURCE_WORKERS", "requestInterruption", True),
     ("dialogs.roi", "_ROI_PREVIEW_WORKERS", "request_cancel", False),
+    ("dialogs._batch_range_worker", "_ORPHAN_RANGE_WORKERS", "stop", False),
 )
 _WORKER_DICT_ATTRS = ("_source_decode_workers", "_source_preview_workers", "_roi_preview_workers")
 
