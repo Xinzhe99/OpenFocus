@@ -9,7 +9,7 @@ from typing import Iterable, List, Optional
 from utils.validators import LabelConfig, parse_label_range
 
 TARGETS = ("input", "registered", "output")
-_TARGET_ALIASES = {"input": "input", "registered": "registered", "output": "output", "result": "output", "fusion": "output"}
+_TARGET_ALIASES = {"input": "input", "source": "input", "registered": "registered", "output": "output", "result": "output", "fusion": "output"}
 _TARGET_STACK = {"input": 0, "registered": 1, "output": 1}
 
 
