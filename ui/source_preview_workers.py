@@ -409,3 +409,44 @@ class SourceRegionWorker(QThread):
             self.frame = None
             with self._condition:
                 self._pending.clear()
+
+
+class RegistrationPreviewWorker(QThread):
+    """Resolve a single lazy aligned frame without blocking the GUI."""
+
+    def __init__(self, frame, *, prefetch=False):
+        super().__init__()
+        configure_native_worker_stack(self)
+        self.frame, self.prefetch = frame, prefetch
+        self.image = self.error = None
+        self.is_display = False
+
+    def run(self):
+        from core.aligned_previews import can_preview, registered_preview
+        from core.resource_policy import heavy_job
+        from core.source_frames import SourceFrame, _small, ensure_preview, resolve_frame
+
+        try:
+            result = registered_preview(self.frame, self.isInterruptionRequested) if can_preview(self.frame) else None
+            if result is not None:
+                self.image, self.is_display = result
+            else:
+                def full_preview():
+                    pixels = (
+                        resolve_frame(self.frame, should_cancel=self.isInterruptionRequested)
+                        if isinstance(self.frame, SourceFrame) and not self.frame.preview_is_available
+                        else ensure_preview(self.frame, should_cancel=self.isInterruptionRequested)
+                    )
+                    return _small(pixels)
+
+                if self.prefetch:
+                    with heavy_job(self.isInterruptionRequested):
+                        self.image = full_preview()
+                else:
+                    self.image = full_preview()
+                self.is_display = (
+                    bool(getattr(self.frame, "preview_is_display", False))
+                    and getattr(self.frame, "preview_is_available", True)
+                )
+        except Exception as exc:
+            self.error = exc

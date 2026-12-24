@@ -64,44 +64,6 @@ _ACTIVE_REGISTRATION_REGION_WORKERS = set()
 _REGISTRATION_PREVIEW_BYTES = 128 * 1024 * 1024
 
 
-class _RegistrationPreviewWorker(QThread):
-    """Resolve a single lazy aligned frame without blocking the GUI."""
-
-    def __init__(self, frame, *, prefetch=False):
-        super().__init__()
-        configure_native_worker_stack(self)
-        self.frame, self.prefetch = frame, prefetch
-        self.image = self.error = None
-        self.is_display = False
-
-    def run(self):
-        from core.aligned_previews import can_preview, registered_preview
-        from core.resource_policy import heavy_job
-        from core.source_frames import _small, ensure_preview
-
-        try:
-            result = registered_preview(self.frame, self.isInterruptionRequested) if can_preview(self.frame) else None
-            if result is not None:
-                self.image, self.is_display = result
-            else:
-                def full_preview():
-                    pixels = (
-                        _source_frames.resolve_frame(self.frame, should_cancel=self.isInterruptionRequested)
-                        if isinstance(self.frame, _source_frames.SourceFrame) and not self.frame.preview_is_available
-                        else ensure_preview(self.frame, should_cancel=self.isInterruptionRequested)
-                    )
-                    return _small(pixels)
-
-                if self.prefetch:
-                    with heavy_job(self.isInterruptionRequested):
-                        self.image = full_preview()
-                else:
-                    self.image = full_preview()
-                self.is_display = bool(getattr(self.frame, "preview_is_display", False)) and getattr(self.frame, "preview_is_available", True)
-        except Exception as exc:
-            self.error = exc
-
-
 class _StackThumbnailWorker(QThread):
     """Read one known frame off Qt, retaining only a tiny display image."""
 
@@ -591,6 +553,8 @@ class OutputManager:
         if not getattr(self, "_registration_region_connected", False):
             view.sourceRegionRequested.connect(self._request_registration_region)
             view.sourceRegionsReleased.connect(self._release_registration_regions)
+            if (slider := getattr(self.window, "result_slider", None)) is not None and hasattr(slider, "sliderReleased"):
+                slider.sliderReleased.connect(self._finish_result_slider_drag)
             self._registration_region_connected = True
 
     @staticmethod
@@ -1994,16 +1958,34 @@ class OutputManager:
             cache.clear()
         self._result_region_target = None
 
+    def _is_result_slider_down(self) -> bool:
+        slider = getattr(self.window, "result_slider", None)
+        return bool(slider is not None and hasattr(slider, "isSliderDown") and slider.isSliderDown())
+
+    def _finish_result_slider_drag(self) -> None:
+        if not _window_unavailable(self.window):
+            self._flush_registration_regions()
+            self._start_registration_preview()
+
+    def _flush_registration_regions(self) -> None:
+        pending_map = getattr(self, "_registration_region_pending", None) or {}
+        pending = list(pending_map.values())
+        pending_map.clear()
+        for pending_key, pending_request in pending:
+            self._request_registration_region(pending_key, pending_request)
+
     def _prefetch_registration_preview(self):
+        from core.aligned_previews import can_preview, prefetch_order
+
         window = self.window
-        if self._registration_preview_pending is not None or window.fusion_result is not None or getattr(window, "roi_mode_active", False):
+        if self._registration_preview_pending is not None or window.fusion_result is not None or getattr(window, "roi_mode_active", False) or self._is_result_slider_down():
             return
         record = self.record_for_item(window.output_list.currentItem())
-        if record is None or record.kind != "aligned":
+        if record is None or record.kind != "aligned" or not (frames := window.registration_results):
             return
-        frames = window.registration_results
-        indices = range(max(0, window.current_result_index - 1), min(len(frames), window.current_result_index + 2)) if len(record.aligned_methods) == 1 and record.aligned_methods[0] in STACK_CROP_ALIGNMENTS else range(len(frames))
-        for index in indices:
+        center = max(0, min(len(frames) - 1, window.current_result_index))
+        radius = 1 if (len(record.aligned_methods) == 1 and record.aligned_methods[0] in STACK_CROP_ALIGNMENTS and not can_preview(frames[center])) else None
+        for index in prefetch_order(len(frames), center, radius=radius):
             frame = frames[index]
             key = self._registration_cache_key(index, frame, record)
             if key not in self._registration_prefetched and key not in self._registration_previews:
@@ -2020,7 +2002,9 @@ class OutputManager:
             return
         self._registration_preview_pending = None
         generation, index, frame, record, prefetch = request
-        worker = _RegistrationPreviewWorker(frame, prefetch=prefetch)
+        from ui.source_preview_workers import RegistrationPreviewWorker
+
+        worker = RegistrationPreviewWorker(frame, prefetch=prefetch)
         worker.record = record
         self._registration_preview_worker = worker
 
@@ -2049,6 +2033,9 @@ class OutputManager:
         worker.start()
 
     def show_registration_result(self, index: int) -> None:
+        from core.aligned_previews import instant_registered_preview
+        from core.source_frames import validate_frame_source
+
         window = self.window
         self.cancel_registration_preview()
         self._release_registration_regions(self._registration_region_key)
@@ -2060,23 +2047,30 @@ class OutputManager:
         window.result_control_bar.setVisible(True)
         frame, record = window.registration_results[index], self.record_for_item(window.output_list.currentItem())
         key = self._registration_cache_key(index, frame, record)
-        cached = self._registration_previews.get(key)
-        if cached is not None and cached[0] is frame:
-            try:
-                from core.source_frames import validate_frame_source
-
+        cached, preview = self._registration_previews.get(key), None
+        try:
+            if cached is not None and cached[0] is frame:
                 validate_frame_source(frame)
-            except Exception as exc:
+                self._registration_previews.move_to_end(key)
+                preview = (cached[1], cached[2])
+            elif (preview := instant_registered_preview(frame)) is not None:
+                self._remember_registration_preview(key, frame, preview[0], preview[1])
+                self._registration_prefetched.add(key)
+        except Exception as exc:
+            if cached is not None and cached[0] is frame and key in self._registration_previews:
                 self._registration_preview_bytes -= self._registration_previews.pop(key)[1].nbytes
-                window.lbl_result_img.set_display_pixmap(None)
-                self._registration_display_error(exc)
-                return
-            self._registration_previews.move_to_end(key)
-            self._show_registration_pixels(index, frame, record, cached[1], cached[2])
-            self._start_registration_preview()
+            window.lbl_result_img.set_display_pixmap(None)
+            self._registration_display_error(exc)
             return
-        window.lbl_result_img.set_display_pixmap(None)
-        window.lbl_result_img.setText(trans.t("msg_loading_stack"))
+        if preview is not None:
+            self._show_registration_pixels(index, frame, record, preview[0], preview[1])
+            if not self._is_result_slider_down():
+                self._start_registration_preview()
+            return
+        src_key = getattr(window.lbl_result_img, "_source_key", None)
+        if not (isinstance(src_key, tuple) and len(src_key) >= 2 and src_key[0] == "registered" and src_key[1] == getattr(record, "output_id", None) and getattr(window.lbl_result_img, "_has_pixmap", lambda: False)()):
+            window.lbl_result_img.set_display_pixmap(None)
+            window.lbl_result_img.setText(trans.t("msg_loading_stack"))
         self._registration_preview_pending = (self._registration_preview_generation, index, frame, record, False)
         self._start_registration_preview()
 
@@ -2131,6 +2125,9 @@ class OutputManager:
             else:
                 self.__dict__.setdefault("_registration_region_pending", {})[request[0]] = (key, request)
             return
+        if key[0] == "registered" and request[0] == "view" and self._is_result_slider_down():
+            self.__dict__.setdefault("_registration_region_pending", {})[request[0]] = (key, request)
+            return
         from ui.source_preview_workers import SourceRegionWorker
 
         if key[0] == "output":
@@ -2175,11 +2172,7 @@ class OutputManager:
             if self._registration_region_worker is worker:
                 self._registration_region_worker = None
             if not _window_unavailable(window):
-                pending_map = getattr(self, "_registration_region_pending", None) or {}
-                pending = list(pending_map.values())
-                pending_map.clear()
-                for pending_key, pending_request in pending:
-                    self._request_registration_region(pending_key, pending_request)
+                self._flush_registration_regions()
 
         worker.ready.connect(ready)
         worker.failed.connect(failed)
