@@ -1,6 +1,7 @@
 #include "openfocus_c.hpp"
 #include "openfocus_c_internal.hpp"
 #include "async_pipeline.hpp"
+#include "gauss_pyramid.hpp"
 #include "lanczos_warp.hpp"
 #include "simd_dispatch.hpp"
 #include "thread_pool.hpp"
@@ -1344,124 +1345,15 @@ OpenFocusCRingSummary fuse_openfocus_c_ring_impl(
     }
     const bool is_u8 = (itemsize == 1);
     const int64_t fuse_workers = fuse_threads > 0 ? fuse_threads : 1;
-    const size_t frame_bytes = static_cast<size_t>(height) * static_cast<size_t>(width)
-        * 3u * static_cast<size_t>(itemsize);
     const size_t slot_bytes = static_cast<size_t>(out_h) * static_cast<size_t>(out_w)
         * 3u * static_cast<size_t>(itemsize);
+    (void)q0_override;
+    (void)t0_override;
+    (void)fc0_override;
 
-    int64_t q0 = q0_override;
-    int64_t t0 = t0_override;
-    int64_t fc0 = fc0_override;
-    if (q0 < 0) {
-        q0 = 0;
-        t0 = 0;
-        fc0 = 0;
-        const double fuse_smoothing = smoothing * (5.0 / 3.0);
-        const float parameter = static_cast<float>(
-            std::max(0.0, (fuse_smoothing - 1.0) / 5.0));
-        if (parameter > 0.0f) {
-            const float extent = static_cast<float>(std::max(out_h, out_w));
-            const float radius = static_cast<float>(
-                static_cast<float>(extent * parameter) / 100.0f);
-            if (radius != 0.0f) {
-                q0 = pyr_iir_weight(radius);
-                t0 = (4096 - q0) >> 1;
-                fc0 = static_cast<int64_t>(radius);
-            }
-        }
-    } else {
-        if (t0 < 0) {
-            t0 = (4096 - q0) >> 1;
-        }
-        if (fc0 < 0) {
-            fc0 = 0;
-        }
-    }
-
-    const auto levels = pyr_levels(out_h, out_w);
-    const int64_t level_count = static_cast<int64_t>(levels.size()) - 1;
-    const float factor = is_u8
-        ? static_cast<float>(256.0 / 65280.0)
-        : static_cast<float>(1.0 / 65535.0);
-
-    std::vector<std::vector<float>> accumulator_storage;
-    std::vector<std::vector<float>> best_f32_storage;
-    std::vector<std::vector<float>> guided_storage;
-    std::vector<uint16_t> best0;
-    std::vector<uint16_t> weight0_storage;
-    std::vector<float> rolling0;
-    std::vector<float> rolling1;
-    std::vector<float> coarsest_storage;
-    std::vector<float> coarsest_w_storage;
-    std::vector<ArrayView> accumulator_views;
-    std::vector<ArrayView> best_views;
-    std::vector<ArrayView> guided_views;
-    ArrayView rolling0_view{};
-    ArrayView rolling1_view{};
-    ArrayView weight0_view{};
-    ArrayView coarsest_view{};
-    ArrayView coarsest_w_view{};
-    std::vector<float> scratch;
-
-    if (level_count >= 1) {
-        rolling1.resize(static_cast<size_t>(levels[1].first * levels[1].second * 3));
-        rolling1_view = make_f32_1d_view(rolling1.data(), static_cast<int64_t>(rolling1.size()));
-        if (level_count >= 2) {
-            rolling0.resize(static_cast<size_t>(levels[2].first * levels[2].second * 3));
-            rolling0_view = make_f32_1d_view(rolling0.data(), static_cast<int64_t>(rolling0.size()));
-        }
-        accumulator_storage.resize(static_cast<size_t>(level_count));
-        accumulator_views.resize(static_cast<size_t>(level_count));
-        for (int64_t k = 0; k < level_count; ++k) {
-            auto& storage = accumulator_storage[static_cast<size_t>(k)];
-            storage.resize(static_cast<size_t>(levels[k].first * levels[k].second * 3));
-            accumulator_views[static_cast<size_t>(k)] = make_f32_3d_view(
-                storage.data(), levels[k].first, levels[k].second, 3);
-        }
-        best0.resize(static_cast<size_t>(levels[0].first * levels[0].second));
-        best_views.resize(static_cast<size_t>(level_count));
-        best_views[0] = make_u16_2d_view(best0.data(), levels[0].first, levels[0].second);
-        best_f32_storage.resize(static_cast<size_t>(level_count - 1));
-        for (int64_t k = 1; k < level_count; ++k) {
-            auto& storage = best_f32_storage[static_cast<size_t>(k - 1)];
-            storage.resize(static_cast<size_t>(levels[k].first * levels[k].second));
-            best_views[static_cast<size_t>(k)] = make_f32_2d_view(
-                storage.data(), levels[k].first, levels[k].second);
-        }
-        weight0_storage.resize(static_cast<size_t>(levels[0].first * levels[0].second));
-        weight0_view = make_u16_2d_view(
-            weight0_storage.data(), levels[0].first, levels[0].second);
-        if (level_count >= 2) {
-            const int guided_count = level_count >= 3 ? 2 : 1;
-            guided_storage.resize(static_cast<size_t>(guided_count));
-            guided_views.resize(static_cast<size_t>(guided_count));
-            for (int i = 0; i < guided_count; ++i) {
-                const auto& dims = levels[static_cast<size_t>(1 + i)];
-                auto& storage = guided_storage[static_cast<size_t>(i)];
-                storage.resize(static_cast<size_t>(dims.first * dims.second));
-                guided_views[static_cast<size_t>(i)] = make_f32_1d_view(
-                    storage.data(), static_cast<int64_t>(storage.size()));
-            }
-        }
-        coarsest_storage.resize(static_cast<size_t>(levels.back().first * levels.back().second * 3));
-        coarsest_view = make_f32_3d_view(
-            coarsest_storage.data(), levels.back().first, levels.back().second, 3);
-        coarsest_w_storage.resize(static_cast<size_t>(levels.back().first * levels.back().second));
-        coarsest_w_view = make_f32_2d_view(
-            coarsest_w_storage.data(), levels.back().first, levels.back().second);
-    } else {
-        coarsest_storage.resize(static_cast<size_t>(out_h * out_w * 3));
-        coarsest_view = make_f32_3d_view(coarsest_storage.data(), out_h, out_w, 3);
-        if (winner != nullptr) {
-            std::fill_n(winner, static_cast<size_t>(out_h * out_w), uint16_t{0});
-        }
-    }
-
-    const int64_t scratch_floats = std::max<int64_t>(
-        16, of_pyr_worker_scratch_floats(out_h, out_w, 3));
-    scratch.resize(static_cast<size_t>(std::max<int64_t>(1, fuse_workers))
-                   * static_cast<size_t>(scratch_floats));
-    const int64_t scratch_stride = scratch_floats;
+    const double fuse_smoothing = smoothing * (5.0 / 3.0);
+    OpenFocusCGammaSession session(
+        out_h, out_w, 3, fuse_smoothing, winner != nullptr, static_cast<int>(fuse_workers));
 
     FrameRingBuffer ring(num_slots, slot_bytes, num_frames);
     std::atomic<size_t> consumed_atomic{0};
@@ -1488,21 +1380,7 @@ OpenFocusCRingSummary fuse_openfocus_c_ring_impl(
         source.itemsize = itemsize;
         source.is_signed = false;
         source.is_float = false;
-        if (level_count >= 1) {
-            of_pyr_process_frame_raw_cpp(
-                source, rolling0_view, rolling1_view,
-                accumulator_views.data(), best_views.data(),
-                guided_views.empty() ? nullptr : guided_views.data(),
-                level_count, &weight0_view, coarsest_view, coarsest_w_view,
-                winner, winner != nullptr ? out_w : 0,
-                scratch.data(), scratch_stride, factor,
-                frame == 0, static_cast<uint16_t>(frame),
-                static_cast<uint32_t>(q0), static_cast<uint32_t>(t0), fc0,
-                static_cast<int>(fuse_workers), 0);
-        } else if (frame == 0) {
-            of_pyr_normalize_parallel_cpp(
-                source, coarsest_view, factor, static_cast<int>(fuse_workers));
-        }
+        session.process_frame(source, static_cast<int64_t>(frame), static_cast<int>(fuse_workers));
         consumed_atomic.store(frame + 1, std::memory_order_relaxed);
         if (on_frame && on_frame(frame + 1)) {
             user_cancelled.store(true, std::memory_order_relaxed);
@@ -1533,26 +1411,17 @@ OpenFocusCRingSummary fuse_openfocus_c_ring_impl(
         output_view.itemsize = is_u8 ? 1 : 4;
         output_view.is_signed = !is_u8;
         output_view.is_float = !is_u8;
-        if (level_count >= 1) {
-            for (int64_t idx = level_count - 1; idx >= 1; --idx) {
-                const ArrayView& coarse_view = (idx == level_count - 1)
-                    ? coarsest_view
-                    : accumulator_views[static_cast<size_t>(idx + 1)];
-                of_pyr_reconstruct_level_f32_cpp(
-                    coarse_view, accumulator_views[static_cast<size_t>(idx)],
-                    scratch.data(), scratch_stride, static_cast<int>(fuse_workers));
+        session.finalize(output_view, is_u8, static_cast<int>(fuse_workers));
+        if (winner != nullptr) {
+            const auto& win = session.winner();
+            if (!win.empty()) {
+                std::memcpy(winner, win.data(), win.size() * sizeof(uint16_t));
+            } else {
+                std::fill_n(winner, static_cast<size_t>(out_h * out_w), uint16_t{0});
             }
-            const ArrayView& result_coarse = (level_count == 1)
-                ? coarsest_view
-                : accumulator_views[1];
-            of_pyr_reconstruct_and_output_cpp(
-                result_coarse, accumulator_views[0], output_view, is_u8,
-                scratch.data(), scratch_stride, static_cast<int>(fuse_workers));
-        } else {
-            of_pyr_output_parallel_f32_cpp(
-                coarsest_view, output_view, is_u8, static_cast<int>(fuse_workers));
         }
     }
+    session.release();
 
     return OpenFocusCRingSummary{
         consumed_atomic.load(std::memory_order_relaxed),

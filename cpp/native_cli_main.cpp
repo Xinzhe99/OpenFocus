@@ -552,39 +552,46 @@ void fuse_openfocus_b_tiff_ring(
     votes.shrink_to_fit();
 
     if (use_votes) {
+        std::array<int64_t, 1024> bins{};
+        for (size_t i = 0; i < 65536u; ++i) {
+            bins[i >> 6u] += hist[i];
+        }
+        hist.clear();
+        hist.shrink_to_fit();
+
         const float size_f = static_cast<float>(half_elems);
-        const int64_t threshold = static_cast<int64_t>(size_f * 0.009999999776482582f);
+        const int64_t threshold = static_cast<int64_t>(size_f * 0.05f);
         int64_t lo = 0;
-        int64_t hi = 65535;
+        int64_t hi = 1023;
         if (threshold > 0) {
             int64_t acc = 0;
-            lo = 65536;
-            for (int64_t i = 0; i < 65536; ++i) {
-                acc += hist[static_cast<size_t>(i)];
+            lo = 1023;
+            for (int64_t i = 0; i < 1024; ++i) {
+                acc += bins[static_cast<size_t>(i)];
                 if (acc >= threshold) {
                     lo = i;
                     break;
                 }
             }
             acc = 0;
-            int64_t rev_idx = 65536;
-            for (int64_t i = 0; i < 65536; ++i) {
-                acc += hist[static_cast<size_t>(65535 - i)];
+            int64_t rev_idx = 1023;
+            for (int64_t i = 0; i < 1024; ++i) {
+                acc += bins[static_cast<size_t>(1023 - i)];
                 if (acc >= threshold) {
                     rev_idx = i;
                     break;
                 }
             }
-            hi = 65535 - rev_idx;
+            hi = 1023 - rev_idx;
         }
-        hist.clear();
-        hist.shrink_to_fit();
 
         std::vector<float> guide_lut(4096u);
-        const double span = static_cast<double>(std::max<int64_t>(hi - lo, 1));
+        const int64_t span_i = std::max<int64_t>(1, (hi - lo) * 64);
+        const double low_norm = static_cast<double>(static_cast<float>(lo * 64) / 65535.0f);
+        const double gain = static_cast<double>(65535.0f / static_cast<float>(span_i));
         for (size_t i = 0; i < 4096u; ++i) {
-            const double pos = static_cast<double>(i) * 65535.0 / 4095.0;
-            const double norm = std::clamp((pos - static_cast<double>(lo)) / span, 0.0, 1.0);
+            const double x = static_cast<double>(i) / 4095.0;
+            const double norm = std::clamp((x - low_norm) * gain, 0.0, 1.0);
             guide_lut[i] = static_cast<float>(65535.0 * std::sqrt(norm));
         }
         openfocus::of_depth_guide_parallel_cpp(best.data(), hw, guide_lut.data(), hh, hw, n_threads);

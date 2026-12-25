@@ -55,20 +55,20 @@ ArrayView make_view(const NDArray& arr) {
 void of_a_weber_process_frame_py(ConstAnyCpuArray frame, AnyCpuArray max_score,
                                  AnyCpuArray weight_sum, AnyCpuArray accum, int radius,
                                  double blend_smoothing, bool first, int num_threads,
-                                 weber::WeberWorkspace* workspace) {
+                                 weber::WeberWorkspace* workspace, bool u8_domain) {
     const auto fv = make_view(frame), mv = make_view(max_score),
                 wv = make_view(weight_sum), av = make_view(accum);
     nb::gil_scoped_release release;
     weber::process_frame(fv, mv, wv, av, radius, blend_smoothing, first, num_threads,
-                         workspace);
+                         workspace, u8_domain);
 }
 
 void of_a_weber_finalize_py(ConstAnyCpuArray accum, ConstAnyCpuArray weight_sum, AnyCpuArray out,
-                            int num_threads) {
+                            int num_threads, bool u8_domain) {
     const auto av = make_view(accum), wv = make_view(weight_sum),
               ov = make_view(out);
     nb::gil_scoped_release release;
-    weber::finalize(av, wv, ov, num_threads);
+    weber::finalize(av, wv, ov, num_threads, u8_domain);
 }
 
 }  // namespace
@@ -80,9 +80,11 @@ void register_openfocus_a_weber(nb::module_& m) {
     m.def("of_a_weber_process_frame", &of_a_weber_process_frame_py,
           nb::arg("frame"), nb::arg("max_score"), nb::arg("weight_sum"), nb::arg("accum"),
           nb::arg("radius"), nb::arg("blend_smoothing"), nb::arg("first"),
-          nb::arg("num_threads"), nb::arg("workspace").none() = nb::none());
+          nb::arg("num_threads"), nb::arg("workspace").none() = nb::none(),
+          nb::arg("u8_domain") = false);
     m.def("of_a_weber_finalize", &of_a_weber_finalize_py,
-          nb::arg("accum"), nb::arg("weight_sum"), nb::arg("out"), nb::arg("num_threads"));
+          nb::arg("accum"), nb::arg("weight_sum"), nb::arg("out"), nb::arg("num_threads"),
+          nb::arg("u8_domain") = false);
 }
 
 }  // namespace openfocus

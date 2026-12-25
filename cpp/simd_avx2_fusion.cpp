@@ -808,7 +808,6 @@ void select_activity_row_u16_avx2(
     const uint16_t* ar, uint16_t* br, uint16_t* dr, uint16_t* vr,
     int64_t w, uint16_t code, uint32_t reciprocal_u32
 ) {
-    const __m256i all_ones = _mm256_set1_epi32(-1);
     const __m256i v_code = _mm256_set1_epi16(static_cast<int16_t>(code));
     const __m256i v_recip = _mm256_set1_epi32(static_cast<int32_t>(reciprocal_u32));
     int64_t x = 0;
@@ -829,11 +828,11 @@ void select_activity_row_u16_avx2(
                 reinterpret_cast<__m256i*>(vr + x), _mm256_add_epi16(prev_v, add16));
         }
         const __m256i vb = _mm256_loadu_si256(reinterpret_cast<const __m256i*>(br + x));
-        const __m256i le_b = _mm256_cmpeq_epi16(_mm256_max_epu16(va, vb), vb);
-        if (!_mm256_testc_si256(le_b, all_ones)) {
+        const __m256i ge_b = _mm256_cmpeq_epi16(_mm256_max_epu16(va, vb), va);
+        if (!_mm256_testz_si256(ge_b, ge_b)) {
             const __m256i vd = _mm256_loadu_si256(reinterpret_cast<const __m256i*>(dr + x));
-            _mm256_storeu_si256(reinterpret_cast<__m256i*>(br + x), _mm256_blendv_epi8(va, vb, le_b));
-            _mm256_storeu_si256(reinterpret_cast<__m256i*>(dr + x), _mm256_blendv_epi8(v_code, vd, le_b));
+            _mm256_storeu_si256(reinterpret_cast<__m256i*>(br + x), _mm256_blendv_epi8(vb, va, ge_b));
+            _mm256_storeu_si256(reinterpret_cast<__m256i*>(dr + x), _mm256_blendv_epi8(vd, v_code, ge_b));
         }
     }
     for (; x < w; ++x) {
@@ -842,7 +841,7 @@ void select_activity_row_u16_avx2(
             vr[x] = static_cast<uint16_t>(
                 vr[x] + ((static_cast<uint64_t>(val) * reciprocal_u32) >> 32u));
         }
-        if (val > br[x]) {
+        if (val >= br[x]) {
             br[x] = val;
             dr[x] = code;
         }
