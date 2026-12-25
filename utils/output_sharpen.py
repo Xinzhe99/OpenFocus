@@ -27,6 +27,25 @@ def sharpen_output(image, should_cancel=None, *, strength=DEFAULT_SHARPEN_STRENG
     color = image[..., :3] if image.ndim == 3 and image.shape[2] == 4 else image
     ctx = scoped_opencv_threads(thread_count or None) if color.size >= 262_144 else nullcontext()
     with ctx:
+        try:
+            from core._native import load_native
+            native = load_native()
+        except (ImportError, OSError, RuntimeError, AttributeError, ValueError, TypeError):
+            native = None
+        native_fn = getattr(native, "of_unsharp_mask_sigma1", None) if native is not None else None
+        use_native = native_fn is not None and (image.dtype != "float32" or image.size >= 262_144)
+        if use_native:
+            _check_cancel(should_cancel)
+            try:
+                import numpy as np
+                result = np.empty(image.shape if color is not image else color.shape, dtype=image.dtype)
+                native_fn(image if color is not image else color, result, strength / 200.0,
+                          int(thread_count or 0))
+            except (ImportError, OSError, RuntimeError, AttributeError, ValueError, TypeError):
+                native_fn = None
+            else:
+                _check_cancel(should_cancel)
+                return result
         blurred = cv2.GaussianBlur(color, (0, 0), 1.0)
         _check_cancel(should_cancel)
         amount = strength / 200

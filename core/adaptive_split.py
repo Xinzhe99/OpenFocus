@@ -257,9 +257,16 @@ def descriptor_from_bgr(img: np.ndarray, *, source: str = "memory") -> Optional[
     small = cv2.resize(bgr, (_DESCRIPTOR_SIZE, _DESCRIPTOR_SIZE), interpolation=cv2.INTER_AREA)
     lab = cv2.cvtColor(small, cv2.COLOR_BGR2Lab).astype(np.float32)
     core = np.ascontiguousarray(cv2.GaussianBlur(lab, (0, 0), sigmaX=2.0)[_BORDER_TRIM:-_BORDER_TRIM, _BORDER_TRIM:-_BORDER_TRIM, :])
-    hist = np.concatenate([np.histogram(lab[:, :, ch], bins=16, range=(0.0, 256.0))[0].astype(np.float32) for ch in range(3)])
-    if (total := float(hist.sum())) > 0.0:
-        hist /= total
+    native_hist = _native_adaptive_histogram()
+    hist = np.empty(48, dtype=np.float32)
+    try:
+        native_ok = native_hist is not None and native_hist(lab, hist) == 0
+    except (RuntimeError, ValueError, TypeError):
+        native_ok = False
+    if not native_ok:
+        hist = np.concatenate([np.histogram(lab[:, :, ch], bins=16, range=(0.0, 256.0))[0].astype(np.float32) for ch in range(3)])
+        if (total := float(hist.sum())) > 0.0:
+            hist /= total
     return FrameDescriptor(spatial_lab=core, histogram=hist, aspect_ratio=aspect_ratio, source=source)
 
 def compute_frame_descriptor(entry) -> Optional[FrameDescriptor]:
@@ -326,11 +333,47 @@ def extract_descriptors_parallel(
             raise
     return results
 
+def _native_adaptive_histogram():
+    try:
+        from core._native import load_native
+        mod = load_native()
+        return None if mod is None else getattr(mod, "of_adaptive_lab_hist_3x16", None)
+    except (ImportError, OSError, RuntimeError, AttributeError, ValueError, TypeError):
+        return None
+
+
+def _native_adaptive_pair_similarity():
+    try:
+        from core._native import load_native
+        mod = load_native()
+        return None if mod is None else getattr(mod, "of_adaptive_pair_similarity", None)
+    except (ImportError, OSError, RuntimeError, AttributeError, ValueError, TypeError):
+        return None
+
+
 def pair_similarity(first: Optional[FrameDescriptor], second: Optional[FrameDescriptor]) -> float:
     """Focus-stack-aware multi-cue similarity in [0.0, 1.0]."""
     if first is None or second is None:
         return 0.0
     c1, c2 = first.spatial_lab, second.spatial_lab
+    h1, h2_hist = first.histogram, second.histogram
+    if (
+        isinstance(c1, np.ndarray) and isinstance(c2, np.ndarray)
+        and isinstance(h1, np.ndarray) and isinstance(h2_hist, np.ndarray)
+        and c1.dtype == np.float32 and c2.dtype == np.float32
+        and h1.dtype == np.float32 and h2_hist.dtype == np.float32
+        and c1.ndim == 3 and c2.ndim == 3 and c1.shape == c2.shape and c1.shape[2] == 3
+        and c1.shape[0] >= 5 and c1.shape[1] >= 5
+        and h1.ndim == 1 and h2_hist.ndim == 1 and h1.shape == h2_hist.shape
+        and c1.flags.c_contiguous and c2.flags.c_contiguous
+        and h1.flags.c_contiguous and h2_hist.flags.c_contiguous
+    ):
+        fn = _native_adaptive_pair_similarity()
+        if fn is not None:
+            try:
+                return float(fn(c1, c2, h1, h2_hist, float(first.aspect_ratio), float(second.aspect_ratio)))
+            except (RuntimeError, ValueError, TypeError) as exc:
+                _logger.debug("Native adaptive pair_similarity fallback: %s", exc)
     a = c1[2:-2, 2:-2, :]
     a_zm = a - a.mean(axis=(0, 1), keepdims=True)
     a_zm[:, :, 1:] *= 2.0

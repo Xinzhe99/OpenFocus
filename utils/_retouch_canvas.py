@@ -131,3 +131,52 @@ def try_native_masked_blend(
         use_native=True,
     )
     return True
+
+
+def _native_retouch_kernel(name: str):
+    try:
+        from core._native import load_native
+        module = load_native()
+        return None if module is None else getattr(module, name, None)
+    except (ImportError, OSError, RuntimeError, AttributeError):
+        return None
+
+
+def try_native_adjust_tones(
+    image: np.ndarray, maximum: float, exposure: float, contrast: float,
+    highlights: float, shadows: float, saturation: float, temperature: float,
+):
+    if (
+        isinstance(image, np.ndarray)
+        and image.dtype in (np.uint8, np.uint16, np.float32)
+        and (image.ndim == 2 or (image.ndim == 3 and image.shape[2] in (1, 3, 4)))
+        and _is_row_contiguous(image)
+        and (fn := _native_retouch_kernel("of_retouch_adjust_tones")) is not None
+    ):
+        result = np.empty_like(image)
+        if fn(image, result, float(maximum), float(exposure), float(contrast),
+              float(highlights), float(shadows), float(saturation), float(temperature), 0) == 0:
+            return result
+    return None
+
+
+def try_native_brush_mask(diameter: int, hardness: float):
+    if (fn := _native_retouch_kernel("of_retouch_brush_mask")) is not None:
+        alpha = np.empty((diameter, diameter), dtype=np.float32)
+        if fn(alpha, diameter, hardness, 0) == 0:
+            return alpha
+    return None
+
+
+def try_native_color_similarity_mask(ref_255, patch: np.ndarray, dtype_max: float, tolerance: int):
+    if (
+        isinstance(patch, np.ndarray)
+        and patch.dtype in (np.uint8, np.uint16, np.float32)
+        and (patch.ndim == 2 or (patch.ndim == 3 and patch.shape[2] in (1, 3, 4)))
+        and _is_row_contiguous(patch)
+        and (fn := _native_retouch_kernel("of_retouch_color_similarity_mask")) is not None
+    ):
+        sim = np.empty(patch.shape[:2], dtype=np.float32)
+        if fn(patch, sim, [float(v) for v in ref_255], float(dtype_max), int(tolerance), 0) == 0:
+            return sim
+    return None

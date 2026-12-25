@@ -7,16 +7,26 @@
 #include <vector>
 
 #include "canvas_engine_py.hpp"
+#include "compositing_kernels_py.hpp"
 #include "dtcwt_kernels_py.hpp"
 #include "fused_saliency_simd_py.hpp"
+#include "gauss_pyramid_py.hpp"
 #include "gfg_kernels_py.hpp"
 #include "gff_kernels_py.hpp"
 #include "gpu_opencl_runtime_py.hpp"
+#include "image_post_kernels_py.hpp"
 #include "io_kernels_py.hpp"
 #include "live_preview_kernels_py.hpp"
 #include "module_bindings.hpp"
+#include "mosaic_finalize_kernels_py.hpp"
+#include "mosaic_kernels_py.hpp"
 #include "openfocus_a_weber_py.hpp"
+#include "retouch_kernels_py.hpp"
 #include "simd_dispatch.hpp"
+#include "stack_ops_kernels_py.hpp"
+#include "stereo_3d_kernels_py.hpp"
+#include "surface_smooth_py.hpp"
+#include "timeseries_kernels_py.hpp"
 #include "thread_pool.hpp"
 
 namespace nb = nanobind;
@@ -100,6 +110,7 @@ NB_MODULE(_openfocus_native, m) {
     openfocus::register_pipeline_bindings(m);
     openfocus::register_misc_bindings(m);
     openfocus::register_canvas_engine(m);
+    openfocus::register_compositing_kernels(m);
     openfocus::register_dtcwt_kernels(m);
     openfocus::register_gfg_kernels(m);
     openfocus::register_gff_kernels(m);
@@ -107,7 +118,16 @@ NB_MODULE(_openfocus_native, m) {
     openfocus::register_io_kernels(m);
     openfocus::register_live_preview_kernels(m);
     openfocus::register_fused_saliency_kernels(m);
+    openfocus::register_gauss_pyramid_kernels(m);
+    openfocus::register_image_post_kernels(m);
+    openfocus::register_mosaic_finalize_kernels(m);
+    openfocus::register_mosaic_kernels(m);
     openfocus::register_openfocus_a_weber(m);
+    openfocus::register_retouch_kernels(m);
+    openfocus::register_stack_ops_kernels(m);
+    openfocus::register_stereo_3d_kernels(m);
+    openfocus::register_surface_smooth_kernels(m);
+    openfocus::register_timeseries_kernels(m);
     m.def("_shutdown_thread_pool", &openfocus::shutdown_thread_pool);
     try {
         nb::module_::import_("atexit").attr("register")(m.attr("_shutdown_thread_pool"));
