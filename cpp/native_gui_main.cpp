@@ -493,15 +493,18 @@ public:
         }
     }
 
-    void exportTiff() {
+    void exportImage() {
         if (!m_outputReady) {
             error(QString("Export"), QString("Render a stack before exporting."));
             return;
         }
-        QString path = QFileDialog::getSaveFileName(this, QString("Export Output TIFF"), QDir::homePath(),
-                                                   QString("TIFF image (*.tif *.tiff);;All files (*)"));
+        const bool png = m_format && m_format->currentIndex() == 1;
+        QString path = QFileDialog::getSaveFileName(this,
+            png ? QString("Export Output PNG") : QString("Export Output TIFF"), QDir::homePath(),
+            png ? QString("PNG image (*.png);;All files (*)")
+                : QString("TIFF image (*.tif *.tiff);;All files (*)"));
         if (path.isEmpty()) return;
-        if (QFileInfo(path).suffix().isEmpty()) path += ".tif";
+        if (QFileInfo(path).suffix().isEmpty()) path += png ? ".png" : ".tif";
         exportTo(path);
     }
 
@@ -509,7 +512,11 @@ public:
         if (!m_session || !m_outputReady) return false;
         const QString absolute = QFileInfo(path).absoluteFilePath();
         const QByteArray utf8 = absolute.toUtf8();
-        const of_status_t rc = of_session_export_output_tiff(m_session.get(), utf8.constData());
+        const QString suffix = QFileInfo(absolute).suffix().toLower();
+        const bool png = suffix == QString("png") || (suffix.isEmpty() && m_format && m_format->currentIndex() == 1);
+        const of_status_t rc = png
+            ? of_session_export_output_png(m_session.get(), utf8.constData())
+            : of_session_export_output_tiff(m_session.get(), utf8.constData());
         if (rc != OF_STATUS_OK) {
             error(QString("Export failed"), QString::fromUtf8(of_last_error_message()));
             return false;
@@ -618,7 +625,10 @@ public:
         const QString out = QFileInfo(paths.at(0)).absoluteFilePath() + ".gui-smoke.tif";
         if (!exportTo(out)) { QCoreApplication::exit(2); return true; }
         QFile::remove(out);
-        std::printf("native-gui smoke ok frames=%d rgba=%u export=ok\n",
+        const QString outPng = QFileInfo(paths.at(0)).absoluteFilePath() + ".gui-smoke.png";
+        if (!exportTo(outPng)) { QCoreApplication::exit(2); return true; }
+        QFile::remove(outPng);
+        std::printf("native-gui smoke ok frames=%d rgba=%u export=ok export_png=ok\n",
                     static_cast<int>(state.total_frames), static_cast<unsigned>(checksum));
         QCoreApplication::exit(0);
         return true;
@@ -733,6 +743,11 @@ private:
         m_threads->setSpecialValueText("Auto");
         m_threads->setToolTip("Worker threads: 0 = automatic.");
         form->addRow(QString("Threads"), m_threads);
+        m_format = new QComboBox(side);
+        m_format->addItems(QStringList() << "TIFF" << "PNG");
+        m_format->setCurrentIndex(0);
+        m_format->setToolTip("Export format: TIFF or PNG.");
+        form->addRow(QString("Export format"), m_format);
         column->addLayout(form);
 
         QHBoxLayout* buttons = new QHBoxLayout();
@@ -751,11 +766,11 @@ private:
         buttons->addWidget(m_cancelButton);
         column->addLayout(buttons);
         m_exportButton = new QPushButton(side);
-        m_exportButton->setText("Export TIFF");
+        m_exportButton->setText("Export Image");
         m_exportButton->setObjectName("primary");
         m_exportButton->setEnabled(false);
-        m_exportButton->setToolTip("Write the fused output as TIFF (Ctrl+E).");
-        connect(m_exportButton, &QPushButton::clicked, this, [this]() { exportTiff(); });
+        m_exportButton->setToolTip("Write the fused output as TIFF or PNG (Ctrl+E).");
+        connect(m_exportButton, &QPushButton::clicked, this, [this]() { exportImage(); });
         column->addWidget(m_exportButton);
 
         m_wipeBox = new QCheckBox(side);
@@ -804,8 +819,8 @@ private:
         QAction* openFolderAction = new QAction(QString("&Open Folder..."), this);
         connect(openFolderAction, &QAction::triggered, this, [this]() { openFolder(); });
         fileMenu->addAction(openFolderAction);
-        QAction* exportAction = new QAction(QString("Export Output &TIFF..."), this);
-        connect(exportAction, &QAction::triggered, this, [this]() { exportTiff(); });
+        QAction* exportAction = new QAction(QString("Export Output &Image..."), this);
+        connect(exportAction, &QAction::triggered, this, [this]() { exportImage(); });
         fileMenu->addAction(exportAction);
         QAction* quitAction = new QAction(QString("&Quit"), this);
         connect(quitAction, &QAction::triggered, this, [this]() { close(); });
@@ -827,7 +842,7 @@ private:
         QShortcut* startKeys = new QShortcut(QKeySequence("Ctrl+R"), this);
         connect(startKeys, &QShortcut::activated, this, [this]() { startRender(); });
         QShortcut* exportKeys = new QShortcut(QKeySequence("Ctrl+E"), this);
-        connect(exportKeys, &QShortcut::activated, this, [this]() { exportTiff(); });
+        connect(exportKeys, &QShortcut::activated, this, [this]() { exportImage(); });
         QShortcut* wipeKeys = new QShortcut(QKeySequence("Ctrl+W"), this);
         connect(wipeKeys, &QShortcut::activated, this, [this]() { toggleWipe(); });
 
@@ -872,6 +887,7 @@ private:
     QComboBox* m_align = nullptr;
     QComboBox* m_exposure = nullptr;
     QSpinBox* m_threads = nullptr;
+    QComboBox* m_format = nullptr;
     QPushButton* m_startButton = nullptr;
     QPushButton* m_cancelButton = nullptr;
     QPushButton* m_exportButton = nullptr;
