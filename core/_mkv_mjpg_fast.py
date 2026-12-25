@@ -320,9 +320,63 @@ def _scan_mkv_mjpg(path: str, target_index: Optional[int]):
         return None
 
 
+def _probe_mkv_header_fast(path: str) -> Optional[tuple[int, int, int]]:
+    """Parse EBML + Segment + Info + Tracks from one 4 KB read when duration is in the header."""
+    if os.path.splitext(path)[1].lower() != ".mkv":
+        return None
+    try:
+        with open(path, "rb", buffering=0) as f:
+            head = f.read(4096)
+    except OSError:
+        return None
+    if len(head) < 32 or head[:4] != _EBML_MAGIC:
+        return None
+    buf, end = io.BytesIO(head), len(head)
+    buf.seek(4)
+    ebml_size = _read_vint(buf, mask_first=True)
+    if ebml_size is None or ebml_size < 0 or buf.tell() + ebml_size >= end:
+        return None
+    buf.seek(ebml_size, os.SEEK_CUR)
+    while buf.tell() < end:
+        eid = _read_vint(buf, mask_first=False)
+        esize = _read_vint(buf, mask_first=True)
+        if eid is None or esize is None:
+            return None
+        if eid == _ID_SEGMENT:
+            break
+        if eid == _ID_VOID and esize >= 0 and buf.tell() + esize < end:
+            buf.seek(esize, os.SEEK_CUR)
+            continue
+        return None
+    else:
+        return None
+    video_track: Optional[tuple[int, int, int, int]] = None
+    ts_scale, seg_duration = 1_000_000, 0.0
+    while buf.tell() < end:
+        eid = _read_vint(buf, mask_first=False)
+        esize = _read_vint(buf, mask_first=True)
+        if eid is None or esize is None or esize < 0 or buf.tell() + esize > end:
+            return None
+        if eid == _ID_INFO:
+            ts_scale, seg_duration = _parse_info(buf.read(esize))
+        elif eid == _ID_TRACKS:
+            video_track = _parse_tracks(buf.read(esize))
+            if video_track is None:
+                return None
+        elif eid == _ID_CLUSTER:
+            return None
+        else:
+            buf.seek(esize, os.SEEK_CUR)
+        if video_track is not None and seg_duration > 0 and video_track[3] > 0:
+            est = int(round(seg_duration * ts_scale / video_track[3]))
+            return (est, video_track[1], video_track[2]) if est > 0 else None
+    return None
+
+
 def probe_mkv_mjpg(path: str) -> Optional[tuple[int, int, int]]:
     """Fast header-only ``(frame_count, width, height)`` for MJPG ``.mkv`` files, or ``None``."""
-    return _scan_mkv_mjpg(path, None)
+    fast = _probe_mkv_header_fast(path)
+    return fast if fast is not None else _scan_mkv_mjpg(path, None)
 
 
 def read_mkv_mjpg_frame(path: str, index: int) -> Optional[np.ndarray]:

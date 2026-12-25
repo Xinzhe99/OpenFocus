@@ -32,7 +32,8 @@ INCLUDE_BETA_KEY = "updates/include_beta"
 LATEST_TAG_KEY = "updates/latest_tag"
 LEGACY_URL_KEY = "updates/latest_zip_url"
 NOTES_CACHE_KEY = "updates/release_notes"
-CHECK_INTERVAL_S = 24 * 3600
+CHECK_INTERVAL_S = 2 * 3600
+ERROR_RETRY_S = 10 * 60
 IDLE_DELAY_MS = 6000
 IDLE_RETRY_MS = 30000
 
@@ -152,7 +153,7 @@ class UpdateManager(QObject):
         self._manual = self._manual_download = False
         self._auto, self._include_beta = True, False
         self._check_generation = 0
-        self._checking = self._channel_check_pending = False
+        self._checking = self._channel_check_pending = self._idle_active = False
         self._task_offer = None
         self._task_root = self._staged_zip = ""
         self._task_generation = self._task_id = 0
@@ -386,15 +387,30 @@ class UpdateManager(QObject):
         elif self.tag and self.zip_url:
             self._idle_timer.start(IDLE_DELAY_MS)
 
+    def _schedule_next_check(self, delay_s: float) -> None:
+        if self._idle_active and not self._shutting_down_now():
+            interval_ms = max(60_000, min(2**31 - 1, int(round(delay_s * 1000))))
+            self._check_timer.start(interval_ms)
+
+    @staticmethod
+    def _record_last_check_epoch() -> None:
+        import time
+        with suppress(Exception):
+            from utils.settings_store import LAST_UPDATE_CHECK_KEY, get_settings
+            settings = get_settings()
+            settings.setValue(LAST_UPDATE_CHECK_KEY, time.time())
+            settings.sync()
+
     def start_idle(self) -> None:
         if self_update.gpu_variant():
             return
+        self._idle_active = True
         if not self._restore_staged_state() and self.tag:
             self._manual = False
             self.check_finished.emit("update", self.tag, self.page_url, self.zip_url, self.setup_url)
             if self._auto and self.zip_url and self.can_self_update():
                 self._idle_timer.start(IDLE_DELAY_MS)
-        self._check_timer.start()
+        self._check_timer.start(CHECK_INTERVAL_S * 1000)
         self.check(quiet=True)
 
     def _restore_staged_state(self) -> bool:
@@ -430,20 +446,16 @@ class UpdateManager(QObject):
             return
         self._manual = not quiet
         if quiet:
-            settings = None
             try:
                 from utils.settings_store import LAST_UPDATE_CHECK_KEY, get_settings
-                settings = get_settings()
-                last = float(settings.value(LAST_UPDATE_CHECK_KEY, 0) or 0)
-            except (TypeError, ValueError):
+                last = float(get_settings().value(LAST_UPDATE_CHECK_KEY, 0) or 0)
+            except (TypeError, ValueError, OSError, RuntimeError):
                 last = 0.0
-            except Exception:
-                settings, last = None, 0.0
-            if time.time() - last < CHECK_INTERVAL_S:
+            elapsed = time.time() - last
+            if elapsed < CHECK_INTERVAL_S:
+                if elapsed >= 0:
+                    self._schedule_next_check(CHECK_INTERVAL_S - elapsed + 1.0)
                 return
-            if settings is not None:
-                with suppress(Exception):
-                    settings.setValue(LAST_UPDATE_CHECK_KEY, time.time())
         elif self.state not in (STATE_READY, STATE_DOWNLOADING, STATE_STAGING, STATE_CANCELLING):
             self._set_state(STATE_CHECKING, self.tag, 0)
 
@@ -476,6 +488,8 @@ class UpdateManager(QObject):
             return
         if state != "update":
             if state == "latest":
+                self._record_last_check_epoch()
+                self._schedule_next_check(CHECK_INTERVAL_S)
                 if self.tag:
                     self._clear_offer_state()
                     from utils.settings_store import get_settings
@@ -485,10 +499,15 @@ class UpdateManager(QObject):
                     self._set_state(STATE_IDLE)
                 elif self.state in (STATE_CHECKING, STATE_FAILED, STATE_CANCELLED):
                     self._set_state(STATE_IDLE, "", 0)
-            elif self.state == STATE_CHECKING:
-                self._set_state(STATE_IDLE, self.tag, 0)
+            else:
+                self._schedule_next_check(ERROR_RETRY_S)
+                if self.state == STATE_CHECKING:
+                    self._set_state(STATE_IDLE, self.tag, 0)
             self.check_finished.emit(state, tag, page_url, zip_url, setup_url)
             return
+
+        self._record_last_check_epoch()
+        self._schedule_next_check(CHECK_INTERVAL_S)
 
         self.page_url = page_url or self.page_url
         self.zip_url = zip_url
@@ -814,6 +833,7 @@ class UpdateManager(QObject):
 
     def shutdown(self, wait_ms: int = 1500) -> None:
         self._shutting_down = True
+        self._idle_active = False
         self._idle_timer.stop()
         self._check_timer.stop()
         for thread in (self._download, self._stage):

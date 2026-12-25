@@ -898,6 +898,8 @@ def _normalize_algorithm_settings(settings, *, legacy=True, old_parameters=False
         resolved = resolve_fusion_parameters(name, values)
         if name == "stackmffv3":
             values.setdefault("inference_scale", resolved["inference_scale"])
+        if name in ("stackmffv2", "stackmffv3", "stackmffv4"):
+            values.setdefault("smoothing", resolved["smoothing"])
         settings["method_parameters"][name] = {k: resolved[k] for k in values}
     for name, values in registrations.items():
         if not isinstance(values, dict):

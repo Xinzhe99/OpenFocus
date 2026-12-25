@@ -998,31 +998,34 @@ class MultiFocusFusion:
                            **self._classical_kwargs(kwargs, with_gpu=False))
 
     def _fuse_stackmffv4(self, input_source, img_resize=None, model_path='weights/stackmff_v4_flash.onnx', mode='soft',
-                         should_cancel=None, progress_callback=None, **kwargs) -> np.ndarray:
+                         should_cancel=None, progress_callback=None, *, smoothing=0.0, **kwargs) -> np.ndarray:
         from fusion_methods.stackmffv4 import DEFAULT_WEIGHTS, _stackmffv4_impl
         head, tail = self._neural_kwargs(model_path, DEFAULT_WEIGHTS, should_cancel, progress_callback, kwargs)
-        return _stackmffv4_impl(input_source, img_resize, *head, mode=mode, focus_callback=kwargs.get('focus_callback'), **tail)
+        return _stackmffv4_impl(input_source, img_resize, *head, mode=mode, smoothing=smoothing,
+                                focus_callback=kwargs.get('focus_callback'), **tail)
 
     def _fuse_stackmffv3(self, input_source, img_resize=None, model_path='weights/stackmff_v3_final.onnx', mode='soft',
-                         should_cancel=None, progress_callback=None, *, inference_scale='single', **kwargs) -> np.ndarray:
+                         should_cancel=None, progress_callback=None, *, inference_scale='single', smoothing=0.0, **kwargs) -> np.ndarray:
         from fusion_methods.stackmffv3 import _stackmffv3_impl
         head, tail = self._neural_kwargs(model_path, 'weights/stackmff_v3_final.onnx', should_cancel, progress_callback, kwargs)
         return _stackmffv3_impl(input_source, img_resize, *head, mode=mode, inference_scale=inference_scale,
-                                focus_callback=kwargs.get('focus_callback'), **tail)
+                                smoothing=smoothing, focus_callback=kwargs.get('focus_callback'), **tail)
 
     def _fuse_stackmff(self, input_source, img_resize=None, model_path=None, should_cancel=None, progress_callback=None, **kwargs):
         from fusion_methods.stackmff_v1 import DEFAULT_WEIGHTS, stackmff_impl
         head, tail = self._neural_kwargs(model_path, DEFAULT_WEIGHTS, should_cancel, progress_callback, kwargs)
         return stackmff_impl(input_source, img_resize, *head, **tail)
 
-    def _fuse_stackmffv2(self, input_source, img_resize=None, model_path=None, should_cancel=None, progress_callback=None, **kwargs):
+    def _fuse_stackmffv2(self, input_source, img_resize=None, model_path=None, should_cancel=None, progress_callback=None, *,
+                         smoothing=0.0, **kwargs):
         from fusion_methods.stackmff_v2 import DEFAULT_WEIGHTS, stackmffv2_impl
         head, tail = self._neural_kwargs(model_path, DEFAULT_WEIGHTS, should_cancel, progress_callback, kwargs)
         return stackmffv2_impl(
             input_source, img_resize, *head, tile_size=kwargs.get('tile_size'),
             tile_overlap=kwargs.get('tile_overlap', self.tile_overlap),
             exposure_gains=kwargs.get('exposure_gains'), source_all_uint8=kwargs.get('source_all_uint8'),
-            focus_callback=kwargs.get('focus_callback'), tile_grid_callback=self._record_tile_grid, **tail)
+            focus_callback=kwargs.get('focus_callback'), tile_grid_callback=self._record_tile_grid,
+            smoothing=smoothing, **tail)
 
     def set_algorithm(self, algorithm: str):
         self._ensure_supported_algorithm(algorithm)

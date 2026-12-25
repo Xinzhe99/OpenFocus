@@ -20,7 +20,7 @@ from core.models.attention_workspace import (
 )
 from fusion_methods._neural_state import (
     OPERATOR_PROFILE_DIR_ENV, OPERATOR_PROFILE_ENV, VRAM_GATED_KINDS,
-    _LOCK, _LOG, _NATIVE_ORDER, _NATIVE_TORCH, _NVIDIA_NATIVE, _ORT_ORDER, _PROVIDER,
+    _BUILTIN_GPU_ORDER, _LOCK, _LOG, _NATIVE_ORDER, _NATIVE_TORCH, _NVIDIA_NATIVE, _ORT_ORDER, _PROVIDER,
     _RuntimeResetError, _STATE,
 )
 from utils.performance_profile import current as _profile
@@ -138,6 +138,61 @@ def refresh_accelerator_pack():
         return engines
 
 
+def _native_stackmff_disabled() -> bool:
+    return os.environ.get('OPENFOCUS_DISABLE_NATIVE_STACKMFF') == '1'
+
+
+def _load_native_stackmff():
+    if _native_stackmff_disabled():
+        return None
+    try:
+        from core import _openfocus_native as native
+        if hasattr(native, 'stackmff_native_logits'):
+            return native
+    except (ImportError, OSError):
+        pass
+    return None
+
+
+def _probe_native_opencl():
+    """Probe the built-in zero-dependency OpenCL GPU engine once per runtime generation."""
+    if _native_stackmff_disabled():
+        return None
+    with _LOCK:
+        cached = _STATE.native_opencl
+        if cached is not None:
+            return cached
+        native = _load_native_stackmff()
+        if native is None:
+            _STATE.native_opencl = (False, '', 0)
+            return _STATE.native_opencl
+        try:
+            info = native.stackmff_native_info()
+            avail = bool(info.get('gpu_available'))
+            name = str(info.get('gpu_name') or '').strip()
+            vram = int(info.get('gpu_vram_bytes') or 0)
+        except Exception:
+            _LOG.debug('Built-in OpenCL StackMFF probe failed', exc_info=True)
+            avail, name, vram = False, '', 0
+        _STATE.native_opencl = (avail, name, vram)
+        if avail:
+            if _memory_unreadable('OPENCL'):
+                _STATE.unadmitted = 'OPENCL'
+            _runtime.log_action('neural_native_opencl_selected', adapter=name or None, vram_bytes=vram)
+        return _STATE.native_opencl
+
+
+def _native_arch(path: str) -> str:
+    native = _load_native_stackmff()
+    if native is None or not path:
+        return ''
+    try:
+        return str(native.stackmff_detect_arch(os.path.abspath(path)) or '')
+    except (OSError, RuntimeError, ValueError, AttributeError):
+        _LOG.debug('Built-in StackMFF architecture detection failed for %s', path, exc_info=True)
+        return ''
+
+
 def resolve_device(use_gpu):
     if not use_gpu:
         return 'CPU'
@@ -148,7 +203,12 @@ def resolve_device(use_gpu):
             engines = _STATE.pack[0] if _STATE.pack else ()
     else:
         engines = pack[0]
-    return engines[0] if engines else resolve_ort_device()
+    if engines:
+        return engines[0]
+    native_cl = _probe_native_opencl()
+    if native_cl and native_cl[0]:
+        return 'OPENCL'
+    return resolve_ort_device()
 
 
 def _create_ort_session(ort, path, shape, kind, threads, adapter_index=0,
@@ -263,12 +323,17 @@ def estimate_inference_bytes(n, h, w, kind, *, linear_layers: bool = False):
     if linear_layers:
         if kind == 'CPU':
             return n * pixels * 640 + (4 << 20)
+        if kind == 'OPENCL':
+            return n * pixels * 8 + (4 << 20)
         if kind == 'TORCH_CUDA':
             return n * pixels * 8 + (4 << 20)
         if kind == 'TORCH_MPS':
             return v4_torch_workspace_bytes(n, hp, wp, mixed_precision=False) + n * pixels * 8
         attention = (pixels // 16) * 48 * 4 * (n + 6)
         return int(n * pixels * 3 * 4 * (feature_base + 4)) + attention + n * pixels * 4 * 4 + (4 << 20)
+    if kind == 'OPENCL':
+        # Chunked Flash-Window-Attention OpenCL engine: feature map [N, h, w, 48] + bounded ~350 MiB temp.
+        return int(n * (pixels // 16) * 48 * 4 * 5 // 4) + (64 << 20)
     attention = (released_attention_workspace_bytes(n, hp, wp) if kind in _NATIVE_TORCH
                  else (pixels // 16) * 3 * 4 * (n * 64 + n * n))
     if kind == 'TENSORRT':
@@ -285,6 +350,11 @@ def estimate_linear_inference_bytes(n, h, w, kind):
 def estimate_linear_device_bytes(n, h, w, kind):
     """Estimate the full device working set of a V4 inference."""
     hp, wp = h + (-h) % 64, w + (-w) % 64
+    if kind == 'OPENCL':
+        # Bounded streaming OpenCL V4: FP16 feature cache is automatically disabled when VRAM is tight,
+        # so minimum required device memory is O(chunk * hp * wp).
+        chunk = min(n, 8 if hp * wp <= 512 * 512 else (4 if hp * wp <= 1024 * 1024 else 2))
+        return chunk * hp * wp * 96 + hp * wp * 64 + (64 << 20)
     if kind == 'TORCH_CUDA':
         return v4_torch_workspace_bytes(n, hp, wp, mixed_precision=True)
     if kind == 'DIRECTML':
@@ -357,6 +427,12 @@ def _clear_sessions(*, accelerators_only=False):
         profile.sessions_cleared([_describe_session(key) for key in keys])
     for key, traced_session in cleared:
         _finish_traced_session(key, traced_session)
+    native = _load_native_stackmff()
+    if native is not None and hasattr(native, 'stackmff_release_gpu_cache'):
+        try:
+            native.stackmff_release_gpu_cache()
+        except Exception:
+            _LOG.debug('Could not release built-in StackMFF GPU cache', exc_info=True)
 
 
 def _lookup_session(key):
@@ -501,6 +577,9 @@ def candidate_devices(device, *, probe_ort=True):
     if device == 'CPU':
         yield 'CPU'
         return
+    if device in _BUILTIN_GPU_ORDER:
+        yield device
+        device = resolve_ort_device() if probe_ort else _STATE.device
     if device in _NATIVE_ORDER:
         pack = _STATE.job_pack if _STATE.job_pack is not None else _STATE.pack
         yield device
@@ -601,6 +680,32 @@ def _memory_refusal(path, shape, device, threads, *, reclaim=True):
     if required > budget:
         return f'GPU memory budget {budget} bytes, requires {required}'
     return None
+
+
+def _run_native_builtin(planes, path, device, threads, should_cancel, profile):
+    from fusion_methods.neural_common import cancel
+    native = _load_native_stackmff()
+    if native is None:
+        raise RuntimeError('Built-in native StackMFF engine is unavailable')
+    cancel(should_cancel)
+    use_gpu = device == 'OPENCL'
+    with profile.stage('session.run'):
+        result, actual = native.stackmff_native_logits(
+            planes, os.path.abspath(path), use_gpu=use_gpu, num_threads=max(1, int(threads or 1)))
+    cancel(should_cancel)
+    return result, str(actual or device)
+
+
+def _run_logits_for_device(planes, path, model, device, threads, should_cancel, profile, *, allow_builtin_cpu):
+    if device in _BUILTIN_GPU_ORDER:
+        if not _native_arch(model):
+            raise RuntimeError('Checkpoint architecture is not supported by built-in OpenCL engine')
+        return _run_native_builtin(planes, model, device, threads, should_cancel, profile)
+    if device in _NATIVE_ORDER:
+        return _runtime._run_native(planes, model, device, should_cancel, profile)
+    if allow_builtin_cpu and device == 'CPU' and operator_trace_directory() is None and _native_arch(model):
+        return _run_native_builtin(planes, model, 'CPU', threads, should_cancel, profile)
+    return _runtime._run_ort(planes, path, device, threads, should_cancel, profile)
 
 
 def _run_ort(planes, path, device, threads, should_cancel, profile):
@@ -741,3 +846,18 @@ def _record_fallback(device, shape, reason):
     if message not in _STATE.fallback_reasons:
         _STATE.fallback_reasons.append(message)
         _LOG.warning('Neural fallback: %s', message)
+
+
+_RUNTIME_EXPORTS = (
+    '_CpuSession', '_ProfiledSession', '_acquire_native_worker', '_admit_native_pack',
+    '_clear_sessions', '_create_ort_session', '_describe_session', '_driver_adapter_name',
+    '_finish_evicted', '_finish_traced_session', '_handle_worker_lost', '_is_v4_checkpoint',
+    '_load_native_stackmff', '_log_session_failure', '_lookup_session', '_mark_cpu_fallback',
+    '_matches_v4_digest', '_memory_refusal', '_native_arch', '_native_stackmff_disabled',
+    '_pop_excess_sessions_locked', '_probe_native_opencl', '_provider', '_record_fallback',
+    '_run_logits_for_device', '_run_native', '_run_native_builtin', '_run_ort', '_session', '_session_key',
+    '_worker_covers_cuda_tile', 'apply_inference_budget', 'candidate_devices', 'estimate_inference_bytes',
+    'estimate_linear_device_bytes', 'estimate_linear_inference_bytes', 'finish_operator_traces',
+    'operator_trace_directory', 'prefer_v4_device', 'refresh_accelerator_pack', 'resolve_device',
+    'resolve_job_device', 'resolve_ort_device',
+)

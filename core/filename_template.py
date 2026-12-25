@@ -93,7 +93,15 @@ def format_fusion_params_tag(method_id: Any, fusion_params: Mapping[str, Any] | 
     radius = _format_number(_lookup_ci(fusion_params, "radius"))
     if radius:
         parts.append(f"R{radius}")
-    smoothing = _format_number(_lookup_ci(fusion_params, "smoothing", "depth_smoothing", "blend_smoothing"))
+    smoothing_raw = _lookup_ci(fusion_params, "smoothing", "depth_smoothing", "blend_smoothing")
+    method_lower = str(method_id).strip().lower()
+    is_zero_ai_smoothing = (
+        method_lower.startswith("stackmff")
+        and isinstance(smoothing_raw, (int, float))
+        and not isinstance(smoothing_raw, bool)
+        and float(smoothing_raw) == 0.0
+    )
+    smoothing = "" if is_zero_ai_smoothing else _format_number(smoothing_raw)
     if smoothing:
         parts.append(f"S{smoothing}")
     else:

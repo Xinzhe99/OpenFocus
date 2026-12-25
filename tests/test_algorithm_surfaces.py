@@ -386,8 +386,8 @@ def test_every_method_has_a_selection_hint_and_ordered_models_lock_reverse(
     qapp.processEvents()
     assert host.chk_reverse_order.isEnabled() is False
     assert host.chk_reverse_order.toolTip() == trans.t("chk_reverse_order_locked_hint")
-    assert host.fusion_parameter_panel.editors == {}
-    assert get_fusion("stackmffv2").parameters == ()
+    assert list(host.fusion_parameter_panel.editors) == ["smoothing"]
+    assert tuple(p.key for p in get_fusion("stackmffv2").parameters) == ("smoothing",)
 
     host.set_fusion_method("stackmff")
     qapp.processEvents()
@@ -518,14 +518,14 @@ def test_stackmff_scale_crosses_main_batch_and_settings(algorithm_host, tmp_path
     settings_store.load_parameter_memories(host)
     host.set_fusion_method(method)
     panel = host.fusion_parameter_panel
-    assert panel.values() == {'mode': 'hard', 'inference_scale': 'single'}
+    assert panel.values() == {'mode': 'hard', 'inference_scale': 'single', 'smoothing': 0.0}
 
     scale = panel.editors['inference_scale']
     assert [scale.itemData(i) for i in range(scale.count())] == ['single', 'dual']
     scale.setCurrentIndex(scale.findData('dual'))
     render = RenderWorker(host.raw_images, algorithm=method,
                           fusion_parameters=host.fusion_parameters_for(method))
-    assert render.fusion_parameters == {'mode': 'hard', 'inference_scale': 'dual'}
+    assert render.fusion_parameters == {'mode': 'hard', 'inference_scale': 'dual', 'smoothing': 0.0}
     settings_store.save_parameter_memories(host)
     host._fusion_parameters_by_method = {}
     settings_store.load_parameter_memories(host)
@@ -536,7 +536,7 @@ def test_stackmff_scale_crosses_main_batch_and_settings(algorithm_host, tmp_path
         assert batch.get_processing_settings()['fusion_params'] == render.fusion_parameters
         batch_scale = batch.fusion_parameter_panel.editors['inference_scale']
         batch_scale.setCurrentIndex(batch_scale.findData('single'))
-        assert batch.get_processing_settings()['fusion_params'] == {'mode': 'hard', 'inference_scale': 'single'}
+        assert batch.get_processing_settings()['fusion_params'] == {'mode': 'hard', 'inference_scale': 'single', 'smoothing': 0.0}
         assert host.fusion_parameters_for(method)['inference_scale'] == 'dual'
     finally:
         batch.reject()

@@ -7,6 +7,18 @@ import cv2
 import numpy as np
 
 
+def _native_kernel(name: str):
+    """Return a compiled C++17 kernel from the optional native extension."""
+    try:
+        from core._native import load_native
+        module = load_native()
+        if module is None:
+            return None
+        return getattr(module, name, None)
+    except (ImportError, OSError, RuntimeError, AttributeError):
+        return None
+
+
 def _fill_invalid_for_filter(arr: np.ndarray, valid: np.ndarray) -> np.ndarray:
     """Temporarily fill non-finite pixels from nearby valid values for local filters."""
     if valid.all():
@@ -38,6 +50,16 @@ def _fast_gaussian(arr: np.ndarray, sigma: float) -> np.ndarray:
         return arr.copy()
     h, w = arr.shape
     if sigma <= 4.0 or min(h, w) <= 16:
+        if arr.ndim == 2 and arr.dtype == np.float32 and arr.size > 0:
+            native = _native_kernel("of_surface_separable_gaussian_f32")
+            if native is not None:
+                try:
+                    src = np.ascontiguousarray(arr, dtype=np.float32)
+                    dst = np.empty_like(src)
+                    if native(src, dst, sigma, 0) == 0:
+                        return dst
+                except (ValueError, TypeError, RuntimeError):
+                    pass
         return cv2.GaussianBlur(arr, (0, 0), sigmaX=sigma, sigmaY=sigma,
                                 borderType=cv2.BORDER_REPLICATE)
     polish_sigma = 1.2
@@ -72,14 +94,29 @@ def _despike_surface(z: np.ndarray, z_range: float) -> np.ndarray:
     # Pass 1: 5x5 median + true local MAD (median of |z - med5|) catches 1-2px needle
     # spikes even in dense noise regions while keeping clean step edges exact.
     if min(h, w) >= 5:
-        med5 = cv2.medianBlur(out, 5)
-        residual = np.abs(out - med5)
-        local_mad = cv2.medianBlur(residual, 5)
-        thresh = np.clip(np.float32(2.5 * 1.4826) * local_mad, floor_scale, ceil_scale)
-        spikes = residual > thresh
-        if spikes.any():
-            out[spikes] = med5[spikes]
-        del med5, residual, local_mad, thresh, spikes
+        despiked = None
+        if out.ndim == 2 and out.dtype == np.float32 and out.size > 0:
+            native = _native_kernel("of_surface_despike_5x5")
+            if native is not None:
+                try:
+                    src = np.ascontiguousarray(out, dtype=np.float32)
+                    dst = np.empty_like(src)
+                    mad_mult = float(np.float32(2.5 * 1.4826))
+                    if native(src, dst, float(floor_scale), float(ceil_scale), mad_mult, 0) == 0:
+                        despiked = dst
+                except (ValueError, TypeError, RuntimeError):
+                    despiked = None
+        if despiked is not None:
+            out = despiked
+        else:
+            med5 = cv2.medianBlur(out, 5)
+            residual = np.abs(out - med5)
+            local_mad = cv2.medianBlur(residual, 5)
+            thresh = np.clip(np.float32(2.5 * 1.4826) * local_mad, floor_scale, ceil_scale)
+            spikes = residual > thresh
+            if spikes.any():
+                out[spikes] = med5[spikes]
+            del med5, residual, local_mad, thresh, spikes
 
     # Pass 2: 2x nearest-downsampled 5x5 median (effective 10x10) catches 3-4px dark-gap /
     # border clusters without blurring clean step edges (INTER_NEAREST keeps steps sharp).
@@ -242,8 +279,25 @@ def smooth_height_field(
         w_conf = np.where(valid, conf_map * conf_map + np.float32(1e-3), np.float32(0.0))
         sigma_diff = max(4.0, 0.025 * min(h, w))
         diffused = _normalized_gaussian(work, w_conf, sigma_diff)
-        alpha = np.clip(conf_map / np.float32(0.25), np.float32(0.0), np.float32(1.0))
-        work = np.where(np.isfinite(diffused), alpha * work + (np.float32(1.0) - alpha) * diffused, work)
+        blended = None
+        if (work.ndim == 2 and work.dtype == np.float32 and diffused.dtype == np.float32
+                and conf_map.dtype == np.float32 and work.shape == diffused.shape == conf_map.shape):
+            native = _native_kernel("of_surface_confidence_blend")
+            if native is not None:
+                try:
+                    a_c = np.ascontiguousarray(work, dtype=np.float32)
+                    b_c = np.ascontiguousarray(diffused, dtype=np.float32)
+                    c_c = np.ascontiguousarray(conf_map, dtype=np.float32)
+                    dst = np.empty_like(a_c)
+                    if native(a_c, b_c, c_c, dst, 0.25, 0) == 0:
+                        blended = dst
+                except (ValueError, TypeError, RuntimeError):
+                    blended = None
+        if blended is not None:
+            work = blended
+        else:
+            alpha = np.clip(conf_map / np.float32(0.25), np.float32(0.0), np.float32(1.0))
+            work = np.where(np.isfinite(diffused), alpha * work + (np.float32(1.0) - alpha) * diffused, work)
 
     # 2. Robust outlier despiking (preserves real step edges & valid NaN mask).
     if despike:

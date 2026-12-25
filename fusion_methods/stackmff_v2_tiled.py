@@ -11,7 +11,7 @@ import numpy as np
 from constants import TILE_OVERLAP, RESOURCE_PREFERENCE_DEFAULT
 from core.frame_storage import create_frame
 from fusion_methods import neural_common as common
-from fusion_methods.stackmff_v2 import _STRIP_ROWS, _expected_positions, _sample
+from fusion_methods.stackmff_v2 import _STRIP_ROWS, _expected_positions, _sample, _smooth_depth
 from utils.image_utils import apply_exposure_gain
 
 _MAX_V2_CHUNK_BYTES = 512 * 1024 ** 2
@@ -271,18 +271,19 @@ def _stage_direct_rgb_chunk(source, y, chunk_xs, block, source_h, source_w,
 
 def tiled_depth(source, model_path, use_gpu, should_cancel=None, execution_plan=None,
                 thread_count=None, resource_preference=RESOURCE_PREFERENCE_DEFAULT, tile_size=None,
-                tile_overlap=TILE_OVERLAP, progress_callback=None, result_count=0):
+                tile_overlap=TILE_OVERLAP, progress_callback=None, result_count=0, smoothing=0.0):
     """Return globally normalized depth and sampled indices for a source."""
     with common.neural_lease(execution_plan, should_cancel):
         return _tiled_depth_under_lease(
             source, model_path, use_gpu, should_cancel, execution_plan, thread_count,
-            resource_preference, tile_size, tile_overlap, progress_callback, result_count)
+            resource_preference, tile_size, tile_overlap, progress_callback, result_count,
+            smoothing=smoothing)
 
 
 def _tiled_depth_under_lease(source, model_path, use_gpu, should_cancel=None, execution_plan=None,
                              thread_count=None, resource_preference=RESOURCE_PREFERENCE_DEFAULT, tile_size=None,
                              tile_overlap=TILE_OVERLAP, progress_callback=None, result_count=0,
-                             tile_grid_callback=None):
+                             tile_grid_callback=None, smoothing=0.0):
     from core.multi_focus_fusion import _effective_tile_overlap, _tile_axis_starts
     from core.source_frames import is_direct_rgb_tiff
     from fusion_methods import neural_runtime
@@ -395,31 +396,32 @@ def _tiled_depth_under_lease(source, model_path, use_gpu, should_cancel=None, ex
     lo, hi = expected.min(), expected.max()
     expected -= lo
     expected /= hi - lo + 1e-8
-    index = create_frame((h, w), np.int64)
-    for start in range(0, h, _STRIP_ROWS):
+    depth_crop = _smooth_depth(expected[:source_h, :source_w], smoothing)
+    index = create_frame((source_h, source_w), np.int64)
+    for start in range(0, source_h, _STRIP_ROWS):
         common.cancel(should_cancel)
         rows = slice(start, start + _STRIP_ROWS)
-        index[rows] = np.clip(np.rint(expected[rows] * (count - 1)), 0, count - 1).astype(np.int64)
-    return expected[:source_h, :source_w], index[:source_h, :source_w]
+        index[rows] = np.clip(np.rint(depth_crop[rows] * (count - 1)), 0, count - 1).astype(np.int64)
+    return depth_crop, index
 
 
 def tiled_fusion(input_source, img_resize, model_path, use_gpu, should_cancel=None, execution_plan=None,
                  thread_count=None, resource_preference=RESOURCE_PREFERENCE_DEFAULT, tile_size=None,
                  tile_overlap=TILE_OVERLAP, progress_callback=None, exposure_gains=None,
-                 source_all_uint8=None):
+                 source_all_uint8=None, smoothing=0.0):
     """Fuse a list or directory without materializing a full-frame stack."""
     with common.neural_lease(execution_plan, should_cancel):
         return _tiled_fusion_under_lease(
             input_source, img_resize, model_path, use_gpu, should_cancel, execution_plan,
             thread_count, resource_preference, tile_size, tile_overlap, progress_callback,
-            exposure_gains, source_all_uint8)
+            exposure_gains, source_all_uint8, smoothing=smoothing)
 
 
 def _tiled_fusion_under_lease(input_source, img_resize, model_path, use_gpu, should_cancel=None,
                               execution_plan=None, thread_count=None, resource_preference=RESOURCE_PREFERENCE_DEFAULT,
                               tile_size=None, tile_overlap=TILE_OVERLAP, progress_callback=None,
                               exposure_gains=None, source_all_uint8=None, focus_callback=None,
-                              tile_grid_callback=None):
+                              tile_grid_callback=None, smoothing=0.0):
     source = _Source(input_source, img_resize, exposure_gains, should_cancel)
     total_tiles = 0
 
@@ -428,9 +430,11 @@ def _tiled_fusion_under_lease(input_source, img_resize, model_path, use_gpu, sho
         total_tiles = total
         progress_callback(done, total + 1)
 
+    depth_kwargs = {'smoothing': smoothing} if smoothing else {}
     depth, index = _tiled_depth_under_lease(
         source, model_path, use_gpu, should_cancel, execution_plan, thread_count, resource_preference,
-        tile_size, tile_overlap, report_tile if progress_callback else None, 1, tile_grid_callback)
+        tile_size, tile_overlap, report_tile if progress_callback else None, 1, tile_grid_callback,
+        **depth_kwargs)
     del depth
     if source_all_uint8 is None:
         source_all_uint8 = (source.items[0].dtype == np.uint8 if source.directory else

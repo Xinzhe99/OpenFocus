@@ -200,9 +200,9 @@ def run_cli(argv: list[str]) -> int:
     if redirected:
         _machine_stream = sys.stdout
         sys.stdout = _StderrProxy()
-    setup_logging()
-    log_session_start()
     try:
+        setup_logging()
+        log_session_start()
         if entry is not None and entry[2]:
             handler = getattr(importlib.import_module(entry[0]), entry[1])
             return handler(sub_argv)

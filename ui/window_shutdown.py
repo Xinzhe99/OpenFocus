@@ -1,5 +1,6 @@
 """Graceful shutdown, close confirmation, and worker-draining mixin for OpenFocus."""
 import sys
+import time
 
 from PyQt6 import sip
 from PyQt6.QtCore import QTimer
@@ -231,12 +232,15 @@ class WindowShutdownMixin:
             batch_manager._teardown_worker()
             busy = True
         if (cw := getattr(self.render_manager, "context_worker", None)) is not None:
-            cw.cancel()
-            busy = True
+            if cw.isRunning():
+                cw.cancel()
+                busy = True
+            else:
+                self.render_manager.context_worker = None
         for worker in tuple(getattr(self.render_manager, "_retiring_context_workers", ())):
             if worker.isRunning():
                 worker.cancel()
-            busy = True
+                busy = True
         self._source_display_key = None
         for name in _WORKER_DICT_ATTRS:
             for worker in tuple(getattr(self, name, {}).values()):
@@ -284,6 +288,7 @@ class WindowShutdownMixin:
         approved_state = getattr(self, "_close_approved_state", None)
         if not frozen_windows and not force_quit:
             if (approved_state := self._confirm_workspace_close(confirm_running=True)) is None:
+                self._shutdown_deadline = None
                 event.ignore()
                 return
         self._shutting_down = True
@@ -301,15 +306,23 @@ class WindowShutdownMixin:
 
         timer = getattr(self, "_shutdown_timer", None)
         if self._cancel_shutdown_activities(frozen_windows=frozen_windows):
-            if not frozen_windows:
-                self._freeze_for_shutdown(approved_state)
-            if timer is None:
-                timer = self._shutdown_timer = QTimer(self)
-                timer.setSingleShot(True)
-                timer.timeout.connect(self.close)
-            timer.start(50)
-            event.ignore()
-            return
+            now = time.monotonic()
+            deadline = getattr(self, "_shutdown_deadline", None)
+            if deadline is None:
+                deadline = self._shutdown_deadline = now + 10.0
+            if now < deadline:
+                if not frozen_windows:
+                    self._freeze_for_shutdown(approved_state)
+                if timer is None:
+                    timer = self._shutdown_timer = QTimer(self)
+                    timer.setSingleShot(True)
+                    timer.timeout.connect(self.close)
+                timer.start(50)
+                event.ignore()
+                return
+            get_logger(__name__).warning(
+                "Shutdown worker drain exceeded %.1fs; continuing teardown", now - (deadline - 10.0))
+        self._shutdown_deadline = None
         if timer is not None:
             timer.stop()
         if frozen_windows:
@@ -323,9 +336,11 @@ class WindowShutdownMixin:
                 if (approved_state := self._confirm_workspace_close(confirm_running=False)) is None:
                     if self._close_resume_queue:
                         render_queue.resume()
+                    self._shutdown_deadline = None
                     event.ignore()
                     return
                 self._shutting_down = True
+                self._shutdown_deadline = None
                 self._freeze_for_shutdown(approved_state)
                 timer.start(0)
                 event.ignore()
@@ -344,6 +359,7 @@ class WindowShutdownMixin:
                 self._close_confirmation_active = False
             if clicked is not quit_btn:
                 self._shutting_down = False
+                self._shutdown_deadline = None
                 if self._close_resume_queue:
                     render_queue.resume()
                 event.ignore()
@@ -414,6 +430,7 @@ class WindowShutdownMixin:
         if hasattr(self, "output_list") and hasattr(self.output_list, "cleanup_temp_files"):
             self.output_list.cleanup_temp_files()
         recovery.mark_clean_exit()
+        self._shutdown_deadline = None
         self._shutdown_complete = True
         app = QApplication.instance()
         had_tray = isinstance(app, OpenFocusApplication) and app.close_tray_icon()

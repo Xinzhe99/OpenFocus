@@ -769,3 +769,146 @@ def test_bug12_project_file_roundtrips_and_validates_alignment_roi(tmp_path):
     cleared_state.pop("alignment_roi", None)
     project_file.apply_project(target_win, cleared_state)
     assert target_win.applied_alignment_roi is None
+
+
+def test_init_lock_failure_closes_handle_and_does_not_claim_ownership(tmp_path, monkeypatch):
+    monkeypatch.setenv("OPENFOCUS_DATA_DIR", str(tmp_path))
+    recovery.reset_session_slot()
+    closed = []
+
+    class FakeHandle:
+        def seek(self, *_args, **_kwargs):
+            pass
+
+        def read(self, _size):
+            return b"999"
+
+        def write(self, _data):
+            pass
+
+        def flush(self):
+            pass
+
+        def close(self):
+            closed.append(True)
+
+    handle = FakeHandle()
+    monkeypatch.setattr(recovery, "lock_path", lambda: str(tmp_path / "session.lock"))
+    monkeypatch.setattr(recovery, "_try_lock_handle", lambda _handle: False)
+    monkeypatch.setattr("builtins.open", lambda *_args, **_kwargs: handle)
+    try:
+        recovery.init_lock()
+        assert closed == [True]
+        assert recovery._lock_handle is None
+        assert recovery._owned_lock_path is None
+    finally:
+        recovery.reset_session_slot()
+
+
+def test_mark_clean_exit_keeps_lock_file_when_this_process_did_not_own_it(tmp_path, monkeypatch):
+    monkeypatch.setenv("OPENFOCUS_DATA_DIR", str(tmp_path))
+    recovery.reset_session_slot()
+    lock = recovery.lock_path()
+    os.makedirs(os.path.dirname(lock), exist_ok=True)
+    with open(lock, "w", encoding="utf-8") as f:
+        f.write("1234")
+    assert recovery._lock_handle is None
+    assert recovery._owned_lock_path is None
+    try:
+        recovery.mark_clean_exit()
+        assert os.path.isfile(lock)
+    finally:
+        recovery.reset_session_slot()
+
+
+def test_export_manager_close_progress_deletes_non_pixel_dialog(monkeypatch):
+    from controllers import export_manager as em_mod
+
+    events = []
+
+    class FakeDialog:
+        def close(self):
+            events.append("close")
+
+        def deleteLater(self):
+            events.append("deleteLater")
+
+    mgr = ExportManager.__new__(ExportManager)
+    mgr.layered_progress = FakeDialog()
+    monkeypatch.setattr(em_mod, "is_qobject_alive", lambda obj: obj is not None)
+    mgr._close_progress("layered_progress", pixel=False)
+    assert mgr.layered_progress is None
+    assert events == ["close", "deleteLater"]
+
+
+def test_retouch_tile_transaction_preserves_reserved_bytes_when_begin_raises():
+    from core.render_context import RenderContext
+    from utils.retouch import RetouchDocument
+
+    img = np.zeros((32, 32, 3), dtype=np.uint8)
+    ctx = RenderContext(context_id="t", algorithm="openfocus_b", width=32, height=32, dtype=np.uint8, frames=(), alignment_steps=())
+    doc = RetouchDocument(img, ctx)
+    doc.history._reserved_bytes = 1234
+    doc.history.begin()
+    try:
+        with pytest.raises(RuntimeError):
+            doc._run_tile_transaction(lambda _sl, t: t, operation={}, reserved_bytes=99999)
+        assert doc.history._reserved_bytes == 1234
+    finally:
+        doc.history.abort()
+
+
+def test_watch_folder_partial_aligned_cleanup_suppresses_oserror(tmp_path, monkeypatch):
+    from core import watch_folder as wf
+
+    calls = {"unlink": 0, "rmdir": 0}
+    orig_unlink = os.unlink
+
+    def flaky_unlink(path):
+        if ".openfocus-staging-" not in str(path):
+            calls["unlink"] += 1
+            if calls["unlink"] == 1:
+                raise PermissionError("locked file")
+        orig_unlink(path)
+
+    orig_rmdir = os.rmdir
+
+    def flaky_rmdir(path):
+        if ".openfocus-staging-" not in str(path):
+            calls["rmdir"] += 1
+            raise OSError("directory not empty")
+        orig_rmdir(path)
+
+    monkeypatch.setattr(wf.os, "unlink", flaky_unlink)
+    monkeypatch.setattr(wf.os, "rmdir", flaky_rmdir)
+
+    frames = [np.zeros((8, 8, 3), dtype=np.uint8) for _ in range(3)]
+    written_count = {"n": 0}
+    orig_publish = wf.publish_unique
+
+    def publish_two_then_cancel(target, writer, **kwargs):
+        if written_count["n"] >= 2:
+            raise InterruptedError("Export cancelled")
+        written_count["n"] += 1
+        return orig_publish(target, writer, **kwargs)
+
+    monkeypatch.setattr(wf, "publish_unique", publish_two_then_cancel)
+    loader = SimpleNamespace(
+        linear_dng_metadata=None,
+        px_size_um=None,
+        source_exifs=[],
+        source_icc_profiles=[],
+    )
+    with pytest.raises(InterruptedError):
+        wf._publish_aligned_stack(
+            str(tmp_path),
+            "stack",
+            "png",
+            frames,
+            ["a.png", "b.png", "c.png"],
+            loader,
+            lambda: False,
+        )
+    # Original InterruptedError propagated (not masked by PermissionError / OSError)
+    assert calls["unlink"] == 2
+    assert calls["rmdir"] == 1

@@ -325,14 +325,33 @@ def _opencl_memory() -> tuple:
         pass
     return 0, 0
 
+def _native_opencl_memory() -> tuple:
+    """Built-in C++ OpenCL VRAM fallback when pyopencl is unavailable."""
+    try:
+        from core import _openfocus_native as native
+        info = native.stackmff_native_info()
+        total = int(info.get('gpu_vram_bytes') or 0)
+        if info.get('gpu_available') and total > 0:
+            free, probed_total = _gpu_memory('CUDA')
+            if free > 0 and probed_total > 0 and abs(probed_total - total) <= max(total // 8, 256 << 20):
+                return free, probed_total
+            return int(total * 0.8), total
+    except (ImportError, OSError, RuntimeError, AttributeError):
+        pass
+    return 0, 0
+
 def probe_resources(device_kind: Optional[str] = None) -> ResourceSnapshot:
     """Read the machine once. Every field may be zero when unknowable."""
     cores, logical, limit, topology_known = cpu_limits()
     ram, kind = probe_memory(), str(device_kind or "CPU").upper()
-    free_vram, total_vram = (_directml_memory() if kind == 'DIRECTML'
-                             else _opencl_memory() if kind == 'OPENCL'
-                             else _gpu_memory(kind) if kind in ('CUDA', 'ROCM', 'XPU', 'OPENVINO', 'TENSORRT', 'TORCH_CUDA')
-                             else (0, 0))
+    if kind == 'OPENCL':
+        free_vram, total_vram = _opencl_memory()
+        if total_vram <= 0:
+            free_vram, total_vram = _native_opencl_memory()
+    else:
+        free_vram, total_vram = (_directml_memory() if kind == 'DIRECTML'
+                                 else _gpu_memory(kind) if kind in ('CUDA', 'ROCM', 'XPU', 'OPENVINO', 'TENSORRT', 'TORCH_CUDA')
+                                 else (0, 0))
     return replace(ram, physical_cores=max(1, int(cores)), logical_cpus=max(1, int(logical)),
                    free_vram=free_vram, total_vram=total_vram, device_kind=kind,
                    cpu_limit=limit, physical_cores_known=topology_known)

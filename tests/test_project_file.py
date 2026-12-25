@@ -423,7 +423,7 @@ def test_stackmff_scale_in_saved_settings(tmp_path, document, scale):
     else:
         project_file.save_template(source, str(path))
     saved = json.loads(path.read_text(encoding='utf-8'))
-    assert saved['settings']['method_parameters'][method] == {'mode': 'hard', 'inference_scale': 'dual'}
+    assert saved['settings']['method_parameters'][method] == {'mode': 'hard', 'inference_scale': 'dual', 'smoothing': 0.0}
     if scale is None:
         del saved['settings']['method_parameters'][method]['inference_scale']
         path.write_text(json.dumps(saved), encoding='utf-8')
@@ -436,7 +436,7 @@ def test_stackmff_scale_in_saved_settings(tmp_path, document, scale):
     else:
         project_file.apply_template(target, project_file.load_template(str(path)))
     assert target.current_fusion_method() == method
-    assert target.fusion_parameters_for(method) == {'mode': 'hard', 'inference_scale': scale or 'single'}
+    assert target.fusion_parameters_for(method) == {'mode': 'hard', 'inference_scale': scale or 'single', 'smoothing': 0.0}
 
 
 @pytest.mark.parametrize("block", [0, 1, 63, -5])

@@ -1,0 +1,261 @@
+#include "timeseries_kernels_py.hpp"
+
+#include "timeseries_kernels.hpp"
+
+#include <nanobind/ndarray.h>
+#include <nanobind/stl/optional.h>
+
+#include <cstdint>
+#include <optional>
+#include <stdexcept>
+#include <string>
+
+namespace openfocus {
+namespace {
+
+namespace nb = nanobind;
+
+using ConstCpuArray = nb::ndarray<nb::ro, nb::device::cpu>;
+using AnyCpuArray = nb::ndarray<nb::device::cpu>;
+
+int32_t detect_ts_elem_kind(const nb::dlpack::dtype& dt) {
+    if (dt == nb::dtype<uint8_t>()) {
+        return TIMESERIES_U8;
+    }
+    if (dt == nb::dtype<uint16_t>()) {
+        return TIMESERIES_U16;
+    }
+    throw std::invalid_argument("Unsupported dtype (expected uint8 or uint16)");
+}
+
+template <typename NDArray>
+bool is_c_contiguous(const NDArray& arr) {
+    int64_t expected = 1;
+    for (int i = static_cast<int>(arr.ndim()) - 1; i >= 0; --i) {
+        const int64_t dim = static_cast<int64_t>(arr.shape(i));
+        if (dim == 1) {
+            continue;
+        }
+        if (static_cast<int64_t>(arr.stride(i)) != expected) {
+            return false;
+        }
+        expected *= dim;
+    }
+    return true;
+}
+
+template <typename NDArray>
+void require_bgr_u8_c_contig(const NDArray& arr, const char* name) {
+    if (arr.ndim() != 3 || arr.dtype() != nb::dtype<uint8_t>() || arr.shape(2) != 3) {
+        throw std::invalid_argument(std::string(name) + " must be uint8 with shape (H, W, 3)");
+    }
+    if (!is_c_contiguous(arr)) {
+        throw std::invalid_argument(std::string(name) + " must be C-contiguous");
+    }
+}
+
+int64_t check_row_packed_src(
+    const ConstCpuArray& arr,
+    int32_t* out_h,
+    int32_t* out_w,
+    int32_t* out_c
+) {
+    if (arr.ndim() != 2 && arr.ndim() != 3) {
+        throw std::invalid_argument("src must be 2-D or 3-D");
+    }
+    const int64_t h = static_cast<int64_t>(arr.shape(0));
+    const int64_t w = static_cast<int64_t>(arr.shape(1));
+    const int64_t c = (arr.ndim() == 3) ? static_cast<int64_t>(arr.shape(2)) : 1;
+    if (c != 1 && c != 3 && c != 4) {
+        throw std::invalid_argument("src must have 1, 3, or 4 channels");
+    }
+    if (arr.ndim() == 3 && c > 1 && static_cast<int64_t>(arr.stride(2)) != 1) {
+        throw std::invalid_argument("src channels must be tightly packed");
+    }
+    if (w > 1 && static_cast<int64_t>(arr.stride(1)) != c) {
+        throw std::invalid_argument("src rows must be pixel-contiguous");
+    }
+    const int64_t row_stride = (h > 1) ? static_cast<int64_t>(arr.stride(0)) : (w * c);
+    if (row_stride < w * c) {
+        throw std::invalid_argument("src has unsupported negative or overlapping row stride");
+    }
+    *out_h = static_cast<int32_t>(h);
+    *out_w = static_cast<int32_t>(w);
+    *out_c = static_cast<int32_t>(c);
+    return row_stride;
+}
+
+int32_t of_timeseries_to_bgr8_py(
+    ConstCpuArray src,
+    AnyCpuArray dst_bgr,
+    int num_threads
+) {
+    const int32_t kind = detect_ts_elem_kind(src.dtype());
+    int32_t h = 0;
+    int32_t w = 0;
+    int32_t c = 0;
+    const int64_t row_stride = check_row_packed_src(src, &h, &w, &c);
+    require_bgr_u8_c_contig(dst_bgr, "dst_bgr");
+    if (static_cast<int32_t>(dst_bgr.shape(0)) != h || static_cast<int32_t>(dst_bgr.shape(1)) != w) {
+        throw std::invalid_argument("dst_bgr shape must match src (H, W, 3)");
+    }
+    const void* src_ptr = src.data();
+    auto* dst_ptr = static_cast<uint8_t*>(dst_bgr.data());
+    nb::gil_scoped_release release;
+    return of_timeseries_to_bgr8(
+        src_ptr,
+        row_stride,
+        dst_ptr,
+        h,
+        w,
+        c,
+        kind,
+        num_threads > 0 ? num_threads : 0
+    );
+}
+
+int32_t of_timeseries_compose_py(
+    std::optional<ConstCpuArray> raw,
+    std::optional<ConstCpuArray> fused,
+    AnyCpuArray out,
+    int layout_id,
+    int gap,
+    double split,
+    bool swap_sides,
+    int num_threads
+) {
+    require_bgr_u8_c_contig(out, "out");
+    if (!raw.has_value() && !fused.has_value()) {
+        throw std::invalid_argument("at least one of raw or fused must be provided");
+    }
+    int32_t ph = 0;
+    int32_t pw = 0;
+    const uint8_t* raw_ptr = nullptr;
+    const uint8_t* fused_ptr = nullptr;
+    if (raw.has_value()) {
+        require_bgr_u8_c_contig(*raw, "raw");
+        ph = static_cast<int32_t>(raw->shape(0));
+        pw = static_cast<int32_t>(raw->shape(1));
+        raw_ptr = static_cast<const uint8_t*>(raw->data());
+    }
+    if (fused.has_value()) {
+        require_bgr_u8_c_contig(*fused, "fused");
+        const int32_t fh = static_cast<int32_t>(fused->shape(0));
+        const int32_t fw = static_cast<int32_t>(fused->shape(1));
+        if (raw.has_value() && (fh != ph || fw != pw)) {
+            throw std::invalid_argument("raw and fused shapes must match");
+        }
+        ph = fh;
+        pw = fw;
+        fused_ptr = static_cast<const uint8_t*>(fused->data());
+    }
+    const int32_t out_h = static_cast<int32_t>(out.shape(0));
+    const int32_t out_w = static_cast<int32_t>(out.shape(1));
+    auto* out_ptr = static_cast<uint8_t*>(out.data());
+    nb::gil_scoped_release release;
+    return of_timeseries_compose(
+        raw_ptr,
+        fused_ptr,
+        out_ptr,
+        pw,
+        ph,
+        out_w,
+        out_h,
+        static_cast<int32_t>(layout_id),
+        static_cast<int32_t>(gap),
+        static_cast<float>(split),
+        swap_sides,
+        num_threads > 0 ? num_threads : 0
+    );
+}
+
+double of_adaptive_pair_similarity_py(
+    ConstCpuArray c1,
+    ConstCpuArray c2,
+    ConstCpuArray hist1,
+    ConstCpuArray hist2,
+    double aspect1,
+    double aspect2
+) {
+    if (c1.ndim() != 3 || c2.ndim() != 3 || c1.dtype() != nb::dtype<float>() || c2.dtype() != nb::dtype<float>()) {
+        throw std::invalid_argument("c1 and c2 must be 3-D float32 arrays");
+    }
+    if (c1.shape(0) != c2.shape(0) || c1.shape(1) != c2.shape(1) || c1.shape(2) != 3 || c2.shape(2) != 3) {
+        throw std::invalid_argument("c1 and c2 must have matching shape (H, W, 3)");
+    }
+    if (!is_c_contiguous(c1) || !is_c_contiguous(c2)) {
+        throw std::invalid_argument("c1 and c2 must be C-contiguous");
+    }
+    if (hist1.ndim() != 1 || hist2.ndim() != 1 || hist1.dtype() != nb::dtype<float>() || hist2.dtype() != nb::dtype<float>()) {
+        throw std::invalid_argument("hist1 and hist2 must be 1-D float32 arrays");
+    }
+    if (hist1.shape(0) != hist2.shape(0) || !is_c_contiguous(hist1) || !is_c_contiguous(hist2)) {
+        throw std::invalid_argument("hist1 and hist2 must be matching C-contiguous 1-D arrays");
+    }
+
+    const int32_t height = static_cast<int32_t>(c1.shape(0));
+    const int32_t width = static_cast<int32_t>(c1.shape(1));
+    const int32_t hist_len = static_cast<int32_t>(hist1.shape(0));
+    const auto* c1_ptr = static_cast<const float*>(c1.data());
+    const auto* c2_ptr = static_cast<const float*>(c2.data());
+    const auto* h1_ptr = static_cast<const float*>(hist1.data());
+    const auto* h2_ptr = static_cast<const float*>(hist2.data());
+
+    float score = 0.0f;
+    int32_t rc = 0;
+    {
+        nb::gil_scoped_release release;
+        rc = of_adaptive_pair_similarity(
+            c1_ptr,
+            c2_ptr,
+            height,
+            width,
+            h1_ptr,
+            h2_ptr,
+            hist_len,
+            static_cast<float>(aspect1),
+            static_cast<float>(aspect2),
+            &score
+        );
+    }
+    if (rc != 0) {
+        throw std::invalid_argument("of_adaptive_pair_similarity failed with error code " + std::to_string(rc));
+    }
+    return static_cast<double>(score);
+}
+
+}  // namespace
+
+void register_timeseries_kernels(nb::module_& m) {
+    m.def(
+        "of_timeseries_to_bgr8",
+        &of_timeseries_to_bgr8_py,
+        nb::arg("src"),
+        nb::arg("dst_bgr"),
+        nb::arg("num_threads") = 0
+    );
+    m.def(
+        "of_timeseries_compose",
+        &of_timeseries_compose_py,
+        nb::arg("raw").none(),
+        nb::arg("fused").none(),
+        nb::arg("out"),
+        nb::arg("layout_id"),
+        nb::arg("gap"),
+        nb::arg("split") = 0.5,
+        nb::arg("swap_sides") = false,
+        nb::arg("num_threads") = 0
+    );
+    m.def(
+        "of_adaptive_pair_similarity",
+        &of_adaptive_pair_similarity_py,
+        nb::arg("c1"),
+        nb::arg("c2"),
+        nb::arg("hist1"),
+        nb::arg("hist2"),
+        nb::arg("aspect1"),
+        nb::arg("aspect2")
+    );
+}
+
+}  // namespace openfocus

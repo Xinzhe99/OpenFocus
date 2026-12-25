@@ -1124,7 +1124,11 @@ class OutputManager:
                     self._mark_record_exported(original, record.image, saved_path, state)
                     written.append(saved_path)
             if progress.cancelled:
-                report_export_cancelled(window, written, folder, _elapsed_ms(started))
+                if failed:
+                    self._report_export_result(written, failed, folder, elapsed_ms=_elapsed_ms(started))
+                    report_export_cancelled(window, (), folder, _elapsed_ms(started))
+                else:
+                    report_export_cancelled(window, written, folder, _elapsed_ms(started))
                 return False
 
         for original, record, path, annotation_state in aligned_entries:
@@ -1142,7 +1146,11 @@ class OutputManager:
             except Exception as exc:
                 failed.append((path or record.label, image_write_error_text(exc)))
             if progress.cancelled:
-                report_export_cancelled(window, written, folder, _elapsed_ms(started))
+                if failed:
+                    self._report_export_result(written, failed, folder, elapsed_ms=_elapsed_ms(started))
+                    report_export_cancelled(window, (), folder, _elapsed_ms(started))
+                else:
+                    report_export_cancelled(window, written, folder, _elapsed_ms(started))
                 return False
         self._report_export_result(written, failed, folder, elapsed_ms=_elapsed_ms(started))
         return not failed

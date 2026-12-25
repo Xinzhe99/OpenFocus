@@ -1448,7 +1448,7 @@ def test_depth_ai_mode_and_inference_scale_are_independent(depth_dialog, monkeyp
     dialog.fusion_parameter_panel.editors['mode'].setCurrentIndex(dialog.fusion_parameter_panel.editors['mode'].findData("soft"))
     _click_and_finish(qapp, dialog)
     assert seen == [('soft', 'dual')]
-    assert dialog._map_parameters == {'mode': 'soft', 'inference_scale': 'dual', 'reverse_order': False}
+    assert dialog._map_parameters == {'mode': 'soft', 'inference_scale': 'dual', 'smoothing': 0.0, 'reverse_order': False}
     assert window.fusion_parameters_for('stackmffv3', depth=True)['mode'] == 'hard'
     assert dialog.btn_save_3d.isEnabled()
     _select(dialog.method_combo, "dct")
@@ -1462,7 +1462,7 @@ def test_depth_ai_mode_and_inference_scale_are_independent(depth_dialog, monkeyp
     assert dialog._stale and dialog._map_parameters["mode"] == "soft"
     _click_and_finish(qapp, dialog)
     assert seen == [('soft', 'dual'), ('hard', 'dual')]
-    assert dialog._map_parameters == {'mode': 'hard', 'inference_scale': 'dual', 'reverse_order': False}
+    assert dialog._map_parameters == {'mode': 'hard', 'inference_scale': 'dual', 'smoothing': 0.0, 'reverse_order': False}
 
 
 def test_depth_dtcwt_levels_seed_from_main_and_preserve_local_draft(depth_dialog, monkeypatch, qapp):

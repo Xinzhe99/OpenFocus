@@ -13,7 +13,7 @@ from PyQt6.QtWidgets import (
 from core import stack_video_export as sve
 from core import timeseries_compare as tc
 from dialogs._timeseries_widgets import (
-    _ALIGN_KEYS, _CORNER_KEYS, _ComparisonCanvas, _FolderDropLine, _LAYER_MODE_KEYS,
+    _ALIGN_KEYS, _CORNER_KEYS, _ComparisonCanvas, _FolderChipsBar, _FolderDropLine, _LAYER_MODE_KEYS,
     _LAYOUT_KEYS, _QUALITY_KEYS, _RES_KEYS, _SETTINGS_PREFIX, _TS_SOURCE_KEYS,
     _WIPE_MOTION_KEYS,
 )
@@ -36,23 +36,14 @@ class _TimeseriesTabsMixin:
 
         # 1. Input folders card
         paths_card, paths_lay = make_card("tsPathsCard", margins=(12, 10, 12, 10), spacing=6)
-        raw_row = make_hbox(margins=0, spacing=6)
-        raw_lbl = QLabel(trans.t("ts_raw_folder_label"), paths_card)
-        self.raw_path_edit = _FolderDropLine(trans.t("ts_raw_folder_placeholder"), paths_card)
-        self.raw_path_edit.setToolTip(trans.t("ts_raw_folder_hint"))
-        self.raw_browse_btn = make_button(trans.t("ts_browse_btn"), self._browse_raw, object_name="secondaryButton", parent=paths_card)
-        raw_row.addWidget(raw_lbl)
-        raw_row.addWidget(self.raw_path_edit, 1)
-        raw_row.addWidget(self.raw_browse_btn)
-
-        fused_row = make_hbox(margins=0, spacing=6)
-        fused_lbl = QLabel(trans.t("ts_fused_folder_label"), paths_card)
-        self.fused_path_edit = _FolderDropLine(trans.t("ts_fused_folder_placeholder"), paths_card)
-        self.fused_path_edit.setToolTip(trans.t("ts_fused_folder_hint"))
-        self.fused_browse_btn = make_button(trans.t("ts_browse_btn"), self._browse_fused, object_name="secondaryButton", parent=paths_card)
-        fused_row.addWidget(fused_lbl)
-        fused_row.addWidget(self.fused_path_edit, 1)
-        fused_row.addWidget(self.fused_browse_btn)
+        self._add_folder_selector(
+            paths_card, paths_lay, "raw",
+            "ts_raw_folder_label", "ts_raw_folder_placeholder", "ts_raw_folder_hint", "ts_add_raw_folder_hint",
+        )
+        self._add_folder_selector(
+            paths_card, paths_lay, "fused",
+            "ts_fused_folder_label", "ts_fused_folder_placeholder", "ts_fused_folder_hint", "ts_add_fused_folder_hint",
+        )
 
         status_row = make_hbox(margins=0, spacing=8)
         self.match_status_label = QLabel(trans.t("ts_status_select_folders"), paths_card)
@@ -61,13 +52,13 @@ class _TimeseriesTabsMixin:
         self.mismatch_btn = make_button(trans.t("ts_view_mismatches_btn"), self._show_mismatches, object_name="secondaryButton", enabled=False, parent=paths_card)
         self.swap_paths_btn = make_button(trans.t("ts_swap_paths_btn"), self._swap_paths, object_name="secondaryButton", tooltip=trans.t("ts_swap_paths_hint"), parent=paths_card)
         self.rescan_btn = make_button(trans.t("ts_rescan_btn"), self._start_scan, object_name="secondaryButton", tooltip=trans.t("ts_rescan_hint"), parent=paths_card)
+        self.fullscreen_btn = make_button(trans.t("compare_fullscreen"), lambda: None, object_name="secondaryButton", auto_default=False, parent=paths_card)
         status_row.addWidget(self.match_status_label, 1)
         status_row.addWidget(self.mismatch_btn)
         status_row.addWidget(self.swap_paths_btn)
         status_row.addWidget(self.rescan_btn)
+        status_row.addWidget(self.fullscreen_btn)
 
-        paths_lay.addLayout(raw_row)
-        paths_lay.addLayout(fused_row)
         paths_lay.addLayout(status_row)
         root.addWidget(paths_card)
 
@@ -92,7 +83,15 @@ class _TimeseriesTabsMixin:
         self.tp_spin.setRange(1, 1)
         self.tp_info_label = QLabel("", tp_card)
         self.tp_info_label.setObjectName("mutedLabel")
+        fit_label = trans.t("retouch_fit_short").replace(" (F)", "").replace("（F）", "")
+        self.zoom_out_btn = make_button("−", lambda: self.canvas.zoom_by(1.0 / 1.25), object_name="secondaryButton", auto_default=False, parent=tp_card)
+        self.zoom_out_btn.setFixedWidth(28)
+        self.fit_btn = make_button(fit_label, self._fit_zoom, object_name="secondaryButton", auto_default=False, parent=tp_card)
         self.zoom_btn = make_button(trans.t("retouch_zoom_100"), self._toggle_zoom, object_name="secondaryButton", checkable=True, tooltip=trans.t("ts_zoom_hint"), auto_default=False, parent=tp_card)
+        self.zoom_in_btn = make_button("+", lambda: self.canvas.zoom_by(1.25), object_name="secondaryButton", auto_default=False, parent=tp_card)
+        self.zoom_in_btn.setFixedWidth(28)
+        self.zoom_readout_label = QLabel("", tp_card)
+        self.zoom_readout_label.setObjectName("mutedLabel")
         self.save_frame_btn = make_button(trans.t("ts_save_frame_btn"), self._save_current_frame, object_name="secondaryButton", tooltip=trans.t("ts_save_frame_hint"), enabled=False, auto_default=False, parent=tp_card)
         for w in (self.prev_tp_btn, self.play_btn, self.next_tp_btn):
             w.setFixedWidth(32)
@@ -100,7 +99,11 @@ class _TimeseriesTabsMixin:
         tp_row.addWidget(self.tp_slider, 1)
         tp_row.addWidget(self.tp_spin)
         tp_row.addWidget(self.tp_info_label)
+        tp_row.addWidget(self.zoom_out_btn)
+        tp_row.addWidget(self.fit_btn)
         tp_row.addWidget(self.zoom_btn)
+        tp_row.addWidget(self.zoom_in_btn)
+        tp_row.addWidget(self.zoom_readout_label)
         tp_row.addWidget(self.save_frame_btn)
 
         # Layer selection bar
@@ -131,16 +134,18 @@ class _TimeseriesTabsMixin:
         preview_lay.addWidget(tp_card)
         splitter.addWidget(preview_pane)
 
-        # Right settings tabs
+        # Right settings tabs (fixed preferred width so maximize/fullscreen expands preview)
         self.tabs = QTabWidget(splitter)
-        self.tabs.setMinimumWidth(380)
+        self.tabs.setMinimumWidth(340)
+        self.tabs.setMaximumWidth(540)
         self._build_layout_tab()
         self._build_annotations_tab()
         self._build_export_tab()
         splitter.addWidget(self.tabs)
-        splitter.setStretchFactor(0, 3)
-        splitter.setStretchFactor(1, 1)
-        splitter.setSizes([820, 400])
+        splitter.setStretchFactor(0, 1)
+        splitter.setStretchFactor(1, 0)
+        splitter.setSizes([860, 380])
+        self._main_splitter = splitter
         root.addWidget(splitter, 1)
 
         # 3. Footer: progress + summary + action buttons
@@ -163,6 +168,33 @@ class _TimeseriesTabsMixin:
         footer_row.addWidget(self.cancel_btn)
         footer_row.addWidget(self.export_btn)
         root.addLayout(footer_row)
+
+    def _add_folder_selector(
+        self, card: QWidget, layout, kind: str,
+        label_key: str, placeholder_key: str, hint_key: str, add_hint_key: str,
+    ) -> None:
+        row = make_hbox(margins=0, spacing=6)
+        edit = _FolderDropLine(trans.t(placeholder_key), card)
+        edit.setToolTip(trans.t(hint_key))
+        browse_btn = make_button(
+            trans.t("ts_browse_btn"), lambda _c=False, k=kind: self._pick_folder(k, append=False),
+            object_name="secondaryButton", parent=card,
+        )
+        add_btn = make_button(
+            trans.t("ts_add_folder_btn"), lambda _c=False, k=kind: self._pick_folder(k, append=True),
+            object_name="secondaryButton", tooltip=trans.t(add_hint_key), parent=card,
+        )
+        chips = _FolderChipsBar(card)
+        row.addWidget(QLabel(trans.t(label_key), card))
+        row.addWidget(edit, 1)
+        row.addWidget(browse_btn)
+        row.addWidget(add_btn)
+        layout.addLayout(row)
+        layout.addWidget(chips)
+        setattr(self, f"{kind}_path_edit", edit)
+        setattr(self, f"{kind}_browse_btn", browse_btn)
+        setattr(self, f"{kind}_add_btn", add_btn)
+        setattr(self, f"{kind}_chips_bar", chips)
 
     def _make_combo(self, items, *, tip: str = "") -> QComboBox:
         combo = QComboBox(self)
@@ -405,13 +437,18 @@ class _TimeseriesTabsMixin:
 
 
     def _wire_signals(self) -> None:
-        self.raw_path_edit.folderDropped.connect(lambda _p: self._start_scan())
-        self.fused_path_edit.folderDropped.connect(lambda _p: self._start_scan())
+        self.raw_path_edit.foldersDropped.connect(lambda ps: self._add_folders("raw", ps))
+        self.fused_path_edit.foldersDropped.connect(lambda ps: self._add_folders("fused", ps))
         self.raw_path_edit.editingFinished.connect(self._on_path_edited)
         self.fused_path_edit.editingFinished.connect(self._on_path_edited)
-        self.canvas.rawFolderDropped.connect(self._on_canvas_raw_drop)
-        self.canvas.fusedFolderDropped.connect(self._on_canvas_fused_drop)
+        self.raw_path_edit.textChanged.connect(lambda _t: self._sync_chips_from_text("raw"))
+        self.fused_path_edit.textChanged.connect(lambda _t: self._sync_chips_from_text("fused"))
+        self.raw_chips_bar.removeRequested.connect(lambda p: self._remove_folder("raw", p))
+        self.fused_chips_bar.removeRequested.connect(lambda p: self._remove_folder("fused", p))
+        self.canvas.rawFoldersDropped.connect(lambda ps: self._add_folders("raw", ps))
+        self.canvas.fusedFoldersDropped.connect(lambda ps: self._add_folders("fused", ps))
         self.canvas.wipeSplitChanged.connect(self._on_canvas_wipe_drag)
+        self.canvas.zoomChanged.connect(self._on_canvas_zoom_changed)
 
         self.tp_slider.valueChanged.connect(self._on_tp_slider_changed)
         self.tp_spin.valueChanged.connect(self._on_tp_spin_changed)

@@ -95,7 +95,7 @@ def test_algorithm_help_translates_and_does_not_change_the_choice(qapp, monkeypa
         assert image.pixelColor(0, 0) != image.pixelColor(60, 37)
         assert trans.t('ctx_help_ai_mode_title') == title
         assert trans.t('ctx_help_ai_mode_body') in text
-        assert panel.values() == {'mode': 'hard', 'inference_scale': 'single'}
+        assert panel.values() == {'mode': 'hard', 'inference_scale': 'single', 'smoothing': 0.0}
         assert not changes
     finally:
         panel.close()

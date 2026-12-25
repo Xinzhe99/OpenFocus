@@ -15,6 +15,25 @@ def _tiff_orientation(page):
     return int(tag.value) if tag is not None else 1
 
 
+def _opencv_tiff_orientation_applied(page, image) -> bool:
+    """Whether OpenCV already returned EXIF-oriented TIFF pixels."""
+    if _tiff_orientation(page) in (5, 6, 7, 8) and page.imagewidth != page.imagelength:
+        return tuple(image.shape[:2]) == (page.imagewidth, page.imagelength)
+    try:
+        major = int(str(getattr(cv2, '__version__', '4')).split('.', 1)[0])
+    except (TypeError, ValueError):
+        major = 4
+    return major >= 5
+
+
+def _orient_opencv_tiff(page, image):
+    orientation = _tiff_orientation(page)
+    if orientation == 1 or orientation not in (2, 3, 4, 5, 6, 7, 8) or _opencv_tiff_orientation_applied(page, image):
+        return image
+    from core.image_loader import _orient_tiff_pixels
+    return _orient_tiff_pixels(page, image)
+
+
 def _opencv_tiff_preview_bytes(page) -> int:
     from core import source_frames as _sf
     working = page.imagewidth * page.imagelength * max(3, page.samplesperpixel) * np.dtype(page.dtype).itemsize * 4
@@ -34,7 +53,7 @@ def _opencv_tiff_preview(page):
                                   flags=cv2.IMREAD_UNCHANGED, range=(page.index, page.index + 1))
     if not ok or len(pages) != 1:
         raise ValueError(f'Could not decode TIFF preview page {page.index + 1}')
-    return _sf._normalize_preview_bgr(pages[0], 'TIFF pages')
+    return _orient_opencv_tiff(page, _sf._normalize_preview_bgr(pages[0], 'TIFF pages'))
 
 
 def _prefer_eager_opencv_lzw(page) -> bool:
@@ -83,7 +102,7 @@ def _validate_tiff_alpha(page, should_cancel=None):
     if int(page.compression) == 5 and samples == 4 and not separate and _prefer_eager_opencv_lzw(page):
         _check_opencv_lzw_alpha(page, should_cancel)
         return
-    segment_h, segment_w, working = _tiff_segment_budget(page, 4, dtype.itemsize)
+    segment_h, segment_w, working = _tiff_segment_budget(page, samples, dtype.itemsize)
     if working > _sf.PREVIEW_DECODE_BUDGET:
         raise UnsupportedTransparency('TIFF alpha cannot be safely validated within the preview budget')
     from core.resource_policy import require_memory

@@ -87,7 +87,8 @@ def _select_active(tile_probs: np.ndarray, count: int) -> tuple[int, ...]:
 
 
 def select_tile_active_frames(frames, tiles, model_path, use_gpu, mode='soft', should_cancel=None,
-                              thread_count=None, resource_preference=RESOURCE_PREFERENCE_DEFAULT, *, preview_probs=None):
+                              thread_count=None, resource_preference=RESOURCE_PREFERENCE_DEFAULT, *,
+                              preview_probs=None, smoothing=0.0):
     """Return one ordered original-frame-index tuple per tile, or ``None`` when the gate fails."""
     from core.registration import _check_cancel
     count = len(frames)
@@ -98,7 +99,7 @@ def select_tile_active_frames(frames, tiles, model_path, use_gpu, mode='soft', s
         from fusion_methods import stackmffv4
         preview_h, preview_w = _preview_dims(height, width)
         preview = _preview_luma(frames, preview_h, preview_w, should_cancel)
-        sigma = 0.0 if str(mode).lower() == 'hard' else stackmffv4.SOFT_SIGMA
+        sigma = (0.0 if str(mode).lower() == 'hard' else stackmffv4.SOFT_SIGMA) + max(0.0, float(smoothing or 0.0))
         preview_probs = stackmffv4.model_probabilities(preview, model_path, use_gpu, sigma,
                                                        should_cancel, thread_count, resource_preference)
     probs = np.asarray(preview_probs)
@@ -156,6 +157,8 @@ def fuse_tiled_stackmffv4_sparse(self, imgs, img_dir, height, width, channels, b
     requested_device = resolve_job_device(self.use_gpu, linear_layers=True, model_path=model_path)
     mode = mode_normalizer(kwargs.get('mode', self.fusion_parameters.get('mode', 'soft')))
     kwargs['mode'] = mode
+    smoothing = float(kwargs.get('smoothing', self.fusion_parameters.get('smoothing', 0.0)) or 0.0)
+    kwargs['smoothing'] = smoothing
     hard_pick = mode == 'hard'
     profile = _profile()
     target_block = v4_cuda_target_block(requested_block, height, width, requested_device)
@@ -183,7 +186,7 @@ def fuse_tiled_stackmffv4_sparse(self, imgs, img_dir, height, width, channels, b
         overlap = _effective_tile_overlap(overlap, block_size)
         try:
             active_list = select_tile_active_frames(imgs, tile_coords, model_path, self.use_gpu, mode, should_cancel,
-                                                    thread_count, resource_preference)
+                                                    thread_count, resource_preference, smoothing=smoothing)
         except (NeuralTileMemoryError, policy.ResourceLimitError):
             # The preview gate plans and admits its own full-stack budget at preview
             # resolution; on a tight machine that admission can refuse the whole preview

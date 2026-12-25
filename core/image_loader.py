@@ -554,7 +554,8 @@ def decode_tiff_page(path, page_index=None, *, preserve_grayscale=False, maxwork
         ok, decoded = cv2.imdecodemulti(np.memmap(path, dtype=np.uint8, mode='r'), flags=cv2.IMREAD_UNCHANGED, range=(page_index, page_index + 1))
         if not ok or len(decoded) != 1:
             raise ValueError(f"Could not decode TIFF page {page_index + 1}: {path}")
-        image = decoded[0]
+        from core._source_frame_tiff import _orient_opencv_tiff
+        image = _orient_opencv_tiff(page, decoded[0])
     _validate_depth(path, image.dtype)
     if _has_transparency(image):
         raise UnsupportedTransparency(f"Transparent TIFF pages are unsupported: {path}")
@@ -1438,11 +1439,13 @@ class ImageStackLoader:
                                            per_worker_bytes=64 * 1024 * 1024, outer_tasks=min(4, len(paths))),
                                   preference=resource_preference, user_threads=thread_count)
             try:
-                with log_operation('linear_source_manifest', count=len(paths), workers=plan.workers), \
-                        ThreadPoolExecutor(max_workers=plan.workers) as pool:
-                    for index, (path, future) in enumerate(_iter_ordered_futures(pool, paths, inspect_one, plan.workers, self.should_cancel)):
-                        if (err := accept(index, path, future.result)) is not None:
-                            return err
+                with log_operation('linear_source_manifest', count=len(paths), workers=plan.workers):
+                    pool = ThreadPoolExecutor(max_workers=plan.workers)
+                    try:
+                        for index, (path, future) in enumerate(_iter_ordered_futures(pool, paths, inspect_one, plan.workers, self.should_cancel)):
+                            if (err := accept(index, path, future.result)) is not None: return err
+                    finally:
+                        pool.shutdown(wait=not self.should_cancel(), cancel_futures=True)
             except _DecodeCancelled:
                 return self._fail(None, 'CANCELLED')
         if self.should_cancel():
@@ -1563,14 +1566,13 @@ class ImageStackLoader:
                 logger.debug('Source manifest scan failed', exc_info=True)
                 return ([], [], None), exc
         self._progress(0, len(sources))
-        with log_operation('source_manifest', count=len(sources), preview_threads=workers), ThreadPoolExecutor(max_workers=workers) as pool:
-            first_preview_future = None
+        with log_operation('source_manifest', count=len(sources), preview_threads=workers):
+            pool, first_preview_future = ThreadPoolExecutor(max_workers=workers), None
             try:
                 for done, (path, future) in enumerate(_iter_ordered_futures(pool, sources, inspect, workers, self.should_cancel), 1):
                     (frames, metadata, px_um), error = future.result()
                     if error is not None:
-                        if isinstance(error, InterruptedError):
-                            return self._fail(None, 'CANCELLED')
+                        if isinstance(error, InterruptedError): return self._fail(None, 'CANCELLED')
                         if isinstance(error, UnsupportedTransparency):
                             from locales import trans
                             return self._fail("unsupported_transparency", trans.t('transparent_desktop_unsupported').format(path=path))
@@ -1579,24 +1581,21 @@ class ImageStackLoader:
                     elif frames:
                         for frame_exif, frame_icc in metadata:
                             exif = exif or frame_exif
-                            exifs.append(frame_exif)
-                            profiles.append(frame_icc)
+                            exifs.append(frame_exif); profiles.append(frame_icc)
                         px_sizes.append(px_um)
                         stem = os.path.splitext(os.path.basename(path))[0]
-                        images.extend(frames)
-                        paths.extend([path] * len(frames))
+                        images.extend(frames); paths.extend([path] * len(frames))
                         names.extend(f'{stem}_page_{i + 1:03d}.tif' if len(frames) > 1 else os.path.basename(path) for i in range(len(frames)))
                         if first_preview_future is None and workers >= 2 and done < len(sources) and not getattr(images[0], 'raw_sensor_shape', ()):
                             first_preview_future = pool.submit(ensure_display_preview, images[0], should_cancel=scan_cancelled)
                     self._progress(done, len(sources))
-                if first_preview_future is not None:
-                    _wait_future(first_preview_future, self.should_cancel)
+                if first_preview_future is not None: _wait_future(first_preview_future, self.should_cancel)
             except _DecodeCancelled:
                 return self._fail(None, 'CANCELLED')
             finally:
-                stop_scans.set()
-                if first_preview_future is not None:
-                    first_preview_future.cancel()
+                cancelled = scan_cancelled(); stop_scans.set()
+                if first_preview_future is not None: first_preview_future.cancel()
+                pool.shutdown(wait=not cancelled, cancel_futures=True)
         if not images:
             self.failed_count = failed
             return self._fail("no_images_loaded", 'Could not load any image files')

@@ -27,8 +27,12 @@ def _forward_probabilities(batch_input, model, device, sigma, should_cancel, thr
                          dual_scale=inference_scale == 'dual')
 
 
-def _probabilities(batch_input, model, device, mode, should_cancel, threads, inference_scale):
-    return _forward_probabilities(batch_input, model, device, 0.0 if mode == 'hard' else SOFT_SIGMA,
+def _effective_sigma(mode, smoothing=0.0):
+    return (0.0 if normalize_mode(mode) == 'hard' else SOFT_SIGMA) + max(0.0, float(smoothing or 0.0))
+
+
+def _probabilities(batch_input, model, device, mode, should_cancel, threads, inference_scale, smoothing=0.0):
+    return _forward_probabilities(batch_input, model, device, _effective_sigma(mode, smoothing),
                                   should_cancel, threads, inference_scale)
 
 
@@ -249,12 +253,14 @@ def _prepare_inference(frames, model_path, use_gpu, thread_count=None,
 def _stackmffv3_batch_impl(tiles_list, model_path, use_gpu, mode='soft',
                           should_cancel=None, thread_count=None,
                           resource_preference=RESOURCE_PREFERENCE_DEFAULT, execution_plan=None,
-                          focus_callback=None, *, tile_plan=None, inference_scale='single'):
+                          focus_callback=None, *, tile_plan=None, inference_scale='single', smoothing=0.0):
     return common.attention_batch_fuse(
         tiles_list, model_path, use_gpu, mode, should_cancel, thread_count,
         resource_preference, execution_plan, focus_callback, tile_plan,
         _validate_tiles, normalize_mode, _prepare_inference, _stage_gray,
-        lambda b, m, d, md, sc, t: _probabilities(b, m, d, md, sc, t, inference_scale), _blend_tile,
+        lambda b, m, d, md, sc, t: (_probabilities(b, m, d, md, sc, t, inference_scale, smoothing=smoothing)
+                                    if smoothing else _probabilities(b, m, d, md, sc, t, inference_scale)),
+        _blend_tile,
     )
 
 
@@ -265,14 +271,14 @@ def _read_stack(input_source, img_resize, should_cancel=None, execution_plan=Non
 def _stackmffv3_impl(input_source, img_resize, model_path, use_gpu, mode='soft',
                      progress_callback=None, should_cancel=None, thread_count=None,
                      resource_preference=RESOURCE_PREFERENCE_DEFAULT, execution_plan=None,
-                     focus_callback=None, *, tile_plan=None, inference_scale='single'):
+                     focus_callback=None, *, tile_plan=None, inference_scale='single', smoothing=0.0):
     return common.run_whole_stack_fusion(
         input_source, img_resize, progress_callback, should_cancel, execution_plan, tile_plan,
         lambda frames: _stackmffv3_batch_impl(
             [frames], model_path, use_gpu, mode, should_cancel=should_cancel,
             thread_count=thread_count, resource_preference=resource_preference,
             execution_plan=execution_plan, focus_callback=focus_callback,
-            tile_plan=tile_plan, inference_scale=inference_scale)[0],
+            tile_plan=tile_plan, inference_scale=inference_scale, smoothing=smoothing)[0],
         heavy_only=True,
     )
 

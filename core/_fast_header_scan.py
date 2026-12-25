@@ -1,8 +1,9 @@
-"""Fast single-open binary header scanners for baseline JPEG and classic single-page TIFF.
+"""Fast single-open binary header scanners for baseline JPEG, opaque PNG, and classic single-page TIFF.
 
-Both functions return ``None`` on any non-trivial layout (progressive/CMYK JPEG,
-BigTIFF, multi-page/tiled/alpha/float/DNG TIFF, or complex EXIF) so ``scan_source``
-falls back cleanly to Pillow or ``tifffile`` with identical validation contracts.
+All scanners return ``None`` on any non-trivial layout (progressive/CMYK JPEG,
+alpha/palette/tRNS/APNG PNG, BigTIFF, multi-page/tiled/alpha/float/DNG TIFF,
+or complex EXIF) so ``scan_source`` falls back cleanly to Pillow or ``tifffile``
+with identical validation contracts.
 """
 from __future__ import annotations
 
@@ -10,6 +11,7 @@ import mmap
 import os
 import struct
 import sys
+import zlib
 
 import numpy as np
 
@@ -50,6 +52,25 @@ def _parse_exif_orientation(payload: bytes | memoryview) -> int:
             val = int(struct.unpack_from(f"{endian}H", tiff, off + 8)[0])
             return val if 1 <= val <= 8 else 1
     return 1
+
+
+def _sanitize_exif_payload(path: str, exif_payload: bytes) -> bytes | None:
+    """Parse and sanitize a raw ``Exif\\0\\0`` payload, returning ``None`` on fallback."""
+    from core.image_loader import (
+        PIL_AVAILABLE, PILImage, _EXIF_SNAPSHOT_LIMIT, _safe_exif_bytes, _sanitize_exif,
+    )
+    if not PIL_AVAILABLE:
+        return None
+    if len(exif_payload) > _EXIF_SNAPSHOT_LIMIT:
+        from utils.image_utils import SourceExifTooLarge
+        raise SourceExifTooLarge(path, len(exif_payload), _EXIF_SNAPSHOT_LIMIT)
+    try:
+        src_exif = PILImage.Exif()
+        src_exif.load(exif_payload)
+        clean_exif = _sanitize_exif(src_exif)
+        return _safe_exif_bytes(path, clean_exif.tobytes() if clean_exif is not None else b"")
+    except (OSError, ValueError, TypeError, struct.error, KeyError, SyntaxError):
+        return None
 
 
 def fast_scan_jpeg_header(path: str, scale: float, should_cancel, metadata_out, profiles_out):
@@ -175,21 +196,10 @@ def fast_scan_jpeg_header(path: str, scale: float, should_cancel, metadata_out, 
         return None
     exif_bytes = b""
     if metadata_out is not None and exif_payload is not None:
-        from core.image_loader import (
-            PIL_AVAILABLE, PILImage, _EXIF_SNAPSHOT_LIMIT, _safe_exif_bytes, _sanitize_exif,
-        )
-        if not PIL_AVAILABLE:
+        parsed_exif = _sanitize_exif_payload(path, exif_payload)
+        if parsed_exif is None:
             return None
-        if len(exif_payload) > _EXIF_SNAPSHOT_LIMIT:
-            from utils.image_utils import SourceExifTooLarge
-            raise SourceExifTooLarge(path, len(exif_payload), _EXIF_SNAPSHOT_LIMIT)
-        try:
-            src_exif = PILImage.Exif()
-            src_exif.load(exif_payload)
-            clean_exif = _sanitize_exif(src_exif)
-            exif_bytes = _safe_exif_bytes(path, clean_exif.tobytes() if clean_exif is not None else b"")
-        except (OSError, ValueError, TypeError, struct.error, KeyError, SyntaxError):
-            return None
+        exif_bytes = parsed_exif
     icc_raw = b"".join(icc_chunks[i] for i in range(1, icc_total + 1)) if icc_total else b""
     profile = _display_profile(path, icc_raw, False) if (metadata_out is not None or profiles_out is not None) else b""
     if metadata_out is not None:
@@ -484,10 +494,183 @@ def fast_is_dng_tiff(path: str):
         return False
 
 
+_PNG_IEND_CHUNK = b"\x00\x00\x00\x00IEND\xae\x42\x60\x82"
+_PNG_TAIL_SCAN_BYTES = 8192
+
+
+def _find_png_tail_exif(stream, file_size: int, idat_next_off: int, buf: bytes, buf_start: int) -> bytes | None:
+    """Detect a CRC- and chunk-chain-verified post-IDAT ``eXIf`` chunk in O(1) I/O."""
+    if idat_next_off >= file_size - 12:
+        return None
+    tail_start = max(idat_next_off, file_size - _PNG_TAIL_SCAN_BYTES)
+    if buf_start <= tail_start and file_size <= buf_start + len(buf):
+        tail = buf[tail_start - buf_start:file_size - buf_start]
+    else:
+        stream.seek(tail_start)
+        tail = stream.read(file_size - tail_start)
+    if len(tail) < 12 or not tail.endswith(_PNG_IEND_CHUNK):
+        return None
+    end_limit = len(tail) - 12
+    search_end = end_limit
+    while search_end >= 8:
+        idx = tail.rfind(b"eXIf", 4, search_end)
+        if idx < 4:
+            return None
+        chunk_len = struct.unpack_from(">I", tail, idx - 4)[0]
+        payload_start = idx + 4
+        payload_end = payload_start + chunk_len
+        if payload_end + 4 <= end_limit:
+            payload = tail[payload_start:payload_end]
+            crc = struct.unpack_from(">I", tail, payload_end)[0]
+            if zlib.crc32(payload, zlib.crc32(b"eXIf")) == crc:
+                pos = payload_end + 4
+                while pos < end_limit and pos + 8 <= end_limit:
+                    nxt_len = struct.unpack_from(">I", tail, pos)[0]
+                    pos += 12 + nxt_len
+                if pos == end_limit:
+                    return payload
+        search_end = idx
+    return None
+
+
+def fast_scan_png_header(path: str, scale: float, should_cancel, metadata_out, profiles_out):
+    """Single-open header scan for opaque 8/16-bit grayscale or RGB PNGs.
+
+    Returns ``(frames, stamp)`` or ``None`` to fall back to Pillow for alpha,
+    palette, ``tRNS``, APNG, exotic bit depths, or malformed headers.
+    """
+    from core.image_loader import _EXIF_SNAPSHOT_LIMIT, _display_profile
+    from core.source_frames import (
+        _check_preview_cancel, _make_source_frame, _orient_dims, _record_scan_metadata,
+    )
+    from utils.image_utils import SourceExifTooLarge
+
+    _check_preview_cancel(should_cancel)
+    orientation = 1
+    exif_payload = None
+    exif_oversize = 0
+    icc_raw = b""
+    try:
+        with open(path, "rb") as stream:
+            st = os.fstat(stream.fileno())
+            file_size = st.st_size
+            stamp = (file_size, st.st_mtime_ns)
+            buf = stream.read(8192)
+            if len(buf) < 33 or buf[:8] != b"\x89PNG\r\n\x1a\n":
+                return None
+            if struct.unpack_from(">I", buf, 8)[0] != 13 or buf[12:16] != b"IHDR":
+                return None
+            raw_w, raw_h, bit_depth, color_type, comp, flt_m, interlace = struct.unpack_from(">IIBBBBB", buf, 16)
+            if (raw_w <= 0 or raw_h <= 0 or bit_depth not in (8, 16) or color_type not in (0, 2)
+                    or comp != 0 or flt_m != 0 or interlace not in (0, 1)):
+                return None
+
+            buf_start, file_off, saw_idat, idat_next_off = 0, 33, False, 0
+
+            def _read_exact(offset: int, length: int) -> bytes | None:
+                rel = offset - buf_start
+                if 0 <= rel and rel + length <= len(buf):
+                    return buf[rel:rel + length]
+                stream.seek(offset)
+                data = stream.read(length)
+                return data if len(data) == length else None
+
+            while file_off + 8 <= file_size:
+                hdr = _read_exact(file_off, 8)
+                if hdr is None:
+                    return None
+                length, ctype = struct.unpack(">I4s", hdr)
+                data_off = file_off + 8
+                next_off = data_off + length + 4
+                if next_off > file_size:
+                    return None
+                if ctype == b"IDAT":
+                    saw_idat, idat_next_off = True, next_off
+                    break
+                if ctype in (b"tRNS", b"acTL", b"IEND"):
+                    return None
+                if ctype == b"eXIf":
+                    if length > _EXIF_SNAPSHOT_LIMIT:
+                        exif_oversize = length
+                        break
+                    raw_exif = _read_exact(data_off, length)
+                    if raw_exif is None:
+                        return None
+                    prefixed = b"Exif\x00\x00" + raw_exif
+                    orientation = _parse_exif_orientation(prefixed)
+                    if metadata_out is not None and exif_payload is None:
+                        exif_payload = prefixed
+                elif ctype == b"iCCP" and (metadata_out is not None or profiles_out is not None):
+                    if length > 4 * 1024 * 1024:
+                        return None
+                    chunk_data = _read_exact(data_off, length)
+                    if chunk_data is None:
+                        return None
+                    nul = chunk_data.find(b"\x00")
+                    if nul < 0 or nul + 2 > len(chunk_data) or chunk_data[nul + 1] != 0:
+                        return None
+                    decomp = zlib.decompressobj()
+                    try:
+                        icc_raw = decomp.decompress(chunk_data[nul + 2:], 4 * 1024 * 1024 + 1)
+                    except zlib.error:
+                        return None
+                    if decomp.unconsumed_tail or not decomp.eof or len(icc_raw) > 4 * 1024 * 1024:
+                        return None
+                file_off = next_off
+                if file_off - buf_start >= len(buf) and file_off < file_size:
+                    stream.seek(file_off)
+                    buf_start = file_off
+                    buf = stream.read(8192)
+
+            if exif_oversize:
+                if metadata_out is not None:
+                    raise SourceExifTooLarge(path, exif_oversize, _EXIF_SNAPSHOT_LIMIT)
+                return None
+            if not saw_idat:
+                return None
+            if exif_payload is None and orientation == 1:
+                _check_preview_cancel(should_cancel)
+                tail_exif = _find_png_tail_exif(stream, file_size, idat_next_off, buf, buf_start)
+                if tail_exif is not None:
+                    prefixed = b"Exif\x00\x00" + tail_exif
+                    orientation = _parse_exif_orientation(prefixed)
+                    if metadata_out is not None:
+                        exif_payload = prefixed
+            st2 = os.fstat(stream.fileno())
+            if (st2.st_size, st2.st_mtime_ns) != stamp:
+                raise OSError(f"Source changed while reading its preview: {path}")
+    except SourceExifTooLarge:
+        raise
+    except _HEADER_PARSE_ERRORS:
+        return None
+
+    exif_bytes = b""
+    if metadata_out is not None and exif_payload is not None:
+        parsed_exif = _sanitize_exif_payload(path, exif_payload)
+        if parsed_exif is None:
+            return None
+        exif_bytes = parsed_exif
+    profile = _display_profile(path, icc_raw, False) if (metadata_out is not None or profiles_out is not None) else b""
+    if metadata_out is not None:
+        _record_scan_metadata(metadata_out, profiles_out, exif_bytes, profile)
+    elif profiles_out is not None:
+        profiles_out.append(profile)
+
+    width, height = _orient_dims(raw_w, raw_h, orientation)
+    _check_preview_cancel(should_cancel)
+    frame = _make_source_frame(
+        path, 0, height, width, 3, np.dtype(np.uint8 if bit_depth == 8 else np.uint16), None, stamp, scale, orientation,
+        grayscale=(color_type == 0),
+    )
+    return [frame], stamp
+
+
 def try_fast_scan_header(path: str, extension: str, scale: float, page_index, should_cancel,
                          metadata_out, px_size_out, profiles_out):
-    """Dispatch single-open binary header scan for baseline JPEG or classic TIFF."""
+    """Dispatch single-open binary header scan for baseline JPEG, opaque PNG, or classic TIFF."""
     from core.image_loader import _JPEG_EXTENSIONS
+    if extension == ".png":
+        return fast_scan_png_header(path, scale, should_cancel, metadata_out, profiles_out)
     if extension in _JPEG_EXTENSIONS:
         return fast_scan_jpeg_header(path, scale, should_cancel, metadata_out, profiles_out)
     if extension in (".tif", ".tiff") and page_index is None:
