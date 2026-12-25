@@ -2302,3 +2302,26 @@ def test_cli_grouped_sensor_denoise_runs_once_on_the_combined_output(tmp_path, m
                         lambda img, *a, **k: (calls.append(int(img[0, 0, 0])), cleanup(img, *a, **k))[1])
     cli._fuse_grouped(paths, args)
     assert len(calls) == 1
+
+
+@pytest.mark.parametrize("failing_step", ["setup_logging", "log_session_start"])
+def test_run_cli_restores_machine_stdout_when_logging_initialization_fails(monkeypatch, failing_step):
+    import core.cli as cli
+    from core._cli import runtime as cli_runtime
+    from utils import logging_setup
+
+    machine_stream = object()
+    monkeypatch.setattr(sys, "stdout", machine_stream)
+    monkeypatch.setattr(cli, "_machine_stream", None)
+    monkeypatch.setattr(cli_runtime, "_flush_telemetry", lambda: None)
+    monkeypatch.setattr(logging_setup, "setup_logging", lambda: None)
+    monkeypatch.setattr(logging_setup, "log_session_start", lambda: None)
+
+    def fail():
+        raise RuntimeError(f"{failing_step} failed")
+
+    monkeypatch.setattr(logging_setup, failing_step, fail)
+    with pytest.raises(RuntimeError, match=f"{failing_step} failed"):
+        cli.run_cli(["--json-progress"])
+    assert sys.stdout is machine_stream
+    assert cli._machine_stream is None

@@ -1,5 +1,6 @@
 """Desktop QThread workers for stack loading and rendering."""
 import os
+import time
 
 from PyQt6.QtCore import pyqtSignal
 
@@ -80,7 +81,18 @@ class StackLoadWorker(_BaseWorker):
         with log_operation("stack_load", source=source, folder=self.folder, video=self.video,
                            scale=self.scale, thread_count=self.thread_count, resource_preference=self.resource_preference,
                            file_count=len(self.filepaths) if self.filepaths is not None else None) as operation:
-            prev_cb, self.loader.progress_callback, loaded_images = getattr(self.loader, 'progress_callback', None), self.progress.emit, None
+            last_emit_at = 0.0
+
+            def _emit_progress(done: int, total: int) -> None:
+                nonlocal last_emit_at
+                if self.is_cancelled:
+                    return
+                now = time.monotonic()
+                if total <= 50 or done <= 1 or done >= total or (now - last_emit_at) >= 0.04:
+                    last_emit_at = now
+                    self.progress.emit(done, total)
+
+            prev_cb, self.loader.progress_callback, loaded_images = getattr(self.loader, 'progress_callback', None), _emit_progress, None
             try:
                 if self.demo:
                     from core.demo_stack import DemoStackUnavailable, prepare_demo_stack
@@ -107,7 +119,7 @@ class StackLoadWorker(_BaseWorker):
                         ok, msg, imgs, names = self.loader.load_from_folder(self.folder, scale_factor=self.scale, exclude_paths=self.exclude_paths, **opts)
                     elif self.video:
                         from core.video_import import load_video
-                        ok, msg, imgs = load_video(self.video, self.scale, self.loader.should_cancel, progress_callback=self.progress.emit)
+                        ok, msg, imgs = load_video(self.video, self.scale, self.loader.should_cancel, progress_callback=_emit_progress)
                         names = self.loader._set_video_frames(self.video, imgs) if ok else []
                     else:
                         ok, msg, imgs, names = self.loader.load_from_filepaths(_filter_excluded(self.filepaths, self.exclude_paths), scale_factor=self.scale, **opts)

@@ -12,6 +12,21 @@ def _normalize_frame(image, *, should_cancel, gain=1.0):
     from core.frame_storage import create_transient_frame
     from utils.image_utils import apply_exposure_gain
     output = create_transient_frame(image.shape, np.float32)
+    native = None
+    try:
+        from core._native import load_native
+        native = load_native()
+    except (ImportError, OSError, RuntimeError, AttributeError, ValueError, TypeError):
+        pass
+    if native is not None and hasattr(native, "of_exposure_normalize_gain") and image.flags.c_contiguous and output.flags.c_contiguous:
+        gains = gain if isinstance(gain, tuple) else (gain, gain, gain)
+        clamp_max = 255.0
+        for y in range(0, image.shape[0], 128):
+            _sf._check_resolution_cancel(should_cancel)
+            native.of_exposure_normalize_gain(image[y:y + 128], output[y:y + 128], *map(float, gains),
+                                              255.0 / 65535.0 if image.dtype == np.uint16 else 1.0,
+                                              clamp_max, 1.0, False, 0)
+        return output
     for y in range(0, image.shape[0], 128):
         _sf._check_resolution_cancel(should_cancel)
         pixels, strip = image[y:y + 128], output[y:y + 128]
@@ -99,6 +114,21 @@ def exposure_frames(frames, gains, should_cancel=None, *, normalize=False):
 
 def _matched_strip(strip, gain):
     from utils.image_utils import apply_exposure_gain, normalize_fuse_input, quantize_fuse_output
+    native = None
+    try:
+        from core._native import load_native
+        native = load_native()
+    except (ImportError, OSError, RuntimeError, AttributeError, ValueError, TypeError):
+        pass
+    if native is not None and hasattr(native, "of_exposure_normalize_gain") and strip.flags.c_contiguous and strip.dtype in (np.uint8, np.uint16):
+        gains = gain if isinstance(gain, tuple) else (gain, gain, gain)
+        adjusted = np.empty(strip.shape, dtype=strip.dtype)
+        is_16 = strip.dtype == np.uint16
+        native.of_exposure_normalize_gain(
+            strip, adjusted, *map(float, gains),
+             (255.0 / 65535.0) if is_16 else 1.0,
+             255.0, (65535.0 / 255.0) if is_16 else 1.0, True, 0)
+        return adjusted
     if strip.dtype == np.uint8:
         # Truncating a gain just below one darkens every nonzero sample.
         adjusted = apply_exposure_gain(strip.astype(np.float32), gain, copy=False)

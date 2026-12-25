@@ -392,6 +392,13 @@ class _WorkflowHandlersMixin:
         worker = getattr(manager, "worker", None)
         if worker is None:
             return {"cancelling": False}
+        cancel = getattr(worker, "cancel", None)
+        if callable(cancel):
+            cancel()
+        else:
+            interrupt = getattr(worker, "requestInterruption", None)
+            if callable(interrupt):
+                interrupt()
         worker.is_cancelled = True
         return {"cancelling": True, "render_id": self._render_id}
 
@@ -520,6 +527,9 @@ class _WorkflowHandlersMixin:
         ok, error, state = validate_project(path)
         if not ok:
             raise ControlError("invalid_argument", error or "Project is invalid")
+        if "retouch_session" in state:
+            raise ControlError("unsupported", "Resumable retouch projects cannot be opened via the control channel",
+                               "Open the retouch project interactively in the desktop UI.")
         self._assert_not_busy(window.source_manager)
 
         def loaded():

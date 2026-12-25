@@ -155,7 +155,11 @@ def init_lock() -> None:
         if not handle.read(1):
             handle.write(f"{os.getpid()}".encode("ascii"))
             handle.flush()
-        _try_lock_handle(handle)
+        if not _try_lock_handle(handle):
+            handle.close()
+            _lock_handle = None
+            _owned_lock_path = None
+            return
         _lock_handle = handle
         _owned_lock_path = os.path.abspath(target)
     except OSError:
@@ -167,9 +171,10 @@ def mark_clean_exit() -> None:
     target_lock = lock_path()
     isolated = bool(_session_slot)
     target_snap = session_path()
+    owned = _lock_handle is not None and _owned_lock_path == os.path.abspath(target_lock)
     _release_lock_handle()
     try:
-        if os.path.exists(target_lock):
+        if owned and os.path.exists(target_lock):
             os.remove(target_lock)
     except OSError:
         pass

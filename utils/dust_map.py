@@ -91,6 +91,15 @@ def compute_flat_field(white: np.ndarray, sigma: float = DEFAULT_SIGMA) -> np.nd
     return np.clip(low / mean, GAIN_MIN, GAIN_MAX).astype(np.float32)
 
 
+def _native_flat_field():
+    try:
+        from core._native import load_native
+        mod = load_native()
+        return None if mod is None else getattr(mod, "of_apply_flat_field", None)
+    except (ImportError, OSError, RuntimeError, AttributeError, ValueError, TypeError):
+        return None
+
+
 def apply_flat_field(frame: np.ndarray, gain: np.ndarray) -> np.ndarray:
     """Divide the gain field out of one frame, preserving dtype/domain."""
     f = np.asarray(frame)
@@ -113,6 +122,27 @@ def apply_flat_field(frame: np.ndarray, gain: np.ndarray) -> np.ndarray:
     if f.shape[2] == 4:
         extra += 2 * pixels * f.dtype.itemsize + output_bytes
     require_memory(max(samples * 4 + work_bytes, 3 * work_bytes, 2 * work_bytes + output_bytes) + extra)
+    if (
+        f.size > 0
+        and f.dtype in (np.uint8, np.uint16, np.float32)
+        and f.shape[2] in (1, 3, 4)
+        and isinstance(gain, np.ndarray)
+        and gain.dtype == np.float32
+        and gain.ndim == 3
+        and gain.shape[2] in (1, 3, 4)
+        and not (f.shape[2] == 3 and gain.shape[2] == 4)
+        and (native_fn := _native_flat_field()) is not None
+    ):
+        src_view = f[:, :, 0] if squeeze else f
+        src_c = np.ascontiguousarray(src_view)
+        gain_c = np.ascontiguousarray(gain)
+        out = np.empty(src_c.shape, dtype=src_c.dtype)
+        max_clamp = (255.0 if float(src_c.max()) <= 255.0 else 65535.0) if src_c.dtype == np.float32 else 65535.0
+        try:
+            if native_fn(src_c, out, gain_c, max_clamp, 0) == 0:
+                return out
+        except (ImportError, OSError, RuntimeError, AttributeError, ValueError, TypeError):
+            pass
     if f.shape[2] == 1 and gain.ndim == 3 and gain.shape[2] > 1:
         gain = gain.mean(axis=2, keepdims=True)
     alpha = f[:, :, 3].copy() if f.shape[2] == 4 else None

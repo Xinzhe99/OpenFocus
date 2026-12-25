@@ -65,12 +65,37 @@ def builtin_choices() -> List[Tuple[str, bool]]:
     return [(cid, True) for cid, attr in _BUILTIN_CV if hasattr(cv2, attr)]
 
 
+def _native_colormap_colorize():
+    try:
+        from core._native import load_native
+        mod = load_native()
+        return None if mod is None else getattr(mod, "of_colormap_colorize", None)
+    except (ImportError, OSError, RuntimeError, AttributeError, ValueError, TypeError):
+        return None
+
+
 def colorize(
     index01: np.ndarray, colormap_id: str, invert: bool = False, gamma: float = 1.0,
     custom_stops: Sequence[Tuple[float, str]] = None,
 ) -> np.ndarray:
     """Map a float [0,1] index image to a uint8 BGR pseudo-color image."""
     lut = get_lut(colormap_id, custom_stops)
+    if (
+        isinstance(index01, np.ndarray)
+        and index01.ndim == 2
+        and index01.dtype == np.float32
+        and lut.shape == (256, 3)
+        and lut.dtype == np.uint8
+        and (native_fn := _native_colormap_colorize()) is not None
+    ):
+        idx_c = np.ascontiguousarray(index01)
+        lut_c = np.ascontiguousarray(lut)
+        out = np.empty((*idx_c.shape, 3), dtype=np.uint8)
+        try:
+            if native_fn(idx_c, lut_c, out, bool(invert), float(gamma), 0) == 0:
+                return out
+        except (ImportError, OSError, RuntimeError, AttributeError, ValueError, TypeError):
+            pass
     valid = np.isfinite(index01)
     x = np.clip(np.where(valid, index01, 0).astype(np.float32), 0.0, 1.0)
     if invert:

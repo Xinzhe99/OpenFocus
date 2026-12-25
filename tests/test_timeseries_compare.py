@@ -539,3 +539,190 @@ def test_parallel_scan_defers_unmatched_videos_and_handles_corrupt_matched_video
     assert all(p.raw.frame_count == 4 and p.raw.width == 80 and p.raw.height == 64 for p in rep.pairs)
     assert [r.name for r in rep.invalid_raw] == ["tp_bad.mkv"]
     assert [f.name for f in rep.unmatched_fused] == ["tp_bad.png"]
+
+
+def test_multi_folder_scan_and_parent_container_descent(tmp_path):
+    """Hourly raw folders + single or split fused folders (and parent-dir selection) all match cleanly."""
+    day = tmp_path / "25"
+    h09, h10, h11 = day / "09", day / "10", day / "11"
+    fused_all = day / "fused_OpenFocusB"
+    fused_extra = tmp_path / "fused_extra"
+    for d in (h09, h10, h11, fused_all, fused_extra):
+        d.mkdir(parents=True)
+
+    img = np.full((64, 80, 3), 110, dtype=np.uint8)
+    for hour_dir, name in ((h09, "20261225_090100"), (h10, "20261225_100200"), (h11, "20261225_110300")):
+        sdir = hour_dir / name
+        sdir.mkdir()
+        imwrite_auto(str(sdir / "z01.png"), img)
+        imwrite_auto(str(sdir / "z02.png"), img)
+
+    # First two fused images in fused_all, third in fused_extra
+    imwrite_auto(str(fused_all / "20261225_090100_fused.png"), img)
+    imwrite_auto(str(fused_all / "20261225_100200_fused.png"), img)
+    imwrite_auto(str(fused_extra / "20261225_110300_fused.png"), img)
+
+    # 1. Explicit multi-folder lists on both sides (out-of-order input still sorts naturally)
+    rep = tc.scan_and_match([str(h10), str(h11), str(h09)], [str(fused_all), str(fused_extra)])
+    assert [p.name for p in rep.pairs] == ["20261225_090100", "20261225_100200", "20261225_110300"]
+    assert not rep.has_mismatches
+
+    # 2. Selecting parent day folder automatically descends into 09/10/11 and excludes fused_all
+    rep_parent = tc.scan_and_match(str(day), [str(fused_all), str(fused_extra)])
+    assert [p.name for p in rep_parent.pairs] == ["20261225_090100", "20261225_100200", "20261225_110300"]
+    assert not rep_parent.has_mismatches
+
+
+def test_dialog_multi_folder_drop_chips_remove_and_swap(qapp, tmp_path):
+    from dialogs.timeseries_compare import TimeseriesCompareDialog
+
+    day = tmp_path / "25"
+    h09, h10 = day / "09", day / "10"
+    fused = day / "fused"
+    for d in (h09, h10, fused):
+        d.mkdir(parents=True)
+    img = np.full((64, 80, 3), 120, dtype=np.uint8)
+    for hd, name in ((h09, "tp_09"), (h10, "tp_10")):
+        (hd / name).mkdir()
+        imwrite_auto(str(hd / name / "z1.png"), img)
+        imwrite_auto(str(fused / f"{name}_fused.png"), img)
+
+    dlg = TimeseriesCompareDialog()
+    dlg.show()
+    qapp.processEvents()
+    try:
+        # Drop 2 folders at once onto raw input
+        mime = QMimeData()
+        mime.setUrls([QUrl.fromLocalFile(str(h09)), QUrl.fromLocalFile(str(h10))])
+        pos = QPointF(10, 10)
+        dlg.raw_path_edit.dropEvent(QDropEvent(pos, Qt.DropAction.CopyAction, mime, Qt.MouseButton.LeftButton, Qt.KeyboardModifier.NoModifier))
+        assert dlg._folders_for("raw") == [os.path.normpath(str(h09)), os.path.normpath(str(h10))]
+        assert dlg.raw_chips_bar.isVisible()
+
+        dlg._set_folders("fused", [str(fused)])
+        assert not dlg.fused_chips_bar.isVisible()
+        assert _wait_until(qapp, lambda: len(dlg._report.pairs) == 2)
+        assert [p.name for p in dlg._report.pairs] == ["tp_09", "tp_10"]
+
+        # Remove one folder chip -> collapses chip bar and rescans to 1 pair
+        dlg._remove_folder("raw", str(h10))
+        assert dlg._folders_for("raw") == [os.path.normpath(str(h09))]
+        assert not dlg.raw_chips_bar.isVisible()
+        assert _wait_until(qapp, lambda: len(dlg._report.pairs) == 1 and dlg._report.pairs[0].name == "tp_09")
+
+        # Add back and swap preserves full multi-folder list
+        dlg._add_folders("raw", [str(h10)], scan=False)
+        dlg._swap_paths()
+        assert dlg._folders_for("fused") == [os.path.normpath(str(h09)), os.path.normpath(str(h10))]
+        assert dlg._folders_for("raw") == [os.path.normpath(str(fused))]
+    finally:
+        dlg.close()
+        dlg.deleteLater()
+        qapp.processEvents()
+
+
+def test_common_panel_size_resists_extreme_crop_outliers():
+    def _pair(i: int, rw: int, rh: int, fw: int, fh: int) -> tc.MatchedPair:
+        return tc.MatchedPair(
+            tc.RawStack(f"tp_{i}", f"/raw/{i}", tc.KIND_VIDEO, (), 10, rw, rh),
+            tc.FusedImage(f"tp_{i}.png", f"/fused/{i}.png", fw, fh),
+            "exact",
+        )
+
+    # Small stacks (< 5) preserve exact minimum
+    small = [_pair(0, 1600, 1100, 1590, 1080), _pair(1, 1600, 1100, 720, 400)]
+    assert tc.common_panel_size(small) == (720, 400)
+
+    # Medium stacks (5..19) reject isolated < 75% median crop outliers
+    medium = [_pair(i, 1600, 1100, 1590, 1080) for i in range(9)] + [_pair(9, 1600, 1100, 721, 398)]
+    assert tc.common_panel_size(medium) == (1590, 1080)
+
+    # Large stacks (>= 20) use outlier-resistant 1st-percentile lower bound
+    large = [_pair(i, 1600, 1100, 1595, 1085) for i in range(98)]
+    large.append(_pair(98, 1600, 1100, 880, 521))
+    large.append(_pair(99, 1600, 1100, 721, 398))
+    w, h = tc.common_panel_size(large)
+    assert (w, h) == (1595, 1085)
+
+
+def test_dialog_fullscreen_chrome_and_canvas_zoom_pan(qapp, tmp_path):
+    from PyQt6.QtCore import QPoint, QSettings
+    from PyQt6.QtGui import QMouseEvent, QPixmap, QWheelEvent
+    from dialogs.timeseries_compare import TimeseriesCompareDialog
+
+    st = QSettings(str(tmp_path / "ts_ux.ini"), QSettings.Format.IniFormat)
+    dlg = TimeseriesCompareDialog(settings=st)
+    dlg.show()
+    qapp.processEvents()
+    try:
+        flags = dlg.windowFlags()
+        assert bool(flags & Qt.WindowType.WindowMaximizeButtonHint)
+        assert bool(flags & Qt.WindowType.WindowMinimizeButtonHint)
+        assert dlg.isSizeGripEnabled()
+        assert hasattr(dlg, "_workspace_window_ctl")
+        assert dlg.fullscreen_btn.isVisible()
+
+        canvas = dlg.canvas
+        canvas.set_pixmap(QPixmap(1600, 900))
+        qapp.processEvents()
+        assert canvas.is_fit()
+        fit_s = canvas.zoom_factor()
+
+        # Wheel up zooms in around cursor
+        center = QPointF(canvas.width() * 0.5, canvas.height() * 0.5)
+        wheel = QWheelEvent(
+            center, canvas.mapToGlobal(center.toPoint()).toPointF(), QPoint(), QPoint(0, 120),
+            Qt.MouseButton.NoButton, Qt.KeyboardModifier.NoModifier, Qt.ScrollPhase.NoScrollPhase, False,
+        )
+        canvas.wheelEvent(wheel)
+        assert not canvas.is_fit()
+        assert canvas.zoom_factor() > fit_s
+
+        # Set 200% zoom and drag-pan
+        canvas.set_zoom(2.0)
+        pan_before = QPointF(canvas._pan)
+        p1 = QPointF(canvas.width() * 0.25, canvas.height() * 0.5)
+        p2 = QPointF(p1.x() + 60.0, p1.y() + 40.0)
+        canvas.mousePressEvent(QMouseEvent(QMouseEvent.Type.MouseButtonPress, p1, p1, Qt.MouseButton.LeftButton, Qt.MouseButton.LeftButton, Qt.KeyboardModifier.NoModifier))
+        canvas.mouseMoveEvent(QMouseEvent(QMouseEvent.Type.MouseMove, p2, p2, Qt.MouseButton.NoButton, Qt.MouseButton.LeftButton, Qt.KeyboardModifier.NoModifier))
+        canvas.mouseReleaseEvent(QMouseEvent(QMouseEvent.Type.MouseButtonRelease, p2, p2, Qt.MouseButton.LeftButton, Qt.MouseButton.NoButton, Qt.KeyboardModifier.NoModifier))
+        assert canvas._pan != pan_before
+
+        # Double-click resets back to Fit
+        canvas.mouseDoubleClickEvent(QMouseEvent(QMouseEvent.Type.MouseButtonDblClick, p1, p1, Qt.MouseButton.LeftButton, Qt.MouseButton.LeftButton, Qt.KeyboardModifier.NoModifier))
+        assert canvas.is_fit()
+    finally:
+        dlg.close()
+        dlg.deleteLater()
+        qapp.processEvents()
+
+
+def test_clean_panel_sample_avoids_duplicate_scalebar_and_double_width(qapp, tmp_path, monkeypatch):
+    from PyQt6.QtCore import QSettings
+    from dialogs.timeseries_compare import TimeseriesCompareDialog
+
+    monkeypatch.setattr(QMessageBox, "question", staticmethod(lambda *a, **kw: QMessageBox.StandardButton.Yes))
+    raw_dir, fused_dir = _make_dataset(tmp_path, w=200, h=140)
+    st = QSettings(str(tmp_path / "sb.ini"), QSettings.Format.IniFormat)
+    dlg = TimeseriesCompareDialog(settings=st)
+    dlg.show()
+    qapp.processEvents()
+    try:
+        dlg._set_folders("raw", [str(raw_dir)], scan=False)
+        dlg._set_folders("fused", [str(fused_dir)], scan=True)
+        assert _wait_until(qapp, lambda: len(dlg._report.pairs) == 3 and dlg._last_sample_bgr is not None)
+        # Side-by-side preview is 2x panel width + divider and has burned labels/badges
+        assert dlg._panel_size is not None
+        pw, ph = dlg._panel_size
+        assert dlg._last_sample_bgr.shape[1] > pw * 2 - 4
+
+        # Clean panel sample for ScaleBarDialog / WatermarkDialog is a single unannotated panel at exact panel_size
+        sample = dlg._clean_panel_sample()
+        assert sample is not None
+        assert sample.shape == (ph, pw, 3)
+        # Uniform fused test image (180, 190, 200) must have zero pre-burned scale bar or label pixels
+        assert int(sample.min()) == 180 and int(sample.max()) == 200
+    finally:
+        dlg.close()
+        dlg.deleteLater()
+        qapp.processEvents()

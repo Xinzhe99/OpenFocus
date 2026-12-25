@@ -26,7 +26,7 @@ from core.render_context import RenderContext, SourceFrame
 from core.source_frames import ProcessedFrame, SourceFrame as LazySourceFrame, resolve_frame
 from utils.image_utils import _as_bgr
 from utils.logging_setup import get_logger
-from utils._retouch_canvas import NATIVE_FALLBACK, try_native_direct_dab, try_native_masked_blend
+from utils._retouch_canvas import NATIVE_FALLBACK, try_native_adjust_tones, try_native_brush_mask, try_native_color_similarity_mask, try_native_direct_dab, try_native_masked_blend
 
 _logger = get_logger(__name__)
 
@@ -44,7 +44,6 @@ def _preview_source(image):
     while isinstance(image, ProcessedFrame):
         image = image.source
     return image
-
 
 def _navigation_edge(frames):
     from core.source_frames import PREVIEW_EDGE
@@ -71,15 +70,12 @@ def _strip_fallback(image, edge=_STRIP_EDGE):
         return None, is_display
     return _small(source, edge), is_display
 
-
 def _display_capture(pixels, is_display, metadata):
     from utils.image_utils import to_display_uint8
     if not is_display and metadata is not None:
         from utils.linear_dng import develop_linear
         pixels = develop_linear(pixels, metadata)
     return to_display_uint8(pixels)
-
-
 def retouch_filmstrip_preview(image, metadata, edge, *, cancelled=None):
     """Use the render's captured pixels for a larger visible strip thumbnail."""
     from core.aligned_previews import registered_preview
@@ -216,6 +212,8 @@ def adjust_tones(image: np.ndarray, exposure: float, contrast: float, *,
     """Apply global tone and colour adjustments in the image's native range."""
     _validate_tones(highlights, shadows, saturation, temperature)
     maximum = _dtype_max(image.dtype)
+    if (native_out := try_native_adjust_tones(image, maximum, exposure, contrast, highlights, shadows, saturation, temperature)) is not None:
+        return native_out
     pixels = image.astype(np.float32)
     color = pixels[..., :3] if pixels.ndim == 3 and pixels.shape[2] == 4 else pixels
     color *= 2.0 ** exposure
@@ -248,23 +246,20 @@ def adjust_tones(image: np.ndarray, exposure: float, contrast: float, *,
     return result
 
 
-_F32_ZERO = np.float32(0.0)
-_F32_ONE = np.float32(1.0)
-_F32_EPS = np.float32(1e-6)
+_F32_ZERO, _F32_ONE, _F32_EPS = np.float32(0.0), np.float32(1.0), np.float32(1e-6)
 _COSINE_LUT_SIZE = 4096
-_COSINE_FALLOFF_LUT = (
-    0.5 * (1.0 + np.cos(np.linspace(0.0, np.pi, _COSINE_LUT_SIZE + 1, dtype=np.float32)))
-).astype(np.float32)
+_COSINE_FALLOFF_LUT = (0.5 * (1.0 + np.cos(np.linspace(0.0, np.pi, _COSINE_LUT_SIZE + 1, dtype=np.float32)))).astype(np.float32)
 _COSINE_FALLOFF_LUT[0], _COSINE_FALLOFF_LUT[-1] = _F32_ONE, _F32_ZERO
 _COSINE_FALLOFF_LUT.setflags(write=False)
 
 
 def brush_mask(diameter: int, hardness: float) -> np.ndarray:
     """Circular brush alpha, `diameter` x `diameter` in [0, 1], independent writable array."""
-    d = max(1, int(diameter))
+    d, h = max(1, int(diameter)), float(np.clip(hardness, 0.0, 1.0))
     if d == 1:
         return np.ones((1, 1), np.float32)
-    h = float(np.clip(hardness, 0.0, 1.0))
+    if (native_alpha := try_native_brush_mask(d, h)) is not None:
+        return native_alpha
     radius = np.float32(d * 0.5)
     coords = np.arange(d, dtype=np.float32) - np.float32((d - 1) * 0.5)
     c2 = coords * coords
@@ -273,8 +268,7 @@ def brush_mask(diameter: int, hardness: float) -> np.ndarray:
         return (dist_sq <= np.float32(radius * radius)).astype(np.float32)
     dist = np.sqrt(dist_sq, out=dist_sq)
     dist *= np.float32(1.0 / float(radius))
-    t = (dist - np.float32(h)) * np.float32(1.0 / (1.0 - h))
-    np.clip(t, _F32_ZERO, _F32_ONE, out=t)
+    t = np.clip((dist - np.float32(h)) * np.float32(1.0 / (1.0 - h)), _F32_ZERO, _F32_ONE)
     alpha = _COSINE_FALLOFF_LUT[np.rint(t * np.float32(_COSINE_LUT_SIZE)).astype(np.int32)]
     alpha[dist > _F32_ONE] = _F32_ZERO
     return alpha
@@ -378,6 +372,8 @@ def _stroke_original_patch(target: np.ndarray, history: Optional["TileHistory"],
 
 def _color_similarity_mask(ref_255: Tuple[float, ...], patch: np.ndarray,
                            dtype_max: float, tolerance: int) -> np.ndarray:
+    if (native_sim := try_native_color_similarity_mask(ref_255, patch, dtype_max, tolerance)) is not None:
+        return native_sim
     scale, needs_scale = np.float32(255.0 / dtype_max), dtype_max != 255.0
     if patch.ndim == 3 and patch.shape[2] >= 3 and len(ref_255) >= 3:
         ref_b, ref_g, ref_r = np.float32(ref_255[0]), np.float32(ref_255[1]), np.float32(ref_255[2])
@@ -539,17 +535,21 @@ def apply_dab(
         src = _stroke_original_patch(target, history, tx0, ty0, tx1, ty1).astype(np.float32)
         src *= np.float32(2.0 ** exposure)
         np.clip(src, _F32_ZERO, dmax, out=src)
+    try:
+        from core._native import load_native
+        dab_fn = getattr(load_native(), "of_retouch_apply_dab_gain", None)
+    except (ImportError, OSError, RuntimeError, AttributeError, ValueError, TypeError):
+        dab_fn = None
+    if dab_fn is not None and target.dtype in (np.uint8, np.uint16, np.float32) and src.dtype in (np.uint8, np.uint16, np.float32):
+        dst_view = target[ty0:ty1, tx0:tx1]
+        dc, sc = (1 if dst_view.ndim == 2 else dst_view.shape[2]), (1 if src.ndim == 2 else src.shape[2])
+        if dc in (1, 3) and sc in (1, 3) and not (dc == 1 and sc == 3):
+            dab_fn(dst_view, src, np.ascontiguousarray(blend, dtype=np.float32), dc, sc, 1.0, 0); return tx0, ty0, tx1, ty1
     cur = target[ty0:ty1, tx0:tx1].astype(np.float32)
-    if cur.ndim == 2 and src.ndim == 3:
-        src = cv2.cvtColor(src, cv2.COLOR_BGR2GRAY)
-    src -= cur
-    src *= blend[..., None] if cur.ndim == 3 else blend
-    cur += src
-    if np.issubdtype(target.dtype, np.integer):
-        np.rint(cur, out=cur)
-        np.clip(cur, _F32_ZERO, dmax, out=cur)
-    target[ty0:ty1, tx0:tx1] = cur.astype(target.dtype)
-    return tx0, ty0, tx1, ty1
+    if cur.ndim == 2 and src.ndim == 3: src = cv2.cvtColor(src, cv2.COLOR_BGR2GRAY)
+    src -= cur; src *= blend[..., None] if cur.ndim == 3 else blend; cur += src
+    if np.issubdtype(target.dtype, np.integer): np.rint(cur, out=cur); np.clip(cur, _F32_ZERO, dmax, out=cur)
+    target[ty0:ty1, tx0:tx1] = cur.astype(target.dtype); return tx0, ty0, tx1, ty1
 
 
 class _HistoryCapacityError(Exception):
@@ -996,10 +996,10 @@ class RetouchDocument:
     def _run_tile_transaction(self, tile_fn, operation, *, cancelled=None, fill=None,
                               reserved_bytes=0, progress=None):
         old_reserved, published = self.history._reserved_bytes, False
-        if reserved_bytes:
-            self.history._reserved_bytes = reserved_bytes
         self.history.begin()
         try:
+            if reserved_bytes:
+                self.history._reserved_bytes = reserved_bytes
             for key in self.history._tile_keys(0, 0, self.width, self.height):
                 if cancelled is not None and cancelled():
                     self.history.abort()

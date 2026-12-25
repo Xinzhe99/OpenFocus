@@ -67,8 +67,25 @@ def _intersection(first, second):
     sb = np.s_[y0 - b[1]:y1 - b[1], x0 - b[0]:x1 - b[0]]
     return (x0, y0, x1, y1), sa, sb
 
+def _native_seam_kernel(name: str):
+    try:
+        from core._native import load_native
+        module = load_native()
+        return None if module is None else getattr(module, name, None)
+    except (ImportError, OSError, RuntimeError, AttributeError, ValueError, TypeError):
+        return None
+
 def _path(cost, cancel):
+    _cancel(cancel)
     h, w = cost.shape
+    if h > 0 and w > 0 and cost.dtype == np.float32:
+        fn = _native_seam_kernel('of_mosaic_seam_dp')
+        if fn is not None:
+            cost_c = np.ascontiguousarray(cost, dtype=np.float32)
+            path = np.empty(h, np.int32)
+            if fn(cost_c, path) == 0:
+                _cancel(cancel)
+                return path
     previous = cost[0].copy()
     back = np.zeros((h, w), np.int8)
     columns = np.arange(w)

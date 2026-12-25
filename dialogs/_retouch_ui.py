@@ -457,6 +457,7 @@ class _RetouchUiMixin:
 
     def _size_filmstrip(self, size):
         view = self.frame_list
+        view.ensurePolished()
         grid_height = size + max(18, view.fontMetrics().height() + 4) + 12
         list_height = grid_height + max(14, view.horizontalScrollBar().sizeHint().height()) + 6
         view.setIconSize(QSize(size, size))

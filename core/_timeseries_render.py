@@ -351,6 +351,34 @@ def wipe_position(frame_index: int, fps: float, period: float, motion: str, fixe
     return ease_in_out(2.0 * phase if phase < 0.5 else 2.0 - 2.0 * phase)
 
 
+_LAYOUT_IDS = {
+    "side_by_side": 0,
+    "top_bottom": 1,
+    "wipe": 2,
+    "raw_only": 3,
+    "fused_only": 4,
+}
+
+
+def _native_timeseries_compose():
+    try:
+        from core._native import load_native
+        mod = load_native()
+        return None if mod is None else getattr(mod, "of_timeseries_compose", None)
+    except (ImportError, OSError, RuntimeError, AttributeError, ValueError, TypeError):
+        return None
+
+
+def _is_bgr_u8_contig(arr: Optional[np.ndarray], ph: int, pw: int) -> bool:
+    return (
+        isinstance(arr, np.ndarray)
+        and arr.dtype == np.uint8
+        and arr.ndim == 3
+        and arr.shape == (ph, pw, 3)
+        and arr.flags.c_contiguous
+    )
+
+
 def compose(layout: str, raw: Optional[np.ndarray], fused: Optional[np.ndarray], *, split: float = 0.5,
             swap_sides: bool = False, out: Optional[np.ndarray] = None) -> np.ndarray:
     """Compose two equal-size annotated panels into one even-dimension video frame."""
@@ -362,6 +390,27 @@ def compose(layout: str, raw: Optional[np.ndarray], fused: Optional[np.ndarray],
     if out is None or out.shape != (height, width, 3):
         out = np.empty((height, width, 3), dtype=np.uint8)
     gap = divider_width(pw, ph)
+    layout_id = _LAYOUT_IDS.get(layout)
+    if (
+        layout_id is not None
+        and out.dtype == np.uint8
+        and out.flags.c_contiguous
+        and out.flags.writeable
+        and (raw is None or _is_bgr_u8_contig(raw, ph, pw))
+        and (fused is None or _is_bgr_u8_contig(fused, ph, pw))
+        and (
+            (layout_id == 3 and raw is not None)
+            or (layout_id == 4 and fused is not None)
+            or (layout_id in (0, 1, 2) and raw is not None and fused is not None)
+        )
+    ):
+        fn = _native_timeseries_compose()
+        if fn is not None:
+            try:
+                if fn(raw, fused, out, layout_id, gap, float(split), bool(swap_sides), 0) == 0:
+                    return out
+            except (RuntimeError, ValueError, TypeError) as exc:
+                logger.debug("Native timeseries compose fallback: %s", exc)
     if layout == "side_by_side":
         out[:ph, :pw], out[:ph, pw + gap:2 * pw + gap] = first, second
         _fill_divider(out[:ph, pw:pw + gap], True)
