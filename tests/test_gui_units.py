@@ -2147,3 +2147,77 @@ def test_crop_only_guards_substacks_compare_and_depth_map_in_main_window(qapp, m
         window.close()
         window.deleteLater()
         qapp.processEvents()
+
+
+def test_cancel_shutdown_skips_finished_context_and_retiring_workers(monkeypatch):
+    import sys
+    from types import SimpleNamespace
+    import ui.window_shutdown as ws
+    from ui.window_shutdown import WindowShutdownMixin
+
+    class FinishedWorker:
+        def __init__(self):
+            self.cancel_calls = 0
+
+        def isRunning(self):
+            return False
+
+        def cancel(self):
+            self.cancel_calls += 1
+
+    context_worker = FinishedWorker()
+    retiring_worker = FinishedWorker()
+
+    class FakeWindow(WindowShutdownMixin):
+        def __init__(self):
+            self.render_manager = SimpleNamespace(
+                context_worker=context_worker,
+                worker=None,
+                _retiring_context_workers={retiring_worker},
+            )
+
+        def _opened_dialogs(self, *_args):
+            return ()
+
+        @staticmethod
+        def _retiring_dialog_workers():
+            return ()
+
+    for name in ("dialogs.account", "ui.sensor_cleanup", "dialogs.depthmap", "dialogs.retouch",
+                 "dialogs.roi", "dialogs._batch_range_worker", "dialogs.batch",
+                 "dialogs.raw_develop", "dialogs.live_preview"):
+        monkeypatch.setitem(sys.modules, name, None)
+    monkeypatch.setattr(ws, "peek_lazy_attr", lambda obj, attr, _inst: getattr(obj, attr, None))
+
+    fake = FakeWindow()
+    assert fake._cancel_shutdown_activities(frozen_windows=True) is False
+    assert context_worker.cancel_calls == 0
+    assert retiring_worker.cancel_calls == 0
+    assert fake.render_manager.context_worker is None
+
+
+def test_shutdown_drain_times_out_and_continues_teardown(qapp, tmp_path, monkeypatch):
+    import ui.window_shutdown as ws
+
+    window, calls = _retouch_shutdown_window(monkeypatch, force=True)
+    now = [100.0]
+    warnings = []
+
+    class CaptureLogger:
+        def warning(self, message, *args):
+            warnings.append(message % args if args else message)
+
+    monkeypatch.setattr(ws.time, "monotonic", lambda: now[0])
+    monkeypatch.setattr(ws, "get_logger", lambda _name: CaptureLogger())
+    monkeypatch.setattr(window, "_cancel_shutdown_activities", lambda **_kwargs: True)
+    monkeypatch.setattr(window, "_freeze_for_shutdown", lambda _state: None)
+    try:
+        assert not window.close()
+        assert window._shutdown_deadline == pytest.approx(110.0)
+        now[0] = 110.1
+        assert window.close()
+        assert window._shutdown_deadline is None
+        assert any("Shutdown worker drain exceeded" in message for message in warnings)
+    finally:
+        window._force_quit = True
+        window.close()

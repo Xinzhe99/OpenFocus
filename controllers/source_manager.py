@@ -1075,9 +1075,9 @@ class SourceManager(QObject):
         show_waiting(self._load_progress_bar)
         button.setEnabled(True)
         button.show()
+        self._load_status_label.setMinimumWidth(0)
         self._load_status_label.setText(trans.t("msg_loading_stack"))
-        self._load_status_label.show()
-        self._load_progress_bar.show()
+        self._load_status_label.show(); self._load_progress_bar.show()
 
     def _show_restore_progress(self) -> None:
         worker = self.sender()
@@ -1090,17 +1090,17 @@ class SourceManager(QObject):
         worker = self.sender()
         if worker is None or worker is not getattr(self, "_load_worker", None) or worker.is_cancelled:
             return
-        text = trans.t("msg_loading_stack")
+        text, bar, label = trans.t("msg_loading_stack"), self._load_progress_bar, self._load_status_label
         if total > 0:
             total = max(total, done)
-            self._load_progress_bar.setRange(0, total)
-            self._load_progress_bar.setValue(done)
+            if (bar.minimum(), bar.maximum()) != (0, total): bar.setRange(0, total)
+            if bar.value() != done: bar.setValue(done)
             text = f"{text} ({done}/{total})"
         else:
             from ui.progress import show_waiting
-            show_waiting(self._load_progress_bar)
-            text = f"{text} ({done})"
-        self._load_status_label.setText(text)
+            show_waiting(bar); text = f"{text} ({done})"
+        label.setText(text)
+        if (hint_w := label.sizeHint().width()) > label.minimumWidth(): label.setMinimumWidth(hint_w)
 
     def _on_demo_download_progress(self, done: int, total: int) -> None:
         worker = self.sender()
@@ -1826,7 +1826,8 @@ class SourceManager(QObject):
                 return
             window.push_undo()
             window.exposure_reference_index = reference
-            self.refresh_exposure_reference_badge()
+            _call_if(getattr(window, "transform_manager", None), "invalidate_processing_results", clear_output_view=False, preserve_outputs=True)
+            _call_if(window, "_mark_project_dirty"); self.refresh_exposure_reference_badge()
 
         for key, enabled, target_ref in (
             ("source_set_exposure_reference", editable and included and row != selected, row),

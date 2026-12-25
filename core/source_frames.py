@@ -1293,7 +1293,7 @@ def scan_source(path, scale=1.0, *, linear=False, header_only=False, page_index=
     if not math.isfinite(scale) or not 0 < scale <= 1:
         raise ValueError('Source scale must be in (0, 1]')
     extension = os.path.splitext(path)[1].lower()
-    if header_only and scale == 1.0 and not linear:
+    if header_only and not linear:
         from core._fast_header_scan import try_fast_scan_header
         started = time.perf_counter()
         if (fast := try_fast_scan_header(path, extension, scale, page_index, should_cancel, metadata_out, px_size_out, profiles_out)) is not None:
