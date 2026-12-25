@@ -295,6 +295,27 @@ OF_API of_status_t of_session_export_output_tiff(
     }
 }
 
+OF_API of_status_t of_session_export_output_png(
+    const of_session_t* session,
+    const char* output_path
+) {
+    clear_last_error();
+    if (session == nullptr) {
+        set_last_error("of_session_export_output_png: session must not be NULL");
+        return OF_STATUS_INVALID_ARG;
+    }
+    if (output_path == nullptr || output_path[0] == '\0') {
+        set_last_error("of_session_export_output_png: output_path must be a non-empty string");
+        return OF_STATUS_INVALID_ARG;
+    }
+    try {
+        session->impl.export_output_png(std::string(output_path));
+        return OF_STATUS_OK;
+    } catch (...) {
+        return translate_current_exception(/*runtime_is_io=*/true);
+    }
+}
+
 OF_API int of_gpu_opencl_available(void) {
     try {
         return openfocus::of_gpu_opencl_available() ? 1 : 0;

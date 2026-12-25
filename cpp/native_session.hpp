@@ -182,6 +182,7 @@ public:
 
     // Atomically exports the completed output image as an uncompressed chunky RGB TIFF.
     void export_output_tiff(const std::string& output_path) const;
+    void export_output_png(const std::string& output_path) const;
 
     // Diagnostic helper returning current persistent DisplayPyramid cache memory in bytes.
     size_t pyramid_cache_bytes() const noexcept;
