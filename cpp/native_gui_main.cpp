@@ -61,6 +61,10 @@
 #include <QWheelEvent>
 #include <QMouseEvent>
 #include <QObject>
+#include <QJsonDocument>
+#include <QJsonObject>
+#include <QJsonArray>
+#include <QSaveFile>
 
 #include <algorithm>
 #include <cmath>
@@ -342,6 +346,7 @@ public:
 
     bool openPaths(const QStringList& paths) {
         if (paths.isEmpty() || !m_session) return false;
+        m_stackPaths = paths;
         std::vector<QByteArray> storage;
         const auto pointers = utf8_pointers(paths, storage);
         const of_status_t rc = of_session_set_stack_paths(
@@ -493,6 +498,96 @@ public:
         }
     }
 
+    void saveProject() {
+        if (m_stackPaths.isEmpty()) {
+            error(QString("Save Project"), QString("Open a TIFF stack before saving a project."));
+            return;
+        }
+        QString path = QFileDialog::getSaveFileName(this, QString("Save OpenFocus Project"), QDir::homePath(),
+                                                   QString("OpenFocus project (*.ofproj);;All files (*)"));
+        if (path.isEmpty()) return;
+        if (QFileInfo(path).suffix().isEmpty()) path += ".ofproj";
+        saveProjectTo(path);
+    }
+
+    void openProject() {
+        const QString path = QFileDialog::getOpenFileName(this, QString("Open OpenFocus Project"), QDir::homePath(),
+                                                         QString("OpenFocus project (*.ofproj);;All files (*)"));
+        if (path.isEmpty()) return;
+        loadProjectFrom(path);
+    }
+
+    bool saveProjectTo(const QString& path) {
+        if (!m_session || m_stackPaths.isEmpty()) return false;
+        QJsonObject fusion;
+        fusion.insert(QString("method"), m_method->currentIndex());
+        fusion.insert(QString("radius"), m_radius->value());
+        fusion.insert(QString("feather"), m_feather->value());
+        fusion.insert(QString("smoothing"), m_smoothing->value());
+        fusion.insert(QString("align"), m_align->currentIndex());
+        fusion.insert(QString("exposure"), m_exposure->currentIndex());
+        fusion.insert(QString("threads"), m_threads->value());
+        fusion.insert(QString("format"), m_format->currentIndex());
+        QJsonArray frames;
+        for (const QString& frame : m_stackPaths) frames.append(frame);
+        QJsonObject root;
+        root.insert(QString("schema"), QString("openfocus-project-v1"));
+        root.insert(QString("frames"), frames);
+        root.insert(QString("fusion"), fusion);
+        QSaveFile file(QFileInfo(path).absoluteFilePath());
+        if (!file.open(QIODevice::WriteOnly | QIODevice::Text)) {
+            error(QString("Save Project"), file.errorString());
+            return false;
+        }
+        const QByteArray payload = QJsonDocument(root).toJson(QJsonDocument::Compact);
+        if (file.write(payload) != payload.size()) {
+            error(QString("Save Project"), file.errorString());
+            return false;
+        }
+        if (!file.commit()) {
+            error(QString("Save Project"), file.errorString());
+            return false;
+        }
+        m_statusLabel->setText(QString("Saved project %1").arg(QFileInfo(path).fileName()));
+        return true;
+    }
+
+    bool loadProjectFrom(const QString& path) {
+        QFile file(QFileInfo(path).absoluteFilePath());
+        if (!file.open(QIODevice::ReadOnly)) {
+            error(QString("Open Project"), file.errorString());
+            return false;
+        }
+        QJsonParseError parse{};
+        const QJsonDocument doc = QJsonDocument::fromJson(file.readAll(), &parse);
+        if (parse.error != QJsonParseError::NoError) {
+            error(QString("Open Project"), parse.errorString());
+            return false;
+        }
+        const QJsonObject root = doc.object();
+        const QJsonArray frames = root.value(QString("frames")).toArray();
+        QStringList paths;
+        for (qsizetype i = 0; i < frames.size(); ++i) {
+            const QString frame = frames.at(i).toString();
+            if (!frame.isEmpty()) paths.append(frame);
+        }
+        if (paths.isEmpty() || !openPaths(paths)) {
+            error(QString("Open Project"), QString("Project contains no readable TIFF frames."));
+            return false;
+        }
+        const QJsonObject fusion = root.value(QString("fusion")).toObject();
+        m_method->setCurrentIndex(fusion.value(QString("method")).toInt());
+        m_radius->setValue(fusion.value(QString("radius")).toInt());
+        m_feather->setValue(fusion.value(QString("feather")).toInt());
+        m_smoothing->setValue(fusion.value(QString("smoothing")).toDouble());
+        m_align->setCurrentIndex(fusion.value(QString("align")).toInt());
+        m_exposure->setCurrentIndex(fusion.value(QString("exposure")).toInt());
+        m_threads->setValue(fusion.value(QString("threads")).toInt());
+        m_format->setCurrentIndex(fusion.value(QString("format")).toInt());
+        m_statusLabel->setText(QString("Loaded project %1").arg(QFileInfo(path).fileName()));
+        return true;
+    }
+
     void exportImage() {
         if (!m_outputReady) {
             error(QString("Export"), QString("Render a stack before exporting."));
@@ -628,7 +723,11 @@ public:
         const QString outPng = QFileInfo(paths.at(0)).absoluteFilePath() + ".gui-smoke.png";
         if (!exportTo(outPng)) { QCoreApplication::exit(2); return true; }
         QFile::remove(outPng);
-        std::printf("native-gui smoke ok frames=%d rgba=%u export=ok export_png=ok\n",
+        const QString projectPath = QFileInfo(paths.at(0)).absoluteFilePath() + ".gui-smoke.ofproj";
+        if (!saveProjectTo(projectPath)) { QCoreApplication::exit(2); return true; }
+        if (!loadProjectFrom(projectPath)) { QCoreApplication::exit(2); return true; }
+        QFile::remove(projectPath);
+        std::printf("native-gui smoke ok frames=%d rgba=%u export=ok export_png=ok project=ok\n",
                     static_cast<int>(state.total_frames), static_cast<unsigned>(checksum));
         QCoreApplication::exit(0);
         return true;
@@ -819,6 +918,12 @@ private:
         QAction* openFolderAction = new QAction(QString("&Open Folder..."), this);
         connect(openFolderAction, &QAction::triggered, this, [this]() { openFolder(); });
         fileMenu->addAction(openFolderAction);
+        QAction* saveProjectAction = new QAction(QString("&Save Project..."), this);
+        connect(saveProjectAction, &QAction::triggered, this, [this]() { saveProject(); });
+        fileMenu->addAction(saveProjectAction);
+        QAction* openProjectAction = new QAction(QString("Open &Project..."), this);
+        connect(openProjectAction, &QAction::triggered, this, [this]() { openProject(); });
+        fileMenu->addAction(openProjectAction);
         QAction* exportAction = new QAction(QString("Export Output &Image..."), this);
         connect(exportAction, &QAction::triggered, this, [this]() { exportImage(); });
         fileMenu->addAction(exportAction);
@@ -841,6 +946,10 @@ private:
         connect(openKeys, &QShortcut::activated, this, [this]() { openFiles(); });
         QShortcut* startKeys = new QShortcut(QKeySequence("Ctrl+R"), this);
         connect(startKeys, &QShortcut::activated, this, [this]() { startRender(); });
+        QShortcut* saveKeys = new QShortcut(QKeySequence("Ctrl+S"), this);
+        connect(saveKeys, &QShortcut::activated, this, [this]() { saveProject(); });
+        QShortcut* openProjectKeys = new QShortcut(QKeySequence("Ctrl+Shift+O"), this);
+        connect(openProjectKeys, &QShortcut::activated, this, [this]() { openProject(); });
         QShortcut* exportKeys = new QShortcut(QKeySequence("Ctrl+E"), this);
         connect(exportKeys, &QShortcut::activated, this, [this]() { exportImage(); });
         QShortcut* wipeKeys = new QShortcut(QKeySequence("Ctrl+W"), this);
@@ -888,6 +997,7 @@ private:
     QComboBox* m_exposure = nullptr;
     QSpinBox* m_threads = nullptr;
     QComboBox* m_format = nullptr;
+    QStringList m_stackPaths;
     QPushButton* m_startButton = nullptr;
     QPushButton* m_cancelButton = nullptr;
     QPushButton* m_exportButton = nullptr;
