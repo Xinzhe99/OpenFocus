@@ -7,11 +7,11 @@ from typing import Optional
 import numpy as np
 from PyQt6 import sip
 from PyQt6.QtCore import (
-    QObject, QPoint, QRect, QRunnable, Qt, QThread, pyqtSignal,
+    QObject, QPoint, QPointF, QRect, QRectF, QRunnable, Qt, QThread, pyqtSignal,
 )
 from PyQt6.QtGui import QColor, QPainter, QPen, QPixmap
 from PyQt6.QtWidgets import (
-    QDialog, QLineEdit, QPlainTextEdit, QSizePolicy, QWidget,
+    QDialog, QFrame, QLabel, QLineEdit, QPlainTextEdit, QScrollArea, QSizePolicy, QToolButton, QWidget,
 )
 
 from core import stack_video_export as sve
@@ -63,23 +63,64 @@ def _theme_of(widget: Optional[QWidget]) -> str:
     return "light"
 
 
-def _extract_dropped_folder(mime) -> Optional[str]:
+def _dedupe_folders(folders) -> list[str]:
+    seen: set[str] = set()
+    result: list[str] = []
+    for raw in folders or ():
+        cleaned = str(raw).strip().strip('"').strip("'")
+        if not cleaned:
+            continue
+        norm = os.path.normpath(cleaned)
+        key = os.path.normcase(os.path.abspath(norm))
+        if key not in seen:
+            seen.add(key)
+            result.append(norm)
+    return result
+
+
+def _extract_dropped_folders(mime) -> list[str]:
     if mime is None or not mime.hasUrls():
-        return None
+        return []
+    candidates: list[str] = []
     for url in mime.urls():
-        if url.isLocalFile():
-            local = url.toLocalFile()
-            if os.path.isdir(local):
-                return os.path.normpath(local)
-            if os.path.isfile(local):
-                return os.path.normpath(os.path.dirname(local))
-    return None
+        if not url.isLocalFile():
+            continue
+        local = url.toLocalFile()
+        if os.path.isdir(local):
+            candidates.append(local)
+        elif os.path.isfile(local):
+            candidates.append(os.path.dirname(local))
+    return _dedupe_folders(candidates)
+
+
+def _parse_folder_text(text: str) -> list[str]:
+    return _dedupe_folders((text or "").replace("\r", "\n").replace("\n", ";").split(";"))
+
+
+def _format_folder_text(folders: list[str] | tuple[str, ...]) -> str:
+    if not folders:
+        return ""
+    return folders[0] if len(folders) == 1 else " ; ".join(folders)
+
+
+def _short_folder_label(path: str, all_paths: list[str] | tuple[str, ...]) -> str:
+    parts = [p for p in os.path.normpath(path).replace("\\", "/").split("/") if p]
+    if not parts:
+        return path
+    base = parts[-1]
+    same_base = sum(
+        1 for other in all_paths
+        if os.path.basename(os.path.normpath(other)).casefold() == base.casefold()
+    )
+    if same_base <= 1 or len(parts) < 2:
+        return base if len(parts) < 2 else f"{parts[-2]}/{base}"
+    return "/".join(parts[-min(3, len(parts)):])
 
 
 class _FolderDropLine(QLineEdit):
-    """Line edit that accepts dropped folders and highlights while hovering."""
+    """Line edit that accepts one or more dropped folders and highlights while hovering."""
 
-    folderDropped = pyqtSignal(str)
+    foldersDropped = pyqtSignal(list)
 
     def __init__(self, placeholder: str, parent: Optional[QWidget] = None) -> None:
         super().__init__(parent)
@@ -94,7 +135,7 @@ class _FolderDropLine(QLineEdit):
             repolish(self)
 
     def dragEnterEvent(self, event) -> None:
-        if _extract_dropped_folder(event.mimeData()):
+        if _extract_dropped_folders(event.mimeData()):
             self._set_drop_active(True)
             event.acceptProposedAction()
         else:
@@ -106,27 +147,94 @@ class _FolderDropLine(QLineEdit):
 
     def dropEvent(self, event) -> None:
         self._set_drop_active(False)
-        folder = _extract_dropped_folder(event.mimeData())
-        if folder:
-            self.setText(folder)
-            self.folderDropped.emit(folder)
+        if folders := _extract_dropped_folders(event.mimeData()):
+            self.foldersDropped.emit(folders)
             event.acceptProposedAction()
         else:
             event.ignore()
 
 
-class _ComparisonCanvas(QWidget):
-    """Live preview canvas supporting left/right folder drop, zoom, and interactive wipe drag."""
+class _FolderChipsBar(QWidget):
+    """Compact removable folder chips shown only when 2+ folders are active."""
 
-    rawFolderDropped = pyqtSignal(str)
-    fusedFolderDropped = pyqtSignal(str)
+    removeRequested = pyqtSignal(str)
+
+    def __init__(self, parent: Optional[QWidget] = None) -> None:
+        super().__init__(parent)
+        self._folders: list[str] = []
+        outer = make_hbox(self, margins=(0, 0, 0, 0), spacing=6)
+        self._badge = QLabel("", self)
+        self._badge.setObjectName("mutedLabel")
+        self._scroll = QScrollArea(self)
+        self._scroll.setObjectName("tsPathChipsScroll")
+        self._scroll.setFrameShape(QFrame.Shape.NoFrame)
+        self._scroll.setWidgetResizable(True)
+        self._scroll.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        self._scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAsNeeded)
+        self._scroll.setFixedHeight(28)
+        self._container = QWidget(self._scroll)
+        self._container.setObjectName("tsPathChipsContainer")
+        self._lay = make_hbox(self._container, margins=(0, 0, 0, 0), spacing=6)
+        self._lay.addStretch(1)
+        self._scroll.setWidget(self._container)
+        outer.addWidget(self._badge)
+        outer.addWidget(self._scroll, 1)
+        self.setVisible(False)
+
+    def set_folders(self, folders: list[str] | tuple[str, ...]) -> None:
+        items = list(folders)
+        if items == self._folders:
+            return
+        self._folders = items
+        while self._lay.count():
+            item = self._lay.takeAt(0)
+            if (widget := item.widget()) is not None:
+                widget.deleteLater()
+        if len(items) < 2:
+            self._badge.setText("")
+            self._lay.addStretch(1)
+            self.setVisible(False)
+            return
+        self._badge.setText(trans.t("ts_folder_count_badge").format(count=len(items)))
+        for path in items:
+            chip = QFrame(self._container)
+            chip.setObjectName("tsPathChip")
+            chip.setToolTip(path)
+            chip_lay = make_hbox(chip, margins=(6, 1, 4, 1), spacing=4)
+            lbl = QLabel(_short_folder_label(path, items), chip)
+            lbl.setObjectName("tsPathChipLabel")
+            lbl.setToolTip(path)
+            btn = QToolButton(chip)
+            btn.setObjectName("tsPathChipClose")
+            btn.setText("\u00d7")
+            btn.setCursor(Qt.CursorShape.PointingHandCursor)
+            btn.setToolTip(trans.t("ts_remove_folder_hint").format(path=path))
+            btn.clicked.connect(lambda _c=False, p=path: self.removeRequested.emit(p))
+            chip_lay.addWidget(lbl)
+            chip_lay.addWidget(btn)
+            self._lay.addWidget(chip)
+        self._lay.addStretch(1)
+        self.setVisible(True)
+
+
+class _ComparisonCanvas(QWidget):
+    """Live preview canvas with folder drop, wheel zoom, drag pan, double-click zoom, and wipe drag."""
+
+    rawFoldersDropped = pyqtSignal(list)
+    fusedFoldersDropped = pyqtSignal(list)
     wipeSplitChanged = pyqtSignal(float)
+    zoomChanged = pyqtSignal(float, bool)
+
+    _ZOOM_STEP = 1.25
+    _MAX_ZOOM = 12.0
+    _WIPE_HIT_PX = 14.0
 
     def __init__(self, parent: Optional[QWidget] = None) -> None:
         super().__init__(parent)
         self.setObjectName("tsPreviewCanvas")
         self.setAcceptDrops(True)
-        self.setMinimumSize(460, 320)
+        self.setMouseTracking(True)
+        self.setMinimumSize(420, 280)
         self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Expanding)
         self._pixmap: Optional[QPixmap] = None
         self._status_text: str = ""
@@ -134,29 +242,168 @@ class _ComparisonCanvas(QWidget):
         self._wipe_interactive: bool = False
         self._wipe_split: float = 0.5
         self._dragging_wipe: bool = False
-        self._actual_size: bool = False
+        self._dragging_pan: bool = False
+        self._pan_last = QPointF()
+        self._fit_mode: bool = True
+        self._zoom: float = 1.0
+        self._pan = QPointF(0.0, 0.0)
         self._draw_rect = QRect()
 
+    def is_fit(self) -> bool:
+        return self._fit_mode
+
+    def zoom_factor(self) -> float:
+        return self._effective_scale()
+
+    def _fit_scale(self) -> float:
+        if self._pixmap is None or self._pixmap.isNull():
+            return 1.0
+        avail_w = max(1, self.width() - 16)
+        avail_h = max(1, self.height() - 16)
+        return min(avail_w / float(self._pixmap.width()), avail_h / float(self._pixmap.height()))
+
+    def _effective_scale(self) -> float:
+        return self._fit_scale() if self._fit_mode else self._zoom
+
+    def _clamp_pan(self) -> None:
+        if self._pixmap is None or self._pixmap.isNull() or self._fit_mode:
+            self._pan = QPointF(0.0, 0.0)
+            return
+        s = self._zoom
+        dw, dh = self._pixmap.width() * s, self._pixmap.height() * s
+        max_x = max(0.0, (dw - self.width()) * 0.5)
+        max_y = max(0.0, (dh - self.height()) * 0.5)
+        self._pan = QPointF(min(max_x, max(-max_x, self._pan.x())), min(max_y, max(-max_y, self._pan.y())))
+
+    def _target_rect_f(self) -> QRectF:
+        if self._pixmap is None or self._pixmap.isNull():
+            return QRectF()
+        s = self._effective_scale()
+        dw, dh = self._pixmap.width() * s, self._pixmap.height() * s
+        cx = self.width() * 0.5 + self._pan.x()
+        cy = self.height() * 0.5 + self._pan.y()
+        return QRectF(cx - dw * 0.5, cy - dh * 0.5, dw, dh)
+
+    def _emit_zoom(self) -> None:
+        self.zoomChanged.emit(self._effective_scale(), self._fit_mode)
+
+    def _update_cursor(self, pos: Optional[QPointF] = None) -> None:
+        if self._pixmap is None or self._pixmap.isNull():
+            self.setCursor(Qt.CursorShape.ArrowCursor)
+            return
+        if self._dragging_wipe:
+            self.setCursor(Qt.CursorShape.SplitHCursor)
+            return
+        if self._dragging_pan:
+            self.setCursor(Qt.CursorShape.ClosedHandCursor)
+            return
+        if self._wipe_interactive and (self._fit_mode or self._near_wipe_line(pos)):
+            self.setCursor(Qt.CursorShape.SplitHCursor)
+            return
+        self.setCursor(Qt.CursorShape.OpenHandCursor if not self._fit_mode else Qt.CursorShape.ArrowCursor)
+
+    def _near_wipe_line(self, pos: Optional[QPointF]) -> bool:
+        target = self._target_rect_f()
+        if pos is None or not self._wipe_interactive or target.width() <= 1.0:
+            return False
+        split_x = target.left() + self._wipe_split * target.width()
+        return abs(pos.x() - split_x) <= self._WIPE_HIT_PX
+
     def set_pixmap(self, pixmap: Optional[QPixmap], *, status: str = "") -> None:
+        prev = self._pixmap
         self._pixmap = pixmap
         self._status_text = status
+        if pixmap is None or pixmap.isNull():
+            self._fit_mode = True
+            self._pan = QPointF(0.0, 0.0)
+        elif prev is not None and not prev.isNull() and not self._fit_mode and prev.size() != pixmap.size():
+            # Preserve apparent magnification if preview resolution upgraded (e.g. preview -> full-res)
+            ratio = prev.width() / float(max(1, pixmap.width()))
+            self._zoom = min(self._MAX_ZOOM, max(self._fit_scale(), self._zoom * ratio))
+        self._clamp_pan()
+        self._update_cursor()
+        self._emit_zoom()
         self.update()
 
     def set_wipe_state(self, interactive: bool, split: float) -> None:
         self._wipe_interactive = bool(interactive)
         self._wipe_split = min(1.0, max(0.0, float(split)))
-        self.setCursor(Qt.CursorShape.SplitHCursor if self._wipe_interactive and self._pixmap else Qt.CursorShape.ArrowCursor)
+        self._update_cursor()
         self.update()
 
-    def set_actual_size(self, actual: bool) -> None:
-        self._actual_size = bool(actual)
+    def set_fit_view(self) -> None:
+        self._fit_mode = True
+        self._pan = QPointF(0.0, 0.0)
+        self._update_cursor()
+        self._emit_zoom()
         self.update()
+
+    def set_actual_size(self, actual: bool = True, *, anchor: Optional[QPointF] = None) -> None:
+        if not actual:
+            self.set_fit_view()
+            return
+        self.set_zoom(1.0, anchor=anchor)
+
+    def zoom_by(self, factor: float, *, anchor: Optional[QPointF] = None) -> None:
+        if self._pixmap is None or self._pixmap.isNull():
+            return
+        self.set_zoom(self._effective_scale() * float(factor), anchor=anchor)
+
+    def set_zoom(self, scale: float, *, anchor: Optional[QPointF] = None) -> None:
+        if self._pixmap is None or self._pixmap.isNull():
+            return
+        fit_s = self._fit_scale()
+        max_s = max(self._MAX_ZOOM, fit_s * self._MAX_ZOOM)
+        new_s = min(max_s, max(fit_s, float(scale)))
+        if new_s <= fit_s * 1.02 and float(scale) < self._effective_scale():
+            self.set_fit_view()
+            return
+        old_s = self._effective_scale()
+        pt = anchor if anchor is not None else QPointF(self.width() * 0.5, self.height() * 0.5)
+        cx, cy = self.width() * 0.5, self.height() * 0.5
+        if old_s > 0:
+            img_x = (pt.x() - cx - self._pan.x()) / old_s
+            img_y = (pt.y() - cy - self._pan.y()) / old_s
+            self._pan = QPointF(pt.x() - cx - img_x * new_s, pt.y() - cy - img_y * new_s)
+        self._fit_mode = False
+        self._zoom = new_s
+        self._clamp_pan()
+        self._update_cursor(pt)
+        self._emit_zoom()
+        self.update()
+
+    def resizeEvent(self, event) -> None:
+        super().resizeEvent(event)
+        self._clamp_pan()
+        self._emit_zoom()
+
+    def wheelEvent(self, event) -> None:
+        if self._pixmap is None or self._pixmap.isNull():
+            super().wheelEvent(event)
+            return
+        dy = event.angleDelta().y()
+        if dy == 0:
+            super().wheelEvent(event)
+            return
+        factor = self._ZOOM_STEP if dy > 0 else (1.0 / self._ZOOM_STEP)
+        self.zoom_by(factor, anchor=event.position())
+        event.accept()
+
+    def mouseDoubleClickEvent(self, event) -> None:
+        if event.button() == Qt.MouseButton.LeftButton and self._pixmap is not None and not self._pixmap.isNull():
+            if self._fit_mode:
+                self.set_actual_size(True, anchor=event.position())
+            else:
+                self.set_fit_view()
+            event.accept()
+            return
+        super().mouseDoubleClickEvent(event)
 
     def _side_for_pos(self, pos: QPoint) -> str:
         return "raw" if pos.x() < self.width() // 2 else "fused"
 
     def dragEnterEvent(self, event) -> None:
-        if _extract_dropped_folder(event.mimeData()):
+        if _extract_dropped_folders(event.mimeData()):
             self._drop_side = self._side_for_pos(event.position().toPoint())
             self.update()
             event.acceptProposedAction()
@@ -164,7 +411,7 @@ class _ComparisonCanvas(QWidget):
             event.ignore()
 
     def dragMoveEvent(self, event) -> None:
-        if _extract_dropped_folder(event.mimeData()):
+        if _extract_dropped_folders(event.mimeData()):
             side = self._side_for_pos(event.position().toPoint())
             if side != self._drop_side:
                 self._drop_side = side
@@ -183,45 +430,72 @@ class _ComparisonCanvas(QWidget):
         side = self._side_for_pos(event.position().toPoint())
         self._drop_side = None
         self.update()
-        folder = _extract_dropped_folder(event.mimeData())
-        if folder:
-            (self.rawFolderDropped if side == "raw" else self.fusedFolderDropped).emit(folder)
+        if folders := _extract_dropped_folders(event.mimeData()):
+            (self.rawFoldersDropped if side == "raw" else self.fusedFoldersDropped).emit(folders)
             event.acceptProposedAction()
         else:
             event.ignore()
 
     def mousePressEvent(self, event) -> None:
-        if event.button() == Qt.MouseButton.LeftButton and self._wipe_interactive and not self._draw_rect.isEmpty():
-            self._dragging_wipe = True
-            self._emit_split_for_x(event.position().x())
+        pos = event.position()
+        if event.button() == Qt.MouseButton.MiddleButton and not self._fit_mode and self._pixmap is not None:
+            self._dragging_pan = True
+            self._pan_last = pos
+            self._update_cursor(pos)
             event.accept()
             return
+        if event.button() == Qt.MouseButton.LeftButton and self._pixmap is not None and not self._pixmap.isNull():
+            if self._wipe_interactive and (self._fit_mode or self._near_wipe_line(pos)):
+                self._dragging_wipe = True
+                self._emit_split_for_x(pos.x())
+                self._update_cursor(pos)
+                event.accept()
+                return
+            if not self._fit_mode:
+                self._dragging_pan = True
+                self._pan_last = pos
+                self._update_cursor(pos)
+                event.accept()
+                return
         super().mousePressEvent(event)
 
     def mouseMoveEvent(self, event) -> None:
+        pos = event.position()
         if self._dragging_wipe and self._wipe_interactive:
-            self._emit_split_for_x(event.position().x())
+            self._emit_split_for_x(pos.x())
             event.accept()
             return
+        if self._dragging_pan:
+            delta = pos - self._pan_last
+            self._pan_last = pos
+            self._pan = QPointF(self._pan.x() + delta.x(), self._pan.y() + delta.y())
+            self._clamp_pan()
+            self.update()
+            event.accept()
+            return
+        self._update_cursor(pos)
         super().mouseMoveEvent(event)
 
     def mouseReleaseEvent(self, event) -> None:
-        if self._dragging_wipe:
-            self._dragging_wipe = False
+        if self._dragging_wipe or self._dragging_pan:
+            self._dragging_wipe = self._dragging_pan = False
+            self._update_cursor(event.position())
             event.accept()
             return
         super().mouseReleaseEvent(event)
 
     def _emit_split_for_x(self, x: float) -> None:
-        if self._draw_rect.width() <= 1:
+        target = self._target_rect_f()
+        if target.width() <= 1.0:
             return
-        ratio = (x - self._draw_rect.left()) / float(self._draw_rect.width())
+        ratio = (x - target.left()) / float(target.width())
         self._wipe_split = min(1.0, max(0.0, ratio))
         self.wipeSplitChanged.emit(self._wipe_split)
 
     def paintEvent(self, _event) -> None:
         p = QPainter(self)
-        p.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform, True)
+        s = self._effective_scale()
+        p.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform, s < 4.0)
         p.setRenderHint(QPainter.RenderHint.Antialiasing, True)
         colors = palette(_theme_of(self))
         rect = self.rect()
@@ -230,21 +504,12 @@ class _ComparisonCanvas(QWidget):
         p.drawRect(rect.adjusted(0, 0, -1, -1))
 
         if self._pixmap is not None and not self._pixmap.isNull():
-            pw, ph = self._pixmap.width(), self._pixmap.height()
-            if self._actual_size:
-                x = (rect.width() - pw) // 2
-                y = (rect.height() - ph) // 2
-                self._draw_rect = QRect(x, y, pw, ph)
-                p.drawPixmap(x, y, self._pixmap)
-            else:
-                avail = rect.adjusted(8, 8, -8, -8)
-                scaled = self._pixmap.scaled(
-                    avail.size(), Qt.AspectRatioMode.KeepAspectRatio, Qt.TransformationMode.SmoothTransformation,
-                )
-                x = avail.left() + (avail.width() - scaled.width()) // 2
-                y = avail.top() + (avail.height() - scaled.height()) // 2
-                self._draw_rect = QRect(x, y, scaled.width(), scaled.height())
-                p.drawPixmap(x, y, scaled)
+            target = self._target_rect_f()
+            self._draw_rect = target.toAlignedRect()
+            p.save()
+            p.setClipRect(rect.adjusted(1, 1, -1, -1))
+            p.drawPixmap(target, self._pixmap, QRectF(self._pixmap.rect()))
+            p.restore()
         else:
             self._draw_rect = QRect()
             half = rect.width() // 2
@@ -280,15 +545,20 @@ class _ComparisonCanvas(QWidget):
 # ---------------------------------------------------------------------------
 
 class _ScanWorker(QThread):
+    progress = pyqtSignal(int, int, int)
     completed = pyqtSignal(int, object, str)
 
-    def __init__(self, generation: int, raw_folder: str, fused_folder: str, parent: Optional[QObject] = None) -> None:
+    def __init__(self, generation: int, raw_folder, fused_folder, parent: Optional[QObject] = None) -> None:
         super().__init__(parent)
         self.generation, self.raw_folder, self.fused_folder = generation, raw_folder, fused_folder
 
     def run(self) -> None:
         try:
-            report = tc.scan_and_match(self.raw_folder, self.fused_folder, should_cancel=self.isInterruptionRequested)
+            report = tc.scan_and_match(
+                self.raw_folder, self.fused_folder,
+                should_cancel=self.isInterruptionRequested,
+                progress_callback=lambda d, t: self.progress.emit(self.generation, d, t),
+            )
             if not self.isInterruptionRequested():
                 self.completed.emit(self.generation, report, "")
         except tc.TimeseriesCompareCancelled:
@@ -306,11 +576,11 @@ class _PreviewSignals(QObject):
 class _PreviewTask(QRunnable):
     def __init__(self, generation: int, pair: tc.MatchedPair, settings: tc.RenderSettings, number: int, total: int,
                  panel_size: Optional[tuple[int, int]], split: float, pool: tc.VideoReaderPool,
-                 cache: tc.SourceCache, is_stale) -> None:
+                 cache: tc.SourceCache, is_stale, max_edge: Optional[int] = tc.PREVIEW_EDGE) -> None:
         super().__init__()
         self.generation, self.pair, self.settings = generation, pair, settings
         self.number, self.total, self.panel_size, self.split = number, total, panel_size, split
-        self.pool, self.cache, self.is_stale = pool, cache, is_stale
+        self.pool, self.cache, self.is_stale, self.max_edge = pool, cache, is_stale, max_edge
         self.signals = _PreviewSignals()
 
     def run(self) -> None:
@@ -322,13 +592,13 @@ class _PreviewTask(QRunnable):
             render_s = tc.RenderSettings(**{**s.__dict__, "layout": preview_layout})
             rendered = tc.render_timepoint(
                 self.pair, render_s, number=self.number, total=self.total, panel_size=self.panel_size,
-                max_edge=tc.PREVIEW_EDGE, pool=self.pool, cache=self.cache, should_cancel=self.is_stale,
+                max_edge=self.max_edge, pool=self.pool, cache=self.cache, should_cancel=self.is_stale,
             )
             if self.is_stale():
                 return
             frame = tc.compose(preview_layout, rendered.raw, rendered.fused, split=self.split, swap_sides=s.swap_sides)
             if not sip.isdeleted(self.signals) and not self.is_stale():
-                self.signals.finished.emit(self.generation, (frame, rendered.info, rendered.panel_size), "")
+                self.signals.finished.emit(self.generation, (frame, rendered.info, rendered.panel_size, self.max_edge is None), "")
         except tc.TimeseriesCompareCancelled:
             return
         except Exception as exc:
@@ -373,7 +643,8 @@ class _ScaleBarHost(QWidget):
         super().__init__(parent)
         self.ui_theme = _theme_of(parent)
         self.theme_mode = self.ui_theme
-        self.source_px_um = float(cfg.get("px_um") or 0.0) or None
+        main_win = getattr(parent, "_window", None)
+        self.source_px_um = getattr(main_win, "source_px_um", None) if main_win is not None else None
         self.current_scale_factor = 1.0
         self.scale_bar_enabled = True
         self.scale_um_per_px_manual = float(cfg.get("px_um") or 0.0)
@@ -456,12 +727,17 @@ class _MismatchDetailsDialog(QDialog):
         self.setMinimumSize(520, 380)
         layout = make_vbox(self, margins=14, spacing=10)
         lines: list[str] = []
+        def _fmt_item(name: str, path: str, suffix: str = "") -> str:
+            parent_name = os.path.basename(os.path.dirname(path)) if path else ""
+            label = f"{parent_name}/{name}" if parent_name else name
+            return f"{label} ({suffix})" if suffix else label
+
         sections = (
-            ("ts_mismatch_unmatched_raw", [r.name for r in report.unmatched_raw]),
-            ("ts_mismatch_invalid_raw", [f"{r.name} ({r.error})" for r in report.invalid_raw]),
-            ("ts_mismatch_dup_raw", [r.name for r in report.duplicate_raw]),
-            ("ts_mismatch_unmatched_fused", [f.name for f in report.unmatched_fused]),
-            ("ts_mismatch_dup_fused", [f.name for f in report.duplicate_fused]),
+            ("ts_mismatch_unmatched_raw", [_fmt_item(r.name, r.path) for r in report.unmatched_raw]),
+            ("ts_mismatch_invalid_raw", [_fmt_item(r.name, r.path, r.error) for r in report.invalid_raw]),
+            ("ts_mismatch_dup_raw", [_fmt_item(r.name, r.path) for r in report.duplicate_raw]),
+            ("ts_mismatch_unmatched_fused", [_fmt_item(f.name, f.path) for f in report.unmatched_fused]),
+            ("ts_mismatch_dup_fused", [_fmt_item(f.name, f.path) for f in report.duplicate_fused]),
         )
         for key, items in sections:
             if items:

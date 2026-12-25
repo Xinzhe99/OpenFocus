@@ -148,16 +148,31 @@ def _probe_video_stack(name: str, path: str) -> RawStack:
 
 
 def _probe_videos_parallel(items: Sequence[tuple[str, str]],
-                           should_cancel: Optional[Callable[[], bool]] = None) -> dict[str, RawStack]:
+                           should_cancel: Optional[Callable[[], bool]] = None,
+                           progress_callback: Optional[Callable[[int, int], None]] = None) -> dict[str, RawStack]:
     if not items:
         return {}
-    workers = min(6, max(2, (os.cpu_count() or 2) // 2), len(items))
+    total = len(items)
+    step = max(1, total // 40)
+    workers = min(12, max(4, os.cpu_count() or 4), total)
     if workers <= 1:
-        return {p: (_check(should_cancel), _probe_video_stack(n, p))[1] for n, p in items}
+        out = {}
+        for idx, (n, p) in enumerate(items, 1):
+            _check(should_cancel)
+            out[p] = _probe_video_stack(n, p)
+            if progress_callback is not None and (idx % step == 0 or idx == total):
+                progress_callback(idx, total)
+        return out
     with ThreadPoolExecutor(max_workers=workers, thread_name_prefix="openfocus-ts-probe") as pool:
         futures = [(path, pool.submit(_probe_video_stack, name, path)) for name, path in items]
         try:
-            return {path: (_check(should_cancel), fut.result())[1] for path, fut in futures}
+            out = {}
+            for idx, (path, fut) in enumerate(futures, 1):
+                _check(should_cancel)
+                out[path] = fut.result()
+                if progress_callback is not None and (idx % step == 0 or idx == total):
+                    progress_callback(idx, total)
+            return out
         finally:
             for _, fut in futures:
                 fut.cancel()
@@ -174,8 +189,42 @@ def _scan_folder_stack(name: str, path: str, loader) -> RawStack:
     return RawStack(name, path, KIND_FOLDER, frames, len(frames), error="" if frames else "empty")
 
 
+def _normalize_folders(folders: str | os.PathLike | Sequence[str | os.PathLike]) -> tuple[str, ...]:
+    items = (folders,) if isinstance(folders, (str, os.PathLike)) else tuple(folders or ())
+    seen: set[str] = set()
+    result: list[str] = []
+    for raw in items:
+        text = os.fspath(raw).strip() if raw else ""
+        if not text:
+            continue
+        norm = os.path.normpath(text)
+        key = _norm_path(norm)
+        if key not in seen:
+            seen.add(key)
+            result.append(norm)
+    return tuple(result)
+
+
+def _has_child_raw_candidates(folder: str, excluded: set[str]) -> bool:
+    from core.video_import import is_video_file
+    try:
+        with os.scandir(folder) as it:
+            for entry in it:
+                if _is_hidden(entry.name):
+                    continue
+                if _entry_is_dir(entry):
+                    if _norm_path(entry.path) not in excluded and not entry.name.casefold().endswith("_aligned"):
+                        return True
+                elif is_video_file(entry.name):
+                    return True
+    except OSError:
+        return False
+    return False
+
+
 def _list_raw_entries(folder: str, *, exclude: Iterable[str] = (), probe_videos: bool = True,
-                      should_cancel: Optional[Callable[[], bool]] = None) -> tuple[RawStack, ...]:
+                      should_cancel: Optional[Callable[[], bool]] = None,
+                      _depth: int = 0, _max_depth: int = 3) -> tuple[RawStack, ...]:
     if not folder or not os.path.isdir(folder):
         raise FileNotFoundError(folder)
     from core.image_loader import ImageStackLoader
@@ -185,13 +234,40 @@ def _list_raw_entries(folder: str, *, exclude: Iterable[str] = (), probe_videos:
         entries = sorted((e for e in it if not _is_hidden(e.name)), key=lambda e: natural_sort_key(e.name))
     dir_names = {e.name.casefold() for e in entries if _entry_is_dir(e)}
     loader, raw_items, videos = ImageStackLoader(), [], []
+    dir_entries = [
+        entry for entry in entries
+        if _entry_is_dir(entry)
+        and _norm_path(entry.path) not in excluded
+        and not (entry.name.casefold().endswith("_aligned") and entry.name.casefold()[:-8] in dir_names)
+    ]
+    scanned_dirs: dict[str, RawStack] = {}
+    if len(dir_entries) >= 16 and _depth == 0:
+        workers = min(8, max(4, os.cpu_count() or 4), len(dir_entries))
+        with ThreadPoolExecutor(max_workers=workers, thread_name_prefix="openfocus-ts-dir") as pool:
+            futures = [(e.path, pool.submit(_scan_folder_stack, e.name, e.path, ImageStackLoader())) for e in dir_entries]
+            try:
+                for path, fut in futures:
+                    _check(should_cancel)
+                    scanned_dirs[path] = fut.result()
+            finally:
+                for _, fut in futures:
+                    fut.cancel()
     for entry in entries:
         _check(should_cancel)
         if _entry_is_dir(entry):
             low = entry.name.casefold()
             if _norm_path(entry.path) in excluded or (low.endswith("_aligned") and low[:-8] in dir_names):
                 continue
-            raw_items.append(_scan_folder_stack(entry.name, entry.path, loader))
+            stack = scanned_dirs.get(entry.path) or _scan_folder_stack(entry.name, entry.path, loader)
+            if stack.error == "empty" and _depth < _max_depth and _has_child_raw_candidates(entry.path, excluded):
+                nested = _list_raw_entries(
+                    entry.path, exclude=excluded, probe_videos=probe_videos,
+                    should_cancel=should_cancel, _depth=_depth + 1, _max_depth=_max_depth,
+                )
+                if nested:
+                    raw_items.extend(nested)
+                    continue
+            raw_items.append(stack)
         elif is_video_file(entry.name):
             if probe_videos:
                 videos.append((entry.name, entry.path))
@@ -202,27 +278,80 @@ def _list_raw_entries(folder: str, *, exclude: Iterable[str] = (), probe_videos:
     return tuple(probed[next(it_v)[1]] if item is None else item for item in raw_items)
 
 
-def scan_raw_folder(folder: str, *, exclude: Iterable[str] = (),
+def _list_raw_entries_multi(folders: str | os.PathLike | Sequence[str | os.PathLike], *,
+                            exclude: Iterable[str] = (), probe_videos: bool = True,
+                            should_cancel: Optional[Callable[[], bool]] = None) -> tuple[RawStack, ...]:
+    folder_list = _normalize_folders(folders)
+    if not folder_list:
+        raise FileNotFoundError("")
+    folder_norms = {_norm_path(p) for p in folder_list}
+    base_exclude = {_norm_path(p) for p in exclude if p} - folder_norms
+    merged: list[RawStack] = []
+    seen_paths: set[str] = set()
+    for folder in folder_list:
+        _check(should_cancel)
+        for item in _list_raw_entries(folder, exclude=base_exclude, probe_videos=probe_videos, should_cancel=should_cancel):
+            key = _norm_path(item.path)
+            if key not in seen_paths:
+                seen_paths.add(key)
+                merged.append(item)
+    merged.sort(key=lambda r: natural_sort_key(r.name))
+    return tuple(merged)
+
+
+def scan_raw_folder(folder: str | os.PathLike | Sequence[str | os.PathLike], *, exclude: Iterable[str] = (),
                     should_cancel: Optional[Callable[[], bool]] = None) -> tuple[RawStack, ...]:
-    """List per-timepoint stacks (image subfolders and video files), naturally sorted."""
-    return _list_raw_entries(folder, exclude=exclude, probe_videos=True, should_cancel=should_cancel)
+    """List per-timepoint stacks across one or more folders, naturally sorted."""
+    return _list_raw_entries_multi(folder, exclude=exclude, probe_videos=True, should_cancel=should_cancel)
 
 
-def scan_fused_folder(folder: str, *, should_cancel: Optional[Callable[[], bool]] = None) -> tuple[FusedImage, ...]:
-    """List fused result images in ``folder`` (no pixels decoded), naturally sorted."""
+def _scan_single_fused_folder(folder: str, exts: frozenset[str], excluded: set[str], *,
+                              should_cancel: Optional[Callable[[], bool]] = None,
+                              _depth: int = 0, _max_depth: int = 2) -> list[FusedImage]:
     if not folder or not os.path.isdir(folder):
         raise FileNotFoundError(folder)
-    exts = still_image_extensions()
-    fused = []
+    fused: list[FusedImage] = []
+    subdirs: list[str] = []
     with os.scandir(folder) as it:
-        for entry in it:
-            _check(should_cancel)
-            if not _is_hidden(entry.name) and os.path.splitext(entry.name)[1].lower() in exts:
-                try:
-                    if entry.is_file():
-                        fused.append(FusedImage(entry.name, entry.path))
-                except OSError:
-                    continue
+        entries = sorted((e for e in it if not _is_hidden(e.name)), key=lambda e: natural_sort_key(e.name))
+    for entry in entries:
+        _check(should_cancel)
+        if _entry_is_dir(entry):
+            if _norm_path(entry.path) not in excluded and not entry.name.casefold().endswith("_aligned"):
+                subdirs.append(entry.path)
+        elif os.path.splitext(entry.name)[1].lower() in exts:
+            try:
+                if entry.is_file():
+                    fused.append(FusedImage(entry.name, entry.path))
+            except OSError:
+                continue
+    if not fused and _depth < _max_depth:
+        for sub in subdirs:
+            fused.extend(_scan_single_fused_folder(
+                sub, exts, excluded, should_cancel=should_cancel, _depth=_depth + 1, _max_depth=_max_depth,
+            ))
+    return fused
+
+
+def scan_fused_folder(folder: str | os.PathLike | Sequence[str | os.PathLike], *,
+                      exclude: Iterable[str] = (),
+                      should_cancel: Optional[Callable[[], bool]] = None) -> tuple[FusedImage, ...]:
+    """List fused result images across one or more folders (no pixels decoded), naturally sorted."""
+    folder_list = _normalize_folders(folder)
+    if not folder_list:
+        raise FileNotFoundError("")
+    exts = still_image_extensions()
+    folder_norms = {_norm_path(p) for p in folder_list}
+    excluded = {_norm_path(p) for p in exclude if p} - folder_norms
+    fused: list[FusedImage] = []
+    seen_paths: set[str] = set()
+    for path in folder_list:
+        _check(should_cancel)
+        for item in _scan_single_fused_folder(path, exts, excluded, should_cancel=should_cancel):
+            key = _norm_path(item.path)
+            if key not in seen_paths:
+                seen_paths.add(key)
+                fused.append(item)
     fused.sort(key=lambda f: natural_sort_key(f.name))
     return tuple(fused)
 
@@ -383,52 +512,118 @@ def match_stacks(raws: Sequence[RawStack], fuseds: Sequence[FusedImage]) -> Matc
                        order(invalid), order(dup_raw), order(dup_fused))
 
 
-def _fast_png_size(path: str) -> Optional[tuple[int, int]]:
-    if os.path.splitext(path)[1].lower() != ".png":
-        return None
+def _fast_image_size(path: str) -> Optional[tuple[int, int]]:
+    ext = os.path.splitext(path)[1].lower()
     try:
-        with open(path, "rb") as f:
-            hdr = f.read(24)
-        if len(hdr) == 24 and hdr[:8] == b"\x89PNG\r\n\x1a\n" and hdr[12:16] == b"IHDR":
-            w, h = struct.unpack(">II", hdr[16:24])
-            return (w, h) if w > 0 and h > 0 else None
+        if ext == ".png":
+            with open(path, "rb", buffering=0) as f:
+                hdr = f.read(24)
+            if len(hdr) == 24 and hdr[:8] == b"\x89PNG\r\n\x1a\n" and hdr[12:16] == b"IHDR":
+                w, h = struct.unpack(">II", hdr[16:24])
+                return (w, h) if w > 0 and h > 0 else None
+        elif ext == ".bmp":
+            with open(path, "rb", buffering=0) as f:
+                hdr = f.read(26)
+            if len(hdr) == 26 and hdr[:2] == b"BM":
+                w, h = struct.unpack("<ii", hdr[18:26])
+                return (abs(w), abs(h)) if w != 0 and h != 0 else None
+        elif ext in (".jpg", ".jpeg", ".jpe", ".jfif"):
+            with open(path, "rb", buffering=0) as f:
+                head = f.read(65536)
+            if len(head) >= 4 and head[:2] == b"\xff\xd8":
+                pos, limit = 2, len(head)
+                while pos + 4 <= limit and head[pos] == 0xFF:
+                    while pos + 1 < limit and head[pos + 1] == 0xFF:
+                        pos += 1
+                    if pos + 1 >= limit or head[pos + 1] in (0xDA, 0xD9):
+                        break
+                    marker = head[pos + 1]
+                    if marker == 0x01 or (0xD0 <= marker <= 0xD7):
+                        pos += 2
+                        continue
+                    if pos + 4 > limit:
+                        break
+                    seg_len = struct.unpack_from(">H", head, pos + 2)[0]
+                    if seg_len < 2:
+                        break
+                    if marker in (0xC0, 0xC1, 0xC2, 0xC3) and pos + 9 <= limit:
+                        h, w = struct.unpack_from(">HH", head, pos + 5)
+                        return (w, h) if w > 0 and h > 0 else None
+                    pos += 2 + seg_len
     except OSError:
-        pass
+        return None
     return None
 
 
-def probe_pair_dimensions(pairs: Sequence[MatchedPair], *, should_cancel: Optional[Callable[[], bool]] = None) -> tuple[MatchedPair, ...]:
+def _probe_one_pair(pair: MatchedPair, source_dimensions) -> MatchedPair:
+    raw, fused = pair.raw, pair.fused
+    try:
+        if not fused.width:
+            dims = _fast_image_size(fused.path) or tuple(map(int, source_dimensions(fused.path)))
+            fused = FusedImage(fused.name, fused.path, *dims)
+    except Exception as exc:
+        logger.debug("Fused header unreadable %s: %s", fused.path, exc)
+    try:
+        if raw.kind == KIND_FOLDER and not raw.width and raw.frames:
+            dims = _fast_image_size(raw.frames[0]) or tuple(map(int, source_dimensions(raw.frames[0])))
+            raw = RawStack(raw.name, raw.path, raw.kind, raw.frames, raw.frame_count, *dims)
+    except Exception as exc:
+        logger.debug("Stack header unreadable %s: %s", raw.path, exc)
+    return MatchedPair(raw, fused, pair.rule)
+
+
+def probe_pair_dimensions(pairs: Sequence[MatchedPair], *,
+                          should_cancel: Optional[Callable[[], bool]] = None,
+                          progress_callback: Optional[Callable[[int, int], None]] = None) -> tuple[MatchedPair, ...]:
     """Fill raw/fused ``(width, height)`` from image headers (no pixel decode)."""
+    if not pairs:
+        return ()
     from core.image_loader import source_dimensions
-    dims_of = lambda p: _fast_png_size(p) or tuple(map(int, source_dimensions(p)))
-    out = []
-    for pair in pairs:
-        _check(should_cancel)
-        raw, fused = pair.raw, pair.fused
+    total = len(pairs)
+    step = max(1, total // 40)
+    if total < 16:
+        out = []
+        for idx, pair in enumerate(pairs, 1):
+            _check(should_cancel)
+            out.append(_probe_one_pair(pair, source_dimensions))
+            if progress_callback is not None and (idx % step == 0 or idx == total):
+                progress_callback(idx, total)
+        return tuple(out)
+    workers = min(12, max(4, os.cpu_count() or 4), total)
+    with ThreadPoolExecutor(max_workers=workers, thread_name_prefix="openfocus-ts-dim") as pool:
+        futures = [pool.submit(_probe_one_pair, pair, source_dimensions) for pair in pairs]
         try:
-            if not fused.width:
-                fused = FusedImage(fused.name, fused.path, *dims_of(fused.path))
-        except Exception as exc:
-            logger.debug("Fused header unreadable %s: %s", fused.path, exc)
-        try:
-            if raw.kind == KIND_FOLDER and not raw.width and raw.frames:
-                raw = RawStack(raw.name, raw.path, raw.kind, raw.frames, raw.frame_count, *dims_of(raw.frames[0]))
-        except Exception as exc:
-            logger.debug("Stack header unreadable %s: %s", raw.path, exc)
-        out.append(MatchedPair(raw, fused, pair.rule))
-    return tuple(out)
+            out = []
+            for idx, fut in enumerate(futures, 1):
+                _check(should_cancel)
+                out.append(fut.result())
+                if progress_callback is not None and (idx % step == 0 or idx == total):
+                    progress_callback(idx, total)
+            return tuple(out)
+        finally:
+            for fut in futures:
+                fut.cancel()
 
 
-def scan_and_match(raw_folder: str, fused_folder: str, *,
-                   should_cancel: Optional[Callable[[], bool]] = None) -> MatchReport:
-    """Scan both folders, match by name and probe video/image headers of matched pairs only."""
-    exclude = (fused_folder,) if fused_folder and raw_folder and _norm_path(fused_folder) != _norm_path(raw_folder) else ()
-    raws = _list_raw_entries(raw_folder, exclude=exclude, probe_videos=False, should_cancel=should_cancel)
-    fuseds = scan_fused_folder(fused_folder, should_cancel=should_cancel)
+def scan_and_match(raw_folder: str | os.PathLike | Sequence[str | os.PathLike],
+                   fused_folder: str | os.PathLike | Sequence[str | os.PathLike], *,
+                   should_cancel: Optional[Callable[[], bool]] = None,
+                   progress_callback: Optional[Callable[[int, int], None]] = None) -> MatchReport:
+    """Scan one or more raw/fused folders, match by name and probe headers of matched pairs only."""
+    raw_folders = _normalize_folders(raw_folder)
+    fused_folders = _normalize_folders(fused_folder)
+    raw_norms = {_norm_path(p) for p in raw_folders}
+    fused_norms = {_norm_path(p) for p in fused_folders}
+    raw_exclude = tuple(p for p in fused_folders if _norm_path(p) not in raw_norms)
+    fused_exclude = tuple(p for p in raw_folders if _norm_path(p) not in fused_norms)
+    raws = _list_raw_entries_multi(raw_folders, exclude=raw_exclude, probe_videos=False, should_cancel=should_cancel)
+    fuseds = scan_fused_folder(fused_folders, exclude=fused_exclude, should_cancel=should_cancel)
     report = match_stacks(raws, fuseds)
     video_pairs = [(p.raw.name, p.raw.path) for p in report.pairs if p.raw.kind == KIND_VIDEO]
+    total_units = len(video_pairs) + len(report.pairs)
+    vid_cb = (lambda d, _t: progress_callback(d, total_units)) if progress_callback is not None and total_units else None
     if video_pairs:
-        probed = _probe_videos_parallel(video_pairs, should_cancel)
+        probed = _probe_videos_parallel(video_pairs, should_cancel, progress_callback=vid_cb)
         if any(not probed[path].valid for _, path in video_pairs):
             report = match_stacks(tuple(probed.get(r.path, r) for r in raws), fuseds)
         else:
@@ -437,8 +632,13 @@ def scan_and_match(raw_folder: str, fused_folder: str, *,
                 report.unmatched_raw, report.unmatched_fused, report.invalid_raw,
                 report.duplicate_raw, report.duplicate_fused,
             )
-    return MatchReport(probe_pair_dimensions(report.pairs, should_cancel=should_cancel), report.unmatched_raw,
-                       report.unmatched_fused, report.invalid_raw, report.duplicate_raw, report.duplicate_fused)
+    done_vid = len(video_pairs)
+    dim_cb = (lambda d, _t: progress_callback(done_vid + d, max(1, done_vid + len(report.pairs)))) if progress_callback is not None else None
+    return MatchReport(
+        probe_pair_dimensions(report.pairs, should_cancel=should_cancel, progress_callback=dim_cb),
+        report.unmatched_raw, report.unmatched_fused, report.invalid_raw,
+        report.duplicate_raw, report.duplicate_fused,
+    )
 
 
 # ---------------------------------------------------------------------------
@@ -459,11 +659,54 @@ def resolve_layer(frame_count: int, mode: str, value: float) -> int:
     return min(count, max(1, int(round(number)))) - 1
 
 
+def _native_timeseries_to_bgr8():
+    try:
+        from core._native import load_native
+        mod = load_native()
+        return None if mod is None else getattr(mod, "of_timeseries_to_bgr8", None)
+    except (ImportError, OSError, RuntimeError, AttributeError, ValueError, TypeError):
+        return None
+
+
+def _is_row_packed_image(arr: np.ndarray) -> bool:
+    if not arr.flags.aligned:
+        return False
+    if arr.flags.c_contiguous:
+        return True
+    item = arr.itemsize
+    if arr.ndim == 2:
+        h, w = arr.shape
+        return (w <= 1 or arr.strides[1] == item) and (h <= 1 or (arr.strides[0] >= w * item and arr.strides[0] % item == 0))
+    if arr.ndim == 3:
+        h, w, c = arr.shape
+        return (
+            (c <= 1 or arr.strides[2] == item)
+            and (w <= 1 or arr.strides[1] == c * item)
+            and (h <= 1 or (arr.strides[0] >= w * c * item and arr.strides[0] % item == 0))
+        )
+    return False
+
+
 def to_bgr8(image: Any) -> np.ndarray:
     """Normalize any decoded frame (8/16-bit, float, gray, BGRA) to contiguous 8-bit BGR."""
     arr = np.asarray(image)
     if arr.ndim < 2 or arr.size == 0:
         raise ValueError(f"invalid image shape {arr.shape}")
+    if type(arr) is np.ndarray and arr.dtype == np.uint8 and arr.ndim == 3 and arr.shape[2] == 3 and arr.flags.c_contiguous:
+        return arr
+    if (
+        arr.dtype in (np.uint8, np.uint16)
+        and (arr.ndim == 2 or (arr.ndim == 3 and arr.shape[2] in (1, 3, 4)))
+        and _is_row_packed_image(arr)
+    ):
+        fn = _native_timeseries_to_bgr8()
+        if fn is not None:
+            out = np.empty((arr.shape[0], arr.shape[1], 3), dtype=np.uint8)
+            try:
+                if fn(arr, out, 0) == 0:
+                    return out
+            except (RuntimeError, ValueError, TypeError) as exc:
+                logger.debug("Native timeseries to_bgr8 fallback: %s", exc)
     if arr.dtype != np.uint8:
         if arr.dtype.kind in "iu" and arr.dtype != np.uint16:
             peak = float(arr.max()) or 1.0
@@ -586,8 +829,21 @@ def read_raw_layer(stack: RawStack, layer: int, pool: Optional[VideoReaderPool] 
     return to_bgr8(reader.read(stack.path, layer))
 
 
+def _robust_min_dim(values: Sequence[int]) -> int:
+    """Lower bound resistant to isolated alignment-crop outliers."""
+    ordered = sorted(values)
+    n = len(ordered)
+    if n < 5:
+        return ordered[0]
+    floor = int(ordered[n // 2] * 0.75)
+    inlier_min = next((v for v in ordered if v >= floor), ordered[0])
+    if n >= 20:
+        return max(ordered[max(1, n // 100)], inlier_min)
+    return inlier_min
+
+
 def common_panel_size(pairs: Sequence[MatchedPair], align_mode: str = "center_crop") -> Optional[tuple[int, int]]:
-    """Fixed panel ``(w, h)`` shared by every timepoint (min over header dimensions)."""
+    """Fixed panel ``(w, h)`` shared by every timepoint (outlier-resistant lower bound)."""
     widths, heights = [], []
     for pair in pairs:
         raw, fused = pair.raw, pair.fused
@@ -602,7 +858,7 @@ def common_panel_size(pairs: Sequence[MatchedPair], align_mode: str = "center_cr
             item = fused if fused.width else raw
             widths.append(item.width)
             heights.append(item.height)
-    return (max(2, min(widths)), max(2, min(heights))) if widths else None
+    return (max(2, _robust_min_dim(widths)), max(2, _robust_min_dim(heights))) if widths else None
 
 
 def fit_panel(image: np.ndarray, width: int, height: int, *, scale: bool = False) -> np.ndarray:

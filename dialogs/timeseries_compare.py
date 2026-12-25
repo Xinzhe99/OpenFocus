@@ -5,7 +5,8 @@ import os
 from typing import Optional
 
 import numpy as np
-from PyQt6.QtCore import QSignalBlocker, Qt, QThreadPool, QTimer, QUrl
+from PyQt6 import sip
+from PyQt6.QtCore import QSignalBlocker, Qt, QThread, QThreadPool, QTimer, QUrl
 from PyQt6.QtGui import QDesktopServices
 from PyQt6.QtWidgets import (
     QDialog, QDoubleSpinBox, QLineEdit, QMessageBox, QPlainTextEdit, QSpinBox, QWidget,
@@ -16,7 +17,8 @@ from core import timeseries_compare as tc
 from dialogs._timeseries_tabs import _TimeseriesTabsMixin
 from dialogs._timeseries_widgets import (
     _ExportWorker, _MismatchDetailsDialog, _PreviewSignals, _PreviewTask,
-    _ScaleBarHost, _ScanWorker, _WatermarkHost, _theme_of,
+    _ScaleBarHost, _ScanWorker, _WatermarkHost, _dedupe_folders,
+    _format_folder_text, _parse_folder_text, _theme_of,
 )
 from locales import trans
 from ui.context_help import register_help_target
@@ -25,6 +27,7 @@ from ui.qt_image_utils import cv2_to_pixmap
 from ui.styles import timeseries_compare_qss
 from utils.logging_setup import get_logger
 from utils.settings_store import get_last_dialog_dir, get_settings, set_last_dialog_dir
+from widgets.workspace import bind_fullscreen_button, enable_workspace_window
 
 logger = get_logger(__name__)
 
@@ -53,6 +56,7 @@ class TimeseriesCompareDialog(_TimeseriesTabsMixin, QDialog):
         self._scan_worker: Optional[_ScanWorker] = None
         self._preview_gen = 0
         self._preview_busy = False
+        self._preview_is_full_res = False
         self._preview_signals: set[_PreviewSignals] = set()
         self._export_worker: Optional[_ExportWorker] = None
         self._playing = False
@@ -71,11 +75,27 @@ class TimeseriesCompareDialog(_TimeseriesTabsMixin, QDialog):
         self._play_timer.timeout.connect(self._advance_playback)
 
         self._build_ui()
+        enable_workspace_window(self)
+        bind_fullscreen_button(self, self.fullscreen_btn)
+        self._fit_to_screen()
         self._load_preferences()
         self._apply_theme()
         self._wire_signals()
         self._sync_controls()
         register_help_target(self, "timeseries_compare")
+
+    def _fit_to_screen(self) -> None:
+        screen = (self._window.window().screen() if self._window is not None else None) or self.screen()
+        if screen is None:
+            self.resize(1240, 780)
+            return
+        avail = screen.availableGeometry()
+        w = max(self.minimumWidth(), min(1320, avail.width() - 32))
+        h = max(self.minimumHeight(), min(840, avail.height() - 48))
+        self.resize(w, h)
+        if hasattr(self, "_main_splitter"):
+            right_w = min(420, max(350, int(w * 0.30)))
+            self._main_splitter.setSizes([max(480, w - right_w - 36), right_w])
 
     def _get_settings(self):
         return self._settings if self._settings is not None else get_settings()
@@ -85,56 +105,88 @@ class TimeseriesCompareDialog(_TimeseriesTabsMixin, QDialog):
 
     # -- Signals & preferences --
 
-    # -- Path picking, drag-drop & async scan --
+    # -- Path picking, multi-folder management, drag-drop & async scan --
 
-    def _browse_raw(self) -> None:
-        start = self.raw_path_edit.text().strip() or get_last_dialog_dir()
-        if folder := FileDialog.getExistingDirectory(self, trans.t("ts_raw_folder_label"), start):
-            set_last_dialog_dir(folder)
-            self.raw_path_edit.setText(folder)
+    def _folders_for(self, kind: str) -> list[str]:
+        edit = self.raw_path_edit if kind == "raw" else self.fused_path_edit
+        return _parse_folder_text(edit.text())
+
+    def _set_folders(self, kind: str, folders: list[str], *, scan: bool = True) -> None:
+        edit = self.raw_path_edit if kind == "raw" else self.fused_path_edit
+        chips = self.raw_chips_bar if kind == "raw" else self.fused_chips_bar
+        deduped = _dedupe_folders(folders)
+        with QSignalBlocker(edit):
+            edit.setText(_format_folder_text(deduped))
+        chips.set_folders(deduped)
+        if scan:
             self._start_scan()
 
-    def _browse_fused(self) -> None:
-        start = self.fused_path_edit.text().strip() or get_last_dialog_dir()
-        if folder := FileDialog.getExistingDirectory(self, trans.t("ts_fused_folder_label"), start):
+    def _add_folders(self, kind: str, incoming: list[str], *, scan: bool = True) -> None:
+        self._set_folders(kind, [*self._folders_for(kind), *incoming], scan=scan)
+
+    def _remove_folder(self, kind: str, path: str) -> None:
+        target = os.path.normcase(os.path.abspath(path))
+        remaining = [p for p in self._folders_for(kind) if os.path.normcase(os.path.abspath(p)) != target]
+        self._set_folders(kind, remaining, scan=True)
+
+    def _sync_chips_from_text(self, kind: str) -> None:
+        chips = self.raw_chips_bar if kind == "raw" else self.fused_chips_bar
+        chips.set_folders(self._folders_for(kind))
+
+    def _browse_start_dir(self, kind: str, *, prefer_parent: bool = False) -> str:
+        folders = self._folders_for(kind)
+        if folders:
+            last = folders[-1]
+            if prefer_parent:
+                parent = os.path.dirname(os.path.normpath(last))
+                if parent and os.path.isdir(parent):
+                    return parent
+            if os.path.isdir(last):
+                return last
+        return get_last_dialog_dir()
+
+    def _pick_folder(self, kind: str, *, append: bool) -> None:
+        title_key = "ts_raw_folder_label" if kind == "raw" else "ts_fused_folder_label"
+        start = self._browse_start_dir(kind, prefer_parent=append)
+        if folder := FileDialog.getExistingDirectory(self, trans.t(title_key), start):
             set_last_dialog_dir(folder)
-            self.fused_path_edit.setText(folder)
-            self._start_scan()
-
-    def _on_canvas_raw_drop(self, folder: str) -> None:
-        self.raw_path_edit.setText(folder)
-        self._start_scan()
-
-    def _on_canvas_fused_drop(self, folder: str) -> None:
-        self.fused_path_edit.setText(folder)
-        self._start_scan()
+            if append:
+                self._add_folders(kind, [folder])
+            else:
+                self._set_folders(kind, [folder])
 
     def _on_path_edited(self) -> None:
-        if self.raw_path_edit.text().strip() and self.fused_path_edit.text().strip():
+        if self._closing:
+            return
+        self._sync_chips_from_text("raw")
+        self._sync_chips_from_text("fused")
+        if self._folders_for("raw") and self._folders_for("fused"):
             self._start_scan()
 
     def _swap_paths(self) -> None:
-        raw_p, fused_p = self.raw_path_edit.text(), self.fused_path_edit.text()
-        self.raw_path_edit.setText(fused_p)
-        self.fused_path_edit.setText(raw_p)
-        if raw_p.strip() or fused_p.strip():
+        raw_p, fused_p = self._folders_for("raw"), self._folders_for("fused")
+        self._set_folders("raw", fused_p, scan=False)
+        self._set_folders("fused", raw_p, scan=False)
+        if raw_p or fused_p:
             self._start_scan()
 
     def _stop_scan(self) -> None:
         self._scan_gen += 1
-        if self._scan_worker is not None:
-            self._scan_worker.requestInterruption()
-            if self._scan_worker.isRunning():
-                self._scan_worker.wait(1500)
-            self._scan_worker = None
+        worker, self._scan_worker = self._scan_worker, None
+        if worker is not None and not sip.isdeleted(worker):
+            worker.requestInterruption()
+            if worker.isRunning():
+                worker.wait(1500)
 
     def _start_scan(self) -> None:
-        raw_dir = self.raw_path_edit.text().strip()
-        fused_dir = self.fused_path_edit.text().strip()
-        if not raw_dir or not fused_dir:
+        if self._closing:
+            return
+        raw_dirs = self._folders_for("raw")
+        fused_dirs = self._folders_for("fused")
+        if not raw_dirs or not fused_dirs:
             self.match_status_label.setText(trans.t("ts_status_select_folders"))
             return
-        if not os.path.isdir(raw_dir) or not os.path.isdir(fused_dir):
+        if any(not os.path.isdir(p) for p in (*raw_dirs, *fused_dirs)):
             self.match_status_label.setText(trans.t("ts_status_invalid_folder"))
             return
         self._stop_playback()
@@ -144,15 +196,26 @@ class TimeseriesCompareDialog(_TimeseriesTabsMixin, QDialog):
         self.match_status_label.setText(trans.t("ts_status_scanning"))
         self.export_btn.setEnabled(False)
         self.save_frame_btn.setEnabled(False)
-        worker = _ScanWorker(gen, raw_dir, fused_dir, self)
+        worker = _ScanWorker(gen, tuple(raw_dirs), tuple(fused_dirs), self)
+        worker.progress.connect(self._on_scan_progress)
         worker.completed.connect(self._on_scan_completed)
+        worker.finished.connect(lambda w=worker: self._on_scan_thread_finished(w))
         self._scan_worker = worker
         worker.start()
+
+    def _on_scan_thread_finished(self, worker: _ScanWorker) -> None:
+        if self._scan_worker is worker:
+            self._scan_worker = None
+        if not sip.isdeleted(worker):
+            worker.deleteLater()
+
+    def _on_scan_progress(self, generation: int, done: int, total: int) -> None:
+        if not self._closing and generation == self._scan_gen and total > 0:
+            self.match_status_label.setText(f"{trans.t('ts_status_scanning')} ({done}/{total})")
 
     def _on_scan_completed(self, generation: int, report: object, error: str) -> None:
         if self._closing or generation != self._scan_gen:
             return
-        self._scan_worker = None
         if error or not isinstance(report, tc.MatchReport):
             self._report = tc.MatchReport()
             self._panel_size = None
@@ -415,10 +478,15 @@ class TimeseriesCompareDialog(_TimeseriesTabsMixin, QDialog):
         gen = self._preview_gen
         self._preview_busy = True
         settings = self._build_render_settings()
+        if not self.canvas.is_fit():
+            max_edge: Optional[int] = None
+        else:
+            dpr = max(1.0, float(self.devicePixelRatioF()))
+            max_edge = max(tc.PREVIEW_EDGE, min(2560, int(max(self.canvas.width(), self.canvas.height()) * dpr)))
         task = _PreviewTask(
             gen, pair, settings, self.tp_spin.value(), len(self._report.pairs),
             self._panel_size, settings.wipe_split, self._video_pool, self._cache,
-            lambda: self._closing or gen != self._preview_gen,
+            lambda: self._closing or gen != self._preview_gen, max_edge=max_edge,
         )
         self._preview_signals.add(task.signals)
         task.signals.finished.connect(self._on_preview_finished, Qt.ConnectionType.QueuedConnection)
@@ -433,8 +501,9 @@ class TimeseriesCompareDialog(_TimeseriesTabsMixin, QDialog):
         if error or payload is None:
             self.canvas.set_pixmap(None, status=error)
             return
-        frame, _info, panel_size = payload
+        frame, _info, panel_size, is_full_res = payload
         self._last_sample_bgr = frame
+        self._preview_is_full_res = bool(is_full_res)
         if self._panel_size is None:
             self._panel_size = panel_size
         self.canvas.set_pixmap(cv2_to_pixmap(frame))
@@ -478,8 +547,19 @@ class TimeseriesCompareDialog(_TimeseriesTabsMixin, QDialog):
             return
         self._step_timepoint(1)
 
+    def _fit_zoom(self) -> None:
+        self.canvas.set_fit_view()
+
     def _toggle_zoom(self, checked: bool) -> None:
         self.canvas.set_actual_size(checked)
+
+    def _on_canvas_zoom_changed(self, scale: float, is_fit: bool) -> None:
+        with QSignalBlocker(self.zoom_btn):
+            self.zoom_btn.setChecked(not is_fit and abs(scale - 1.0) < 0.03)
+        has_img = self._last_sample_bgr is not None
+        self.zoom_readout_label.setText(f"{int(round(scale * 100.0))}%" if has_img else "")
+        if not is_fit and not self._preview_is_full_res and self._report.pairs and not self._preview_busy:
+            self._schedule_preview()
 
     def keyPressEvent(self, event) -> None:
         focus = self.focusWidget()
@@ -505,13 +585,48 @@ class TimeseriesCompareDialog(_TimeseriesTabsMixin, QDialog):
                 self._toggle_playback()
                 event.accept()
                 return
+            if key in (Qt.Key.Key_Plus, Qt.Key.Key_Equal):
+                self.canvas.zoom_by(1.25)
+                event.accept()
+                return
+            if key == Qt.Key.Key_Minus:
+                self.canvas.zoom_by(1.0 / 1.25)
+                event.accept()
+                return
+            if key in (Qt.Key.Key_0, Qt.Key.Key_F):
+                self.canvas.set_fit_view()
+                event.accept()
+                return
+            if key == Qt.Key.Key_1:
+                self.canvas.set_actual_size(True)
+                event.accept()
+                return
         super().keyPressEvent(event)
 
     # -- Native Scale Bar & Watermark configuration --
 
+    def _clean_panel_sample(self) -> Optional[np.ndarray]:
+        """Single unannotated panel at true panel_size so ScaleBar/Watermark preview matches 1:1."""
+        pair = self._current_pair()
+        if pair is None:
+            return None
+        try:
+            scale = str(self.align_combo.currentData() or "center_crop") == "scale_fill"
+            if str(self.layout_combo.currentData() or "side_by_side") == "raw_only":
+                mode = str(self.layer_mode_combo.currentData() or "index")
+                val = float(self.layer_percent_spin.value()) if mode == "percent" else float(self.layer_index_spin.value())
+                img = tc.read_raw_layer(pair.raw, tc.resolve_layer(pair.raw.frame_count, mode, val), self._video_pool)
+            else:
+                img = tc.decode_still(pair.fused.path)
+            panel = self._panel_size or (img.shape[1], img.shape[0])
+            return tc.fit_panel(img, *panel, scale=scale)
+        except (OSError, ValueError, RuntimeError) as exc:
+            logger.debug("Could not prepare clean panel sample: %s", exc)
+            return None
+
     def _configure_scale_bar(self) -> None:
         from dialogs.scalebar import ScaleBarDialog
-        host = _ScaleBarHost(self, self._scale_bar_cfg, self._last_sample_bgr)
+        host = _ScaleBarHost(self, self._scale_bar_cfg, self._clean_panel_sample())
         dlg = ScaleBarDialog(host)
         try:
             if dlg.exec() == QDialog.DialogCode.Accepted:
@@ -529,7 +644,7 @@ class TimeseriesCompareDialog(_TimeseriesTabsMixin, QDialog):
 
     def _configure_watermark(self) -> None:
         from dialogs.watermark import WatermarkDialog
-        host = _WatermarkHost(self, self._watermark_cfg, self._last_sample_bgr)
+        host = _WatermarkHost(self, self._watermark_cfg, self._clean_panel_sample())
         dlg = WatermarkDialog(host)
         try:
             if dlg.exec() == QDialog.DialogCode.Accepted:
@@ -659,9 +774,14 @@ class TimeseriesCompareDialog(_TimeseriesTabsMixin, QDialog):
         if self._export_worker is not None and self._export_worker.isRunning():
             self._export_worker.requestInterruption()
             self._export_worker.wait(5000)
+        QThreadPool.globalInstance().waitForDone(2000)
         self._video_pool.close()
         self._cache.clear()
         self.save_preferences()
+        for child in self.findChildren(QThread):
+            if not sip.isdeleted(child) and child.isRunning():
+                child.requestInterruption()
+                child.wait(5000)
 
     def reject(self) -> None:
         if self._export_worker is not None and self._export_worker.isRunning():
