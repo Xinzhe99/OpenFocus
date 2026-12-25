@@ -1,0 +1,261 @@
+#include "mosaic_kernels_py.hpp"
+
+#include "mosaic_kernels.hpp"
+
+#include <nanobind/ndarray.h>
+#include <nanobind/stl/optional.h>
+
+#include <cstdint>
+#include <limits>
+#include <optional>
+#include <stdexcept>
+#include <string>
+
+namespace openfocus {
+namespace {
+
+namespace nb = nanobind;
+
+using ConstCpuArray = nb::ndarray<nb::ro, nb::device::cpu>;
+using AnyCpuArray = nb::ndarray<nb::device::cpu>;
+
+template <typename NDArray>
+bool is_c_contiguous(const NDArray& arr) {
+    int64_t expected = 1;
+    for (int i = static_cast<int>(arr.ndim()) - 1; i >= 0; --i) {
+        const int64_t dim = static_cast<int64_t>(arr.shape(i));
+        if (dim == 0) {
+            return true;
+        }
+        if (dim == 1) {
+            continue;
+        }
+        if (static_cast<int64_t>(arr.stride(i)) != expected) {
+            return false;
+        }
+        expected *= dim;
+    }
+    return true;
+}
+
+int32_t checked_dim(int64_t value, const char* name) {
+    if (value < 0 || value > static_cast<int64_t>(std::numeric_limits<int32_t>::max())) {
+        throw std::invalid_argument(std::string(name) + " dimension out of int32 range");
+    }
+    return static_cast<int32_t>(value);
+}
+
+template <typename T, typename NDArray>
+void require_1d(const NDArray& arr, int64_t expected_len, const char* name) {
+    if (arr.ndim() != 1 || arr.dtype() != nb::dtype<T>() || !is_c_contiguous(arr)) {
+        throw std::invalid_argument(std::string(name) + " must be a C-contiguous 1-D array with expected dtype");
+    }
+    if (static_cast<int64_t>(arr.shape(0)) != expected_len) {
+        throw std::invalid_argument(std::string(name) + " length mismatch");
+    }
+}
+
+template <typename T, typename NDArray>
+void require_2d(const NDArray& arr, int64_t expected_h, int64_t expected_w, const char* name) {
+    if (arr.ndim() != 2 || arr.dtype() != nb::dtype<T>() || !is_c_contiguous(arr)) {
+        throw std::invalid_argument(std::string(name) + " must be a C-contiguous 2-D array with expected dtype");
+    }
+    if (static_cast<int64_t>(arr.shape(0)) != expected_h ||
+        static_cast<int64_t>(arr.shape(1)) != expected_w) {
+        throw std::invalid_argument(std::string(name) + " shape mismatch");
+    }
+}
+
+template <typename T, typename NDArray>
+void require_3d_bgr(const NDArray& arr, int64_t expected_h, int64_t expected_w, const char* name) {
+    if (arr.ndim() != 3 || arr.dtype() != nb::dtype<T>() || !is_c_contiguous(arr)) {
+        throw std::invalid_argument(std::string(name) + " must be a C-contiguous 3-D array with expected dtype");
+    }
+    if (static_cast<int64_t>(arr.shape(0)) != expected_h ||
+        static_cast<int64_t>(arr.shape(1)) != expected_w ||
+        static_cast<int64_t>(arr.shape(2)) != 3) {
+        throw std::invalid_argument(std::string(name) + " must have shape (H, W, 3)");
+    }
+}
+
+void require_consistent_2d(const AnyCpuArray& arr, int64_t expected_h, int64_t expected_w) {
+    const auto dt = arr.dtype();
+    if (arr.ndim() != 2 || (dt != nb::dtype<bool>() && dt != nb::dtype<uint8_t>()) ||
+        !is_c_contiguous(arr)) {
+        throw std::invalid_argument("consistent must be a C-contiguous 2-D bool or uint8 array");
+    }
+    if (static_cast<int64_t>(arr.shape(0)) != expected_h ||
+        static_cast<int64_t>(arr.shape(1)) != expected_w) {
+        throw std::invalid_argument("consistent shape mismatch");
+    }
+}
+
+int32_t of_mosaic_seam_dp_py(ConstCpuArray cost, AnyCpuArray out_path) {
+    if (cost.ndim() != 2 || cost.dtype() != nb::dtype<float>() || !is_c_contiguous(cost)) {
+        throw std::invalid_argument("cost must be a C-contiguous 2-D float32 array");
+    }
+    const int64_t h = static_cast<int64_t>(cost.shape(0));
+    const int64_t w = static_cast<int64_t>(cost.shape(1));
+    require_1d<int32_t>(out_path, h, "out_path");
+    const int32_t h32 = checked_dim(h, "cost height");
+    const int32_t w32 = checked_dim(w, "cost width");
+    const auto* cost_ptr = static_cast<const float*>(cost.data());
+    auto* path_ptr = static_cast<int32_t*>(out_path.data());
+    nb::gil_scoped_release release;
+    return of_mosaic_seam_dp(cost_ptr, h32, w32, path_ptr);
+}
+
+int32_t of_mosaic_blend_accumulate_sample_py(
+    ConstCpuArray colors,
+    ConstCpuArray alpha,
+    std::optional<ConstCpuArray> weight_opt,
+    AnyCpuArray coverage,
+    AnyCpuArray fallback,
+    AnyCpuArray fallback_weight,
+    AnyCpuArray contributors,
+    AnyCpuArray reference,
+    AnyCpuArray consistent,
+    int32_t mode,
+    std::optional<AnyCpuArray> result_opt,
+    std::optional<AnyCpuArray> total_opt,
+    std::optional<AnyCpuArray> best_opt,
+    int num_threads
+) {
+    if (mode != MOSAIC_BLEND_FEATHER && mode != MOSAIC_BLEND_HARD &&
+        mode != MOSAIC_BLEND_MULTIBAND) {
+        throw std::invalid_argument("mode must be 0 (feather), 1 (hard), or 2 (multiband)");
+    }
+    if (colors.ndim() != 3 || colors.dtype() != nb::dtype<float>() || !is_c_contiguous(colors) ||
+        static_cast<int64_t>(colors.shape(2)) != 3) {
+        throw std::invalid_argument("colors must be a C-contiguous float32 (H, W, 3) array");
+    }
+    const int64_t h = static_cast<int64_t>(colors.shape(0));
+    const int64_t w = static_cast<int64_t>(colors.shape(1));
+    const int32_t h32 = checked_dim(h, "colors height");
+    const int32_t w32 = checked_dim(w, "colors width");
+
+    require_2d<float>(alpha, h, w, "alpha");
+    require_2d<float>(coverage, h, w, "coverage");
+    require_3d_bgr<float>(fallback, h, w, "fallback");
+    require_2d<float>(fallback_weight, h, w, "fallback_weight");
+    require_2d<uint16_t>(contributors, h, w, "contributors");
+    require_3d_bgr<float>(reference, h, w, "reference");
+    require_consistent_2d(consistent, h, w);
+
+    const float* weight_ptr = nullptr;
+    if (weight_opt.has_value()) {
+        require_2d<float>(*weight_opt, h, w, "weight");
+        weight_ptr = static_cast<const float*>(weight_opt->data());
+    } else if (mode != MOSAIC_BLEND_MULTIBAND) {
+        throw std::invalid_argument("weight is required for feather and hard blend modes");
+    }
+
+    float* result_ptr = nullptr;
+    float* total_ptr = nullptr;
+    float* best_ptr = nullptr;
+    if (mode == MOSAIC_BLEND_FEATHER) {
+        if (!result_opt.has_value() || !total_opt.has_value()) {
+            throw std::invalid_argument("result and total are required for feather mode");
+        }
+        require_3d_bgr<float>(*result_opt, h, w, "result");
+        require_2d<float>(*total_opt, h, w, "total");
+        result_ptr = static_cast<float*>(result_opt->data());
+        total_ptr = static_cast<float*>(total_opt->data());
+    } else if (mode == MOSAIC_BLEND_HARD) {
+        if (!result_opt.has_value() || !best_opt.has_value()) {
+            throw std::invalid_argument("result and best are required for hard mode");
+        }
+        require_3d_bgr<float>(*result_opt, h, w, "result");
+        require_2d<float>(*best_opt, h, w, "best");
+        result_ptr = static_cast<float*>(result_opt->data());
+        best_ptr = static_cast<float*>(best_opt->data());
+    }
+
+    const auto* colors_ptr = static_cast<const float*>(colors.data());
+    const auto* alpha_ptr = static_cast<const float*>(alpha.data());
+    auto* coverage_ptr = static_cast<float*>(coverage.data());
+    auto* fallback_ptr = static_cast<float*>(fallback.data());
+    auto* fallback_weight_ptr = static_cast<float*>(fallback_weight.data());
+    auto* contributors_ptr = static_cast<uint16_t*>(contributors.data());
+    auto* reference_ptr = static_cast<float*>(reference.data());
+    auto* consistent_ptr = static_cast<uint8_t*>(consistent.data());
+
+    nb::gil_scoped_release release;
+    return of_mosaic_blend_accumulate_sample(
+        colors_ptr, alpha_ptr, weight_ptr, coverage_ptr, fallback_ptr, fallback_weight_ptr,
+        contributors_ptr, reference_ptr, consistent_ptr, result_ptr, total_ptr, best_ptr,
+        h32, w32, mode, num_threads > 0 ? num_threads : 0
+    );
+}
+
+int32_t of_mosaic_pyramid_accum_level_py(
+    ConstCpuArray layer,
+    ConstCpuArray weight,
+    AnyCpuArray num,
+    AnyCpuArray den,
+    int num_threads
+) {
+    if (layer.ndim() != 3 || layer.dtype() != nb::dtype<float>() || !is_c_contiguous(layer) ||
+        static_cast<int64_t>(layer.shape(2)) != 3) {
+        throw std::invalid_argument("layer must be a C-contiguous float32 (H, W, 3) array");
+    }
+    const int64_t h = static_cast<int64_t>(layer.shape(0));
+    const int64_t w = static_cast<int64_t>(layer.shape(1));
+    const int32_t h32 = checked_dim(h, "layer height");
+    const int32_t w32 = checked_dim(w, "layer width");
+
+    require_2d<float>(weight, h, w, "weight");
+    require_3d_bgr<float>(num, h, w, "num");
+    require_2d<float>(den, h, w, "den");
+
+    const auto* layer_ptr = static_cast<const float*>(layer.data());
+    const auto* weight_ptr = static_cast<const float*>(weight.data());
+    auto* num_ptr = static_cast<float*>(num.data());
+    auto* den_ptr = static_cast<float*>(den.data());
+
+    nb::gil_scoped_release release;
+    return of_mosaic_pyramid_accum_level(
+        layer_ptr, weight_ptr, num_ptr, den_ptr, h32, w32,
+        num_threads > 0 ? num_threads : 0
+    );
+}
+
+}  // namespace
+
+void register_mosaic_kernels(nb::module_& m) {
+    m.def(
+        "of_mosaic_seam_dp",
+        &of_mosaic_seam_dp_py,
+        nb::arg("cost"),
+        nb::arg("out_path")
+    );
+    m.def(
+        "of_mosaic_blend_accumulate_sample",
+        &of_mosaic_blend_accumulate_sample_py,
+        nb::arg("colors"),
+        nb::arg("alpha"),
+        nb::arg("weight"),
+        nb::arg("coverage"),
+        nb::arg("fallback"),
+        nb::arg("fallback_weight"),
+        nb::arg("contributors"),
+        nb::arg("reference"),
+        nb::arg("consistent"),
+        nb::arg("mode"),
+        nb::arg("result") = nb::none(),
+        nb::arg("total") = nb::none(),
+        nb::arg("best") = nb::none(),
+        nb::arg("num_threads") = 0
+    );
+    m.def(
+        "of_mosaic_pyramid_accum_level",
+        &of_mosaic_pyramid_accum_level_py,
+        nb::arg("layer"),
+        nb::arg("weight"),
+        nb::arg("num"),
+        nb::arg("den"),
+        nb::arg("num_threads") = 0
+    );
+}
+
+}  // namespace openfocus

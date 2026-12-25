@@ -1,0 +1,78 @@
+#pragma once
+
+#include <cstdint>
+
+namespace openfocus {
+
+enum MosaicBlendMode : int32_t {
+    MOSAIC_BLEND_FEATHER = 0,
+    MOSAIC_BLEND_HARD = 1,
+    MOSAIC_BLEND_MULTIBAND = 2,
+};
+
+/**
+ * Dynamic-programming minimum-cost seam path matching core/mosaic_seam.py::_path.
+ *
+ * `cost` is C-contiguous float32 (height, width) and may contain +inf.
+ * `out_path` is int32 (height,) receiving the column index per row.
+ *
+ * Returns 0 on success, negative error code on invalid arguments.
+ */
+int32_t of_mosaic_seam_dp(
+    const float* cost,
+    int32_t height,
+    int32_t width,
+    int32_t* out_path
+);
+
+/**
+ * Single-pass per-sample pixel-state accumulation for core/mosaic_blend.py::blend_tiles.
+ *
+ * All arrays are C-contiguous with pixel dimensions (height, width):
+ *   - 3-channel float32: colors, fallback, reference, result (feather/hard only)
+ *   - 1-channel float32: alpha, weight (feather/hard only), coverage, fallback_weight,
+ *     total (feather only), best (hard only)
+ *   - 1-channel uint16: contributors
+ *   - 1-channel uint8/bool: consistent (0 or 1)
+ *
+ * Returns 0 on success, negative error code on invalid arguments.
+ */
+int32_t of_mosaic_blend_accumulate_sample(
+    const float* colors,
+    const float* alpha,
+    const float* weight,
+    float* coverage,
+    float* fallback,
+    float* fallback_weight,
+    uint16_t* contributors,
+    float* reference,
+    uint8_t* consistent,
+    float* result,
+    float* total,
+    float* best,
+    int32_t height,
+    int32_t width,
+    int32_t mode,
+    int32_t num_threads = 0
+);
+
+/**
+ * Fused Laplacian pyramid level accumulation:
+ *   num[y, x, c] += layer[y, x, c] * weight[y, x]
+ *   den[y, x]    += weight[y, x]
+ *
+ * All arrays are C-contiguous float32 with dimensions (height, width, 3) or (height, width).
+ *
+ * Returns 0 on success, negative error code on invalid arguments.
+ */
+int32_t of_mosaic_pyramid_accum_level(
+    const float* layer,
+    const float* weight,
+    float* num,
+    float* den,
+    int32_t height,
+    int32_t width,
+    int32_t num_threads = 0
+);
+
+}  // namespace openfocus
