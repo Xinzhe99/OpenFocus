@@ -584,6 +584,11 @@ def timeseries_compare_qss(theme: str) -> str:
         ("QDialog#timeseriesCompareDialog", f"background-color: {t['bg']}; color: {t['text']};"),
         ("QFrame#tsPathsCard, QFrame#tsControlCard", f"background-color: {t['surface']}; border: 1px solid {t['border']}; border-radius: {RADIUS['md']}px;"),
         ('QLineEdit#tsPathInput[dropActive="true"]', f"background-color: {t['accentSoft']}; border: 2px dashed {t['accent']}; color: {t['accentSoftText']};"),
+        ("QScrollArea#tsPathChipsScroll, QWidget#tsPathChipsContainer", "background: transparent;"),
+        ("QFrame#tsPathChip", f"background-color: {t['accentSoft']}; border: 1px solid {t['border']}; border-radius: {RADIUS['sm']}px;"),
+        ("QLabel#tsPathChipLabel", f"color: {t['accentSoftText']}; background: transparent; font-size: {FONT['caption']}pt;"),
+        ("QToolButton#tsPathChipClose", f"background: transparent; border: none; color: {t['accentSoftText']}; padding: 0 2px; font-weight: {WEIGHT['semibold']};"),
+        ("QToolButton#tsPathChipClose:hover", f"background-color: {t['surfaceActive']}; border-radius: 3px; color: {t['text']};"),
     ])
 
 
