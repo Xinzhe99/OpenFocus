@@ -24,6 +24,7 @@
 #include "retouch_kernels_py.hpp"
 #include "simd_dispatch.hpp"
 #include "stack_ops_kernels_py.hpp"
+#include "stackmff_native_py.hpp"
 #include "stereo_3d_kernels_py.hpp"
 #include "surface_smooth_py.hpp"
 #include "timeseries_kernels_py.hpp"
@@ -125,6 +126,7 @@ NB_MODULE(_openfocus_native, m) {
     openfocus::register_openfocus_a_weber(m);
     openfocus::register_retouch_kernels(m);
     openfocus::register_stack_ops_kernels(m);
+    openfocus::register_stackmff_native(m);
     openfocus::register_stereo_3d_kernels(m);
     openfocus::register_surface_smooth_kernels(m);
     openfocus::register_timeseries_kernels(m);

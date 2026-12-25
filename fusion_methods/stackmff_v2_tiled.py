@@ -430,10 +430,11 @@ def _tiled_fusion_under_lease(input_source, img_resize, model_path, use_gpu, sho
         total_tiles = total
         progress_callback(done, total + 1)
 
+    depth_kwargs = {'smoothing': smoothing} if smoothing else {}
     depth, index = _tiled_depth_under_lease(
         source, model_path, use_gpu, should_cancel, execution_plan, thread_count, resource_preference,
         tile_size, tile_overlap, report_tile if progress_callback else None, 1, tile_grid_callback,
-        smoothing=smoothing)
+        **depth_kwargs)
     del depth
     if source_all_uint8 is None:
         source_all_uint8 = (source.items[0].dtype == np.uint8 if source.directory else

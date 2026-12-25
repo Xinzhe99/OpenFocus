@@ -57,6 +57,8 @@ add_library(
   cpp/retouch_kernels.cpp
   cpp/sensor_cleanup.cpp
   cpp/stack_ops_kernels.cpp
+  cpp/stackmff_v3_native.cpp
+  cpp/stackmff_v4_native.cpp
   cpp/stereo_3d_kernels.cpp
   cpp/surface_smooth.cpp
   cpp/timeseries_kernels.cpp
@@ -136,6 +138,7 @@ if(OPENFOCUS_BUILD_PYTHON)
     cpp/mosaic_kernels_py.cpp
     cpp/retouch_kernels_py.cpp
     cpp/stack_ops_kernels_py.cpp
+    cpp/stackmff_native_py.cpp
     cpp/stereo_3d_kernels_py.cpp
     cpp/surface_smooth_py.cpp
     cpp/timeseries_kernels_py.cpp

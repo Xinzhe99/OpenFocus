@@ -12,7 +12,7 @@ import cv2
 import numpy as np
 
 from fusion_methods._neural_state import (
-    _IN_NEURAL_WORKER, _LOCK, _LOG, _NATIVE_ORDER, _NEURAL_POOL_LOCK,
+    _BUILTIN_GPU_ORDER, _IN_NEURAL_WORKER, _LOCK, _LOG, _NATIVE_ORDER, _NEURAL_POOL_LOCK,
     _ORT_ORDER, _PROVIDER, _RuntimeResetError, _STATE,
     OPERATOR_PROFILE_DIR_ENV as OPERATOR_PROFILE_DIR_ENV,
     OPERATOR_PROFILE_ENV as OPERATOR_PROFILE_ENV,
@@ -28,8 +28,8 @@ if TYPE_CHECKING:
     from fusion_methods._neural_sessions import (
     _acquire_native_worker, _clear_sessions, _finish_traced_session, _handle_worker_lost, _is_v4_checkpoint,
     _mark_cpu_fallback, _memory_refusal, _record_fallback,
-    _run_native, _run_ort, _worker_covers_cuda_tile, candidate_devices, estimate_inference_bytes,
-    estimate_linear_device_bytes, refresh_accelerator_pack,
+    _run_logits_for_device, _run_native, _session, _worker_covers_cuda_tile, candidate_devices,
+    estimate_inference_bytes, estimate_linear_device_bytes, refresh_accelerator_pack,
 )
 
 
@@ -307,15 +307,18 @@ def actual_device_report():
 
 def cached_device():
     """Return the latest verified device, or None before probing."""
-    pack = _STATE.pack
-    return pack[0][0] if pack and pack[0] else _STATE.device
+    pack, native_cl = _STATE.pack, _STATE.native_opencl
+    return (pack[0][0] if pack and pack[0]
+            else 'OPENCL' if native_cl and native_cl[0] else _STATE.device)
 
 
 def is_accelerator(kind):
-    return kind in _ORT_ORDER or kind in _NATIVE_ORDER
+    return kind in _BUILTIN_GPU_ORDER or kind in _ORT_ORDER or kind in _NATIVE_ORDER
 
 
 def _adapter_name(kind):
+    if kind == 'OPENCL':
+        return _STATE.native_opencl[1] if _STATE.native_opencl and _STATE.native_opencl[0] else ''
     if kind in _NATIVE_ORDER:
         pack = _STATE.job_pack if _STATE.job_pack is not None else _STATE.pack
         return pack[2] if pack and kind in pack[0] else ''
@@ -324,7 +327,7 @@ def _adapter_name(kind):
 
 def display_name(kind, *, include_adapter=True):
     provider = {
-        'DIRECTML': 'DirectML', 'CUDA': 'CUDA', 'ROCM': 'ROCm',
+        'OPENCL': 'OpenCL Native', 'DIRECTML': 'DirectML', 'CUDA': 'CUDA', 'ROCM': 'ROCm',
         'OPENVINO': 'OpenVINO GPU', 'COREML': 'CoreML',
         'TENSORRT': 'TensorRT', 'TORCH_CUDA': 'PyTorch CUDA', 'TORCH_MPS': 'PyTorch MPS',
     }.get(kind, str(kind))
@@ -427,9 +430,9 @@ def logits(planes, path, device, threads, should_cancel=None):
         reset_invalidated = False
         if reason is None:
             try:
-                result, actual = (_run_native(planes, model, device, should_cancel, profile)
-                                  if device in _NATIVE_ORDER
-                                  else _run_ort(planes, path, device, threads, should_cancel, profile))
+                result, actual = _run_logits_for_device(
+                    planes, path, model, device, threads, should_cancel, profile,
+                    allow_builtin_cpu=_session is _DEFAULT_SESSION)
                 if actual == device:
                     break
                 placed_on_cpu, reason = result, 'all graph nodes were placed on CPU'
@@ -914,22 +917,12 @@ sys.modules[__name__].__class__ = _NeuralRuntimeModule
 def _bind_session_symbols():
     """Function-nested back-edge; the arch cycle graph counts only top-level imports."""
     from fusion_methods import _neural_sessions as _sessions
-    globals().update({name: getattr(_sessions, name) for name in (
-        '_CpuSession', '_ProfiledSession', '_acquire_native_worker', '_admit_native_pack',
-        '_clear_sessions', '_create_ort_session', '_describe_session', '_driver_adapter_name',
-        '_finish_evicted', '_finish_traced_session', '_handle_worker_lost', '_is_v4_checkpoint',
-        '_log_session_failure', '_lookup_session', '_mark_cpu_fallback', '_matches_v4_digest',
-        '_memory_refusal', '_pop_excess_sessions_locked', '_provider', '_record_fallback',
-        '_run_native', '_run_ort', '_session', '_session_key',
-        '_worker_covers_cuda_tile', 'apply_inference_budget', 'candidate_devices', 'estimate_inference_bytes',
-        'estimate_linear_device_bytes', 'estimate_linear_inference_bytes', 'finish_operator_traces', 'operator_trace_directory',
-        'prefer_v4_device', 'refresh_accelerator_pack', 'resolve_device', 'resolve_job_device',
-        'resolve_ort_device',
-    )})
+    globals().update({name: getattr(_sessions, name) for name in _sessions._RUNTIME_EXPORTS})
 
 
 _bind_session_symbols()
 
-# Snapshot aliases for the can_use_v4_gpu_direct guard; evaluated after the bind above.
+# Snapshot aliases for the can_use_v4_gpu_direct and built-in CPU guards; evaluated after the bind above.
 _DEFAULT_LOGITS = logits
 _DEFAULT_RUN_NATIVE = _run_native
+_DEFAULT_SESSION = _session
