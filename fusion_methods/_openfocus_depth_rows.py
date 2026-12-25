@@ -162,14 +162,14 @@ def _nb_select_activity_rows(activity, best, depth, votes, code, reciprocal, sta
             for x in range(width):
                 value = a_row[x]
                 v_row[x] += (np.int64(value) * r64) >> 32
-                if value > b_row[x]:
+                if value >= b_row[x]:
                     b_row[x], d_row[x] = value, code
     else:
         for y in range(start, stop):
             a_row, b_row, d_row = activity[y], best[y], depth[y]
             for x in range(width):
                 value = a_row[x]
-                if value > b_row[x]:
+                if value >= b_row[x]:
                     b_row[x], d_row[x] = value, code
 
 

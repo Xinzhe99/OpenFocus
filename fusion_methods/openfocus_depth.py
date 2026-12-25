@@ -327,13 +327,28 @@ def _half_jpeg_pass_workers(frames, target, thread_count):
     return max(1, min(int(plan.workers), _HALF_JPEG_PASS_WORKERS))
 
 
+OPENFOCUS_B_HALF_DEPTH_MIN_PIXELS = 0
+
+
+def openfocus_b_use_half_depth(height: int, width: int, img_resize=None) -> bool:
+    """Use half-resolution focus estimation whenever both axes support 2x decimation."""
+    if img_resize is not None:
+        return min(int(img_resize[0]), int(img_resize[1])) >= 2
+    return min(int(height), int(width)) >= 2
+
+
 def _build_guide_lut(hist, size):
-    threshold = int(np.float32(np.float32(size) * np.float32(0.009999999776482582)))
-    lo = int(np.searchsorted(np.cumsum(hist), threshold)) if threshold else 0
-    hi = (65535 - int(np.searchsorted(np.cumsum(hist[::-1]), threshold))) if threshold else 65535
-    positions = np.arange(4096, dtype=np.float64) * 65535.0 / 4095.0
-    span = max(hi - lo, 1)
-    return np.ascontiguousarray(65535.0 * np.sqrt(np.clip((positions - lo) / span, 0, 1)), dtype=np.float32)
+    bins1024 = np.asarray(hist, dtype=np.int64).reshape(1024, 64).sum(axis=1)
+    threshold = int(np.float32(np.float32(size) * np.float32(0.05)))
+    lo = int(np.searchsorted(np.cumsum(bins1024), threshold, side='left')) if threshold else 0
+    hi = (1023 - int(np.searchsorted(np.cumsum(bins1024[::-1]), threshold, side='left'))) if threshold else 1023
+    lo, hi = min(max(lo, 0), 1023), min(max(hi, 0), 1023)
+    span = max(1, (hi - lo) * 64)
+    low_norm = float(np.float32(lo * 64) / np.float32(65535.0))
+    gain = float(np.float32(65535.0) / np.float32(span))
+    x = np.arange(4096, dtype=np.float64) / 4095.0
+    t = np.clip((x - low_norm) * gain, 0.0, 1.0)
+    return np.ascontiguousarray(65535.0 * np.sqrt(t), dtype=np.float32)
 
 
 def _depth_radii(kernel_size):
@@ -823,11 +838,18 @@ def depth_map(frames, img_resize, kernel_size, smoothing, should_cancel,
     shape = frames[0].shape[:2] if img_resize is None else (int(img_resize[1]), int(img_resize[0]))
     step = 65535 // (len(frames) - 1)
 
-    if gpu is not None and half_resolution:
+    if gpu is not None:
+        import inspect
         from fusion_methods._openfocus_gpu import GpuError, log_fallback
         streaming_gpu = bool(getattr(getattr(gpu, 'device_ingest', None), 'is_streaming', False))
         try:
-            kw = {'live_preview': _live_preview, **({} if preserve_detail else {'preserve_detail': False})}
+            params = inspect.signature(gpu.full_depth).parameters
+            has_varkw = any(p.kind is inspect.Parameter.VAR_KEYWORD for p in params.values())
+            kw = {'live_preview': _live_preview}
+            if not preserve_detail and ('preserve_detail' in params or has_varkw):
+                kw['preserve_detail'] = False
+            if not half_resolution and ('half_resolution' in params or has_varkw):
+                kw['half_resolution'] = False
             accelerated = gpu.full_depth(frames, shape, img_resize, kernel_size, smoothing, feather,
                                          should_cancel, progress_callback, **kw)
         except GpuError as exc:
@@ -840,9 +862,6 @@ def depth_map(frames, img_resize, kernel_size, smoothing, should_cancel,
             return _finish_depth_output(accelerated, step, cancel, gpu, device_callback, return_codes)
         if streaming_gpu:
             raise GpuError('OpenFocus B streaming device ingest requires GPU full-depth workspace')
-    elif getattr(getattr(gpu, 'device_ingest', None), 'is_streaming', False):
-        from fusion_methods._openfocus_gpu_base import GpuError
-        raise GpuError('OpenFocus B streaming device ingest requires GPU half-resolution depth')
 
     smooth = _smooth_param(smoothing)
     native = __import__('core._native', fromlist=['load_native']).load_native() if _depth_native_hooks_default() else None

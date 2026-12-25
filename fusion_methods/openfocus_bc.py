@@ -136,6 +136,9 @@ def _merge_codes(accumulator, current, depth, index, count, should_cancel,
     ))
     return None
 
+
+_DEFAULT_MERGE_CODES = _merge_codes
+
 def _output_codes(codes, frames, should_cancel, *, source_scale=1):
     from fusion_methods.openfocus_ab import _check_cancel
     is_8bit = all(frame.dtype == np.uint8 for frame in frames)
@@ -628,21 +631,113 @@ def openfocus_b_impl(input_source, img_resize=None, kernel_size: int = 17, threa
             depth_proxies.close()
             del depth_proxies
     else:
-        # When every frame can decode at 1/2 DCT scale, run the depth pass on
-        # those half-resolution planes with the same quality
-        # contract as the depth-proxy path above instead of full-resolution decodes.
-        from fusion_methods.openfocus_depth import _half_jpeg_pass_eligible
-        half_jpeg_shortcut = (depth_override is None and img_resize is None
+        from fusion_methods.openfocus_depth import _half_jpeg_pass_eligible, openfocus_b_use_half_depth
+        use_half_depth = depth_override is None and openfocus_b_use_half_depth(shape[0], shape[1], img_resize)
+        half_jpeg_shortcut = (use_half_depth and img_resize is None
                               and all(_half_jpeg_pass_eligible(frame) for frame in frames))
         depth = _depth(frames, shape, img_resize, kernel_size, smoothing * (5.0 / 1.2),
                        should_cancel, depth_override, thread_count, depth_progress,
-                       return_codes=True, half_resolution=True,
-                       preserve_detail=not half_jpeg_shortcut,
+                       return_codes=True, half_resolution=use_half_depth,
+                       preserve_detail=bool(use_half_depth and not half_jpeg_shortcut),
                        feather=feather, use_gpu=use_gpu, gpu=gpu, live_preview=live_preview,
                        depth_override_is_codes=_depth_override_is_codes)
     if gpu is not None and gpu.failed:
         gpu = None
     is_8bit = all(frame.dtype == np.uint8 for frame in frames)
+    channels = 1 if len(shape) == 2 else int(shape[2])
+    km, dm = sys.modules.get('fusion_methods._openfocus_kernels'), sys.modules.get('fusion_methods._openfocus_depth_rows')
+    merge_hooks_default = (
+        _merge_codes is _DEFAULT_MERGE_CODES
+        and (km is None or km.merge_rows is getattr(km, '_DEFAULT_MERGE_ROWS', None))
+        and (dm is None or dm.merge_active_rows is getattr(dm, '_DEFAULT_MERGE_ACTIVE_ROWS', None))
+    )
+    from fusion_methods._openfocus_gpu import Merge as _GpuMerge
+    rf = getattr(_GpuMerge, 'resident_frame', None)
+    bm = getattr(_GpuMerge, 'begin_merge', None)
+    gpu_merge_unpatched = (
+        (rf is None or getattr(rf, '__qualname__', '') == 'Merge.resident_frame')
+        and (bm is None or getattr(bm, '__qualname__', '') == 'Merge.begin_merge')
+    )
+    if merge_hooks_default and gpu_merge_unpatched and depth.dtype == np.uint16 and count >= 2 and channels in (1, 3, 4):
+        from core._native import load_native
+        can_gpu_pyr = (
+            gpu is not None and not gpu.failed
+            and type(gpu) is _GpuMerge
+            and 'resident_frame' not in gpu.__dict__
+            and 'begin_merge' not in gpu.__dict__
+        )
+        pyr_output = None
+        if can_gpu_pyr:
+            from fusion_methods._openfocus_gpu_b_pyr import GpuBPyramidMerge
+            try:
+                source_frames.SOURCE_CACHE.clear()
+                pyr_output = GpuBPyramidMerge().fuse(
+                    frames, depth, shape, img_resize, should_cancel,
+                    progress_callback, activity_steps, total,
+                    live_preview=live_preview, device_ingest=device_ingest,
+                    device_epilogue=device_epilogue,
+                )
+                gpu.used = True
+            except GpuError as exc:
+                if getattr(device_ingest, 'is_streaming', False):
+                    raise
+                gpu.failed = True
+                log_fallback(exc)
+                gpu = None
+        if pyr_output is None and (gpu is None or gpu.failed):
+            if getattr(device_ingest, 'is_streaming', False):
+                raise GpuError('OpenFocus B streaming device ingest requires GPU-resident merge')
+            native = load_native()
+            if native is not None and hasattr(native, 'OpenFocusBPyramidSession'):
+                height, width = int(shape[0]), int(shape[1])
+                n_threads = max(1, _row_workers())
+                source_frames.SOURCE_CACHE.clear()
+                session = native.OpenFocusBPyramidSession(
+                    height, width, channels, np.ascontiguousarray(depth, dtype=np.uint16), count, n_threads,
+                    bool(is_8bit),
+                )
+                prepared_iter = None
+                try:
+                    def _prepare_b_pyr(_index, frame, cancelled):
+                        _check_cancel(cancelled)
+                        with source_frames.without_source_cache_growth(), source_frames.without_storing_resolved_frames():
+                            pixels, scale = _source_codes(frame, img_resize, cancelled)
+                        if tuple(pixels.shape) != tuple(shape):
+                            raise ValueError('OpenFocus B requires frames with matching shapes')
+                        return np.ascontiguousarray(pixels)
+
+                    prepared_iter = _frame_prefetch._iter_prefetched(
+                        frames, _prepare_b_pyr, enabled=count >= 2 and n_threads >= 2,
+                        should_cancel=should_cancel, max_in_flight=2,
+                    )
+                    for index, pixels in prepared_iter:
+                        _check_cancel(should_cancel)
+                        session.merge_frame(_as_nd(pixels), int(index), n_threads)
+                        del pixels
+                        if live_preview is not None:
+                            live_preview.show_blend(depth, index, count)
+                        if progress_callback is not None:
+                            progress_callback(activity_steps + index + 1, total)
+                    _check_cancel(should_cancel)
+                    pyr_output = create_frame(shape, np.uint8 if is_8bit else np.float32)
+                    session.finalize(_as_nd(pyr_output), bool(is_8bit), n_threads)
+                finally:
+                    if prepared_iter is not None:
+                        prepared_iter.close()
+                    session.release()
+        if pyr_output is not None:
+            if focus_callback is not None:
+                focus_callback(depth, (65535 // (count - 1)) * (count - 1))
+            del depth
+            source_frames.SOURCE_CACHE.clear()
+            _check_cancel(should_cancel)
+            if progress_callback is not None:
+                progress_callback(total, total)
+            _check_cancel(should_cancel)
+            if device_callback is not None:
+                from fusion_methods._openfocus_gpu import device_status
+                device_callback(device_status(gpu_state))
+            return pyr_output
     active = tiles = result = output = None
     spans = None
     can_gpu_band = False

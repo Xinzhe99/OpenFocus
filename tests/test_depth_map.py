@@ -640,8 +640,7 @@ def test_openfocus_c_records_finest_detail_winners(use_gpu, monkeypatch):
     assert len(maps) == 1
     positions, scale = maps[0]
     assert scale == 2
-    np.testing.assert_array_equal(positions[1:-1, 1:-1], 1)
-    np.testing.assert_array_equal(positions[[0, -1]], 0)
+    np.testing.assert_array_equal(positions, 1)
     if use_gpu:
         assert devices[0].startswith('OpenCL: ')
 

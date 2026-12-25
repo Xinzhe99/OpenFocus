@@ -31,8 +31,8 @@ from core.multi_focus_fusion import MultiFocusFusion  # noqa: E402
 
 ALGORITHMS = ('openfocus_a', 'openfocus_b', 'openfocus_c', 'guided_filter',
               'gfgfgf', 'dct', 'dtcwt')
-HARD_SELECTION = ('openfocus_c', 'gfgfgf', 'dct')
-BLENDING = ('openfocus_a', 'openfocus_b', 'guided_filter', 'dtcwt')
+HARD_SELECTION = ('gfgfgf', 'dct')
+BLENDING = ('openfocus_a', 'openfocus_b', 'openfocus_c', 'guided_filter', 'dtcwt')
 
 DARK = np.array([28.0, 32.0, 38.0])
 BRIGHT = np.array([215.0, 170.0, 45.0])
@@ -147,7 +147,8 @@ def test_uint16_domain_and_quantize_roundtrip(algorithm):
     np.testing.assert_allclose(center, np.array(color) / 257.0, atol=0.02)
     quantized = quantize_fuse_output(out, True)
     assert quantized.dtype == np.uint16
-    assert np.array_equal(quantized[16, 16], np.array(color, np.uint16))
+    tol = 1 if algorithm == 'openfocus_c' else 0
+    assert int(np.abs(quantized[16, 16].astype(np.int32) - np.array(color, np.int32)).max()) <= tol
 
 
 # ---------------------------------------------------------------- parameters
@@ -237,10 +238,9 @@ def test_cpu_gpu_parity_uint16_and_gray(algorithm):
     from fusion_methods import _openfocus_gpu
     stack16 = [frame.astype(np.uint16) * 257 for frame in _noisy_stack(4, 64, 64, np.uint8, 41)]
     cpu16, gpu16 = _fuse(algorithm, stack16), _fuse(algorithm, stack16, use_gpu=True)
-    if algorithm == 'openfocus_a':
-        # The fixed A exits uint16 stacks through the float32 [0, 255] domain;
-        # its NumPy response mirror may differ from the OpenCL kernels by a few
-        # float32 ulps.
+    if algorithm in ('openfocus_a', 'openfocus_c'):
+        # Float32 [0, 255] exits from power-law blending may differ between CPU
+        # and OpenCL kernels by a few float32 ulps.
         np.testing.assert_allclose(cpu16, gpu16, rtol=1e-5, atol=1e-3)
     else:
         assert np.array_equal(cpu16, gpu16), f'{algorithm} uint16 CPU/OpenCL divergence'

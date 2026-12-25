@@ -205,33 +205,153 @@ def _a_bilinear_up(plane, shape):
     return (bottom - top) * fy + top
 
 
+def _a_gamma_curve(blend_smoothing: float, size: int = 1000) -> np.ndarray:
+    """Power-law relative-opacity weighting LUT with exponent (11 - smoothing)."""
+    s = max(0.0, min(10.0, float(blend_smoothing)))
+    exponent = 11.0 - s
+    x = np.arange(size, dtype=np.float64) / float(size - 1)
+    return np.power(x, exponent).astype(np.float32)
+
+
+def _a_interp_curve(curve: np.ndarray, x: np.ndarray) -> np.ndarray:
+    xf = np.clip(np.asarray(x, dtype=np.float32), np.float32(0.0), np.float32(1.0))
+    last = curve.size - 1
+    pos = xf * np.float32(last)
+    ix = np.clip(pos.astype(np.int32), 0, last)
+    ix1 = np.minimum(ix + 1, last)
+    delta = pos - ix.astype(np.float32)
+    return np.where(delta == np.float32(0.0), curve[ix],
+                    (np.float32(1.0) - delta) * curve[ix] + delta * curve[ix1]).astype(np.float32)
+
+
+def _a_gray16_from_f32(frame: np.ndarray, *, from_u8: bool = False) -> np.ndarray:
+    """Convert float32 [0, 255] frame to equal-channel uint16 luminance."""
+    scale = np.float32(256.0 if from_u8 else 257.0)
+    arr = np.clip(np.rint(np.asarray(frame, dtype=np.float32) * scale), 0.0, 65535.0).astype(np.uint16)
+    if arr.ndim == 2:
+        return arr
+    if arr.shape[2] == 1:
+        return arr[:, :, 0]
+    total = arr[:, :, 0].astype(np.uint32) + arr[:, :, 1].astype(np.uint32) + arr[:, :, 2].astype(np.uint32)
+    return (total // np.uint32(3)).astype(np.uint16)
+
+
+def _a_weber_gray16(frame, source_dtype, use_half=True):
+    """Full-res uint16 gray plane matching the Weber C++ gray formulas."""
+    frame = np.asarray(frame, dtype=np.float32)
+    dtype = np.dtype(source_dtype) if source_dtype is not None else frame.dtype
+    if dtype == np.uint8:
+        raw = np.clip(np.rint(frame), 0.0, 255.0).astype(np.uint16)
+        if raw.ndim == 2:
+            return (raw.astype(np.uint32) << 8).astype(np.uint16)
+        count = raw.shape[2]
+        if count == 1:
+            return (raw[:, :, 0].astype(np.uint32) << 8).astype(np.uint16)
+        total = raw[:, :, 0].astype(np.uint32) + raw[:, :, 1].astype(np.uint32)
+        if count == 2:
+            return ((total // np.uint32(3)) * np.uint32(256)).astype(np.uint16)
+        total += raw[:, :, 2].astype(np.uint32)
+        if use_half:
+            return (total * np.uint32(85)).astype(np.uint16)
+        return ((total * np.uint32(256)) // np.uint32(3)).astype(np.uint16)
+    if dtype == np.uint16:
+        raw = np.clip(np.rint(frame * np.float32(257.0)), 0.0, 65535.0).astype(np.uint16)
+        if raw.ndim == 2:
+            return raw
+        count = raw.shape[2]
+        if count == 1:
+            return raw[:, :, 0]
+        total = raw[:, :, 0].astype(np.uint32) + raw[:, :, 1].astype(np.uint32)
+        if count == 2:
+            return (total // np.uint32(3)).astype(np.uint16)
+        total += raw[:, :, 2].astype(np.uint32)
+        if use_half:
+            return ((total * np.uint32(85)) >> 8).astype(np.uint16)
+        return (total // np.uint32(3)).astype(np.uint16)
+    arr = np.clip(np.rint(frame * np.float32(257.0)), 0.0, 65535.0).astype(np.uint16)
+    if arr.ndim == 2:
+        return arr
+    count = arr.shape[2]
+    if count == 1:
+        return arr[:, :, 0]
+    total = arr[:, :, 0].astype(np.uint32) + arr[:, :, 1].astype(np.uint32)
+    if count >= 3:
+        total += arr[:, :, 2].astype(np.uint32)
+    return (total // np.uint32(3)).astype(np.uint16)
+
+def _a_q8_up(plane, shape):
+    """Q8 corner-aligned bilinear upsample of a uint16 half-res opacity plane."""
+    height, width = shape
+    if plane.shape == (height, width):
+        return plane.astype(np.float32)
+    hh, hw = plane.shape
+    ys = np.arange(height, dtype=np.float32) * np.float32(0.5)
+    ys = np.minimum(ys, np.float32(hh) - np.float32(1.001))
+    ys = np.maximum(ys, np.float32(0.0))
+    iy = ys.astype(np.int32)
+    iy1 = np.minimum(iy + 1, hh - 1)
+    dy = ((ys - iy.astype(np.float32)) * np.float32(256.0)).astype(np.int32)
+    idy = 256 - dy
+    xs = np.arange(width, dtype=np.float32) * np.float32(0.5)
+    xs = np.minimum(xs, np.float32(hw) - np.float32(1.001))
+    xs = np.maximum(xs, np.float32(0.0))
+    ix = xs.astype(np.int32)
+    ix1 = np.minimum(ix + 1, hw - 1)
+    dx = ((xs - ix.astype(np.float32)) * np.float32(256.0)).astype(np.int32)
+    idx = 256 - dx
+    out = np.empty((height, width), np.float32)
+
+    def sample_rows(start, stop):
+        rows = slice(start, stop)
+        y0, y1 = iy[rows], iy1[rows]
+        dyb, idyb = dy[rows], idy[rows]
+        v00 = plane[y0[:, None], ix[None, :]].astype(np.int64)
+        v01 = plane[y0[:, None], ix1[None, :]].astype(np.int64)
+        v10 = plane[y1[:, None], ix[None, :]].astype(np.int64)
+        v11 = plane[y1[:, None], ix1[None, :]].astype(np.int64)
+        top = v00 * idx[None, :].astype(np.int64) + v01 * dx[None, :].astype(np.int64)
+        bot = v10 * idx[None, :].astype(np.int64) + v11 * dx[None, :].astype(np.int64)
+        out[rows] = (((top * idyb[:, None].astype(np.int64)) + (bot * dyb[:, None].astype(np.int64))) >> 16).astype(np.float32)
+
+    for start in range(0, height, 128):
+        sample_rows(start, min(start + 128, height))
+    return out
+
 def _weber_burt_response(gray, radius, blend_smoothing, should_cancel, check_cancel):
-    """Weber-normalized Burt pyramid response with optional spatial smoothing."""
-    height, width = gray.shape
-    score = create_frame((height, width), np.float32)
-    score[...] = 0
-    shapes, last_weight = _pyramid_plan(gray.shape, radius)
-    fraction = np.float32(last_weight / 2048.0)
-    current = gray
-    for level in range(len(shapes) - 1):
+    """Single-scale normalized-difference opacity plane, sampled full-res float32."""
+    from fusion_methods._openfocus_axes import half_gray_axes
+    from fusion_methods._openfocus_depth_rows import activity_rows
+    from fusion_methods._openfocus_resample import half_gray
+    from fusion_methods.openfocus_depth import _filter
+
+    def _cancel():
         check_cancel(should_cancel)
-        channel_height, channel_width = current.shape
-        reduced = _a_down2_f32(current)
-        expanded = _a_bilinear_up(reduced, (channel_height, channel_width))
-        laplacian = np.abs(current - expanded)
-        laplacian /= np.maximum(current, expanded) + np.float32(12.0)
-        if level == len(shapes) - 2 and last_weight != 2048:
-            laplacian *= fraction
-        if level:
-            score += _a_bilinear_up(laplacian, (height, width))
-        else:
-            score += laplacian
-        current = reduced
-        del expanded, laplacian
-    if blend_smoothing > 0 and min(height, width) >= 4:
-        _a_iir_smooth_f32(score, _a_smooth_radius(height, width, blend_smoothing))
-    np.maximum(score, np.float32(1e-6), out=score)
-    return score
+
+    if gray.dtype == np.uint16:
+        gray16 = gray
+    else:
+        gray16 = np.clip(np.rint(np.asarray(gray, dtype=np.float32) * np.float32(257.0)), 0.0, 65535.0).astype(np.uint16)
+    height, width = gray16.shape
+    use_half = min(height, width) >= 2
+    if use_half:
+        gray_half = half_gray(gray16, should_cancel, axes=half_gray_axes(height, width))
+    else:
+        gray_half = gray16
+    extent = np.float32(max(gray_half.shape))
+    param = float(np.float64(max(1, int(radius))) * np.float64(np.float32(0.075)))
+    fine_px = np.float32(extent * np.float32(param * 0.5) / np.float32(100.0))
+    coarse_px = np.float32(extent * np.float32(param * 2.0) / np.float32(100.0))
+    fine = _filter(gray_half, fine_px, _cancel)
+    diff = create_frame(gray_half.shape, np.uint16)
+    h = gray_half.shape[0]
+    for start in range(0, h, 128):
+        _cancel()
+        activity_rows(gray_half, fine, diff, start, min(start + 128, h))
+    del fine
+    opacity = _filter(diff, coarse_px, _cancel, overwrite=True)
+    if use_half:
+        return _a_q8_up(opacity, gray16.shape)
+    return opacity.astype(np.float32)
 
 # Hook-safety baselines: the native path bypasses the Python kernel seams, so
 # _weber_native dispatches only while these module-level symbols are pristine.
@@ -277,7 +397,7 @@ def _hard_selection_factory(frames, frame):
         return create_disk_frame
     return create_frame
 
-def _hard_preview_rgb(weight_sum, accum):
+def _hard_preview_rgb(weight_sum, accum, u8_domain=False):
     """uint8 running weighted mean, matching the hard-mode finalization exit."""
     rgb = np.empty(accum.shape, np.uint8)
 
@@ -285,10 +405,13 @@ def _hard_preview_rgb(weight_sum, accum):
         band = slice(start, stop)
         denominator = np.maximum(weight_sum[band], np.float32(1e-12))
         values = accum[band] / (denominator[:, :, None] if accum.ndim == 3 else denominator)
-        rgb[band] = np.clip(np.rint(values), 0, 255).astype(np.uint8)
+        if u8_domain:
+            rgb[band] = ((np.clip(values, 0.0, 65535.0).astype(np.uint16)) >> 8).astype(np.uint8)
+        else:
+            rgb[band] = np.clip(np.rint(values), 0, 255).astype(np.uint8)
 
     run_bands(accum.shape[0], 128, rows,
-              scratch_bytes=min(128, accum.shape[0]) * accum.shape[1] * (8 + 4 * accum.ndim))
+              scratch_bytes=min(128, accum.shape[0]) * accum.shape[1] * (8 + 4 * accum.ndim + (2 * accum.ndim if u8_domain else 0)))
     return rgb
 
 def _writeback_selection(*planes):
@@ -311,7 +434,7 @@ def _weber_native(frames):
         return None
     for frame in frames:
         ndim = len(frame.shape)
-        if ndim not in (2, 3) or (ndim == 3 and frame.shape[2] not in (1, 3)) \
+        if ndim not in (2, 3) or (ndim == 3 and frame.shape[2] not in (1, 3, 4)) \
                 or frame.dtype not in (np.uint8, np.uint16, np.float32):
             return None
     return native
@@ -476,6 +599,8 @@ def openfocus_a_impl(input_source, img_resize=None, kernel_size: int = 17, threa
                 return output
             del output
 
+    is_8bit = all(getattr(frame, 'dtype', None) == np.uint8 for frame in frames)
+
     def produce_response(index, cancelled):
         source = frames[index]
         with without_source_cache_growth(), without_storing_resolved_frames():
@@ -486,8 +611,9 @@ def openfocus_a_impl(input_source, img_resize=None, kernel_size: int = 17, threa
         source = frames[index]
         with without_source_cache_growth(), without_storing_resolved_frames():
             frame = openfocus_ab._prepare_frame(source, img_resize, cancelled)
-        return frame, _weber_burt_response(_a_gray_f32(frame), radius, blend_smoothing,
-                                           cancelled, _check_cancel)
+        use_half = min(frame.shape[0], frame.shape[1]) >= 2
+        gray16 = _a_weber_gray16(frame, getattr(source, 'dtype', None), use_half)
+        return frame, _weber_burt_response(gray16, radius, blend_smoothing, cancelled, _check_cancel)
 
     def produce(index, cancelled):
         source = frames[index]
@@ -630,30 +756,39 @@ def openfocus_a_impl(input_source, img_resize=None, kernel_size: int = 17, threa
                 del _norm_soft
             del log_max, denom
         else:
+            gamma_lut = _a_gamma_curve(blend_smoothing)
+
             def accumulate(start, stop, frame, score, first):
                 _check_cancel(should_cancel)
                 rows = slice(start, stop)
                 current, weights, values = max_score[rows], weight_sum[rows], accum[rows]
+                cur = score[rows]
+                pixels = frame[rows]
+                if is_8bit:
+                    pixels = pixels * np.float32(256.0)
                 if first:
-                    np.copyto(current, score[rows])
+                    np.copyto(current, cur)
                     weights[...] = np.float32(1.0)
-                    np.copyto(values, frame[rows])
+                    np.copyto(values, pixels)
                     return
-                ratio = np.minimum(current / score[rows], np.float32(1.0))
-                square = ratio * ratio
-                fourth = square * square
-                eighth = fourth * fourth
-                decay = np.where(score[rows] > current, eighth * eighth, np.float32(1.0))
-                weights *= decay
-                values *= decay[:, :, None] if frame.ndim == 3 else decay
-                np.maximum(current, score[rows], out=current)
-                ratio = score[rows] / current
-                square = ratio * ratio
-                fourth = square * square
-                eighth = fourth * fourth
-                weight = eighth * eighth
+                weaker = cur < current
+                ratio_w = np.zeros_like(cur)
+                np.divide(cur, current, out=ratio_w, where=weaker & (current > 0))
+                w_weaker = _a_interp_curve(gamma_lut, ratio_w)
+                ratio_s = np.zeros_like(cur)
+                np.divide(current, cur, out=ratio_s, where=(~weaker) & (cur > 0))
+                decay_s = np.where(cur == 0, np.float32(1.0), _a_interp_curve(gamma_lut, ratio_s))
+                scale = np.where(weaker, np.float32(1.0), decay_s)
+                weight = np.where(weaker, w_weaker, np.float32(1.0))
+                weights *= scale
                 weights += weight
-                values += (weight[:, :, None] if frame.ndim == 3 else weight) * frame[rows]
+                if frame.ndim == 3:
+                    values *= scale[:, :, None]
+                    values += weight[:, :, None] * pixels
+                else:
+                    values *= scale
+                    values += weight * pixels
+                np.maximum(current, cur, out=current)
 
             max_score = weight_sum = accum = None
             for index, (frame, score) in produced:
@@ -669,14 +804,15 @@ def openfocus_a_impl(input_source, img_resize=None, kernel_size: int = 17, threa
                     native.of_a_weber_process_frame(np.ascontiguousarray(frame), _as_nd(max_score),
                                                     _as_nd(weight_sum), _as_nd(accum), int(radius),
                                                     float(blend_smoothing), bool(index == 0),
-                                                    int(thread_count or 0), weber_ws)
+                                                    int(thread_count or 0), weber_ws,
+                                                    u8_domain=bool(is_8bit))
                 else:
                     run_bands(frame.shape[0], 128, lambda s, e, _f=frame, _sc=score, _first=(index == 0): accumulate(s, e, _f, _sc, _first),
-                              scratch_bytes=min(128, frame.shape[0]) * frame.shape[1] * 32)
+                              scratch_bytes=min(128, frame.shape[0]) * frame.shape[1] * (32 + (4 * (frame.shape[2] if frame.ndim == 3 else 1) if is_8bit else 0)))
                 if live_preview is not None:
                     _check_cancel(should_cancel)
                     if live_preview.ready() and live_preview.publishes_rgb:
-                        published = live_preview.show_rgb(_hard_preview_rgb(weight_sum, accum), index, len(frames))
+                        published = live_preview.show_rgb(_hard_preview_rgb(weight_sum, accum, u8_domain=is_8bit), index, len(frames))
                     else:
                         published = False
                     if not published:
@@ -695,22 +831,23 @@ def openfocus_a_impl(input_source, img_resize=None, kernel_size: int = 17, threa
     if hard:
         from core.source_frames import SOURCE_CACHE
 
-        is_u8 = all(getattr(frame, 'dtype', None) == np.uint8 for frame in frames)
-        result = create_frame(accum.shape, np.uint8 if is_u8 else np.float32)
+        result = create_frame(accum.shape, np.uint8 if is_8bit else np.float32)
         if native is not None:
             native.of_a_weber_finalize(_as_nd(accum), _as_nd(weight_sum), _as_nd(result),
-                                       int(thread_count or 0))
+                                       int(thread_count or 0), u8_domain=bool(is_8bit))
         else:
             def finalize(start, stop):
                 _check_cancel(should_cancel)
                 rows = slice(start, stop)
                 denominator = np.maximum(weight_sum[rows], np.float32(1e-12))
                 values = accum[rows] / (denominator[:, :, None] if accum.ndim == 3 else denominator)
-                result[rows] = (np.clip(np.rint(values), 0, 255).astype(np.uint8) if is_u8
-                                else np.clip(values, 0.0, 255.0))
+                if is_8bit:
+                    result[rows] = ((np.clip(values, 0.0, 65535.0).astype(np.uint16)) >> 8).astype(np.uint8)
+                else:
+                    result[rows] = np.clip(values, 0.0, 255.0)
 
             run_bands(accum.shape[0], 128, finalize,
-                      scratch_bytes=min(128, accum.shape[0]) * accum.shape[1] * (8 + 4 * accum.ndim))
+                      scratch_bytes=min(128, accum.shape[0]) * accum.shape[1] * (8 + 4 * accum.ndim + (2 * accum.ndim if is_8bit else 0)))
         _writeback_selection(result)
         del max_score, weight_sum, accum
         SOURCE_CACHE.clear()
