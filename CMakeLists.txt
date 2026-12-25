@@ -1,6 +1,8 @@
 cmake_minimum_required(VERSION 3.18)
 project(openfocus_native LANGUAGES CXX)
 
+set(CMAKE_AUTOMOC ON)
+
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_EXTENSIONS OFF)
@@ -8,6 +10,7 @@ set(CMAKE_CXX_EXTENSIONS OFF)
 option(OPENFOCUS_BUILD_PYTHON "Build the _openfocus_native Python extension" ON)
 option(OPENFOCUS_BUILD_NATIVE_CLI "Build the standalone pure-C++17 openfocus-native CLI" OFF)
 option(OPENFOCUS_BUILD_C_API_SHARED "Build libopenfocus_c shared library exposing openfocus_c_api.h" OFF)
+option(OPENFOCUS_BUILD_NATIVE_GUI "Build the native Qt6 C++ desktop GUI" OFF)
 
 set(OPENFOCUS_NATIVE_VERSION "0.0.0")
 if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/constants.py")
@@ -190,6 +193,29 @@ if(OPENFOCUS_BUILD_C_API_SHARED)
     SOVERSION 1
   )
   add_custom_target(openfocus_c_shared DEPENDS openfocus_c)
+endif()
+if(OPENFOCUS_BUILD_NATIVE_GUI)
+  find_package(Threads REQUIRED)
+  find_package(Qt6 COMPONENTS Core Gui Widgets REQUIRED)
+  add_executable(
+    openfocus-gui
+    WIN32
+    cpp/native_gui_main.cpp
+  )
+  target_link_libraries(
+    openfocus-gui
+    PRIVATE
+    openfocus_core
+    Threads::Threads
+    Qt6::Core
+    Qt6::Gui
+    Qt6::Widgets
+  )
+  target_compile_definitions(
+    openfocus-gui
+    PRIVATE
+    "OPENFOCUS_NATIVE_VERSION=\"${OPENFOCUS_NATIVE_VERSION}\""
+  )
 endif()
 
 if(MSVC)
