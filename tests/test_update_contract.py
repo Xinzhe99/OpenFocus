@@ -899,3 +899,44 @@ def test_corrupt_note_cache_does_not_break_update_startup(manager, monkeypatch, 
     finally:
         restored._idle_timer.stop()
         restored.deleteLater()
+
+
+def test_failed_quiet_check_does_not_poison_cooldown_and_schedules_retry(manager, qapp, monkeypatch):
+    from utils import settings_store
+
+    callbacks = []
+    monkeypatch.setattr(updater, "check_async", lambda version, callback, **kwargs: callbacks.append(callback))
+    manager.start_idle()
+    assert len(callbacks) == 1
+    assert settings_store.get_settings().value(settings_store.LAST_UPDATE_CHECK_KEY, None) is None
+
+    callbacks[0]("error", "", updater.RELEASES_PAGE_URL)
+    qapp.processEvents()
+    assert settings_store.get_settings().value(settings_store.LAST_UPDATE_CHECK_KEY, None) is None
+    assert manager._check_timer.isActive()
+    assert manager._check_timer.interval() == um.ERROR_RETRY_S * 1000
+
+    # Because the failed check did not stamp the cooldown, a subsequent quiet check runs immediately.
+    manager.check(quiet=True)
+    assert len(callbacks) == 2
+    callbacks[1]("latest", "", updater.RELEASES_PAGE_URL)
+    qapp.processEvents()
+    assert float(settings_store.get_settings().value(settings_store.LAST_UPDATE_CHECK_KEY, 0) or 0) > 0
+    assert manager._check_timer.interval() == um.CHECK_INTERVAL_S * 1000
+
+
+def test_throttled_startup_check_schedules_remaining_cooldown(manager, monkeypatch):
+    from utils import settings_store
+
+    now = 1_800_000_000.0
+    remaining = 1800.0
+    settings_store.get_settings().setValue(
+        settings_store.LAST_UPDATE_CHECK_KEY, now - (um.CHECK_INTERVAL_S - remaining),
+    )
+    calls = []
+    monkeypatch.setattr(updater, "check_async", lambda *a, **kw: calls.append(a))
+    monkeypatch.setattr(time, "time", lambda: now)
+    manager.start_idle()
+    assert calls == []
+    assert manager._check_timer.isActive()
+    assert abs(manager._check_timer.interval() - int((remaining + 1.0) * 1000)) <= 1000

@@ -227,9 +227,9 @@ def _publish_aligned_stack(output_dir, stem, extension, frames, filenames, loade
     finally:
         if len(written) != len(frames):
             for path in written:
-                with suppress(FileNotFoundError):
+                with suppress(OSError):
                     os.unlink(path)
-            with suppress(FileNotFoundError):
+            with suppress(OSError):
                 os.rmdir(directory)
     return directory, len(written)
 

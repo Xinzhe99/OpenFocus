@@ -406,9 +406,9 @@ class ExportManager:
         if is_qobject_alive(dialog):
             if pixel:
                 dialog.finish()
-                dialog.deleteLater()
             else:
                 dialog.close()
+            dialog.deleteLater()
 
     def _complete_async_export(
         self, *, feature: str, success: bool, message: str, started_at=None,
