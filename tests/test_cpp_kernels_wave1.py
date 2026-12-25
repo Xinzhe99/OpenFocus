@@ -1,0 +1,428 @@
+"""Parity and edge-case tests for the Wave-1 native C++17 kernels."""
+from __future__ import annotations
+
+import numpy as np
+import pytest
+
+
+def _disable_native(monkeypatch):
+    import core._native as native_mod
+    monkeypatch.setattr(native_mod, "load_native", lambda: None)
+
+
+def _rng(seed=20261226):
+    return np.random.default_rng(seed)
+
+
+# --- Retouch tone/brush/similarity/dab kernels --------------------------------
+
+@pytest.mark.parametrize("dtype", [np.uint8, np.uint16, np.float32])
+@pytest.mark.parametrize("shape", [(24, 31), (24, 31, 3), (24, 31, 4)])
+def test_retouch_adjust_tones_matches_fallback(monkeypatch, dtype, shape):
+    from utils.retouch import adjust_tones
+    rng = _rng()
+    peak = 65535.0 if dtype == np.uint16 else 255.0
+    img = rng.uniform(0.0, peak, shape).astype(dtype)
+    if shape[-1] == 4:
+        img[..., 3] = rng.uniform(0.0, peak, shape[:2])
+    native = adjust_tones(img, 0.35, -0.2, highlights=0.4, shadows=-0.3, saturation=0.5, temperature=-0.25)
+    _disable_native(monkeypatch)
+    fallback = adjust_tones(img, 0.35, -0.2, highlights=0.4, shadows=-0.3, saturation=0.5, temperature=-0.25)
+    assert np.array_equal(native, fallback)
+
+
+@pytest.mark.parametrize("diameter,hardness", [(1, 0.5), (7, 0.0), (9, 0.8), (12, 1.0)])
+def test_retouch_brush_mask_matches_fallback(monkeypatch, diameter, hardness):
+    from utils.retouch import brush_mask
+    native = brush_mask(diameter, hardness)
+    _disable_native(monkeypatch)
+    fallback = brush_mask(diameter, hardness)
+    assert native.dtype == fallback.dtype == np.float32
+    assert native.flags.writeable and fallback.flags.writeable
+    assert np.allclose(native, fallback, rtol=0.0, atol=1e-6)
+
+
+@pytest.mark.parametrize("dtype", [np.uint8, np.uint16, np.float32])
+@pytest.mark.parametrize("shape", [(19, 23), (19, 23, 3)])
+def test_retouch_color_similarity_mask_matches_fallback(monkeypatch, dtype, shape):
+    from utils.retouch import _color_similarity_mask
+    rng = _rng()
+    peak = 65535.0 if dtype == np.uint16 else 255.0
+    patch = rng.uniform(0.0, peak, shape).astype(dtype)
+    ref = (35.0, 80.0, 120.0)
+    native = _color_similarity_mask(ref, patch, peak, 25)
+    _disable_native(monkeypatch)
+    fallback = _color_similarity_mask(ref, patch, peak, 25)
+    assert np.allclose(native, fallback, rtol=0.0, atol=1e-6)
+
+
+@pytest.mark.parametrize("dtype", [np.uint8, np.uint16])
+@pytest.mark.parametrize("shape", [(21, 27), (21, 27, 3)])
+def test_retouch_apply_dab_gain_matches_fallback(monkeypatch, dtype, shape):
+    import cv2
+    import core._native as native_mod
+    from utils.retouch import _F32_ZERO
+    rng = _rng()
+    peak = 65535.0 if dtype == np.uint16 else 255.0
+    target = rng.uniform(0.0, peak, shape).astype(dtype)
+    src = rng.uniform(0.0, peak, shape).astype(dtype)
+    blend = rng.uniform(0.0, 1.0, shape[:2]).astype(np.float32)
+    channels = 1 if len(shape) == 2 else 3
+    mod = native_mod.load_native()
+    native_target = target.copy()
+    assert mod.of_retouch_apply_dab_gain(
+        native_target, src, blend, channels, channels, 1.0, 0, 1.0) == 0
+    cur = target.astype(np.float32)
+    s = src.astype(np.float32)
+    if cur.ndim == 2 and s.ndim == 3:
+        s = cv2.cvtColor(src, cv2.COLOR_BGR2GRAY).astype(np.float32)
+    s -= cur
+    s *= blend[..., None] if cur.ndim == 3 else blend
+    cur += s
+    if dtype in (np.uint8, np.uint16):
+        np.rint(cur, out=cur)
+        np.clip(cur, _F32_ZERO, peak, out=cur)
+    fallback = cur.astype(dtype)
+    assert np.array_equal(native_target, fallback)
+
+
+# --- Compositing: watermark, checkerboard alpha, unsharp ------------
+
+@pytest.mark.parametrize("dtype", [np.uint8, np.uint16, np.float32])
+@pytest.mark.parametrize("shape", [(16, 21), (16, 21, 3), (16, 21, 4)])
+@pytest.mark.parametrize("color", ["white", "black"])
+def test_watermark_blend_patch_matches_fallback(monkeypatch, dtype, shape, color):
+    from utils.watermark import WatermarkConfig, _blend_patch
+    rng = _rng()
+    peak = 65535.0 if dtype == np.uint16 else 255.0
+    base = rng.uniform(0.0, peak, shape).astype(dtype)
+    ring = rng.integers(0, 256, shape[:2], dtype=np.uint8)
+    fill = rng.integers(0, 256, shape[:2], dtype=np.uint8)
+    config = WatermarkConfig(text="OF", opacity=0.6, color=color)
+    native_base = base.copy()
+    _blend_patch(native_base, ring, fill, config, maximum=peak)
+    _disable_native(monkeypatch)
+    fallback_base = base.copy()
+    _blend_patch(fallback_base, ring, fill, config, maximum=peak)
+    if dtype == np.uint16:
+        assert np.abs(native_base.astype(np.int64) - fallback_base.astype(np.int64)).max() <= 1
+    elif dtype == np.float32:
+        assert np.allclose(native_base, fallback_base, rtol=0.0, atol=1e-4)
+    else:
+        assert np.array_equal(native_base, fallback_base)
+
+
+@pytest.mark.parametrize("shape", [(24, 31, 4), (24, 31, 3)])
+def test_composite_checkerboard_alpha_matches_fallback(monkeypatch, shape):
+    from utils.image_utils import composite_transparent_for_display
+    rng = _rng()
+    img = rng.integers(0, 256, shape, dtype=np.uint8)
+    origin, scale = (7.0, -3.0), (2.0, 3.0)
+    native = composite_transparent_for_display(img, origin=origin, scale=scale)
+    _disable_native(monkeypatch)
+    fallback = composite_transparent_for_display(img, origin=origin, scale=scale)
+    assert np.array_equal(native, fallback)
+
+
+@pytest.mark.parametrize("dtype", [np.uint8, np.uint16, np.float32])
+@pytest.mark.parametrize("shape", [(23, 29), (23, 29, 3)])
+@pytest.mark.parametrize("strength", [40, 100, 200])
+def test_unsharp_sharpen_matches_fallback(monkeypatch, dtype, shape, strength):
+    from utils.output_sharpen import sharpen_output
+    rng = _rng()
+    peak = 65535.0 if dtype == np.uint16 else 255.0
+    img = rng.uniform(0.0, peak, shape).astype(dtype)
+    native = sharpen_output(img, strength=strength, thread_count=2)
+    _disable_native(monkeypatch)
+    fallback = sharpen_output(img, strength=strength, thread_count=2)
+    if dtype == np.uint8:
+        assert np.max(np.abs(native.astype(np.int16) - fallback.astype(np.int16))) <= 1
+    elif dtype == np.uint16:
+        assert np.max(np.abs(native.astype(np.int32) - fallback.astype(np.int32))) <= 2
+    else:
+        assert np.allclose(native, fallback, rtol=0.0, atol=1e-3)
+
+
+# --- Image post: flat field, colormap, depth indices ---------------
+
+@pytest.mark.parametrize("dtype", [np.uint8, np.uint16, np.float32])
+@pytest.mark.parametrize("shape", [(21, 27), (21, 27, 3), (21, 27, 4)])
+@pytest.mark.parametrize("gain_ch", [1, 3])
+def test_apply_flat_field_matches_fallback(monkeypatch, dtype, shape, gain_ch):
+    from utils.dust_map import apply_flat_field
+    rng = _rng()
+    peak = 65535.0 if dtype == np.uint16 else 255.0
+    frame = rng.uniform(0.0, peak, shape).astype(dtype)
+    gain = rng.uniform(0.5, 1.5, (*shape[:2], gain_ch)).astype(np.float32)
+    native = apply_flat_field(frame, gain)
+    _disable_native(monkeypatch)
+    fallback = apply_flat_field(frame, gain)
+    assert native.dtype == fallback.dtype == dtype
+    assert np.allclose(native, fallback, rtol=0.0, atol=1e-6)
+
+
+@pytest.mark.parametrize("invert", [False, True])
+@pytest.mark.parametrize("gamma", [1.0, 1.7])
+def test_colormap_colorize_matches_fallback(monkeypatch, invert, gamma):
+    from utils import colormap
+    rng = _rng()
+    index01 = rng.uniform(-0.2, 1.2, (18, 25)).astype(np.float32)
+    native = colormap.colorize(index01, "turbo", invert=invert, gamma=gamma)
+    _disable_native(monkeypatch)
+    fallback = colormap.colorize(index01, "turbo", invert=invert, gamma=gamma)
+    assert np.array_equal(native, fallback)
+
+
+@pytest.mark.parametrize("count", [2, 17, 65535])
+def test_depth_estimate_indices_matches_fallback(monkeypatch, count):
+    from core.depth_products import estimate_indices
+    rng = _rng()
+    index = rng.uniform(-0.3, 1.3, (17, 23)).astype(np.float32)
+    index[2, 3] = np.nan
+    mask = rng.uniform(0.5, 1.0, (17, 23)) > 0.5
+    native = estimate_indices(index, count, valid_mask=mask)
+    _disable_native(monkeypatch)
+    fallback = estimate_indices(index, count, valid_mask=mask)
+    assert np.array_equal(native, fallback)
+
+
+# --- Mosaic: seam DP and blend accumulation ----------------------------
+
+def test_mosaic_seam_path_matches_fallback(monkeypatch):
+    from core import mosaic_seam
+    rng = _rng()
+    cost = rng.uniform(0.0, 1.0, (11, 17)).astype(np.float32)
+    cost[3, :] = np.inf
+    native = mosaic_seam._path(cost, None)
+    _disable_native(monkeypatch)
+    fallback = mosaic_seam._path(cost, None)
+    assert native.dtype == fallback.dtype == np.int32
+    assert np.array_equal(native, fallback)
+
+
+@pytest.mark.parametrize("mode", ["feather", "hard", "multiband"])
+def test_mosaic_blend_tiles_matches_fallback(monkeypatch, mode):
+    from core import mosaic_blend
+    rng = _rng()
+    shape = (22, 27)
+    samples = []
+    for scale in (0.2, 0.55, 0.9):
+        colors = rng.uniform(0.0, 1.0, (*shape, 3)).astype(np.float32)
+        alpha = rng.uniform(0.0, 1.0, shape).astype(np.float32)
+        weight = rng.uniform(0.0, 1.0, shape).astype(np.float32)
+        samples.append((colors, alpha, weight))
+    levels = 3
+    native, native_cov = mosaic_blend.blend_tiles(samples, shape=shape, mode=mode, levels=levels)
+    _disable_native(monkeypatch)
+    fallback, fallback_cov = mosaic_blend.blend_tiles(samples, shape=shape, mode=mode, levels=levels)
+    assert np.allclose(native, fallback, rtol=0.0, atol=1e-5)
+    assert np.allclose(native_cov, fallback_cov, rtol=0.0, atol=1e-5)
+
+
+# --- Adaptive split: descriptor histogram and pair similarity ----------
+
+def test_adaptive_split_descriptor_and_similarity_match_fallback(monkeypatch):
+    from core import adaptive_split
+    rng = _rng()
+    first_img = rng.integers(0, 256, (64, 80, 3), dtype=np.uint8)
+    second_img = rng.integers(0, 256, (64, 80, 3), dtype=np.uint8)
+    d1 = adaptive_split.descriptor_from_bgr(first_img)
+    d2 = adaptive_split.descriptor_from_bgr(second_img)
+    assert d1 is not None and d2 is not None
+    native_hist = np.array(d1.histogram, copy=True)
+    native_sim = adaptive_split.pair_similarity(d1, d2)
+    _disable_native(monkeypatch)
+    f1 = adaptive_split.descriptor_from_bgr(first_img)
+    f2 = adaptive_split.descriptor_from_bgr(second_img)
+    fallback_sim = adaptive_split.pair_similarity(f1, f2)
+    assert np.allclose(native_hist, f1.histogram, rtol=0.0, atol=1e-6)
+    assert 0.0 <= native_sim <= 1.0 and abs(native_sim - fallback_sim) <= 1e-5
+
+
+# --- Stack review diff ------------------------------------------------
+
+@pytest.mark.parametrize("dtype", [np.uint8, np.uint16])
+def test_stack_review_difference_matches_fallback(monkeypatch, dtype):
+    from core import stack_review
+    rng = _rng()
+    peak = 65535.0 if dtype == np.uint16 else 255.0
+    first = rng.integers(0, 256, (20, 28), dtype=dtype)
+    second = first.copy()
+    second[4:7, 5:9] = np.clip(second[4:7, 5:9].astype(np.int64) + 2, 0, int(peak)).astype(dtype)
+    native = stack_review._difference(first, second, None)
+    _disable_native(monkeypatch)
+    fallback = stack_review._difference(first, second, None)
+    assert native is not None and fallback is not None
+    assert abs(native - fallback) <= 1e-6
+
+
+# --- Surface smooth: Gaussian, despike, confidence blend ----------
+
+@pytest.mark.parametrize("sigma", [0.5, 1.5, 3.5])
+def test_surface_gaussian_matches_fallback(monkeypatch, sigma):
+    from core import _surface_smooth
+    rng = _rng()
+    arr = rng.uniform(0.0, 1.0, (19, 27)).astype(np.float32)
+    native = _surface_smooth._fast_gaussian(arr, sigma)
+    _disable_native(monkeypatch)
+    fallback = _surface_smooth._fast_gaussian(arr, sigma)
+    assert np.allclose(native, fallback, rtol=0.0, atol=1e-5)
+
+
+def test_surface_despike_matches_fallback(monkeypatch):
+    from core import _surface_smooth
+    rng = _rng()
+    z = rng.uniform(0.0, 1.0, (18, 24)).astype(np.float32)
+    z[4, 6] = 2.5
+    z[9, 12] = -2.0
+    native = _surface_smooth._despike_surface(z, 1.0)
+    _disable_native(monkeypatch)
+    fallback = _surface_smooth._despike_surface(z, 1.0)
+    assert np.allclose(native, fallback, rtol=0.0, atol=1e-5)
+
+
+# --- Stereo 3D: heightfield normals and eye warp --------------
+
+@pytest.mark.parametrize("relief", [0.4, 1.2])
+def test_heightfield_normals_match_fallback(monkeypatch, relief):
+    from core import stereo_3d_export
+    rng = _rng()
+    z = rng.uniform(0.0, 1.0, (16, 22)).astype(np.float32)
+    native = stereo_3d_export.compute_heightfield_normals(z, relief)
+    _disable_native(monkeypatch)
+    fallback = stereo_3d_export.compute_heightfield_normals(z, relief)
+    for a, b in zip(native, fallback):
+        assert a.dtype == b.dtype == np.float32
+        assert np.allclose(a, b, rtol=0.0, atol=1e-5)
+
+
+@pytest.mark.parametrize("sep", [0.02, 0.06])
+def test_stereo_views_match_fallback(monkeypatch, sep):
+    from core import stereo_3d_export
+    rng = _rng()
+    img = rng.integers(0, 256, (23, 31, 3), dtype=np.uint8)
+    depth = rng.uniform(0.0, 1.0, (23, 31)).astype(np.float32)
+    native = stereo_3d_export.synthesize_stereo_views(img, depth, separation=sep, convergence=0.55)
+    _disable_native(monkeypatch)
+    fallback = stereo_3d_export.synthesize_stereo_views(img, depth, separation=sep, convergence=0.55)
+    assert np.array_equal(native[0], fallback[0])
+    assert np.array_equal(native[1], fallback[1])
+
+
+# --- Timeseries: compose and to_bgr8 -----------------------------
+
+@pytest.mark.parametrize("layout", ["side_by_side", "top_bottom", "wipe", "raw_only", "fused_only"])
+@pytest.mark.parametrize("swap", [False, True])
+def test_timeseries_compose_matches_fallback(monkeypatch, layout, swap):
+    from core import _timeseries_render
+    rng = _rng()
+    raw = rng.integers(0, 256, (28, 36, 3), dtype=np.uint8)
+    fused = rng.integers(0, 256, (28, 36, 3), dtype=np.uint8)
+    if layout == "raw_only":
+        fused = None
+    elif layout == "fused_only":
+        raw = None
+    native = _timeseries_render.compose(layout, raw, fused, split=0.37, swap_sides=swap)
+    _disable_native(monkeypatch)
+    fallback = _timeseries_render.compose(layout, raw, fused, split=0.37, swap_sides=swap)
+    assert np.array_equal(native, fallback)
+
+
+@pytest.mark.parametrize("dtype", [np.uint8, np.uint16])
+@pytest.mark.parametrize("shape", [(17, 23), (17, 23, 1), (17, 23, 3), (17, 23, 4)])
+def test_timeseries_to_bgr8_native_matches_fallback(dtype, shape):
+    import core._native as native_mod
+    from core import _timeseries_scan
+    rng = _rng()
+    arr = rng.integers(0, 65536 if dtype == np.uint16 else 256, shape, dtype=dtype)
+    fallback = _timeseries_scan.to_bgr8(arr)
+    out = np.empty((shape[0], shape[1], 3), dtype=np.uint8)
+    mod = native_mod.load_native()
+    assert mod.of_timeseries_to_bgr8(arr, out, 0) == 0
+    assert np.array_equal(out, fallback)
+
+
+# --- Exposure normalization and matched strip ------------
+
+@pytest.mark.parametrize("dtype", [np.uint8, np.uint16])
+@pytest.mark.parametrize("shape", [(17, 23), (17, 23, 1), (17, 23, 3), (17, 23, 4)])
+def test_exposure_matched_strip_matches_fallback(monkeypatch, dtype, shape):
+    from core import _source_frame_exposure
+    rng = _rng()
+    peak = 65535.0 if dtype == np.uint16 else 255.0
+    strip = rng.integers(0, 65536 if dtype == np.uint16 else 256, shape, dtype=dtype)
+    gain = 0.62 if len(shape) == 2 or (len(shape) == 3 and shape[2] == 1) else (0.37, 0.81, 1.23)
+    native = _source_frame_exposure._matched_strip(strip, gain)
+    _disable_native(monkeypatch)
+    fallback = _source_frame_exposure._matched_strip(strip, gain)
+    assert np.array_equal(native, fallback)
+    if shape[-1] == 4:
+        assert np.array_equal(native[..., 3], strip[..., 3])
+
+
+@pytest.mark.parametrize("dtype", [np.uint8, np.uint16, np.float32])
+@pytest.mark.parametrize("gain", [(0.41, 0.93, 1.07), 0.62])
+def test_exposure_normalize_frame_matches_fallback(monkeypatch, dtype, gain):
+    from core import _source_frame_exposure
+    rng = _rng()
+    peak = 65535.0 if dtype == np.uint16 else 255.0
+    img = rng.uniform(0.0, peak, (15, 21, 3)).astype(dtype)
+    native = _source_frame_exposure._normalize_frame(img, should_cancel=lambda: False, gain=gain)
+    _disable_native(monkeypatch)
+    fallback = _source_frame_exposure._normalize_frame(img, should_cancel=lambda: False, gain=gain)
+    assert native.dtype == fallback.dtype == np.float32
+    if dtype == np.float32:
+        assert np.allclose(native, fallback, rtol=0.0, atol=1e-4)
+    else:
+        assert np.array_equal(native, fallback)
+
+
+# --- Edge cases: invalid args and non-contiguous fallback --------------------
+
+def test_direct_kernel_invalid_arguments_raise():
+    import core._native as native_mod
+    mod = native_mod.load_native()
+    assert mod is not None
+    with pytest.raises((ValueError, RuntimeError)):
+        mod.of_colormap_colorize(
+            np.zeros((8, 9), np.float32),
+            np.zeros((10, 3), np.uint8),
+            np.empty((8, 9, 3), np.uint8),
+        )
+    with pytest.raises((ValueError, RuntimeError)):
+        mod.of_mosaic_seam_dp(np.zeros((4, 4), np.float64), np.empty(4, np.int32))
+    with pytest.raises((ValueError, RuntimeError)):
+        mod.of_timeseries_to_bgr8(np.zeros((4, 4, 2), np.uint8), np.empty((4, 4, 3), np.uint8))
+
+
+def test_non_contiguous_inputs_fall_back_safely(monkeypatch):
+    from utils import dust_map, colormap
+    from utils.output_sharpen import sharpen_output
+    from core import stereo_3d_export
+    rng = _rng()
+    base = rng.integers(0, 256, (24, 32, 3), dtype=np.uint8)
+    strided = base[:, ::-1]  # reversed channel view is non-contiguous
+    assert not strided.flags.c_contiguous
+    gain = rng.uniform(0.6, 1.4, (24, 32, 1)).astype(np.float32)
+    assert dust_map.apply_flat_field(strided, gain).shape == strided.shape
+    index01 = rng.uniform(0.0, 1.0, (18, 25)).astype(np.float32)[:, ::-1]
+    assert colormap.colorize(index01, "turbo").shape == (*index01.shape, 3)
+    sharped = sharpen_output(strided, strength=120)
+    assert sharped.shape == strided.shape and sharped.dtype == strided.dtype
+    depth = rng.uniform(0.0, 1.0, (23, 31)).astype(np.float32)
+    left, right = stereo_3d_export.synthesize_stereo_views(strided, depth, separation=0.05)
+    assert left.shape == right.shape == strided.shape
+
+
+def test_depth_estimate_indices_cancellation_matches(monkeypatch):
+    from core.depth_products import estimate_indices
+    rng = _rng()
+    index = rng.uniform(0.0, 1.0, (129, 67)).astype(np.float32)
+    native = estimate_indices(index, 31, should_cancel=lambda: False)
+    _disable_native(monkeypatch)
+    fallback = estimate_indices(index, 31, should_cancel=lambda: False)
+    assert np.array_equal(native, fallback)
+    calls = iter([0])
+    def cancel():
+        return next(calls, 1) > 1
+    assert estimate_indices(index, 31, should_cancel=cancel).shape == index.shape

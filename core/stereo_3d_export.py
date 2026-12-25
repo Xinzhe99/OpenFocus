@@ -155,7 +155,21 @@ def compute_heightfield_normals(
 ) -> Tuple[np.ndarray, np.ndarray, np.ndarray]:
     """Compute unit surface normals ``(nx, ny, nz)`` flattened for a heightfield grid."""
     if gradients is None:
-        z_smooth = cv2.GaussianBlur(np.asarray(z, dtype=np.float32), (0, 0), 1.0)
+        from core._native import load_native
+        z_arr = np.ascontiguousarray(z, dtype=np.float32)
+        native = getattr(load_native(), "of_heightfield_normals", None)
+        if (native is not None and z_arr.ndim == 2 and z_arr.shape[0] >= 2 and z_arr.shape[1] >= 2
+                and z_arr.dtype == np.float32):
+            n = int(z_arr.size)
+            nx_o, ny_o, nz_o = (np.empty(n, dtype=np.float32), np.empty(n, dtype=np.float32),
+                                np.empty(n, dtype=np.float32))
+            try:
+                ok = native(z_arr, nx_o, ny_o, nz_o, float(relief), 1.0, 0) >= 0
+            except Exception:
+                ok = False
+            if ok:
+                return nx_o, ny_o, nz_o
+        z_smooth = cv2.GaussianBlur(z_arr, (0, 0), 1.0)
         dz_dx, dz_dy = (np.gradient(z_smooth, axis=1).reshape(-1).astype(np.float32, copy=False),
                         np.gradient(z_smooth, axis=0).reshape(-1).astype(np.float32, copy=False))
     else:
@@ -469,6 +483,21 @@ def synthesize_stereo_views(
     conv = _clamp(convergence, 0.0, 1.0)
     if disp_px <= 1e-6:
         return bgr.copy(), bgr.copy()
+    from core._native import load_native
+    native = getattr(load_native(), "of_stereo_warp_eye", None)
+    if native is not None:
+        bgr_c = np.ascontiguousarray(bgr, dtype=np.uint8)
+        d_c = np.ascontiguousarray(d_smooth, dtype=np.float32)
+        if bgr_c.ndim == 3 and bgr_c.shape[2] == 3:
+            left_out, right_out = np.empty_like(bgr_c), np.empty_like(bgr_c)
+            workers = min(16, max(2, os.cpu_count() or 4))
+            try:
+                ok = (native(bgr_c, d_c, left_out, +0.5, float(disp_px), float(conv), int(workers)) >= 0
+                      and native(bgr_c, d_c, right_out, -0.5, float(disp_px), float(conv), int(workers)) >= 0)
+            except Exception:
+                ok = False
+            if ok:
+                return np.ascontiguousarray(left_out), np.ascontiguousarray(right_out)
     grids = (np.arange(w, dtype=np.float32)[None, :],
              np.arange(w, dtype=np.uint64)[None, :],
              np.arange(w, dtype=np.int32)[None, :])
