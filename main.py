@@ -90,6 +90,8 @@ if __name__ == "__main__":
         sys.exit(0)
 
 if __name__ == "__main__":
+    if "--native-gui" in sys.argv[1:]:
+        sys.exit(__import__("core.native_gui", fromlist=["launch_native_gui"]).launch_native_gui([arg for arg in sys.argv[1:] if arg != "--native-gui"]))
     from utils.logging_setup import setup_logging, log_session_start, log_action
     from utils.diagnostics import install_exception_hooks
     setup_logging()
