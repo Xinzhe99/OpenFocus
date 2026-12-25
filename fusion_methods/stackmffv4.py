@@ -20,9 +20,12 @@ def _forward_probabilities(batch_input, model, device, sigma, should_cancel, thr
     return probabilities(batch_input, model, device, threads, sigma, should_cancel, scales=INFER_SCALES)
 
 
-def _probabilities(batch_input, model, device, mode, should_cancel=None, threads=1):
-    sigma = 0.0 if normalize_mode(mode) == 'hard' else SOFT_SIGMA
-    return _forward_probabilities(batch_input, model, device, sigma, should_cancel, threads)
+def _effective_sigma(mode, smoothing=0.0):
+    return (0.0 if normalize_mode(mode) == 'hard' else SOFT_SIGMA) + max(0.0, float(smoothing or 0.0))
+
+
+def _probabilities(batch_input, model, device, mode, should_cancel=None, threads=1, smoothing=0.0):
+    return _forward_probabilities(batch_input, model, device, _effective_sigma(mode, smoothing), should_cancel, threads)
 
 
 def _prepare_inference(frames, model_path, use_gpu, thread_count=None,
@@ -38,13 +41,13 @@ def _prepare_inference(frames, model_path, use_gpu, thread_count=None,
 
 def _stackmffv4_batch_impl(tiles_list, model_path, use_gpu, mode='soft', should_cancel=None,
                            thread_count=None, resource_preference=RESOURCE_PREFERENCE_DEFAULT, execution_plan=None,
-                           focus_callback=None, *, tile_plan=None):
+                           focus_callback=None, *, tile_plan=None, smoothing=0.0):
     from fusion_methods import neural_runtime
 
     def _try_direct(frames, model, device, resolved_mode, plan, profile):
         if not neural_runtime.can_use_v4_gpu_direct(model, device):
             return None
-        sigma = 0.0 if resolved_mode == 'hard' else SOFT_SIGMA
+        sigma = _effective_sigma(resolved_mode, smoothing)
         with profile.stage('v4_gpu_direct'):
             direct = neural_runtime.fuse_v4_native(
                 frames, model, device, resolved_mode, sigma, should_cancel,
@@ -61,20 +64,22 @@ def _stackmffv4_batch_impl(tiles_list, model_path, use_gpu, mode='soft', should_
         tiles_list, model_path, use_gpu, mode, should_cancel, thread_count,
         resource_preference, execution_plan, focus_callback, tile_plan,
         _validate_tiles, normalize_mode, _prepare_inference, _stage_gray,
-        _probabilities, _blend_tile, direct_fn=_try_direct,
+        lambda b, m, d, md, sc, t: _probabilities(b, m, d, md, sc, t, smoothing=smoothing),
+        _blend_tile, direct_fn=_try_direct,
     )
 
 
 def _stackmffv4_impl(input_source, img_resize, model_path, use_gpu, mode='soft',
                      progress_callback=None, should_cancel=None, thread_count=None,
                      resource_preference=RESOURCE_PREFERENCE_DEFAULT, execution_plan=None,
-                     focus_callback=None, *, tile_plan=None):
+                     focus_callback=None, *, tile_plan=None, smoothing=0.0):
     return common.run_whole_stack_fusion(
         input_source, img_resize, progress_callback, should_cancel, execution_plan, tile_plan,
         lambda frames: _stackmffv4_batch_impl(
             [frames], model_path, use_gpu, mode, should_cancel=should_cancel,
             thread_count=thread_count, resource_preference=resource_preference,
-            execution_plan=execution_plan, focus_callback=focus_callback, tile_plan=tile_plan)[0],
+            execution_plan=execution_plan, focus_callback=focus_callback,
+            tile_plan=tile_plan, smoothing=smoothing)[0],
         heavy_only=True,
     )
 

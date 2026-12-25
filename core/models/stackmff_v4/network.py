@@ -782,10 +782,10 @@ class StreamFocusNet(nn.Module):
             if total_bytes is not None and total_bytes > 0:
                 vram_cap = min(vram_cap, int(total_bytes * 0.58))
 
-        use_soft_sigma = (mode == 'soft' and sigma > 0.0)
+        use_sigma = sigma > 0.0
         logits_gpu_bytes = N * H * W * 4
         keep_logits_gpu = (
-            use_soft_sigma
+            use_sigma
             and (vram_cap is None or int(logits_gpu_bytes * 1.25) + hp * wp * (2 * 210 + 480) + (384 << 20) <= vram_cap)
         )
         if chunk_size is None or cache_features is None:
@@ -807,7 +807,7 @@ class StreamFocusNet(nn.Module):
 
         idx_values = torch.arange(N, device=device, dtype=torch.float32) if want_focus else None
 
-        if mode == 'hard':
+        if mode == 'hard' and not use_sigma:
             best = torch.full((H, W), -torch.inf, device=device, dtype=torch.float32)
             winner = torch.zeros((H, W), device=device, dtype=torch.int64)
             fused = torch.zeros((H, W, C), device=device, dtype=torch.float32)
@@ -837,7 +837,7 @@ class StreamFocusNet(nn.Module):
             focus_out = winner.float().cpu() if want_focus else None
             return fused.cpu(), focus_out
 
-        if not use_soft_sigma:
+        if not use_sigma:
             peak = torch.full((H, W), -torch.inf, device=device, dtype=torch.float32)
             mass = torch.zeros((H, W), device=device, dtype=torch.float32)
             rgb_acc = torch.zeros((H, W, C), device=device, dtype=torch.float32)
@@ -888,6 +888,21 @@ class StreamFocusNet(nn.Module):
             probs = logits_gpu
             smooth_probs_gpu(probs, sigma=sigma)
             p0 = probs[0]
+            if mode == 'hard':
+                winner = p0.argmax(dim=0)
+                fused = torch.zeros((H, W, C), device=device, dtype=torch.float32)
+                for s in range(0, N, chunk_size):
+                    cnt = min(chunk_size, N - s)
+                    raw = frames_cpu[s:s + cnt]
+                    pix = raw.to(device=device, non_blocking=True).float() if raw.dtype in (torch.uint8, torch.uint16) else raw.to(device=device, dtype=torch.float32, non_blocking=True)
+                    if raw.dtype == torch.uint16:
+                        pix.mul_(_U16_TO_255_SCALE)
+                    local_idx = (winner - s).clamp(0, cnt - 1)
+                    in_chunk = (winner >= s) & (winner < s + cnt)
+                    win_pix = pix.gather(0, local_idx.view(1, H, W, 1).expand(1, H, W, C))[0]
+                    fused = torch.where(in_chunk.unsqueeze(-1), win_pix, fused)
+                    del pix, win_pix
+                return fused.cpu(), (winner.float().cpu() if want_focus else None)
             fused = torch.zeros((H, W, C), device=device, dtype=torch.float32)
             focus_acc = torch.zeros((H, W), device=device, dtype=torch.float32) if want_focus else None
             for s in range(0, N, chunk_size):
@@ -922,6 +937,8 @@ class StreamFocusNet(nn.Module):
         blur_mass = torch.zeros((H, W), device=device, dtype=torch.float32)
         rgb_acc = torch.zeros((H, W, C), device=device, dtype=torch.float32)
         focus_acc = torch.zeros((H, W), device=device, dtype=torch.float32) if want_focus else None
+        best = torch.full((H, W), -torch.inf, device=device, dtype=torch.float32) if mode == 'hard' else None
+        winner = torch.zeros((H, W), device=device, dtype=torch.int64) if mode == 'hard' else None
         for idx, s in enumerate(range(0, N, chunk_size)):
             cnt = min(chunk_size, N - s)
             luma_pad, pix = _gpu_luma_and_pixels(
@@ -935,11 +952,22 @@ class StreamFocusNet(nn.Module):
             del scores
             p_blur = _blur_2d_separable(p_chunk.unsqueeze(0), r, k)[0]
             del p_chunk
-            blur_mass.add_(p_blur.sum(dim=0))
-            rgb_acc.add_(torch.einsum('nhw,nhwc->hwc', p_blur, pix))
-            if focus_acc is not None:
-                focus_acc.add_((p_blur * idx_values[s:s + cnt, None, None]).sum(dim=0))
+            if mode == 'hard':
+                c_max, c_arg = p_blur.max(dim=0)
+                wins = c_max > best
+                best = torch.where(wins, c_max, best)
+                winner = torch.where(wins, s + c_arg, winner)
+                win_pix = pix.gather(0, c_arg.view(1, H, W, 1).expand(1, H, W, C))[0]
+                rgb_acc = torch.where(wins.unsqueeze(-1), win_pix, rgb_acc)
+                del c_max, c_arg, wins, win_pix
+            else:
+                blur_mass.add_(p_blur.sum(dim=0))
+                rgb_acc.add_(torch.einsum('nhw,nhwc->hwc', p_blur, pix))
+                if focus_acc is not None:
+                    focus_acc.add_((p_blur * idx_values[s:s + cnt, None, None]).sum(dim=0))
             del pix, p_blur
+        if mode == 'hard':
+            return rgb_acc.cpu(), (winner.float().cpu() if want_focus else None)
         blur_mass.clamp_min_(1e-12)
         fused = (rgb_acc / blur_mass.unsqueeze(-1)).cpu()
         focus_out = (focus_acc / blur_mass).cpu() if focus_acc is not None else None

@@ -1273,6 +1273,8 @@
   "label_ai_inference_scale_hint": "Op één schaal draait het model één keer op het werkformaat en is het sneller. Op twee schalen worden de kansen van de berekeningen op 100% en 75% van het werkformaat gemiddeld. Dit kan veranderen welke beeldgebieden als scherp worden geselecteerd.",
   "label_ai_mode": "AI-uitvoer",
   "label_ai_mode_hint": "Hoe het neurale netwerk de frames combineert",
+  "label_ai_smoothing": "Focuskaart gladstrijken",
+  "label_ai_smoothing_hint": "Strijkt de voorspelde focuskaart ruimtelijk glad vóór het samenvoegen om blok- of rasterartefacten in gebieden met weinig textuur te verminderen. Stel in op 0 om uit te schakelen.",
   "radio_ai_soft": "Zachte menging (gewogen)",
   "radio_ai_soft_hint": "Elke uitvoerpixel is een waarschijnlijkheidsgewogen mix van de bronframes: vloeiende overgangen, geen harde naden",
   "radio_ai_hard": "Harde keuze (één frame)",

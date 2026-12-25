@@ -1273,6 +1273,8 @@
   "label_ai_inference_scale_hint": "Bei einem Maßstab läuft das Modell einmal in Arbeitsgröße und ist dadurch schneller. Bei zwei Maßstäben werden die Wahrscheinlichkeiten aus den Durchläufen bei 100 % und 75 % der Arbeitsgröße gemittelt. Das kann ändern, welche Bildbereiche als scharf ausgewählt werden.",
   "label_ai_mode": "KI-Ausgabe",
   "label_ai_mode_hint": "Wie das neuronale Netz die Bilder kombiniert",
+  "label_ai_smoothing": "Fokuskarten-Glättung",
+  "label_ai_smoothing_hint": "Glättet die vorhergesagte Fokuskarte vor dem Zusammensetzen räumlich, um Block- oder Rasterartefakte in strukturarmen Bereichen zu reduzieren. 0 deaktiviert die Glättung.",
   "radio_ai_soft": "Weiche Mischung (gewichtet)",
   "radio_ai_soft_hint": "Jedes Ausgabepixel ist eine wahrscheinlichkeitsgewichtete Mischung der Quellbilder: weiche Übergänge, keine harten Kanten",
   "radio_ai_hard": "Harte Auswahl (einzelnes Bild)",

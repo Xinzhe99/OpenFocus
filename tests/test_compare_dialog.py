@@ -245,13 +245,13 @@ def test_stackmff_scale_reaches_comparison_request(dialog, qapp, monkeypatch):
     mode.setCurrentIndex(mode.findData('hard'))
     dialog.run_comparison()
     _until(qapp, lambda: _finished(dialog) and method in dialog._full_results)
-    assert seen == [{'mode': 'hard', 'inference_scale': 'single'}]
+    assert seen == [{'mode': 'hard', 'inference_scale': 'single', 'smoothing': 0.0}]
 
     scale.setCurrentIndex(scale.findData('dual'))
     dialog.run_comparison()
     _until(qapp, lambda: _finished(dialog) and method in dialog._full_results)
-    assert seen == [{'mode': 'hard', 'inference_scale': 'single'},
-                    {'mode': 'hard', 'inference_scale': 'dual'}]
+    assert seen == [{'mode': 'hard', 'inference_scale': 'single', 'smoothing': 0.0},
+                    {'mode': 'hard', 'inference_scale': 'dual', 'smoothing': 0.0}]
 
 
 def test_comparison_result_key_tracks_effective_sharpen_strength(dialog):

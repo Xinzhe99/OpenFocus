@@ -1273,6 +1273,8 @@
   "label_ai_inference_scale_hint": "À une seule échelle, le modèle s’exécute une fois à la taille de travail, ce qui est plus rapide. À deux échelles, le modèle fait la moyenne des probabilités calculées à 100 % et à 75 % de la taille de travail. Cela peut changer les zones retenues comme nettes.",
   "label_ai_mode": "Sortie IA",
   "label_ai_mode_hint": "Comment le réseau de neurones combine les images",
+  "label_ai_smoothing": "Lissage de la carte de mise au point",
+  "label_ai_smoothing_hint": "Lisse spatialement la carte de mise au point prédite avant la composition afin de réduire les artefacts en blocs ou en grille dans les zones peu texturées. Réglez sur 0 pour désactiver.",
   "radio_ai_soft": "Mélange doux (pondéré)",
   "radio_ai_soft_hint": "Chaque pixel de sortie est un mélange pondéré par probabilité des images sources : transitions douces, sans coutures marquées",
   "radio_ai_hard": "Sélection stricte (image unique)",

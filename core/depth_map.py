@@ -342,7 +342,8 @@ def _plan_stackmffv2_depth(images, model_path, use_gpu, thread_count, resource_p
 
 
 def _measure_stackmffv2(images, progress, should_cancel, model_path=None, use_gpu=True,
-                        execution_plan=None, thread_count=None, resource_preference=RESOURCE_PREFERENCE_DEFAULT):
+                        execution_plan=None, thread_count=None, resource_preference=RESOURCE_PREFERENCE_DEFAULT,
+                        smoothing=0.0):
     """Sampled focal layer from the V2 network."""
     from fusion_methods.stackmff_v2 import DEFAULT_WEIGHTS, depth_positions
     from utils.weights import weights_path
@@ -355,19 +356,21 @@ def _measure_stackmffv2(images, progress, should_cancel, model_path=None, use_gp
         images, model_path, use_gpu, should_cancel=should_cancel, execution_plan=execution_plan,
         thread_count=thread_count, resource_preference=resource_preference,
         tile_size=tile_size, tile_overlap=overlap,
-        progress_callback=lambda done, total: _tick(progress, done, total, should_cancel))
+        progress_callback=lambda done, total: _tick(progress, done, total, should_cancel),
+        smoothing=smoothing)
     return np.clip(result, 0, n - 1).astype(np.float32)
 
 
 def _measure_neural_tiled(images, progress, should_cancel, execution_plan, mode,
-                          normalize_mode, soft_sigma, model_probs_fn, **extra):
+                          normalize_mode, soft_sigma, model_probs_fn, *, smoothing=0.0, **extra):
     mode = normalize_mode(mode)
     h, w = images[0].shape[:2]
     n = len(images)
     tile_size = getattr(execution_plan, 'tile_size', None) or max(h, w)
     overlap, coords = _neural_depth_tiles(images, tile_size)
     indices = np.arange(n, dtype=np.float32)[:, None, None]
-    sigma = 0.0 if mode == "hard" else soft_sigma
+    extra_sigma = max(0.0, float(smoothing or 0.0))
+    sigma = (0.0 if mode == "hard" else soft_sigma) + extra_sigma
 
     def measure(crops):
         probabilities = model_probs_fn(
@@ -396,21 +399,23 @@ def _measure_neural_tiled(images, progress, should_cancel, execution_plan, mode,
 
 
 def _measure_stackmffv4(images, progress, should_cancel, model_path=None, use_gpu=True,
-                        execution_plan=None, mode="soft"):
+                        execution_plan=None, mode="soft", smoothing=0.0):
     """Soft: expected frame position. Hard: per-pixel most probable frame."""
     from fusion_methods.stackmffv4 import SOFT_SIGMA, model_probabilities, normalize_mode
     return _measure_neural_tiled(
         images, progress, should_cancel, execution_plan, mode, normalize_mode, SOFT_SIGMA,
-        lambda crops, **kw: model_probabilities(crops, model_path, use_gpu, **kw))
+        lambda crops, **kw: model_probabilities(crops, model_path, use_gpu, **kw),
+        smoothing=smoothing)
 
 
 def _measure_stackmffv3(images, progress, should_cancel, model_path=None, use_gpu=True,
-                        execution_plan=None, mode="soft", inference_scale="single"):
+                        execution_plan=None, mode="soft", inference_scale="single", smoothing=0.0):
     """Soft: expected frame position. Hard: per-pixel most probable frame."""
     from fusion_methods.stackmffv3 import SOFT_SIGMA, model_probabilities, normalize_mode
     return _measure_neural_tiled(
         images, progress, should_cancel, execution_plan, mode, normalize_mode, SOFT_SIGMA,
-        lambda crops, **kw: model_probabilities(crops, model_path, use_gpu, inference_scale=inference_scale, **kw))
+        lambda crops, **kw: model_probabilities(crops, model_path, use_gpu, inference_scale=inference_scale, **kw),
+        smoothing=smoothing)
 
 
 def compute_focus_index(images: Sequence[np.ndarray], method: str, parameters=None, *,

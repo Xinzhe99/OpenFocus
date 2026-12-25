@@ -1273,6 +1273,8 @@
   "label_ai_inference_scale_hint": "W jednej skali model działa raz w rozmiarze roboczym, więc obliczenia są szybsze. W dwóch skalach obliczana jest średnia z prawdopodobieństw uzyskanych przy 100% i 75% rozmiaru roboczego. Może to zmienić wybór obszarów uznanych za ostre.",
   "label_ai_mode": "Wyjście AI",
   "label_ai_mode_hint": "Jak sieć neuronowa łączy klatki",
+  "label_ai_smoothing": "Wygładzanie mapy ostrości",
+  "label_ai_smoothing_hint": "Przestrzennie wygładza przewidywaną mapę ostrości przed złożeniem, aby ograniczyć artefakty blokowe lub siatkowe w obszarach o niskiej teksturze. Ustaw 0, aby wyłączyć.",
   "radio_ai_soft": "Miękkie mieszanie (ważone)",
   "radio_ai_soft_hint": "Każdy piksel wyjściowy to mieszanka klatek źródłowych ważona prawdopodobieństwem: gładkie przejścia, bez ostrych szwów",
   "radio_ai_hard": "Twardy wybór (jedna klatka)",

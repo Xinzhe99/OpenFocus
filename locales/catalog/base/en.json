@@ -1282,6 +1282,8 @@
   "label_ai_inference_scale_hint": "Single-scale inference runs the model once at the working size and is faster. Dual-scale inference averages the probabilities from runs at 100% and 75% of the working size, which can change which parts of the source frames are selected as in focus.",
   "label_ai_mode": "AI output",
   "label_ai_mode_hint": "How the neural network combines the frames",
+  "label_ai_smoothing": "Focus map smoothing",
+  "label_ai_smoothing_hint": "Spatially smooths the predicted focus map before compositing to reduce block or grid artifacts in low-texture regions. Set to 0 to disable smoothing.",
   "radio_ai_soft": "Soft blend (weighted)",
   "radio_ai_soft_hint": "Each output pixel is a probability-weighted mix of the source frames: smooth transitions, no hard seams",
   "radio_ai_hard": "Hard pick (single frame)",

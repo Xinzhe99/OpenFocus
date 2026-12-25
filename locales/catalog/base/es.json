@@ -1222,6 +1222,8 @@
   "label_ai_inference_scale_hint": "Con una sola escala, el modelo se ejecuta una vez al tamaño de trabajo y el cálculo es más rápido. Con dos escalas, se promedian las probabilidades calculadas al 100 % y al 75 % del tamaño de trabajo. Esto puede cambiar qué zonas se seleccionan como enfocadas.",
   "label_ai_mode": "Salida de IA",
   "label_ai_mode_hint": "Cómo combina la red neuronal las imágenes",
+  "label_ai_smoothing": "Suavizado del mapa de enfoque",
+  "label_ai_smoothing_hint": "Suaviza espacialmente el mapa de enfoque predicho antes de la composición para reducir los artefactos de bloque o cuadrícula en zonas con poca textura. Establece 0 para desactivarlo.",
   "radio_ai_soft": "Mezcla suave (ponderada)",
   "radio_ai_soft_hint": "Cada píxel es una mezcla ponderada por probabilidad de las imágenes: transiciones suaves, sin costuras duras",
   "radio_ai_hard": "Selección dura (una imagen)",
