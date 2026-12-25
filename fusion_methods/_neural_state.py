@@ -17,15 +17,16 @@ _NEURAL_POOL_LOCK = threading.Lock()
 _IN_NEURAL_WORKER = threading.local()
 
 _PROVIDER = {
-    'CPU': 'CPUExecutionProvider', 'DIRECTML': 'DmlExecutionProvider',
+    'CPU': 'CPUExecutionProvider', 'OPENCL': 'OpenCLNative', 'DIRECTML': 'DmlExecutionProvider',
     'CUDA': 'CUDAExecutionProvider', 'ROCM': 'ROCMExecutionProvider',
     'OPENVINO': 'OpenVINOExecutionProvider', 'COREML': 'CoreMLExecutionProvider',
 }
+_BUILTIN_GPU_ORDER = ('OPENCL',)
 _ORT_ORDER = ('CUDA', 'ROCM', 'DIRECTML', 'OPENVINO', 'COREML')
 _NVIDIA_NATIVE = ('TENSORRT', 'TORCH_CUDA')
 _NATIVE_ORDER = (*_NVIDIA_NATIVE, 'TORCH_MPS')
 _NATIVE_TORCH = ('TORCH_CUDA', 'TORCH_MPS')
-VRAM_GATED_KINDS = ('DIRECTML', 'CUDA', 'ROCM', 'OPENVINO', 'TENSORRT', 'TORCH_CUDA')
+VRAM_GATED_KINDS = ('OPENCL', 'DIRECTML', 'CUDA', 'ROCM', 'OPENVINO', 'TENSORRT', 'TORCH_CUDA')
 UNIFIED_MEMORY_KINDS = ('COREML', 'TORCH_MPS')
 OPERATOR_PROFILE_ENV = 'OPENFOCUS_ORT_OPERATOR_PROFILE'
 OPERATOR_PROFILE_DIR_ENV = 'OPENFOCUS_ORT_PROFILE_DIR'
@@ -41,6 +42,7 @@ class RuntimeState:
 
     sessions: OrderedDict = field(default_factory=OrderedDict)
     traced: dict = field(default_factory=dict)
+    native_opencl: object = None
     pack: object = None
     job_pack: object = None
     worker: object = None
@@ -93,7 +95,7 @@ class RuntimeState:
             self.sessions.clear()
             self.traced.clear()
             self._clear_job_state()
-            for attr in ('pack', 'worker', 'worker_cuda_tile', 'idle_v4_cuda',
+            for attr in ('native_opencl', 'pack', 'worker', 'worker_cuda_tile', 'idle_v4_cuda',
                          'v4_cuda_cancel', 'device', 'cpu_fallback_callback', 'unadmitted'):
                 setattr(self, attr, None)
             self.borrowed_v4_cuda = False
@@ -145,7 +147,7 @@ _STATE = RuntimeState()
 
 __all__ = [
     'collect_neural_futures',
-    '_IN_NEURAL_WORKER', '_LOCK', '_LOG', '_NATIVE_ORDER', '_NATIVE_TORCH',
+    '_BUILTIN_GPU_ORDER', '_IN_NEURAL_WORKER', '_LOCK', '_LOG', '_NATIVE_ORDER', '_NATIVE_TORCH',
     '_NEURAL_POOL_LOCK', '_NVIDIA_NATIVE', '_ORT_ORDER', '_PROVIDER',
     '_RuntimeResetError', '_STATE', 'OPERATOR_PROFILE_DIR_ENV', 'OPERATOR_PROFILE_ENV',
     'RuntimeState', 'UNIFIED_MEMORY_KINDS', 'VRAM_GATED_KINDS',

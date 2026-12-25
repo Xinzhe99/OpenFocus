@@ -258,7 +258,8 @@ def _stackmffv3_batch_impl(tiles_list, model_path, use_gpu, mode='soft',
         tiles_list, model_path, use_gpu, mode, should_cancel, thread_count,
         resource_preference, execution_plan, focus_callback, tile_plan,
         _validate_tiles, normalize_mode, _prepare_inference, _stage_gray,
-        lambda b, m, d, md, sc, t: _probabilities(b, m, d, md, sc, t, inference_scale, smoothing=smoothing),
+        lambda b, m, d, md, sc, t: (_probabilities(b, m, d, md, sc, t, inference_scale, smoothing=smoothing)
+                                    if smoothing else _probabilities(b, m, d, md, sc, t, inference_scale)),
         _blend_tile,
     )
 

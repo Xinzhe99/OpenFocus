@@ -334,6 +334,8 @@ def test_unknown_vram_does_not_erase_verified_provider_capability(monkeypatch, t
                       ('_AVAILABLE_PROVIDERS', ()), ('_HARDWARE_ADAPTERS', ()), ('_PROBE_ERRORS', ()),
                       ('_ACTUAL_DEVICE', None), ('_ACTUAL_CHECKPOINT', None)):
         monkeypatch.setattr(neural_runtime, attr, val)
+    monkeypatch.setenv('OPENFOCUS_DISABLE_NATIVE_STACKMFF', '1')
+    monkeypatch.setattr(neural_runtime._STATE, 'native_opencl', None)
     monkeypatch.setattr(resource_policy, 'directml_adapters', lambda: hardware)
     monkeypatch.setattr(resource_policy, 'set_directml_adapter', lambda _idx: None)
     monkeypatch.setattr(resource_policy, 'probe_resources', lambda *a: resource_policy.ResourceSnapshot())
@@ -349,6 +351,7 @@ def test_fusion_info_frozen_models_v1_luma_probabilities_and_cpu_mode(monkeypatc
     from core import multi_focus_fusion
 
     with monkeypatch.context() as m:
+        m.setattr(neural_runtime._STATE, 'native_opencl', None)
         m.setattr(neural_runtime, 'resolve_device', lambda _gpu: 'DIRECTML')
         m.setattr(neural_runtime, '_DEVICE', 'DIRECTML')
         m.setattr(neural_runtime, '_ADAPTER_NAME', '')
@@ -400,6 +403,7 @@ def test_fusion_info_frozen_models_v1_luma_probabilities_and_cpu_mode(monkeypatc
 
     monkeypatch.setitem(sys.modules, 'onnxruntime', SimpleNamespace(
         get_available_providers=lambda: (_ for _ in ()).throw(AssertionError('CPU mode probed'))))
+    monkeypatch.setattr(neural_runtime._STATE, 'native_opencl', None)
     monkeypatch.setattr(neural_runtime, '_DEVICE', 'DIRECTML')
     assert neural_runtime.resolve_device(False) == 'CPU' and neural_runtime.cached_device() == 'DIRECTML'
 
@@ -429,6 +433,8 @@ def test_registered_provider_and_discrete_adapter_failure_do_not_hide_usable_igp
     for attr, val in (('_DEVICE', None), ('_DIRECTML_ADAPTER_INDEX', 0), ('_ADAPTER_NAME', ''),
                       ('_AVAILABLE_PROVIDERS', ()), ('_HARDWARE_ADAPTERS', ()), ('_PROBE_ERRORS', ())):
         monkeypatch.setattr(neural_runtime, attr, val)
+    monkeypatch.setenv('OPENFOCUS_DISABLE_NATIVE_STACKMFF', '1')
+    monkeypatch.setattr(neural_runtime._STATE, 'native_opencl', None)
     monkeypatch.setattr(resource_policy, 'directml_adapters',
                         lambda: [(0, 'Discrete adapter', 0x10de, 8 * GiB), (1, 'Intel UHD integrated adapter', 0x8086, 0)])
     monkeypatch.setattr(resource_policy, 'set_directml_adapter', selected.append)
@@ -463,6 +469,7 @@ def test_real_session_placement_profiled_once_and_failed_removes_profile(monkeyp
     profiled = neural_runtime._ProfiledSession(Session(accelerated=True), 'DIRECTML')
     monkeypatch.setattr(neural_runtime, '_session',
                         lambda _p, _s, dev, _t: (requested.append(dev), profiled if dev == 'DIRECTML' else Session())[1])
+    monkeypatch.setattr(neural_runtime._STATE, 'native_opencl', None)
     monkeypatch.setattr(neural_runtime, '_DEVICE', 'DIRECTML')
     monkeypatch.setattr(neural_runtime, '_AVAILABLE_PROVIDERS', ('DmlExecutionProvider',))
     monkeypatch.setattr(neural_runtime, '_SESSIONS', OrderedDict())
@@ -1102,6 +1109,7 @@ def test_real_ort_trace_flush_and_concurrent_logits_reset(tmp_path, monkeypatch)
         finally:
             neural_runtime.reset_runtime_state()
 
+    monkeypatch.setenv('OPENFOCUS_DISABLE_NATIVE_STACKMFF', '1')
     planes = np.zeros((1, 2, 64, 64), np.float32)
     neural_runtime.reset_runtime_state()
     try:
