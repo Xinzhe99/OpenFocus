@@ -1273,6 +1273,8 @@
   "label_ai_inference_scale_hint": "Com uma escala, o modelo é executado uma vez no tamanho de trabalho, o que é mais rápido. Com duas escalas, é calculada a média das probabilidades obtidas a 100% e a 75% do tamanho de trabalho. Isso pode mudar quais regiões são selecionadas como em foco.",
   "label_ai_mode": "Saída da IA",
   "label_ai_mode_hint": "Como a rede neural combina os quadros",
+  "label_ai_smoothing": "Suavização do mapa de foco",
+  "label_ai_smoothing_hint": "Suaviza espacialmente o mapa de foco previsto antes da composição para reduzir artefatos de bloco ou grade em regiões com pouca textura. Defina como 0 para desativar.",
   "radio_ai_soft": "Mistura suave (ponderada)",
   "radio_ai_soft_hint": "Cada pixel de saída é uma mistura ponderada por probabilidade dos quadros de origem: transições suaves, sem emendas visíveis",
   "radio_ai_hard": "Escolha rígida (quadro único)",

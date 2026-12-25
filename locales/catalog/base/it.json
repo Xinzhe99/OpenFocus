@@ -1273,6 +1273,8 @@
   "label_ai_inference_scale_hint": "Con una sola scala, il modello viene eseguito una volta alla dimensione di lavoro ed è più rapido. Con due scale, si fa la media delle probabilità calcolate al 100% e al 75% della dimensione di lavoro. Questo può cambiare le aree selezionate come nitide.",
   "label_ai_mode": "Output AI",
   "label_ai_mode_hint": "Come la rete neurale combina i frame",
+  "label_ai_smoothing": "Levigatura mappa di messa a fuoco",
+  "label_ai_smoothing_hint": "Leviga spazialmente la mappa di messa a fuoco prevista prima della composizione per ridurre gli artefatti a blocchi o a griglia nelle aree con poca texture. Imposta su 0 per disattivare.",
   "radio_ai_soft": "Miscelazione soft (pesata)",
   "radio_ai_soft_hint": "Ogni pixel di output è una miscela dei frame sorgente pesata per probabilità: transizioni morbide, nessuna giuntura netta",
   "radio_ai_hard": "Scelta netta (frame singolo)",

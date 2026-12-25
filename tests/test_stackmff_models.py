@@ -79,7 +79,7 @@ def test_declared_capabilities():
     assert v1.neural and not v1.order_sensitive and not v1.sort_frames
 
     v2 = get_fusion("stackmffv2")
-    assert v2.parameters == ()
+    assert tuple(p.key for p in v2.parameters) == ("smoothing",)
     assert v2.depth is not None and v2.depth_planner
     assert v2.order_sensitive and not v2.sort_frames
     assert v2.weights == "weights/stackmff_v2_final.onnx"

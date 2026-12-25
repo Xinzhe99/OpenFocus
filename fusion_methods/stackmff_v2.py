@@ -72,7 +72,18 @@ def _expected_positions(logits, should_cancel, *, threads=1):
     return probs.sum(axis=1)[0]
 
 
-def _whole_depth(frames, model, device, threads, should_cancel):
+def _smooth_depth(depth, smoothing):
+    sigma = max(0.0, float(smoothing or 0.0))
+    if sigma <= 0.0:
+        return depth
+    import cv2
+    k = int(3.0 * sigma + 0.5) * 2 + 1
+    smoothed = cv2.GaussianBlur(depth, (k, k), sigma, borderType=cv2.BORDER_REPLICATE)
+    np.clip(smoothed, 0.0, 1.0, out=smoothed)
+    return smoothed
+
+
+def _whole_depth(frames, model, device, threads, should_cancel, smoothing=0.0):
     from fusion_methods.neural_runtime import logits
 
     planes = common.stage_planes(frames, PAD_ALIGN, should_cancel, threads=threads)
@@ -84,9 +95,10 @@ def _whole_depth(frames, model, device, threads, should_cancel):
     lo, hi = depth.min(), depth.max()
     depth -= lo
     depth /= hi - lo + 1e-8
-    index = np.clip(np.rint(depth * (n - 1)), 0, n - 1).astype(np.int64)
     h, w = frames[0].shape[:2]
-    return depth[:h, :w], index[:h, :w]
+    depth = _smooth_depth(depth[:h, :w], smoothing)
+    index = np.clip(np.rint(depth * (n - 1)), 0, n - 1).astype(np.int64)
+    return depth, index
 
 
 def _select_v2_scatter_kernel(kernels, in_dtype, out_dtype, is_c, gain, normalize_for_exposure):
@@ -215,21 +227,24 @@ def _sample(frames, index, should_cancel=None, *, dtype=np.float32, round_uint8=
 
 
 def infer(frames, model_path, use_gpu, should_cancel=None, execution_plan=None,
-          thread_count=None, resource_preference=RESOURCE_PREFERENCE_DEFAULT):
+          thread_count=None, resource_preference=RESOURCE_PREFERENCE_DEFAULT, smoothing=0.0):
     """Return (fused pixels, depth 0-1, index 0..N-1) for one whole tile."""
     with common.neural_lease(execution_plan, should_cancel):
         return _infer_under_lease(frames, model_path, use_gpu, should_cancel,
-                                  execution_plan, thread_count, resource_preference)
+                                  execution_plan, thread_count, resource_preference,
+                                  smoothing=smoothing)
 
 
 def _infer_under_lease(frames, model_path, use_gpu, should_cancel=None, execution_plan=None,
-                       thread_count=None, resource_preference=RESOURCE_PREFERENCE_DEFAULT):
+                       thread_count=None, resource_preference=RESOURCE_PREFERENCE_DEFAULT,
+                       smoothing=0.0):
     common.cancel(should_cancel)
     out_dtype = np.float32 if any(f.dtype == np.uint16 for f in frames) else fuse_output_dtype(frames)
     model, device, plan = _prepare_inference(
         frames, model_path, use_gpu, thread_count=thread_count,
         resource_preference=resource_preference, execution_plan=execution_plan)
-    depth, index = _whole_depth(frames, model, device, plan.native_threads, should_cancel)
+    depth, index = _whole_depth(frames, model, device, plan.native_threads, should_cancel,
+                                smoothing=smoothing)
     fused = _sample(frames, index, should_cancel, dtype=out_dtype, round_uint8=out_dtype is np.uint8)
     return fused, depth, index
 
@@ -238,7 +253,7 @@ def stackmffv2_impl(input_source, img_resize, model_path, use_gpu, should_cancel
                     progress_callback=None, thread_count=None, resource_preference=RESOURCE_PREFERENCE_DEFAULT,
                     execution_plan=None, tile_size=None, tile_overlap=TILE_OVERLAP,
                     exposure_gains=None, source_all_uint8=None, focus_callback=None,
-                    tile_grid_callback=None, **kwargs):
+                    tile_grid_callback=None, smoothing=0.0, **kwargs):
     """Whole-stack fusion; the caller may already hold the heavy-job lease."""
     if tile_size is not None:
         with common.neural_lease(execution_plan, should_cancel):
@@ -247,12 +262,13 @@ def stackmffv2_impl(input_source, img_resize, model_path, use_gpu, should_cancel
             return _tiled_fusion_under_lease(
                 input_source, img_resize, model_path, use_gpu, should_cancel, execution_plan,
                 thread_count, resource_preference, tile_size, tile_overlap, progress_callback,
-                exposure_gains, source_all_uint8, focus_callback, tile_grid_callback)
+                exposure_gains, source_all_uint8, focus_callback, tile_grid_callback,
+                smoothing=smoothing)
 
     def _fuse(frames):
         fused, _depth, index = _infer_under_lease(
             frames, model_path, use_gpu, should_cancel=should_cancel, execution_plan=execution_plan,
-            thread_count=thread_count, resource_preference=resource_preference)
+            thread_count=thread_count, resource_preference=resource_preference, smoothing=smoothing)
         if focus_callback is not None:
             focus_callback(index, len(frames) - 1)
         return fused
@@ -264,18 +280,18 @@ def stackmffv2_impl(input_source, img_resize, model_path, use_gpu, should_cancel
 
 def depth_positions(images, model_path, use_gpu, should_cancel=None, execution_plan=None,
                     thread_count=None, resource_preference=RESOURCE_PREFERENCE_DEFAULT, tile_size=None,
-                    tile_overlap=TILE_OVERLAP, progress_callback=None):
+                    tile_overlap=TILE_OVERLAP, progress_callback=None, smoothing=0.0):
     """Sampled layer positions, with adaptive whole-stack spatial tiling."""
     with common.neural_lease(execution_plan, should_cancel):
         return _depth_positions_under_lease(
             images, model_path, use_gpu, should_cancel, execution_plan, thread_count,
-            resource_preference, tile_size, tile_overlap, progress_callback)
+            resource_preference, tile_size, tile_overlap, progress_callback, smoothing=smoothing)
 
 
 def _depth_positions_under_lease(images, model_path, use_gpu, should_cancel=None,
                                  execution_plan=None, thread_count=None,
                                  resource_preference=RESOURCE_PREFERENCE_DEFAULT, tile_size=None,
-                                 tile_overlap=TILE_OVERLAP, progress_callback=None):
+                                 tile_overlap=TILE_OVERLAP, progress_callback=None, smoothing=0.0):
     from core.resource_policy import ResourceLimitError
     from fusion_methods.stackmff_v2_tiled import _Source, _tiled_depth_under_lease
     images = list(images)
@@ -289,12 +305,13 @@ def _depth_positions_under_lease(images, model_path, use_gpu, should_cancel=None
         else:
             if progress_callback is not None:
                 progress_callback(0, 1)
-            _depth, index = _whole_depth(images, model, device, plan.native_threads, should_cancel)
+            _depth, index = _whole_depth(images, model, device, plan.native_threads, should_cancel,
+                                         smoothing=smoothing)
             if progress_callback is not None:
                 progress_callback(1, 1)
             return index.astype(np.float32)
     source = _Source(images, None, None, should_cancel)
     _depth, index = _tiled_depth_under_lease(
         source, model_path, use_gpu, should_cancel, execution_plan, thread_count,
-        resource_preference, tile_size, tile_overlap, progress_callback)
+        resource_preference, tile_size, tile_overlap, progress_callback, smoothing=smoothing)
     return index.astype(np.float32)

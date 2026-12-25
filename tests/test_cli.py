@@ -111,7 +111,7 @@ def test_cli_stackmff_inference_scale_reaches_fusion_and_depth(tmp_path, monkeyp
     frames = [np.full((8, 8, 3), value, dtype=np.uint8) for value in (20, 120)]
     cli._fuse_stack_admitted_body(frames, args)
     cli._save_depth(args, str(output))
-    expected = {'mode': 'hard', 'inference_scale': scale}
+    expected = {'mode': 'hard', 'inference_scale': scale, 'smoothing': 0.0}
     assert seen == {'fusion': expected, 'depth': expected}
     assert (tmp_path / 'out_depth.png').is_file()
 

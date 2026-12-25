@@ -387,7 +387,7 @@ def test_tiled_output_is_identical_and_geometry_matches_the_grid(mode, scale):
     report = profile.report("completed")
     _, _, coords = _ai_effective_tiling(3, 64, 150, 110, 16, 1)
     assert details.input_size == (110, 150) and details.tile_grid == (64, 16, len(coords))
-    assert dict(details.parameters) == {"mode": mode, "inference_scale": scale or "single"}
+    assert dict(details.parameters) == {"mode": mode, "inference_scale": scale or "single", "smoothing": 0.0}
     assert report["tiling"]["count"] == len(coords) and report["tiling"]["coords"] == [list(c) for c in coords]
     assert (report["tiling"]["block_requested"], report["tiling"]["block_effective"]) == (64, 64)
     stages = report["stages"]
