@@ -1,0 +1,904 @@
+/*
+ * OpenFocus native Qt6 C++ desktop frontend.
+ *
+ * Additive first stage of the progressive PyQt/Python-UI retirement: a
+ * self-contained Qt6 Widgets application over the zero-Python openfocus_core
+ * C ABI.  It opens TIFF stacks, runs background alignment/exposure/fusion on
+ * the stateful NativeSession, renders the fused output and wipe comparisons
+ * through the session DisplayPyramid cache, and exports the fused TIFF.  The
+ * existing PyQt desktop remains unchanged until the native frontend reaches
+ * feature parity.
+ */
+
+#include <QApplication>
+#include <QMainWindow>
+#include <QWidget>
+#include <QPainter>
+#include <QImage>
+#include <QColor>
+#include <QPalette>
+#include <QFont>
+#include <QPoint>
+#include <QPointF>
+#include <QRect>
+#include <QSize>
+#include <QPixmap>
+#include <QScreen>
+#include <QGuiApplication>
+#include <QCoreApplication>
+#include <QTimer>
+#include <QFileDialog>
+#include <QMessageBox>
+#include <QListWidget>
+#include <QListWidgetItem>
+#include <QComboBox>
+#include <QSpinBox>
+#include <QDoubleSpinBox>
+#include <QCheckBox>
+#include <QSlider>
+#include <QPushButton>
+#include <QLabel>
+#include <QProgressBar>
+#include <QStatusBar>
+#include <QMenuBar>
+#include <QMenu>
+#include <QAction>
+#include <QShortcut>
+#include <QKeySequence>
+#include <QFormLayout>
+#include <QHBoxLayout>
+#include <QVBoxLayout>
+#include <QDir>
+#include <QFileInfo>
+#include <QFile>
+#include <QString>
+#include <QStringList>
+#include <QByteArray>
+#include <QUrl>
+#include <QMimeData>
+#include <QDragEnterEvent>
+#include <QDropEvent>
+#include <QWheelEvent>
+#include <QMouseEvent>
+#include <QObject>
+
+#include <algorithm>
+#include <cmath>
+#include <cstdint>
+#include <cstdio>
+#include <memory>
+#include <string>
+#include <vector>
+
+#include "openfocus_c_api.h"
+
+
+namespace {
+
+struct SessionDeleter {
+    void operator()(of_session_t* session) const noexcept { of_session_destroy(session); }
+};
+using SessionPtr = std::unique_ptr<of_session_t, SessionDeleter>;
+
+std::vector<const char*> utf8_pointers(const QStringList& items, std::vector<QByteArray>& storage) {
+    storage.clear();
+    storage.reserve(items.size());
+    for (const QString& item : items) storage.push_back(item.toUtf8());
+    std::vector<const char*> pointers;
+    pointers.reserve(storage.size());
+    for (const QByteArray& encoded : storage) pointers.push_back(encoded.constData());
+    return pointers;
+}
+
+}  // namespace
+
+class CanvasWidget final : public QWidget {
+    Q_OBJECT
+public:
+    explicit CanvasWidget(of_session_t* session, QWidget* parent = nullptr)
+        : QWidget(parent), m_session(session) {
+        setAcceptDrops(true);
+        setFocusPolicy(Qt::StrongFocus);
+        setMinimumSize(320, 240);
+    }
+
+    void setOutputReady(bool ready) {
+        m_hasOutput = ready;
+        if (!ready) { m_zoom = 1.0; m_srcX = 0.0; m_srcY = 0.0; }
+        update();
+    }
+    void setOutputDimensions(int width, int height) { m_outputW = width; m_outputH = height; }
+    void setFrameCount(int count) { m_frameCount = count; }
+    void setWipeEnabled(bool on) { m_wipeEnabled = on; update(); }
+    void setWipeFrame(int frame) { m_wipeFrame = frame; update(); }
+    void setWipeSplit(double split) { m_wipeSplit = std::clamp(split, 0.0, 1.0); update(); }
+    void setWipeOrientation(int orientation) { m_orientation = orientation; update(); }
+
+    void fitToWindow() {
+        if (!m_hasOutput || m_outputW <= 0 || m_outputH <= 0) return;
+        const double zoom = std::min(width() / static_cast<double>(m_outputW),
+                                     height() / static_cast<double>(m_outputH));
+        if (!(zoom > 0.0) || !std::isfinite(zoom)) return;
+        m_zoom = std::clamp(zoom, 0.05, 64.0);
+        centerView();
+        update();
+    }
+
+    bool renderInto(int vw, int vh, QByteArray* out_rgba, quint32* out_checksum) {
+        if (!m_session || !m_hasOutput || m_outputW <= 0 || m_outputH <= 0 || vw <= 0 || vh <= 0) return false;
+        if (!ensureBuffer(static_cast<size_t>(vw) * static_cast<size_t>(vh) * 4u)) return false;
+        const double zoom = std::min(vw / static_cast<double>(m_outputW),
+                                     vh / static_cast<double>(m_outputH));
+        if (!(zoom > 0.0) || !std::isfinite(zoom)) return false;
+        m_zoom = std::clamp(zoom, 0.05, 64.0);
+        m_srcX = (m_outputW - vw / m_zoom) / 2.0;
+        m_srcY = (m_outputH - vh / m_zoom) / 2.0;
+        const of_viewport_spec_t vp = viewportSpec(vw, vh);
+        const of_wipe_spec_t wp = wipeSpec();
+        const int frame = std::clamp(m_wipeFrame, 0, std::max(0, m_frameCount - 1));
+        const of_status_t rc = m_wipeEnabled
+            ? of_session_render_wipe_viewport_bgra(m_session, frame, m_buffer.data(), vw, vh,
+                                                   static_cast<int64_t>(vw) * 4, &vp, &wp, 0)
+            : of_session_render_output_viewport_bgra(m_session, m_buffer.data(), vw, vh,
+                                                      static_cast<int64_t>(vw) * 4, &vp, 0);
+        if (rc != OF_STATUS_OK) return false;
+        convertToRgba(vw, vh);
+        *out_rgba = QByteArray(m_rgba.constData(), static_cast<qsizetype>(vw) * vh * 4);
+        uint32_t hash = 2166136261u;
+        const uint8_t* bytes = reinterpret_cast<const uint8_t*>(m_rgba.constData());
+        for (size_t i = 0, n = static_cast<size_t>(vw) * vh * 4; i < n; ++i) {
+            hash ^= bytes[i];
+            hash *= 16777619u;
+        }
+        *out_checksum = hash;
+        return true;
+    }
+
+signals:
+    void filesDropped(const QStringList& paths);
+
+protected:
+    void paintEvent(QPaintEvent*) override {
+        QPainter painter(this);
+        painter.fillRect(rect(), QColor(18, 20, 24));
+        const int vw = width(), vh = height();
+        if (!m_session || !m_hasOutput || vw <= 0 || vh <= 0) {
+            paintMessage(painter, QString("Open a stack, then Render"));
+            return;
+        }
+        if (!ensureBuffer(static_cast<size_t>(vw) * static_cast<size_t>(vh) * 4u)) {
+            paintMessage(painter, QString("Out of memory"));
+            return;
+        }
+        const of_viewport_spec_t vp = viewportSpec(vw, vh);
+        const of_wipe_spec_t wp = wipeSpec();
+        const int frame = std::clamp(m_wipeFrame, 0, std::max(0, m_frameCount - 1));
+        const of_status_t rc = m_wipeEnabled
+            ? of_session_render_wipe_viewport_bgra(m_session, frame, m_buffer.data(), vw, vh,
+                                                   static_cast<int64_t>(vw) * 4, &vp, &wp, 0)
+            : of_session_render_output_viewport_bgra(m_session, m_buffer.data(), vw, vh,
+                                                      static_cast<int64_t>(vw) * 4, &vp, 0);
+        if (rc != OF_STATUS_OK) {
+            paintMessage(painter, QString("Render failed — ") + QString::fromUtf8(of_last_error_message()));
+            return;
+        }
+        convertToRgba(vw, vh);
+        const QImage image(reinterpret_cast<const uchar*>(m_rgba.constData()), vw, vh,
+                           static_cast<qsizetype>(vw) * 4, QImage::Format_RGBA8888);
+        if (image.isNull()) {
+            paintMessage(painter, QString("Render failed — image is null"));
+            return;
+        }
+        painter.drawImage(QPoint(0, 0), image);
+    }
+
+    void wheelEvent(QWheelEvent* event) override {
+        if (!m_hasOutput) { event->ignore(); return; }
+        const int delta = event->angleDelta().y();
+        if (delta == 0) { event->ignore(); return; }
+        const double old_zoom = m_zoom;
+        const QPointF cursor = event->position();
+        const double source_x = m_srcX + cursor.x() / old_zoom;
+        const double source_y = m_srcY + cursor.y() / old_zoom;
+        m_zoom = std::clamp(old_zoom * std::pow(1.12, delta / 120.0), 0.05, 64.0);
+        m_srcX = source_x - cursor.x() / m_zoom;
+        m_srcY = source_y - cursor.y() / m_zoom;
+        clampView();
+        update();
+        event->accept();
+    }
+
+    void mousePressEvent(QMouseEvent* event) override {
+        if (!m_hasOutput || event->button() != Qt::LeftButton) { event->ignore(); return; }
+        m_dragging = true;
+        m_dragAnchor = event->position();
+        event->accept();
+    }
+
+    void mouseMoveEvent(QMouseEvent* event) override {
+        if (!m_dragging) { event->ignore(); return; }
+        const QPointF delta = event->position() - m_dragAnchor;
+        m_dragAnchor = event->position();
+        m_srcX -= delta.x() / m_zoom;
+        m_srcY -= delta.y() / m_zoom;
+        clampView();
+        update();
+        event->accept();
+    }
+
+    void mouseReleaseEvent(QMouseEvent* event) override {
+        if (event->button() == Qt::LeftButton) { m_dragging = false; event->accept(); }
+        else event->ignore();
+    }
+
+    void mouseDoubleClickEvent(QMouseEvent* event) override {
+        if (event->button() == Qt::LeftButton) { fitToWindow(); event->accept(); }
+        else event->ignore();
+    }
+
+    void dragEnterEvent(QDragEnterEvent* event) override {
+        if (event->mimeData() && event->mimeData()->hasUrls()) event->accept();
+        else event->ignore();
+    }
+
+    void dropEvent(QDropEvent* event) override {
+        if (!event->mimeData() || !event->mimeData()->hasUrls()) { event->ignore(); return; }
+        QStringList paths;
+        for (const QUrl& url : event->mimeData()->urls()) paths << url.toLocalFile();
+        if (paths.isEmpty()) { event->ignore(); return; }
+        emit filesDropped(paths);
+        event->accept();
+    }
+
+private:
+    void paintMessage(QPainter& painter, const QString& message) const {
+        painter.setPen(QColor(125, 132, 145));
+        painter.drawText(rect(), Qt::AlignCenter, message);
+    }
+    void centerView() {
+        m_srcX = (m_outputW - width() / m_zoom) / 2.0;
+        m_srcY = (m_outputH - height() / m_zoom) / 2.0;
+    }
+    void clampView() {
+        if (m_outputW <= 0 || m_outputH <= 0 || !(m_zoom > 0.0)) return;
+        const double span_x = m_outputW - width() / m_zoom;
+        const double span_y = m_outputH - height() / m_zoom;
+        m_srcX = std::clamp(m_srcX, std::min(0.0, span_x), std::max(0.0, span_x));
+        m_srcY = std::clamp(m_srcY, std::min(0.0, span_y), std::max(0.0, span_y));
+    }
+    bool ensureBuffer(size_t count) {
+        try {
+            m_buffer.assign(count, static_cast<uint8_t>(0));
+            m_rgba.resize(static_cast<qsizetype>(count));
+        } catch (...) {
+            return false;
+        }
+        return true;
+    }
+    of_viewport_spec_t viewportSpec(int vw, int vh) const {
+        of_viewport_spec_t vp{};
+        vp.struct_size = static_cast<uint32_t>(sizeof(vp));
+        vp.interp = OF_INTERP_AUTO;
+        vp.src_x = m_srcX;
+        vp.src_y = m_srcY;
+        vp.zoom = m_zoom;
+        vp.bg_color = {24, 20, 18, 255};
+        return vp;
+    }
+    of_wipe_spec_t wipeSpec() const {
+        of_wipe_spec_t wp{};
+        wp.struct_size = static_cast<uint32_t>(sizeof(wp));
+        wp.orientation = m_orientation == 1 ? OF_WIPE_HORIZONTAL : OF_WIPE_VERTICAL;
+        wp.peek = OF_WIPE_PEEK_NONE;
+        wp.divider_thickness = 2;
+        wp.split_pos = m_wipeSplit;
+        wp.divider_color = {0xED, 0x80, 0x2F, 255};
+        return wp;
+    }
+    void convertToRgba(int vw, int vh) {
+        const size_t count = static_cast<size_t>(vw) * static_cast<size_t>(vh);
+        for (size_t i = 0; i < count; ++i) {
+            const uint8_t* src = m_buffer.data() + i * 4u;
+            uint8_t* dst = reinterpret_cast<uint8_t*>(m_rgba.data()) + i * 4u;
+            dst[0] = src[2];
+            dst[1] = src[1];
+            dst[2] = src[0];
+            dst[3] = src[3];
+        }
+    }
+
+    of_session_t* m_session = nullptr;
+    bool m_hasOutput = false;
+    bool m_wipeEnabled = false;
+    int m_outputW = 0;
+    int m_outputH = 0;
+    int m_frameCount = 0;
+    int m_wipeFrame = 0;
+    int m_orientation = 0;
+    double m_wipeSplit = 0.5;
+    double m_zoom = 1.0;
+    double m_srcX = 0.0;
+    double m_srcY = 0.0;
+    bool m_dragging = false;
+    QPointF m_dragAnchor;
+    std::vector<uint8_t> m_buffer;
+    QByteArray m_rgba;
+};
+
+class MainWindow final : public QMainWindow {
+public:
+    explicit MainWindow()
+        : QMainWindow(nullptr), m_session(of_session_create()) {
+        setWindowTitle(QString("OpenFocus Native — ") + QString::fromUtf8(of_engine_version())
+                        + QString(" · C ABI ") + QString::fromUtf8(of_c_api_version())
+                        + QString(" · ") + QString::fromUtf8(of_simd_isa_name()));
+        setupUi();
+        applyTheme();
+        m_timer = new QTimer(this);
+        m_timer->setInterval(50);
+        connect(m_timer, &QTimer::timeout, this, [this]() { pollState(); });
+        m_timer->start();
+    }
+
+    bool openPaths(const QStringList& paths) {
+        if (paths.isEmpty() || !m_session) return false;
+        std::vector<QByteArray> storage;
+        const auto pointers = utf8_pointers(paths, storage);
+        const of_status_t rc = of_session_set_stack_paths(
+            m_session.get(), pointers.data(), static_cast<int32_t>(pointers.size()));
+        if (rc != OF_STATUS_OK) {
+            error(QString("Open Stack"), QString::fromUtf8(of_last_error_message()));
+            return false;
+        }
+        const int count = of_session_frame_count(m_session.get());
+        m_frameCount = count;
+        m_stackList->clear();
+        int index = 0;
+        for (const QString& path : paths) {
+            if (index >= count) break;
+            of_tiff_info_t info{};
+            if (of_session_frame_info(m_session.get(), index, &info) != OF_STATUS_OK) {
+                ++index;
+                continue;
+            }
+            const QFileInfo file(path);
+            const QString label = QString("%1 — %2×%3 · %4-bit")
+                .arg(file.fileName()).arg(info.width).arg(info.height).arg(info.bits_per_sample);
+            m_stackList->addItem(new QListWidgetItem(label, m_stackList));
+            if (index == 0) m_canvas->setOutputDimensions(info.width, info.height);
+            ++index;
+        }
+        m_canvas->setFrameCount(count);
+        m_canvas->setOutputReady(false);
+        m_canvas->setWipeEnabled(m_wipeBox->isChecked());
+        m_canvas->setWipeFrame(0);
+        m_wipeFrameSlider->setRange(0, std::max(0, count - 1));
+        m_wipeFrameSlider->setValue(0);
+        m_wipeFrame = 0;
+        m_wipeFrameSlider->setEnabled(true);
+        m_wipeSplitSlider->setEnabled(true);
+        m_wipeOrientation->setEnabled(true);
+        m_wipeBox->setEnabled(count > 0);
+        m_stackList->setEnabled(count > 0);
+        m_outputReady = false;
+        m_reportedState = -1;
+        m_progress->setRange(0, 0);
+        m_progress->setValue(0);
+        m_startButton->setEnabled(count >= 2);
+        m_cancelButton->setEnabled(false);
+        m_exportButton->setEnabled(false);
+        m_statusLabel->setText(count > 0
+            ? QString("Stack: %1 frames — ready to render").arg(count)
+            : QString("Ready — open a TIFF stack"));
+        setWindowTitle(QString("OpenFocus Native — %1 frames · ").arg(count)
+                        + QString::fromUtf8(of_engine_version()));
+        if (count > 0) m_stackList->setCurrentRow(0);
+        updateWipeLabels();
+        return true;
+    }
+
+    bool startRender() {
+        if (!m_session || m_frameCount < 2) {
+            error(QString("Render"), QString("Open at least two TIFF frames."));
+            return false;
+        }
+        of_fuse_options_t opts{};
+        if (of_fuse_options_init_defaults(&opts) != OF_STATUS_OK) return false;
+        opts.method = static_cast<int32_t>(m_method->currentIndex());
+        opts.radius = m_radius->value();
+        opts.feather = m_feather->value();
+        opts.smoothing = m_smoothing->value();
+        opts.num_threads = m_threads->value();
+        opts.align_mode = static_cast<int32_t>(m_align->currentIndex());
+        const int exposure = m_exposure->currentIndex();
+        opts.flags = exposure == 1 ? OF_FUSE_FLAG_MATCH_EXPOSURE
+            : exposure == 2 ? OF_FUSE_FLAG_MATCH_EXPOSURE_RGB : OF_FUSE_FLAG_NONE;
+        const of_status_t rc = of_session_start_render(m_session.get(), &opts);
+        if (rc != OF_STATUS_OK) {
+            error(QString("Render"), QString::fromUtf8(of_last_error_message()));
+            return false;
+        }
+        m_outputReady = false;
+        m_canvas->setOutputReady(false);
+        m_reportedState = -1;
+        m_startButton->setEnabled(false);
+        m_cancelButton->setEnabled(true);
+        m_exportButton->setEnabled(false);
+        m_progress->setRange(0, std::max(1, m_frameCount));
+        m_progress->setValue(0);
+        m_statusLabel->setText("Rendering...");
+        m_timer->start();
+        return true;
+    }
+
+    void cancelRender() {
+        if (!m_session) return;
+        of_session_cancel_render(m_session.get());
+        m_cancelButton->setEnabled(false);
+        m_statusLabel->setText("Cancelling...");
+    }
+
+    void pollState() {
+        if (!m_session) return;
+        of_session_render_state_t state{};
+        if (of_session_get_render_state(m_session.get(), &state) != OF_STATUS_OK) return;
+        switch (state.state) {
+        case OF_SESSION_STATE_IDLE:
+            if (m_frameCount == 0) m_statusLabel->setText("Ready — open a TIFF stack");
+            break;
+        case OF_SESSION_STATE_RUNNING: {
+            const int total = std::max(1, state.total_frames);
+            m_progress->setRange(0, total);
+            m_progress->setValue(std::clamp(state.current_frame, 0, total));
+            m_statusLabel->setText(QString("Rendering %1/%2 · %3 · %4 ms")
+                .arg(state.current_frame).arg(state.total_frames)
+                .arg(QString::fromUtf8(state.stage)).arg(state.elapsed_ms, 0, 'f', 0));
+            break;
+        }
+        case OF_SESSION_STATE_COMPLETED:
+            if (m_reportedState == state.state) break;
+            m_reportedState = state.state;
+            m_progress->setValue(std::max(1, state.total_frames));
+            m_outputReady = true;
+            m_canvas->setOutputReady(true);
+            m_canvas->fitToWindow();
+            m_startButton->setEnabled(m_frameCount >= 2);
+            m_cancelButton->setEnabled(false);
+            m_exportButton->setEnabled(true);
+            m_statusLabel->setText(QString("Done — %1 frames · %2 ms")
+                .arg(state.total_frames).arg(state.elapsed_ms, 0, 'f', 0));
+            m_timer->stop();
+            break;
+        case OF_SESSION_STATE_CANCELLED:
+            if (m_reportedState == state.state) break;
+            m_reportedState = state.state;
+            m_progress->setValue(0);
+            m_startButton->setEnabled(m_frameCount >= 2);
+            m_cancelButton->setEnabled(false);
+            m_statusLabel->setText(QString("Cancelled — %1 ms").arg(state.elapsed_ms, 0, 'f', 0));
+            m_timer->stop();
+            break;
+        case OF_SESSION_STATE_FAILED:
+            if (m_reportedState == state.state) break;
+            m_reportedState = state.state;
+            m_progress->setValue(0);
+            m_startButton->setEnabled(m_frameCount >= 2);
+            m_cancelButton->setEnabled(false);
+            m_statusLabel->setText(QString("Failed — %1 ms").arg(state.elapsed_ms, 0, 'f', 0));
+            error(QString("Render failed"), QString::fromUtf8(state.last_error));
+            m_timer->stop();
+            break;
+        default:
+            break;
+        }
+    }
+
+    void exportTiff() {
+        if (!m_outputReady) {
+            error(QString("Export"), QString("Render a stack before exporting."));
+            return;
+        }
+        QString path = QFileDialog::getSaveFileName(this, QString("Export Output TIFF"), QDir::homePath(),
+                                                   QString("TIFF image (*.tif *.tiff);;All files (*)"));
+        if (path.isEmpty()) return;
+        if (QFileInfo(path).suffix().isEmpty()) path += ".tif";
+        exportTo(path);
+    }
+
+    bool exportTo(const QString& path) {
+        if (!m_session || !m_outputReady) return false;
+        const QString absolute = QFileInfo(path).absoluteFilePath();
+        const QByteArray utf8 = absolute.toUtf8();
+        const of_status_t rc = of_session_export_output_tiff(m_session.get(), utf8.constData());
+        if (rc != OF_STATUS_OK) {
+            error(QString("Export failed"), QString::fromUtf8(of_last_error_message()));
+            return false;
+        }
+        m_statusLabel->setText(QString("Exported %1").arg(QFileInfo(absolute).fileName()));
+        return true;
+    }
+
+    void openFiles() {
+        const QStringList paths = QFileDialog::getOpenFileNames(this, QString("Open Focus TIFF Stack"),
+            QDir::homePath(), QString("TIFF image (*.tif *.tiff);;All files (*)"));
+        if (paths.isEmpty()) return;
+        openPaths(paths);
+    }
+
+    void openFolder() {
+        const QString dir = QFileDialog::getExistingDirectory(this, QString("Open Focus Folder"), QDir::homePath());
+        if (dir.isEmpty()) return;
+        QStringList paths;
+        paths << dir;
+        openPaths(paths);
+    }
+
+    void openDropped(const QStringList& paths) { openPaths(paths); }
+
+    void stackSelectionChanged(int row) {
+        if (row < 0 || row >= m_frameCount) return;
+        m_wipeFrame = row;
+        m_wipeFrameSlider->setValue(row);
+        m_canvas->setWipeFrame(row);
+        updateWipeLabels();
+    }
+
+    void wipeChanged(bool on) {
+        m_canvas->setWipeEnabled(on);
+        updateWipeLabels();
+    }
+
+    void wipeOrientationChanged(int index) {
+        m_canvas->setWipeOrientation(index == 1 ? 1 : 0);
+    }
+
+    void wipeFrameChanged(int value) {
+        m_wipeFrame = value;
+        m_canvas->setWipeFrame(value);
+        updateWipeLabels();
+    }
+
+    void wipeSplitChanged(int value) {
+        m_wipeSplitValue = value;
+        m_canvas->setWipeSplit(value / 100.0);
+        updateWipeLabels();
+    }
+
+    void toggleWipe() {
+        m_wipeBox->setChecked(!m_wipeBox->isChecked());
+        wipeChanged(m_wipeBox->isChecked());
+    }
+
+    void updateWipeLabels() {
+        const int frame = m_frameCount > 0 ? std::clamp(m_wipeFrame, 0, m_frameCount - 1) + 1 : 0;
+        m_frameLabel->setText(m_frameCount > 0
+            ? QString("Wipe frame %1/%2").arg(frame).arg(m_frameCount)
+            : QString("Wipe frame —"));
+        m_splitLabel->setText(QString("Split %1%").arg(m_wipeSplitValue));
+    }
+
+    void error(const QString& title, const QString& message) {
+        if (m_silent) {
+            std::fprintf(stderr, "%s: %s\n", title.toUtf8().constData(), message.toUtf8().constData());
+            return;
+        }
+        QMessageBox::warning(this, title, message);
+    }
+
+    void close() { QWidget::close(); }
+
+    bool runSmoke(const QStringList& args) {
+        if (!args.contains(QString("--smoke"))) return false;
+        const qsizetype at = args.indexOf(QString("--smoke"));
+        const QStringList paths = args.mid(at + 1);
+        if (paths.isEmpty()) {
+            std::fprintf(stderr, "smoke: no stack paths\n");
+            QCoreApplication::exit(2);
+            return true;
+        }
+        m_silent = true;
+        if (!openPaths(paths)) { QCoreApplication::exit(2); return true; }
+        if (!startRender()) { QCoreApplication::exit(2); return true; }
+        of_session_render_state_t state{};
+        if (of_session_wait_render(m_session.get(), -1, &state) != OF_STATUS_OK
+            || state.state != OF_SESSION_STATE_COMPLETED) {
+            std::fprintf(stderr, "smoke: render failed state=%d error=%s\n",
+                         state.state, state.last_error);
+            QCoreApplication::exit(2);
+            return true;
+        }
+        pollState();
+        QByteArray rgba;
+        quint32 checksum = 0;
+        if (!m_canvas->renderInto(320, 200, &rgba, &checksum)) {
+            std::fprintf(stderr, "smoke: canvas render failed\n");
+            QCoreApplication::exit(2);
+            return true;
+        }
+        const QString out = QFileInfo(paths.at(0)).absoluteFilePath() + ".gui-smoke.tif";
+        if (!exportTo(out)) { QCoreApplication::exit(2); return true; }
+        QFile::remove(out);
+        std::printf("native-gui smoke ok frames=%d rgba=%u export=ok\n",
+                    static_cast<int>(state.total_frames), static_cast<unsigned>(checksum));
+        QCoreApplication::exit(0);
+        return true;
+    }
+
+    bool runShot(const QStringList& args) {
+        if (!args.contains(QString("--shot"))) return false;
+        const qsizetype at = args.indexOf(QString("--shot"));
+        if (at + 1 >= args.size()) return false;
+        const QString png = QFileInfo(args.at(at + 1)).absoluteFilePath();
+        const QStringList paths = args.mid(at + 2);
+        if (paths.isEmpty()) {
+            std::fprintf(stderr, "shot: no stack paths\n");
+            QCoreApplication::exit(2);
+            return true;
+        }
+        m_silent = true;
+        if (!openPaths(paths)) { QCoreApplication::exit(2); return true; }
+        if (!startRender()) { QCoreApplication::exit(2); return true; }
+        of_session_render_state_t state{};
+        if (of_session_wait_render(m_session.get(), -1, &state) != OF_STATUS_OK
+            || state.state != OF_SESSION_STATE_COMPLETED) {
+            std::fprintf(stderr, "shot: render failed state=%d error=%s\n",
+                         state.state, state.last_error);
+            QCoreApplication::exit(2);
+            return true;
+        }
+        pollState();
+        show();
+        QCoreApplication::processEvents();
+        QScreen* screen = QGuiApplication::primaryScreen();
+        bool saved = false;
+        if (screen) {
+            const QRect region = geometry();
+            const QPixmap shot = screen->grabWindow(winId(), region.x(), region.y(), region.width(), region.height());
+            if (!shot.isNull()) saved = shot.save(png, "PNG");
+        }
+        if (!saved) {
+            std::fprintf(stderr, "shot: screen grab failed\n");
+            QCoreApplication::exit(2);
+            return true;
+        }
+        std::printf("native-gui shot ok frames=%d png=%s\n", static_cast<int>(state.total_frames),
+                    png.toUtf8().constData());
+        QCoreApplication::exit(0);
+        return true;
+    }
+
+private:
+    void setupUi() {
+        QWidget* central = new QWidget(this);
+        QHBoxLayout* root = new QHBoxLayout(central);
+        root->setContentsMargins(0, 0, 0, 0);
+        root->setSpacing(0);
+
+        QWidget* side = new QWidget(central);
+        side->setFixedWidth(320);
+        QVBoxLayout* column = new QVBoxLayout(side);
+        column->setContentsMargins(10, 10, 10, 10);
+        column->setSpacing(8);
+
+        QLabel* stackHeader = new QLabel(side);
+        stackHeader->setText("Stack");
+        column->addWidget(stackHeader);
+
+        m_stackList = new QListWidget(side);
+        m_stackList->setMinimumHeight(160);
+        column->addWidget(m_stackList, 1);
+        connect(m_stackList, &QListWidget::currentRowChanged, this,
+                [this](int row) { stackSelectionChanged(row); });
+
+        QLabel* fusionHeader = new QLabel(side);
+        fusionHeader->setText("Fusion");
+        column->addWidget(fusionHeader);
+
+        QFormLayout* form = new QFormLayout();
+        m_method = new QComboBox(side);
+        m_method->addItems(QStringList() << "A" << "B" << "C");
+        m_method->setCurrentIndex(1);
+        m_method->setToolTip("Fusion method: A, B, or C.");
+        form->addRow(QString("Method"), m_method);
+        m_radius = new QSpinBox(side);
+        m_radius->setRange(1, 50);
+        m_radius->setValue(8);
+        m_radius->setToolTip("Focus radius 1–50.");
+        form->addRow(QString("Radius"), m_radius);
+        m_feather = new QSpinBox(side);
+        m_feather->setRange(0, 10);
+        m_feather->setValue(3);
+        m_feather->setToolTip("Transition feather 0–10.");
+        form->addRow(QString("Feather"), m_feather);
+        m_smoothing = new QDoubleSpinBox(side);
+        m_smoothing->setRange(0.0, 34.0);
+        m_smoothing->setDecimals(1);
+        m_smoothing->setSingleStep(0.5);
+        m_smoothing->setValue(4.0);
+        m_smoothing->setToolTip("Smoothing 0–34.");
+        form->addRow(QString("Smoothing"), m_smoothing);
+        m_align = new QComboBox(side);
+        m_align->addItems(QStringList() << "None" << "ECC" << "OpenFocus");
+        m_align->setCurrentIndex(0);
+        m_align->setToolTip("Alignment: off, ECC, or OpenFocus.");
+        form->addRow(QString("Alignment"), m_align);
+        m_exposure = new QComboBox(side);
+        m_exposure->addItems(QStringList() << "Off" << "Scalar" << "RGB");
+        m_exposure->setCurrentIndex(0);
+        m_exposure->setToolTip("Exposure matching: off, scalar, or RGB gains.");
+        form->addRow(QString("Exposure"), m_exposure);
+        m_threads = new QSpinBox(side);
+        m_threads->setRange(0, 64);
+        m_threads->setValue(0);
+        m_threads->setSpecialValueText("Auto");
+        m_threads->setToolTip("Worker threads: 0 = automatic.");
+        form->addRow(QString("Threads"), m_threads);
+        column->addLayout(form);
+
+        QHBoxLayout* buttons = new QHBoxLayout();
+        m_startButton = new QPushButton(side);
+        m_startButton->setText("Render");
+        m_startButton->setObjectName("primary");
+        m_startButton->setEnabled(false);
+        m_startButton->setToolTip("Fuse the stack (Ctrl+R).");
+        connect(m_startButton, &QPushButton::clicked, this, [this]() { startRender(); });
+        buttons->addWidget(m_startButton);
+        m_cancelButton = new QPushButton(side);
+        m_cancelButton->setText("Cancel");
+        m_cancelButton->setEnabled(false);
+        m_cancelButton->setToolTip("Cancel the active render.");
+        connect(m_cancelButton, &QPushButton::clicked, this, [this]() { cancelRender(); });
+        buttons->addWidget(m_cancelButton);
+        column->addLayout(buttons);
+        m_exportButton = new QPushButton(side);
+        m_exportButton->setText("Export TIFF");
+        m_exportButton->setObjectName("primary");
+        m_exportButton->setEnabled(false);
+        m_exportButton->setToolTip("Write the fused output as TIFF (Ctrl+E).");
+        connect(m_exportButton, &QPushButton::clicked, this, [this]() { exportTiff(); });
+        column->addWidget(m_exportButton);
+
+        m_wipeBox = new QCheckBox(side);
+        m_wipeBox->setText("Wipe compare");
+        m_wipeBox->setToolTip("Compare a source frame with the fused output (Ctrl+W).");
+        connect(m_wipeBox, &QCheckBox::toggled, this, [this](bool on) { wipeChanged(on); });
+        column->addWidget(m_wipeBox);
+        m_wipeOrientation = new QComboBox(side);
+        m_wipeOrientation->addItems(QStringList() << "Vertical" << "Horizontal");
+        m_wipeOrientation->setCurrentIndex(0);
+        m_wipeOrientation->setToolTip("Wipe split: left/right or top/bottom.");
+        connect(m_wipeOrientation, &QComboBox::currentIndexChanged, this,
+                [this](int index) { wipeOrientationChanged(index); });
+        column->addWidget(m_wipeOrientation);
+        m_wipeFrameSlider = new QSlider(Qt::Horizontal, side);
+        m_wipeFrameSlider->setRange(0, 0);
+        m_wipeFrameSlider->setValue(0);
+        connect(m_wipeFrameSlider, &QSlider::valueChanged, this,
+                [this](int value) { wipeFrameChanged(value); });
+        column->addWidget(m_wipeFrameSlider);
+        m_frameLabel = new QLabel(side);
+        m_frameLabel->setStyleSheet("color:#8b93a5;");
+        column->addWidget(m_frameLabel);
+        m_wipeSplitSlider = new QSlider(Qt::Horizontal, side);
+        m_wipeSplitSlider->setRange(0, 100);
+        m_wipeSplitSlider->setValue(50);
+        connect(m_wipeSplitSlider, &QSlider::valueChanged, this,
+                [this](int value) { wipeSplitChanged(value); });
+        column->addWidget(m_wipeSplitSlider);
+        m_splitLabel = new QLabel(side);
+        m_splitLabel->setStyleSheet("color:#8b93a5;");
+        column->addWidget(m_splitLabel);
+        updateWipeLabels();
+
+        m_canvas = new CanvasWidget(m_session.get(), central);
+        connect(m_canvas, &CanvasWidget::filesDropped, this,
+                [this](const QStringList& paths) { openDropped(paths); });
+        root->addWidget(side);
+        root->addWidget(m_canvas, 1);
+        setCentralWidget(central);
+
+        QMenu* fileMenu = menuBar()->addMenu(QString("&File"));
+        QAction* openFilesAction = new QAction(QString("&Open Files..."), this);
+        connect(openFilesAction, &QAction::triggered, this, [this]() { openFiles(); });
+        fileMenu->addAction(openFilesAction);
+        QAction* openFolderAction = new QAction(QString("&Open Folder..."), this);
+        connect(openFolderAction, &QAction::triggered, this, [this]() { openFolder(); });
+        fileMenu->addAction(openFolderAction);
+        QAction* exportAction = new QAction(QString("Export Output &TIFF..."), this);
+        connect(exportAction, &QAction::triggered, this, [this]() { exportTiff(); });
+        fileMenu->addAction(exportAction);
+        QAction* quitAction = new QAction(QString("&Quit"), this);
+        connect(quitAction, &QAction::triggered, this, [this]() { close(); });
+        fileMenu->addAction(quitAction);
+
+        QMenu* renderMenu = menuBar()->addMenu(QString("&Render"));
+        QAction* startAction = new QAction(QString("&Start Render"), this);
+        connect(startAction, &QAction::triggered, this, [this]() { startRender(); });
+        renderMenu->addAction(startAction);
+        QAction* cancelAction = new QAction(QString("&Cancel Render"), this);
+        connect(cancelAction, &QAction::triggered, this, [this]() { cancelRender(); });
+        renderMenu->addAction(cancelAction);
+        QAction* wipeAction = new QAction(QString("&Toggle Wipe Compare"), this);
+        connect(wipeAction, &QAction::triggered, this, [this]() { toggleWipe(); });
+        renderMenu->addAction(wipeAction);
+
+        QShortcut* openKeys = new QShortcut(QKeySequence("Ctrl+O"), this);
+        connect(openKeys, &QShortcut::activated, this, [this]() { openFiles(); });
+        QShortcut* startKeys = new QShortcut(QKeySequence("Ctrl+R"), this);
+        connect(startKeys, &QShortcut::activated, this, [this]() { startRender(); });
+        QShortcut* exportKeys = new QShortcut(QKeySequence("Ctrl+E"), this);
+        connect(exportKeys, &QShortcut::activated, this, [this]() { exportTiff(); });
+        QShortcut* wipeKeys = new QShortcut(QKeySequence("Ctrl+W"), this);
+        connect(wipeKeys, &QShortcut::activated, this, [this]() { toggleWipe(); });
+
+        m_statusLabel = new QLabel(this);
+        m_statusLabel->setText("Ready — open a TIFF stack");
+        m_statusLabel->setStyleSheet("color:#8b93a5;");
+        statusBar()->addWidget(m_statusLabel, 1);
+        m_progress = new QProgressBar(this);
+        m_progress->setRange(0, 0);
+        m_progress->setValue(0);
+        m_progress->setTextVisible(false);
+        statusBar()->addPermanentWidget(m_progress);
+    }
+
+    void applyTheme() {
+        QPalette pal;
+        pal.setColor(QPalette::Window, QColor(28, 30, 34));
+        pal.setColor(QPalette::WindowText, QColor(228, 231, 236));
+        pal.setColor(QPalette::Base, QColor(17, 19, 22));
+        pal.setColor(QPalette::AlternateBase, QColor(32, 36, 42));
+        pal.setColor(QPalette::Text, QColor(228, 231, 236));
+        pal.setColor(QPalette::Button, QColor(42, 46, 52));
+        pal.setColor(QPalette::ButtonText, QColor(228, 231, 236));
+        pal.setColor(QPalette::Highlight, QColor(47, 128, 237));
+        pal.setColor(QPalette::HighlightedText, QColor(255, 255, 255));
+        pal.setColor(QPalette::PlaceholderText, QColor(125, 132, 145));
+        pal.setColor(QPalette::ToolTipBase, QColor(28, 30, 34));
+        pal.setColor(QPalette::ToolTipText, QColor(228, 231, 236));
+        pal.setColor(QPalette::Link, QColor(47, 128, 237));
+        setPalette(pal);
+        setStyleSheet("QPushButton#primary { background:#2f80ed; color:#ffffff; border:none; border-radius:4px; padding:6px 12px; } QPushButton#primary:disabled { background:#3a4250; color:#9aa3b2; }");
+        resize(1120, 760);
+    }
+
+    SessionPtr m_session;
+    QTimer* m_timer = nullptr;
+    QListWidget* m_stackList = nullptr;
+    QComboBox* m_method = nullptr;
+    QSpinBox* m_radius = nullptr;
+    QSpinBox* m_feather = nullptr;
+    QDoubleSpinBox* m_smoothing = nullptr;
+    QComboBox* m_align = nullptr;
+    QComboBox* m_exposure = nullptr;
+    QSpinBox* m_threads = nullptr;
+    QPushButton* m_startButton = nullptr;
+    QPushButton* m_cancelButton = nullptr;
+    QPushButton* m_exportButton = nullptr;
+    QCheckBox* m_wipeBox = nullptr;
+    QComboBox* m_wipeOrientation = nullptr;
+    QSlider* m_wipeFrameSlider = nullptr;
+    QSlider* m_wipeSplitSlider = nullptr;
+    QLabel* m_frameLabel = nullptr;
+    QLabel* m_splitLabel = nullptr;
+    QLabel* m_statusLabel = nullptr;
+    QProgressBar* m_progress = nullptr;
+    CanvasWidget* m_canvas = nullptr;
+    int m_frameCount = 0;
+    int m_wipeFrame = 0;
+    int m_wipeSplitValue = 50;
+    bool m_outputReady = false;
+    int m_reportedState = -1;
+    bool m_silent = false;
+};
+
+int main(int argc, char** argv) {
+    QApplication app(argc, argv);
+    MainWindow window;
+    const QStringList args = QCoreApplication::arguments();
+    if (window.runSmoke(args) || window.runShot(args)) return 0;
+    window.show();
+    return app.exec();
+}
+
+#include "native_gui_main.moc"
