@@ -58,6 +58,16 @@ void write_rgb_tiff_atomic(
     const std::string& software_tag = "OpenFocus"
 );
 
+// Atomically writes a baseline RGB PNG (8-bit or 16-bit, no filter) to a sibling
+// temp file and replaces ``output_path``. Throws std::runtime_error on failure.
+void write_rgb_png_atomic(
+    const std::string& output_path,
+    const void* rgb_pixels,
+    uint32_t width,
+    uint32_t height,
+    uint16_t bits_per_sample
+);
+
 const char* compression_name(uint16_t code) noexcept;
 const char* photometric_name(uint16_t code) noexcept;
 const char* sample_format_name(uint16_t code) noexcept;

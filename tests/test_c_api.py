@@ -83,6 +83,7 @@ EXPECTED_EXPORTED_SYMBOLS = frozenset({
     "of_session_render_output_viewport_bgra",
     "of_session_render_wipe_viewport_bgra",
     "of_session_export_output_tiff",
+    "of_session_export_output_png",
     "of_gpu_opencl_available",
     "of_gpu_device_count",
     "of_gpu_get_device_info",

@@ -615,6 +615,15 @@ OF_API of_status_t of_session_export_output_tiff(
     const char* output_path
 );
 
+/*
+ * Atomically exports the session's completed output as an RGB PNG
+ * (8-bit or 16-bit, no filter).
+ */
+OF_API of_status_t of_session_export_output_png(
+    const of_session_t* session,
+    const char* output_path
+);
+
 /* -------------------------------------------------------------------------- */
 /* Zero-SDK OpenCL GPU Discovery (added in C ABI 1.3.0)                       */
 /* -------------------------------------------------------------------------- */

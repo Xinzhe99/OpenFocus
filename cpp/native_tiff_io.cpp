@@ -757,6 +757,159 @@ void write_rgb_tiff_atomic(
     }
 }
 
+namespace {
+
+uint32_t png_crc_update(uint32_t crc, const uint8_t* data, size_t n) {
+    for (size_t i = 0; i < n; ++i) {
+        crc ^= data[i];
+        for (int k = 0; k < 8; ++k) {
+            crc = (crc & 1u) ? ((crc >> 1) ^ 0xedb88320u) : (crc >> 1);
+        }
+    }
+    return crc;
+}
+
+void png_u32be(std::vector<uint8_t>& out, uint32_t v) {
+    out.push_back(static_cast<uint8_t>((v >> 24) & 0xffu));
+    out.push_back(static_cast<uint8_t>((v >> 16) & 0xffu));
+    out.push_back(static_cast<uint8_t>((v >> 8) & 0xffu));
+    out.push_back(static_cast<uint8_t>(v & 0xffu));
+}
+
+
+void png_chunk(std::vector<uint8_t>& out, const char type[4], const uint8_t* data, size_t n) {
+    png_u32be(out, static_cast<uint32_t>(n));
+    out.insert(out.end(), type, type + 4);
+    if (data != nullptr && n > 0u) {
+        out.insert(out.end(), data, data + n);
+    }
+    uint32_t crc = png_crc_update(0xffffffffu, reinterpret_cast<const uint8_t*>(type), 4u);
+    if (data != nullptr && n > 0u) {
+        crc = png_crc_update(crc, data, n);
+    }
+    png_u32be(out, crc ^ 0xffffffffu);
+}
+
+void png_zlib_stored(std::vector<uint8_t>& out, const std::vector<uint8_t>& raw) {
+    out.push_back(0x78u);
+    out.push_back(0x01u);
+    size_t pos = 0u, remaining = raw.size();
+    while (remaining > 0u) {
+        const size_t chunk = std::min<size_t>(65535u, remaining);
+        const bool final = (chunk == remaining);
+        out.push_back(final ? 0x01u : 0x00u);
+        out.push_back(static_cast<uint8_t>(chunk & 0xffu));
+        out.push_back(static_cast<uint8_t>((chunk >> 8) & 0xffu));
+        out.push_back(static_cast<uint8_t>(~chunk & 0xffu));
+        out.push_back(static_cast<uint8_t>((~chunk >> 8) & 0xffu));
+        out.insert(out.end(), raw.data() + pos, raw.data() + pos + chunk);
+        pos += chunk;
+        remaining -= chunk;
+    }
+    uint32_t a = 1u, b = 0u;
+    for (size_t i = 0; i < raw.size(); ++i) {
+        const uint32_t byte = raw[i];
+        a = (a + byte) % 65521u;
+        b = (b + a) % 65521u;
+    }
+    png_u32be(out, (b << 16u) | a);
+}
+
+}  // namespace
+
+void write_rgb_png_atomic(
+    const std::string& output_path,
+    const void* rgb_pixels,
+    uint32_t width,
+    uint32_t height,
+    uint16_t bits_per_sample
+) {
+    if (output_path.empty()) {
+        throw std::runtime_error("Output PNG path is empty");
+    }
+    if (rgb_pixels == nullptr || width == 0u || height == 0u) {
+        throw std::runtime_error("Invalid image buffer for PNG export");
+    }
+    if (bits_per_sample != 8u && bits_per_sample != 16u) {
+        throw std::runtime_error("Only 8-bit and 16-bit RGB PNG output are supported");
+    }
+    const size_t itemsize = static_cast<size_t>(bits_per_sample / 8u);
+    const uint64_t row_bytes64 = static_cast<uint64_t>(width) * 3u * itemsize;
+    const uint64_t raw_bytes64 = (row_bytes64 + 1u) * static_cast<uint64_t>(height);
+    if (raw_bytes64 > static_cast<uint64_t>(std::numeric_limits<size_t>::max())) {
+        throw std::runtime_error("Image too large for PNG export");
+    }
+    const size_t row_bytes = static_cast<size_t>(row_bytes64);
+    std::vector<uint8_t> raw(static_cast<size_t>(raw_bytes64));
+    const uint8_t* pixels = static_cast<const uint8_t*>(rgb_pixels);
+    for (uint32_t y = 0u; y < height; ++y) {
+        uint8_t* dst = raw.data() + static_cast<size_t>(y) * (1u + row_bytes);
+        *dst = 0u;
+        const uint8_t* src = pixels + static_cast<size_t>(y) * row_bytes;
+        if (itemsize == 1u) {
+            std::memcpy(dst + 1u, src, row_bytes);
+        } else {
+            uint8_t* row = dst + 1u;
+            for (uint32_t x = 0u; x < width; ++x) {
+                for (uint32_t c = 0u; c < 3u; ++c) {
+                    const size_t at = (static_cast<size_t>(x) * 3u + c) * 2u;
+                    const uint16_t v = static_cast<uint16_t>(src[at] | (static_cast<uint16_t>(src[at + 1u]) << 8));
+                    row[at] = static_cast<uint8_t>(v >> 8);
+                    row[at + 1u] = static_cast<uint8_t>(v & 0xffu);
+                }
+            }
+        }
+    }
+
+    std::vector<uint8_t> ihdr;
+    png_u32be(ihdr, width);
+    png_u32be(ihdr, height);
+    ihdr.push_back(static_cast<uint8_t>(bits_per_sample));
+    ihdr.push_back(2u);
+    ihdr.push_back(0u);
+    ihdr.push_back(0u);
+    ihdr.push_back(0u);
+
+    std::vector<uint8_t> idat;
+    png_zlib_stored(idat, raw);
+
+    std::vector<uint8_t> png;
+    png.reserve(raw_bytes64 + 256u);
+    const uint8_t signature[8] = {0x89u, 0x50u, 0x4eu, 0x47u, 0x0du, 0x0au, 0x1au, 0x0au};
+    png.insert(png.end(), signature, signature + 8u);
+    png_chunk(png, "IHDR", ihdr.data(), ihdr.size());
+    png_chunk(png, "IDAT", idat.data(), idat.size());
+    png_chunk(png, "IEND", nullptr, 0u);
+
+    const std::filesystem::path target_path = std::filesystem::u8path(output_path);
+    const std::filesystem::path parent = target_path.parent_path();
+    if (!parent.empty()) {
+        std::error_code ec;
+        if (!std::filesystem::exists(parent, ec) || !std::filesystem::is_directory(parent, ec)) {
+            throw std::runtime_error("Output directory does not exist: '" + parent.u8string() + "'");
+        }
+    }
+    const std::filesystem::path tmp_path = make_temp_sibling_path(target_path);
+    try {
+        {
+            std::ofstream out(tmp_path, std::ios::binary | std::ios::trunc);
+            if (!out) {
+                throw std::runtime_error("Cannot create temporary PNG file: '" + tmp_path.u8string() + "'");
+            }
+            write_all_stream(out, png.data(), static_cast<uint64_t>(png.size()), output_path);
+            out.flush();
+            if (!out) {
+                throw std::runtime_error("Failed flushing PNG output: '" + output_path + "'");
+            }
+        }
+        replace_file_atomic(tmp_path, target_path, output_path);
+    } catch (...) {
+        std::error_code rm_ec;
+        std::filesystem::remove(tmp_path, rm_ec);
+        throw;
+    }
+}
+
 const char* compression_name(uint16_t code) noexcept {
     switch (code) {
         case 1u: return "none";

@@ -167,6 +167,9 @@ def _bind_session_c_api(lib_path: Path) -> ctypes.CDLL:
     lib.of_session_export_output_tiff.argtypes = [ctypes.c_void_p, ctypes.c_char_p]
     lib.of_session_export_output_tiff.restype = ctypes.c_int
 
+    lib.of_session_export_output_png.argtypes = [ctypes.c_void_p, ctypes.c_char_p]
+    lib.of_session_export_output_png.restype = ctypes.c_int
+
     lib.of_gpu_opencl_available.argtypes = []
     lib.of_gpu_opencl_available.restype = ctypes.c_int
 
@@ -508,6 +511,16 @@ def test_session_async_render_parity_vs_of_fuse_tiff_stack(
         assert session_api.of_session_export_output_tiff(sess, os.fsencode(str(out_tif))) == OF_STATUS_OK
         actual = tifffile.imread(out_tif)
         assert np.array_equal(actual, expected)
+        out_png = tmp_path / f"session_out_m{method}_{dtype.__name__}.png"
+        assert session_api.of_session_export_output_png(sess, os.fsencode(str(out_png))) == OF_STATUS_OK
+        from PIL import Image
+        with Image.open(out_png) as png_image:
+            decoded = np.asarray(png_image)
+        assert decoded.shape == expected.shape
+        if expected.dtype == np.uint16:
+            assert np.array_equal(decoded, (expected >> 8).astype(np.uint8))
+        else:
+            assert np.array_equal(decoded, expected)
     finally:
         session_api.of_session_destroy(sess)
 

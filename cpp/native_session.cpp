@@ -1480,6 +1480,30 @@ void NativeSession::export_output_tiff(const std::string& output_path) const {
     }
 }
 
+void NativeSession::export_output_png(const std::string& output_path) const {
+    if (output_path.empty()) {
+        throw std::invalid_argument("output_path must be a non-empty string");
+    }
+    std::shared_ptr<const OutputBuffer> out;
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        if (!output_buffer_ || !output_buffer_->data) {
+            throw std::invalid_argument("no completed render output available to export");
+        }
+        out = output_buffer_;
+    }
+    try {
+        openfocus::native_cli::write_rgb_png_atomic(
+            output_path,
+            out->data.get(),
+            out->width,
+            out->height,
+            out->bits_per_sample);
+    } catch (const std::runtime_error& exc) {
+        throw IoError(exc.what());
+    }
+}
+
 size_t NativeSession::pyramid_cache_bytes() const noexcept {
     std::lock_guard<std::mutex> plock(pyramid_mutex_);
     return output_pyramid_bytes_ + ref_cache_bytes_;
