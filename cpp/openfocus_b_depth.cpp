@@ -762,7 +762,7 @@ void of_select_activity_rows_cpp(const uint16_t* activity, int64_t a_sy,
             for (int64_t x = 0; x < w; ++x) {
                 const uint16_t val = ar[x];
                 vr[x] = static_cast<uint16_t>(vr[x] + ((static_cast<int64_t>(val) * reciprocal) >> 32));
-                if (val > br[x]) {
+                if (val >= br[x]) {
                     br[x] = val;
                     dr[x] = code;
                 }
@@ -770,7 +770,7 @@ void of_select_activity_rows_cpp(const uint16_t* activity, int64_t a_sy,
         } else {
             for (int64_t x = 0; x < w; ++x) {
                 const uint16_t val = ar[x];
-                if (val > br[x]) {
+                if (val >= br[x]) {
                     br[x] = val;
                     dr[x] = code;
                 }

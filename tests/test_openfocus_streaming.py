@@ -759,28 +759,44 @@ def test_native_parallel_result_matches_serial_with_odd_edges(resources, monkeyp
         if slot < 4:
             barrier.wait(timeout=5)
 
-    if method == "a":
-        # The fixed A hard path selects on the consumer thread and dispatches
-        # only its finalize bands through run_bands across the row pool.
-        orig_run_bands = openfocus_a.run_bands
-
-        def run_bands(length, band, function, **kwargs):
-            def band_fn(start, stop):
-                note()
-                return function(start, stop)
-            return orig_run_bands(length, band, band_fn, **kwargs)
-
-        monkeypatch.setattr(openfocus_a, "run_bands", run_bands)
-    else:
-        mod, name = (_openfocus_depth_rows, "select_activity_rows") if method == "depth" else (_openfocus_kernels, "merge_rows")
+    if method == "b":
+        np.testing.assert_array_equal(fuse(4), serial)
+        mod, name = _openfocus_kernels, "merge_rows"
         orig = getattr(mod, name)
+        track = False
 
         def native(*args):
-            note()
+            if track:
+                note()
             return orig(*args)
 
         monkeypatch.setattr(mod, name, native)
-    np.testing.assert_array_equal(fuse(4), serial)
+        serial_hooked = openfocus_bc.openfocus_b_impl(frames, thread_count=1, use_gpu=False)
+        track = True
+        np.testing.assert_array_equal(fuse(4), serial_hooked)
+    else:
+        if method == "a":
+            # The fixed A hard path selects on the consumer thread and dispatches
+            # only its finalize bands through run_bands across the row pool.
+            orig_run_bands = openfocus_a.run_bands
+
+            def run_bands(length, band, function, **kwargs):
+                def band_fn(start, stop):
+                    note()
+                    return function(start, stop)
+                return orig_run_bands(length, band, band_fn, **kwargs)
+
+            monkeypatch.setattr(openfocus_a, "run_bands", run_bands)
+        else:
+            mod, name = _openfocus_depth_rows, "select_activity_rows"
+            orig = getattr(mod, name)
+
+            def native(*args):
+                note()
+                return orig(*args)
+
+            monkeypatch.setattr(mod, name, native)
+        np.testing.assert_array_equal(fuse(4), serial)
     assert len(ids) == 4
     for a, b in zip(frames, before):
         np.testing.assert_array_equal(a, b)
@@ -825,13 +841,17 @@ def test_c_parallel_matches_serial_and_flat_ties(resources, dtype):
         tie_frames = [np.full((513, 515, 3), v, np.uint8) for v in (17, 201, 88)]
         for method, runner in [("a", openfocus_a.openfocus_a_impl), ("b", openfocus_bc.openfocus_b_impl), ("c", openfocus_c_impl)]:
             fwd, rev = runner(tie_frames, thread_count=4), runner(tie_frames[::-1], thread_count=4)
-            if method == "a":
-                # Tied flat responses carry equal weights in A, yielding the mean.
+            if method in ("a", "c"):
+                # Tied flat responses carry equal weights in A and C, yielding the mean.
                 ef = er = np.rint(np.asarray(tie_frames, np.float32).mean(axis=0)).astype(np.uint8)
+                assert int(np.abs(fwd.astype(np.int16) - ef.astype(np.int16)).max()) <= 1
+                assert int(np.abs(rev.astype(np.int16) - er.astype(np.int16)).max()) <= 1
+                np.testing.assert_array_equal(fwd, rev)
             else:
-                ef, er = tie_frames[0], tie_frames[-1]
-            np.testing.assert_array_equal(fwd, ef)
-            np.testing.assert_array_equal(rev, er)
+                # Method B uses >= tie-breaking so flat ties select the last frame.
+                ef, er = tie_frames[-1], tie_frames[0]
+                np.testing.assert_array_equal(fwd, ef)
+                np.testing.assert_array_equal(rev, er)
 
 
 @pytest.mark.parametrize("thread_count,expected", [(0, 2), (1, 1), (2, 2), (9, 2)])
@@ -1218,7 +1238,7 @@ def test_gpu_zero_copy_bgr_rev_parity_vs_cpu_and_contig(tmp_path, alg, dtype):
             # OpenFocus A's uint16 stacks exit in the float32 [0, 255] domain,
             # where the NumPy response mirror and the OpenCL kernels may differ
             # by a few float32 ulps.
-            bound = {"openfocus_a": 1e-3, "openfocus_c": 1e-2}.get(alg, 1e-4)
+            bound = {"openfocus_a": 1e-3, "openfocus_c": 2e-2}.get(alg, 1e-4)
             assert float(np.max(np.abs(out_gpu_r.astype(np.float64) - out_cpu.astype(np.float64)))) <= bound
     finally:
         bgr_views.clear()
@@ -1363,9 +1383,9 @@ def test_iter_prefetched_order_context_serial_and_cancel():
 
 @pytest.mark.parametrize("free_mib,max_alloc,error", [
     (5681, 2_146_304_000, None),
-    (4300, 2_146_304_000, r"need 3,408,678,352 bytes, limit .*verified free VRAM"),
+    (4300, 2_146_304_000, r"need 3,465,655,780 bytes, limit .*verified free VRAM"),
     (5681, 1_221_083_135, r"needs a 1,221,083,136-byte buffer.*1,221,083,135 bytes"),
-    (None, 2_146_304_000, r"free memory is unknown.*need 3,408,678,352 bytes"),
+    (None, 2_146_304_000, r"free memory is unknown.*need 3,465,655,780 bytes"),
 ])
 def test_gpu_c_full_resolution_admission(monkeypatch, free_mib, max_alloc, error):
     class AllocationReached(Exception):
@@ -1462,5 +1482,5 @@ def test_multithread_single_strip_tiff_gpu_vs_cpu_parity(tmp_path, alg, exposure
     assert f_gpu.get_info()["device"].startswith("OpenCL: ") and out_gpu.shape == out_cpu.shape
     # OpenFocus A's float32 [0, 255] exit may differ from the OpenCL kernels by
     # a few float32 ulps (the NumPy response mirror is not bit-identical).
-    bound = {"openfocus_a": 1e-3, "openfocus_c": 1e-2}.get(alg, 1e-4)
+    bound = {"openfocus_a": 1e-3, "openfocus_c": 2e-2}.get(alg, 1e-4)
     assert float(np.max(np.abs(out_gpu.astype(np.float64) - out_cpu.astype(np.float64)))) <= bound

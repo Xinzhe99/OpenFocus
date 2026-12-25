@@ -501,7 +501,7 @@ _K_GUIDED = ParameterSpec('kernel_size', 'label_kernel_guided', 31, 1, 51, 2, od
 _K_DCT = ParameterSpec('kernel_size', 'label_kernel_dct', 7, 1, 51, 2, odd=True)
 _K_GFG = ParameterSpec('kernel_size', 'label_kernel_gfg', 7, 1, 51, 2, odd=True)
 _R_OF = ParameterSpec('radius', 'label_of_radius', 8, 1, 50)
-_S_A = ParameterSpec('smoothing', 'label_of_smoothing', 4., 1, 8, decimals=6, whole_level_editor=True, hint_key='label_of_smoothing_a_hint')
+_S_A = ParameterSpec('smoothing', 'label_of_smoothing', 4., 1, 10, decimals=6, whole_level_editor=True, hint_key='label_of_smoothing_a_hint')
 _S_B = ParameterSpec('smoothing', 'label_of_smoothing', 4., 1, 34, decimals=6, whole_level_editor=True)
 _S_C = ParameterSpec('smoothing', 'label_of_smoothing', 4., 1, 14, decimals=6, whole_level_editor=True)
 _FEATHER_B = ParameterSpec('feather', 'label_of_feather', 3, 0, 10)

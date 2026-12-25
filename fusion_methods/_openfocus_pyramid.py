@@ -780,6 +780,63 @@ def fuse_pyramid(frames, shape, img_resize, smoothing, should_cancel, progress_c
 
     job = _current.get()
     n_threads = job.workers if (job is not None and job.row_mode) else 1
+
+    if (hooks_default and output_hooks_default
+            and native is not None and hasattr(native, 'OpenFocusCGammaSession')
+            and channels in (1, 3, 4)):
+        from fusion_methods import _frame_prefetch
+        height, width = int(shape[0]), int(shape[1])
+        total = len(frames) + 1
+        if progress_callback is not None:
+            progress_callback(0, total)
+        cancel()
+        keep_winner = focus_callback is not None or live_preview is not None
+        is_8bit_stack = all(frame.dtype == np.uint8 for frame in frames)
+        session = native.OpenFocusCGammaSession(
+            height, width, channels, float(smoothing), keep_winner, max(1, int(n_threads)),
+            bool(is_8bit_stack),
+        )
+        winner = create_frame((height, width), np.uint16) if keep_winner else None
+        prepared_iter = None
+        try:
+            def _prepare_gamma(_index, frame, cancelled):
+                _check_cancel(cancelled)
+                with without_source_cache_growth(), without_storing_resolved_frames():
+                    pixels, scale = _source_codes(frame, img_resize, cancelled)
+                if tuple(pixels.shape) != tuple(shape):
+                    raise ValueError('OpenFocus C requires frames with matching shapes')
+                return np.ascontiguousarray(pixels)
+
+            prepared_iter = _frame_prefetch._iter_prefetched(
+                frames, _prepare_gamma, enabled=len(frames) >= 2 and n_threads >= 2,
+                should_cancel=should_cancel, max_in_flight=2,
+            )
+            for index, pixels in prepared_iter:
+                cancel()
+                session.process_frame(_as_ndarray(pixels), int(index), max(1, int(n_threads)))
+                del pixels
+                if live_preview is not None and winner is not None:
+                    if live_preview.ready():
+                        session.copy_winner(_as_ndarray(winner))
+                        live_preview.show_positions(winner, index, len(frames), max(1, len(frames) - 1))
+                if progress_callback is not None:
+                    progress_callback(index + 1, total)
+            cancel()
+            output = create_frame(shape, np.uint8 if is_u8 else np.float32)
+            session.finalize(_as_ndarray(output), bool(is_u8), max(1, int(n_threads)))
+            if focus_callback is not None and winner is not None:
+                session.copy_winner(_as_ndarray(winner))
+        finally:
+            if prepared_iter is not None:
+                prepared_iter.close()
+            session.release()
+        if progress_callback is not None:
+            progress_callback(total, total)
+        cancel()
+        if focus_callback is not None and winner is not None:
+            focus_callback(winner, max(1, len(frames) - 1))
+        return output
+
     scratch_pool = None
     level_iir = []
     if use_fused_native:

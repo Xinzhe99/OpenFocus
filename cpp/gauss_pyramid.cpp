@@ -90,33 +90,36 @@ void build_axis_plan(GaussAxisPlan& plan, int64_t in_len, int64_t out_len, bool 
         const int64_t hi = std::min<int64_t>(
             in_len - 1, static_cast<int64_t>(std::floor(center + rad)));
         auto& row = rows[static_cast<size_t>(o)];
-        float wsum = 0.0f;
+        double wsum = 0.0;
+        std::vector<std::pair<int32_t, double>> raw_taps;
         if (lo <= hi) {
             for (int64_t i = lo; i <= hi; ++i) {
                 const double d = std::fabs(static_cast<double>(i) - center);
                 const double x = d / kscale;
-                float w;
+                double w;
                 if (gauss_kernel) {
                     w = (x <= 2.0)
-                        ? static_cast<float>(std::exp(-(x * x) * kGaussExp) / kGaussDenSqrt)
-                        : 0.0f;
+                        ? (std::exp(-(x * x) * kGaussExp) / kGaussDenSqrt)
+                        : 0.0;
                 } else {
-                    w = static_cast<float>(std::max(0.0, 1.0 - d / kscale));
+                    w = std::max(0.0, 1.0 - d / kscale);
                 }
-                if (w > 0.0f) {
-                    row.push_back({static_cast<int32_t>(i), w});
+                if (w > 0.0) {
+                    raw_taps.push_back({static_cast<int32_t>(i), w});
                     wsum += w;
                 }
             }
         }
-        if (row.empty() || wsum <= 0.0f) {
+        if (raw_taps.empty() || wsum <= 0.0) {
             const int64_t nearest = std::max<int64_t>(
                 0, std::min<int64_t>(in_len - 1, static_cast<int64_t>(std::llround(center))));
             row.clear();
             row.push_back({static_cast<int32_t>(nearest), 1.0f});
         } else {
-            const float inv = 1.0f / wsum;
-            for (auto& t : row) t.weight *= inv;
+            row.reserve(raw_taps.size());
+            for (const auto& t : raw_taps) {
+                row.push_back({t.first, static_cast<float>(t.second / wsum)});
+            }
         }
         max_taps = std::max<int32_t>(max_taps, static_cast<int32_t>(row.size()));
     }
@@ -499,12 +502,11 @@ void OpenFocusCGammaSession::process_frame(const ArrayView& frame, int64_t frame
                     const int64_t pix = p * channels_;
                     for (int64_t c = 0; c < channels_; ++c) {
                         const int64_t idx = pix + c;
-                        const float up_v = std::clamp(up_ptr[idx] + 0.5f, 0.0f, 65535.0f);
-                        const float diff_f = (static_cast<float>(raw_ptr[idx]) - up_v) * 0.5f + 32768.0f;
+                        const float ur = up_ptr[idx] + 0.5f;
+                        const int32_t up_v = ur <= 0.0f ? 0 : (ur >= 65535.0f ? 65535 : static_cast<int32_t>(ur));
+                        const int32_t diff_i = (static_cast<int32_t>(raw_ptr[idx]) - up_v) / 2 + 32768;
                         const uint16_t diff_u16 = static_cast<uint16_t>(
-                            diff_f <= 0.0f ? 0
-                            : (diff_f >= 65535.0f ? 65535
-                            : static_cast<int32_t>(diff_f)));
+                            diff_i < 0 ? 0 : (diff_i > 65535 ? 65535 : diff_i));
                         srcf[c] = static_cast<float>(diff_u16) * kInv65535 - 0.5f;
                     }
                     const float diff_src = (channels_ >= 3)
@@ -518,7 +520,7 @@ void OpenFocusCGammaSession::process_frame(const ArrayView& frame, int64_t frame
                         if (win_ptr) win_ptr[p] = idx16;
                     } else {
                         const float cur_md = md[p];
-                        if (diff_src >= cur_md) {
+                        if (diff_src > cur_md) {
                             const float denom = diff_src > 1e-5f ? diff_src : 1e-5f;
                             const float w = interp_lut(lut, cur_md / denom);
                             for (int64_t c = 0; c < channels_; ++c) {
@@ -608,7 +610,7 @@ void OpenFocusCGammaSession::finalize(const ArrayView& out, bool is_u8, int num_
                     if (is_u8) {
                         const float v = fin[sp + c];
                         static_cast<uint8_t*>(out.data)[doff] = static_cast<uint8_t>(
-                            static_cast<uint16_t>(std::clamp(v * 65535.0f, 0.0f, 65535.0f)) >> 8);
+                            static_cast<uint16_t>(std::clamp(v * 65535.0f + 0.5f, 0.0f, 65535.0f)) >> 8);
                     } else {
                         const float scaled = fin[sp + c] * 255.0f;
                         static_cast<float*>(out.data)[doff] = fminf(fmaxf(scaled, 0.0f), 255.0f);
@@ -693,12 +695,11 @@ void OpenFocusBPyramidSession::merge_frame(const ArrayView& frame, int64_t frame
             for (int64_t y = y0; y < y1; ++y) {
                 const int64_t off = y * row_e;
                 for (int64_t i = 0; i < row_e; ++i) {
-                    const float up_v = std::clamp(up_ptr[off + i] + 0.5f, 0.0f, 65535.0f);
-                    const float diff_f = (static_cast<float>(cur_ptr[off + i]) - up_v) * 0.5f + 32768.0f;
+                    const float ur = up_ptr[off + i] + 0.5f;
+                    const int32_t up_v = ur <= 0.0f ? 0 : (ur >= 65535.0f ? 65535 : static_cast<int32_t>(ur));
+                    const int32_t diff_i = (static_cast<int32_t>(cur_ptr[off + i]) - up_v) / 2 + 32768;
                     detail_buf_[off + i] = static_cast<uint16_t>(
-                        diff_f <= 0.0f ? 0
-                        : (diff_f >= 65535.0f ? 65535
-                        : static_cast<int32_t>(diff_f)));
+                        diff_i < 0 ? 0 : (diff_i > 65535 ? 65535 : diff_i));
                 }
             }
         });

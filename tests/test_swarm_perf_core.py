@@ -83,12 +83,24 @@ def test_openfocus_depth_zero_smoothing_gpu_matches_cpu():
 
 @pytest.mark.parametrize('dtype,gray', [(np.uint8, False), (np.uint16, False), (np.uint8, True)])
 def test_openfocus_c_cpu_raw_level0_matches_fallback(monkeypatch, dtype, gray):
+    from core import _native
     from fusion_methods import _openfocus_pyramid as pyr
     from fusion_methods.openfocus_bc import openfocus_c_impl
 
     frames = _make_textured_stack(3, 128, 160, dtype=dtype)
     if gray:
         frames = [f[:, :, 0] for f in frames]
+
+    # Compare the legacy raw-level0 pyramid against the normalized fallback by
+    # bypassing the gamma-domain session so both runs exercise the same formula.
+    real_native = _native.load_native()
+    if real_native is not None and hasattr(real_native, 'OpenFocusCGammaSession'):
+        class _NoGammaProxy:
+            def __getattr__(self, name):
+                if name == 'OpenFocusCGammaSession':
+                    raise AttributeError(name)
+                return getattr(real_native, name)
+        monkeypatch.setattr(_native, 'load_native', lambda: _NoGammaProxy())
 
     res_new = openfocus_c_impl(frames, use_gpu=False, thread_count=2)
 

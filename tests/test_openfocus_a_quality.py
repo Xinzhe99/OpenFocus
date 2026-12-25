@@ -57,7 +57,7 @@ def test_bright_bokeh_does_not_blotch_dark_shadows(dtype, use_gpu):
     scale = 257 if dtype == np.uint16 else 1
     size = 192
     base = 30.0
-    parity = np.indices((size, size)).sum(axis=0) % 2
+    parity = (np.indices((size, size)) // 2).sum(axis=0) % 2
     shadow_mask = _box_mask(size, 8, 112, 8, 112, ramp=36)
     bright_mask = _box_mask(size, 128, 184, 128, 184, ramp=20)
     dark_texture = base - 4.0 + 8.0 * parity
@@ -87,33 +87,31 @@ def test_bright_bokeh_does_not_blotch_dark_shadows(dtype, use_gpu):
 
 
 @pytest.mark.parametrize('use_gpu', [False, True])
-def test_blend_smoothing_widens_the_selected_sharp_region(use_gpu):
-    """blend_smoothing must spatially smooth the response, not be a no-op.
+def test_blend_smoothing_controls_power_law_blending(use_gpu):
+    """Higher smoothing softens relative-opacity weighting (lower exponent 11 - S).
 
-    Frame 1 carries a fine checkerboard patch; only the patch has response.
-    Unsmoothed, exactly the patch prefers frame 1 and everything else ties.
-    With smoothing, frame 1's response bleeds one box radius outward and the
-    ring around the patch follows frame 1 instead of the tie average.
+    Two frames carry the same spatial pattern at different contrasts (frame 1
+    stronger than frame 0) and different mean levels. Low smoothing (high
+    exponent) selects frame 1 almost exclusively, while high smoothing (low
+    exponent) blends a measurable contribution from frame 0.
     """
     size = 64
-    frame0 = np.full((size, size, 3), 100, np.uint8)
-    frame1 = np.full((size, size, 3), 120, np.uint8)
     yy, xx = np.mgrid[0:size, 0:size]
-    frame1[24:40, 24:40] = np.where((yy + xx) % 2, 145, 95)[24:40, 24:40][:, :, None]
+    pat = np.where(((yy // 2) + (xx // 2)) % 2, 1.0, -1.0)
+    frame0 = np.clip(90.0 + 18.0 * pat, 0, 255).astype(np.uint8)
+    frame1 = np.clip(160.0 + 36.0 * pat, 0, 255).astype(np.uint8)
+    f0 = np.repeat(frame0[:, :, None], 3, axis=2)
+    f1 = np.repeat(frame1[:, :, None], 3, axis=2)
 
-    inside = np.zeros((size, size), bool)
-    inside[24:40, 24:40] = True
-    ring = np.zeros((size, size), bool)
-    ring[16:48, 16:48] = True
-    ring &= ~inside
+    sharp = _fuse([f0, f1], use_gpu, blend_smoothing=1.0)
+    smooth = _fuse([f0, f1], use_gpu, blend_smoothing=9.0)
 
-    sharp = _fuse([frame0, frame1], use_gpu, blend_smoothing=0.0)
-    smooth = _fuse([frame0, frame1], use_gpu, blend_smoothing=4.0)
-
-    np.testing.assert_array_equal(sharp[inside], frame1[inside])
-    np.testing.assert_array_equal(sharp[ring], 110)
-    assert np.abs(smooth[ring].astype(np.int64) - 120).max() <= 1
-    assert not np.array_equal(sharp, smooth)
+    center = (slice(16, 48), slice(16, 48))
+    mean_sharp = float(sharp[center].mean())
+    mean_smooth = float(smooth[center].mean())
+    assert mean_sharp > mean_smooth + 5.0
+    assert mean_sharp > 150.0
+    assert 95.0 < mean_smooth < 155.0
 
 
 @pytest.mark.parametrize('dtype', [np.uint8, np.uint16])

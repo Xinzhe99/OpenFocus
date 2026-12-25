@@ -393,22 +393,23 @@ class Merge:
 
     def full_depth(self, frames, shape, img_resize, kernel_size, smoothing,
                    feather, should_cancel, progress_callback, *, live_preview=None,
-                   preserve_detail: bool = True):
+                   preserve_detail: bool = True, half_resolution: bool = True):
         """Run the PR depth stages only when all resident planes fit the job."""
         from core import resource_policy
         from core.multi_focus_fusion import memory_budget_bytes
         from core.source_frames import SourceFrame, frame_has_mapped_pixels, frame_resolution_bytes
 
         height, width = map(int, shape[:2])
-        if min(height, width) < 2:
+        if min(height, width) < (2 if half_resolution else 1):
             return None
-        pixels, oh, ow = height * width, height // 2, width // 2
-        axes_bytes = (height + width + oh + ow) * (8 * 12 + 8)
+        preserve_detail = preserve_detail and half_resolution
+        pixels, (oh, ow) = height * width, ((height // 2, width // 2) if half_resolution else (height, width))
+        axes_bytes = ((height + width + oh + ow) * (8 * 12 + 8)) if half_resolution else 0
         host_budget = min(int(memory_budget_bytes()),
                           int(resource_policy.ram_ceiling(resource_policy.probe_resources())))
         from fusion_methods._gpu_ingest_helper import depth_passthrough_ingest, ingest_raw_upload_bytes
         from fusion_methods._openfocus_gpu_dispatch import half_jpeg_depth_eligible
-        half_jpeg = half_jpeg_depth_eligible(frames, img_resize, preserve_detail)
+        half_jpeg = half_resolution and half_jpeg_depth_eligible(frames, img_resize, preserve_detail)
         depth_ingest = depth_passthrough_ingest(self.device_ingest, frames, img_resize, height, width, half_jpeg=half_jpeg)
         source_peak = max_src_bytes = 0
         if half_jpeg:
@@ -451,7 +452,7 @@ class Merge:
         is_stream = depth_ingest is not None
         fused_gray = is_stream and getattr(depth_ingest, 'interpolation', None) == 'lanczos' and all(getattr(f, 'dtype', None) in (np.uint8, np.uint16) for f in frames)
         stream_extra = (0 if fused_gray else ((oh * ow * 4) if half_jpeg else (pixels * stream_ch * 6))) if is_stream else 0
-        vram_need = pixels * (24 if preserve_detail else 17) + max_src_bytes + axes_bytes + stream_extra + _WORKSPACE_RESERVE_BYTES
+        vram_need = (pixels * (24 if preserve_detail else 17) if half_resolution else pixels * 28) + max_src_bytes + axes_bytes + stream_extra + _WORKSPACE_RESERVE_BYTES
         if (host_staging > host_budget
                 or max(pixels * 8, max_src_bytes, max(height, width) * 64) > int(self.device.max_mem_alloc_size)):
             _LOG.info('OpenFocus full GPU depth exceeds the job memory budget')
@@ -493,7 +494,7 @@ class Merge:
                 engine._prefetch_slots, engine._ping_pong = prefetch_slots, ping_pong
                 engine._max_upload_bytes, engine._unified_memory, engine._decode_item_bytes = extra_host, unified, source_peak
                 kw = {'prefetch': prefetch_slots > 0, 'live_preview': live_preview,
-                      **({} if preserve_detail else {'preserve_detail': False}), **({'half_jpeg': True} if half_jpeg else {})}
+                      **({} if preserve_detail else {'preserve_detail': False}), **({} if half_resolution else {'half_resolution': False}), **({'half_jpeg': True} if half_jpeg else {})}
                 return engine.depth(frames, kernel_size, smoothing, feather, shape, len(frames), should_cancel, progress, **kw)
             except CallbackFailure as exc:
                 self._drain_queue()
@@ -873,7 +874,7 @@ __kernel void select_activity(__global const ushort* a, __global ushort* best, _
     int i = get_global_id(0); if (i >= n) return;
     uint v = a[i];
     votes[i] = (ushort)(((uint)votes[i] + v / count) & 65535u);
-    if (v > (uint)best[i]) { best[i] = (ushort)v; depth[i] = code; }
+    if (v >= (uint)best[i]) { best[i] = (ushort)v; depth[i] = code; }
 }
 __kernel void guide(__global const ushort* best, __global const float* lut, __global ushort* out, const int n) {
     int i = get_global_id(0); if (i >= n) return;
@@ -1234,15 +1235,16 @@ class _GpuB:
 
     def depth(self, frames, kernel_size, smoothing, feather, shape, count,
               should_cancel, progress_callback=None, *, prefetch=False, live_preview=None,
-              preserve_detail: bool = True, half_jpeg: bool = False):
+              preserve_detail: bool = True, half_jpeg: bool = False, half_resolution: bool = True):
         prefetch_slots = getattr(self, '_prefetch_slots', 1 if prefetch else 0)
         ping_pong = bool(getattr(self, '_ping_pong', False))
-        from fusion_methods.openfocus_depth import _snap_lut
+        from fusion_methods.openfocus_depth import _build_guide_lut, _snap_lut
         from fusion_methods.openfocus_ab import _check_cancel
 
         cancel = lambda: _check_cancel(should_cancel)
         height, width = int(shape[0]), int(shape[1])
-        oh, ow = height // 2, width // 2
+        preserve_detail, half_jpeg = preserve_detail and half_resolution, half_jpeg and half_resolution
+        oh, ow = (height // 2, width // 2) if half_resolution else (height, width)
         m, m_bytes = oh * ow, oh * ow * 2
         radius = max(1, int(kernel_size or 17) // 2)
         parameter = float(np.float64(radius) * np.float64(np.float32(0.075)))
@@ -1315,7 +1317,7 @@ class _GpuB:
                         uploader=uploader, wait_for=_event_wait_list(prev_slot_ev), cancel=cancel,
                     )
                 cancel()
-                if prepared[0] == 'half':
+                if prepared[0] == 'half' or not half_resolution:
                     self.gpu.used = True
                     self.filt.run_buf(gray_buf, fine_buf, oh, ow, fine_r, wait_for=wait_upload)
                     cancel()
@@ -1378,11 +1380,7 @@ class _GpuB:
                     best = np.empty((oh, ow), dtype=np.uint16)
                     self.cl.enqueue_copy(self.q, best, best_buf, is_blocking=True)
                     hist = np.bincount(best.ravel(), minlength=65536)
-                threshold = int(np.float32(np.float32(m) * np.float32(0.009999999776482582)))
-                lo = int(np.searchsorted(np.cumsum(hist), threshold)) if threshold else 0
-                hi = (65535 - int(np.searchsorted(np.cumsum(hist[::-1]), threshold))) if threshold else 65535
-                positions = np.arange(4096, dtype=np.float64) * 65535.0 / 4095.0
-                lut = (65535.0 * np.sqrt(np.clip((positions - lo) / max(hi - lo, 1), 0, 1))).astype(np.float32)
+                lut = _build_guide_lut(hist, m)
                 lb = _ro_host_buf(self, lut)
                 allocated.append(lb)
                 self.kernels['guide'](self.q, (m,), None, best_buf, lb, pb, np.int32(m))
@@ -1398,7 +1396,9 @@ class _GpuB:
             if preserve_detail:
                 self.kernels['apply_detail'](self.q, (m,), None, depth_buf, d_second_buf, d_winner_buf, np.int32(m))
             cancel()
-            out = self.expand.run_buf(depth_buf, (oh, ow), shape)
+            out = self.expand.run_buf(depth_buf, (oh, ow), shape) if half_resolution else np.empty(shape, dtype=np.uint16)
+            if not half_resolution:
+                self.cl.enqueue_copy(self.q, out, depth_buf, is_blocking=True)
             completed = True
             return out
         finally:

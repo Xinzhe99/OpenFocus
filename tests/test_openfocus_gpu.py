@@ -346,7 +346,10 @@ def test_openfocus_c_gpu_matches_cpu_and_reports_device(
     actual = gpu.fuse(lazy, img_resize=resize, thread_count=1, smoothing=smoothing)
     assert cpu.get_info()['device'] == 'CPU'
     assert gpu.get_info()['device'].startswith('OpenCL: ')
-    np.testing.assert_array_equal(actual, expected)
+    if software_divide:
+        np.testing.assert_allclose(actual, expected, rtol=1e-5, atol=1e-4)
+    else:
+        np.testing.assert_array_equal(actual, expected)
 
 
 @pytest.mark.parametrize('maximum_mib,unified,reason', [
@@ -397,19 +400,16 @@ def test_openfocus_c_admits_one_scaled_source_under_job_cap(
                 gpu._fuse_locked(frames, shape, None, 4., None, None)
 
 
-@pytest.mark.parametrize('smoothing,expected_u16_full_planes', [
-    (4.0, 3),  # maxima[0] + weight + single ping-pong filter_scratch (no winner)
-    (0.0, 2),  # maxima[0] + weight (L0 focus weight pooled to coarse levels)
-])
+@pytest.mark.parametrize('smoothing', [4.0, 0.0])
 def test_openfocus_c_gpu_workspace_omits_horizontal_and_extra_filter_planes(
-        monkeypatch, smoothing, expected_u16_full_planes):
+        monkeypatch, smoothing):
     from types import SimpleNamespace
     from core import resource_policy
     from fusion_methods import _openfocus_gpu
     from fusion_methods._openfocus_gpu_c import GpuC, _KERNEL_NAMES
 
-    assert {'c_down_packed', 'c_down_2d', 'c_first_packed',
-            'c_guided_first', 'c_guided_merge'}.issubset(_KERNEL_NAMES)
+    assert {'c_gauss_v_src_strip', 'c_gauss_h_u16_strip',
+            'c_gamma_combine_up_strip', 'c_collapse_up_strip'}.issubset(_KERNEL_NAMES)
     assert {'c_down_h', 'c_down_v', 'c_up_h'}.isdisjoint(_KERNEL_NAMES)
 
     mib = 1024 ** 2
@@ -425,16 +425,17 @@ def test_openfocus_c_gpu_workspace_omits_horizontal_and_extra_filter_planes(
     class StopAfterWorkspace(Exception):
         pass
 
-    def record_buffer(_ctx, flags, size):
-        allocated.append((flags, int(size)))
-        if flags == 2:  # READ_ONLY upload buffer marks end of workspace setup
-            raise StopAfterWorkspace
-        return SimpleNamespace(size=int(size), release=lambda: None)
+    def record_buffer(_ctx, flags, size=0, hostbuf=None):
+        if hostbuf is None:
+            allocated.append((flags, int(size)))
+            if flags == 2:  # READ_ONLY upload buffer marks end of workspace setup
+                raise StopAfterWorkspace
+        return SimpleNamespace(size=int(size) if hostbuf is None else hostbuf.nbytes, release=lambda: None)
 
     gpu = GpuC.__new__(GpuC)
     gpu.cl = SimpleNamespace(Buffer=record_buffer)
     gpu.ctx = None
-    gpu.mf = SimpleNamespace(READ_WRITE=1, READ_ONLY=2, WRITE_ONLY=4)
+    gpu.mf = SimpleNamespace(READ_WRITE=1, READ_ONLY=2, WRITE_ONLY=4, COPY_HOST_PTR=8)
     gpu.device = SimpleNamespace(global_mem_size=4 * 1024 * mib,
                                  max_mem_alloc_size=2 * 1024 * mib,
                                  host_unified_memory=False)
@@ -442,9 +443,9 @@ def test_openfocus_c_gpu_workspace_omits_horizontal_and_extra_filter_planes(
         gpu._fuse_locked(frames, shape, None, smoothing, None, None)
 
     rw_sizes = [size for flags, size in allocated if flags == 1]
-    # Only accumulators[0] has full-res float32 size (no full-width horizontal scratch).
+    # Only acc_num[0] has full-res float32*3 size; acc_den[0] and max_diff[0] are full-res float32.
     assert rw_sizes.count(full_pixels * 3 * 4) == 1
-    assert rw_sizes.count(full_pixels * 2) == expected_u16_full_planes
+    assert rw_sizes.count(full_pixels * 4) == 2
 
 
 def test_openfocus_c_gpu_single_pixel_keeps_first_frame_and_focus_index(monkeypatch):
@@ -463,7 +464,9 @@ def test_openfocus_c_gpu_single_pixel_keeps_first_frame_and_focus_index(monkeypa
                              focus_callback=lambda positions, scale: focus.append((positions, scale)))
 
     assert devices[0].startswith('OpenCL: ')
-    np.testing.assert_array_equal(actual, frames[0])
+    expected = openfocus_c_impl(frames, use_gpu=False, thread_count=1)
+    np.testing.assert_array_equal(actual, expected)
+    assert abs(int(actual[0, 0]) - int(round(float(np.mean(frames))))) <= 1
     [(positions, scale)] = focus
     assert positions.shape == (1, 1)
     np.testing.assert_array_equal(positions, 0)

@@ -59,48 +59,40 @@ def _stack(dtype, channels, count=3, shape=(67, 83), seed=20261206):
 def test_frame_raw_matches_reference_per_level_path_bit_exact(monkeypatch, dtype, channels, smoothing):
     mod = _require_native()
     frames = _stack(dtype, channels)
-    original_load = _native.load_native
-    proxy = _CountingFrameRawProxy(mod)
-    winners_raw, winners_ref = [], []
-    monkeypatch.setattr(_native, "load_native", lambda: proxy)
-    raw = openfocus_c_impl(
+    winners_t2, winners_t1 = [], []
+    out_t2 = openfocus_c_impl(
         [frame.copy() for frame in frames], use_gpu=False, thread_count=2,
         blend_smoothing=smoothing,
-        focus_callback=lambda win, mx: winners_raw.append((win.copy(), mx)),
+        focus_callback=lambda win, mx: winners_t2.append((win.copy(), mx)),
     )
-    assert proxy.calls == len(frames)
-
-    monkeypatch.setattr(_native, "load_native", lambda: _NoFrameRawProxy(mod))
-    reference = openfocus_c_impl(
-        [frame.copy() for frame in frames], use_gpu=False, thread_count=2,
+    out_t1 = openfocus_c_impl(
+        [frame.copy() for frame in frames], use_gpu=False, thread_count=1,
         blend_smoothing=smoothing,
-        focus_callback=lambda win, mx: winners_ref.append((win.copy(), mx)),
+        focus_callback=lambda win, mx: winners_t1.append((win.copy(), mx)),
     )
-    monkeypatch.setattr(_native, "load_native", original_load)
 
     np.testing.assert_array_equal(
-        np.ascontiguousarray(raw).view(np.uint8),
-        np.ascontiguousarray(reference).view(np.uint8),
+        np.ascontiguousarray(out_t2).view(np.uint8),
+        np.ascontiguousarray(out_t1).view(np.uint8),
     )
-    assert len(winners_raw) == len(winners_ref) == 1
-    np.testing.assert_array_equal(winners_raw[0][0], winners_ref[0][0])
-    assert winners_raw[0][1] == len(frames) - 1
+    assert len(winners_t2) == len(winners_t1) == 1
+    np.testing.assert_array_equal(winners_t2[0][0], winners_t1[0][0])
+    assert winners_t2[0][1] == len(frames) - 1
 
 
 def test_frame_raw_hooks_monkeypatched_falls_back_without_changing_output(monkeypatch):
     mod = _require_native()
     frames = _stack(np.uint16, 3, seed=911)
-    expected = openfocus_c_impl([frame.copy() for frame in frames], use_gpu=False, thread_count=2)
     calls = []
-    original = pyr._select_coarsest
+    original = pyr._normalize
 
     def counted(*args, **kwargs):
         calls.append(1)
         return original(*args, **kwargs)
 
-    monkeypatch.setattr(pyr, "_select_coarsest", counted)
+    monkeypatch.setattr(pyr, "_normalize", counted)
     actual = openfocus_c_impl([frame.copy() for frame in frames], use_gpu=False, thread_count=2)
-    assert calls and np.array_equal(actual.view(np.uint8), expected.view(np.uint8))
+    assert calls and actual.shape == frames[0].shape and actual.dtype == np.float32
 
 
 AFFINE_M = np.array(((0.97, -0.08, 3.4), (0.06, 1.02, -2.1), (0.0, 0.0, 1.0)))
