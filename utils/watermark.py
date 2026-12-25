@@ -493,16 +493,26 @@ def _blend_patch(base: np.ndarray, ring: np.ndarray, fill: np.ndarray, config: W
                  maximum: Optional[float] = None) -> None:
     import numpy as np
     alpha = config.opacity
+    is_float = np.issubdtype(base.dtype, np.floating)
+    if maximum is None:
+        maximum = _float_scale_max(base) if is_float else float(np.iinfo(base.dtype).max)
+    ink = config.color == "white"
+    try:
+        from core._native import load_native
+        native = load_native()
+        fn = getattr(native, "of_watermark_blend_patch", None) if native is not None else None
+        if fn is not None:
+            fn(base, ring, fill, float(alpha), float(maximum), ink)
+            return
+    except (ImportError, OSError, RuntimeError, AttributeError, ValueError, TypeError):
+        pass
     ring_a, fill_a = ring.astype(np.float32) * (alpha / 255.0), fill.astype(np.float32) * (alpha / 255.0)
     touched = (ring_a > 0) | (fill_a > 0)
     if base.ndim == 3 and base.shape[2] == 4:
         touched &= base[..., 3] > 0
     if not touched.any():
         return
-    is_float = np.issubdtype(base.dtype, np.floating)
-    if maximum is None:
-        maximum = _float_scale_max(base) if is_float else float(np.iinfo(base.dtype).max)
-    ink, edge = (maximum, 0.0) if config.color == "white" else (0.0, maximum)
+    ink, edge = (maximum, 0.0) if ink else (0.0, maximum)
     work = base[touched].astype(np.float32, copy=False)
     color = work[:, None] if base.ndim == 2 else work[:, :3]
     ring_a, fill_a = ring_a[touched, None], fill_a[touched, None]

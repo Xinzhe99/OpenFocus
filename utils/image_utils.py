@@ -22,40 +22,32 @@ class _Deferred:  # module stand-in importing its module on first attribute use
 
 np, cv2, _export_guards = _Deferred("numpy"), _Deferred("cv2"), _Deferred("utils._export_guards")
 
-
 def _as_bgr(img: np.ndarray) -> np.ndarray:
     if img.ndim == 2:
         return cv2.cvtColor(img, cv2.COLOR_GRAY2BGR)
     return img[:, :, :3] if img.shape[2] == 4 else img
 
-
 def _parse_options(params) -> dict:
     return dict(zip((params or [])[::2], (params or [])[1::2]))
 
-
 def _rgb_code(samples: int) -> int:
     return cv2.COLOR_BGRA2RGBA if samples == 4 else cv2.COLOR_BGR2RGB
-
 
 def _is_bgr_rev(img: np.ndarray) -> bool:
     return (img.ndim == 3 and img.shape[2] == 3
             and not img.flags.c_contiguous and img[..., ::-1].flags.c_contiguous)
 
-
 def _ndarray_view(arr: np.ndarray) -> np.ndarray:
     return arr if type(arr) is np.ndarray else arr.view(np.ndarray)
 
-
 def _2d_view(arr: np.ndarray) -> np.ndarray:
     return arr if arr.ndim == 2 else arr.reshape(arr.shape[0], -1)
-
 
 def _to_pil_image(image: np.ndarray):
     from PIL import Image
     if image.ndim == 3 and image.shape[2] == 3 and image.dtype == np.uint8 and image.flags.c_contiguous:
         return Image.frombuffer('RGB', (image.shape[1], image.shape[0]), cv2.cvtColor(image, cv2.COLOR_BGR2RGB), 'raw', 'RGB', 0, 1)
     return Image.fromarray(cv2.cvtColor(image, _rgb_code(image.shape[2])) if image.ndim == 3 else image)
-
 
 def _pil_feature(name: str) -> bool:
     try:
@@ -65,13 +57,11 @@ def _pil_feature(name: str) -> bool:
         get_logger(__name__).debug(f"PIL feature check failed: {name}", exc_info=True)
         return False
 
-
 @lru_cache(maxsize=1)
 def srgb_icc_profile() -> bytes:
     """Return an ICC profile for pixels developed into sRGB."""
     from PIL import ImageCms
     return ImageCms.ImageCmsProfile(ImageCms.createProfile('sRGB')).tobytes()
-
 
 def imread_unicode(path, flags: int = -1):  # -1 is cv2.IMREAD_UNCHANGED; keeps the cv2 import lazy
     """Read an image file safely across non-ASCII Windows paths."""
@@ -100,6 +90,16 @@ def composite_transparent_for_display(image: np.ndarray, *, origin=(0, 0), scale
     cols = (np.floor((origin[0] + np.arange(w) * scale[0]) / 12).astype(np.int64) & 1).astype(np.uint16)
     alpha = image[..., 3] if alpha is None else alpha
     out = np.empty((h, w, 3), dtype=np.uint8)
+    try:
+        from core._native import load_native
+        native = load_native()
+        fn = getattr(native, "of_composite_checkerboard_alpha", None) if native is not None else None
+        if fn is not None:
+            fn(image, out, alpha if image.shape[2] == 3 else None,
+               float(origin[0]), float(origin[1]), float(scale[0]), float(scale[1]))
+            return out
+    except (ImportError, OSError, RuntimeError, AttributeError, ValueError, TypeError):
+        pass
     for top in range(0, h, 128):
         band = slice(top, top + 128)
         coverage = alpha[band].astype(np.uint16)

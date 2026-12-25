@@ -6,6 +6,18 @@ import cv2
 import numpy as np
 
 
+_BLEND_MODE_CODES = {'feather': 0, 'hard': 1, 'multiband': 2}
+
+
+def _native_blend_kernel(name: str):
+    try:
+        from core._native import load_native
+        module = load_native()
+        return None if module is None else getattr(module, name, None)
+    except (ImportError, OSError, RuntimeError, AttributeError, ValueError, TypeError):
+        return None
+
+
 def _cancel(callback):
     if callback is not None and callback():
         raise InterruptedError('Mosaic blending cancelled')
@@ -77,57 +89,94 @@ def blend_tiles(samples, *, shape, mode='multiband', levels=5, should_cancel=Non
         result = np.zeros((*shape, 3), np.float32)
         total = np.zeros(shape, np.float32)
         best = np.full(shape, -1.0, np.float32) if mode == 'hard' else None
+    accum_fn = _native_blend_kernel('of_mosaic_blend_accumulate_sample')
+    pyr_accum_fn = _native_blend_kernel('of_mosaic_pyramid_accum_level') if mode == 'multiband' else None
+    normalize_fn = _native_blend_kernel('of_mosaic_pyramid_normalize_level') if mode == 'multiband' else None
+    finalize_fn = _native_blend_kernel('of_mosaic_blend_finalize')
+    mode_code = _BLEND_MODE_CODES[mode]
     for colors, alpha, weight in itertools.chain((first, second), iterator):
         _cancel(should_cancel)
         if colors.shape != (*shape, 3) or alpha.shape != shape or weight.shape != shape:
             raise ValueError('Mosaic tile colors, opacity and weights do not match')
-        coverage += (1.0 - coverage) * alpha
-        visible = alpha > 0
-        previous = visible & (contributors > 0)
-        consistent &= np.all(colors == reference, axis=2) | ~previous
-        first_visible = visible & (contributors == 0)
-        np.copyto(reference, colors, where=first_visible[:, :, None])
-        fallback += colors * alpha[:, :, None]
-        fallback_weight += alpha
-        contributors += visible
-        if mode == 'hard':
-            score = weight * alpha
-            selected = visible & (score > best)
-            np.copyto(result, colors, where=selected[:, :, None])
-            np.copyto(best, score, where=selected)
-        elif mode == 'feather':
-            effective = weight * alpha
-            result += colors * effective[:, :, None]
-            total += effective
-        else:
+        used_native = False
+        if (accum_fn is not None and colors.dtype == np.float32
+                and alpha.dtype == np.float32 and weight.dtype == np.float32):
+            c_arr = np.ascontiguousarray(colors, dtype=np.float32)
+            a_arr = np.ascontiguousarray(alpha, dtype=np.float32)
+            w_arr = np.ascontiguousarray(weight, dtype=np.float32)
+            if mode == 'feather':
+                rc = accum_fn(c_arr, a_arr, w_arr, coverage, fallback, fallback_weight,
+                              contributors, reference, consistent, mode_code,
+                              result=result, total=total)
+            elif mode == 'hard':
+                rc = accum_fn(c_arr, a_arr, w_arr, coverage, fallback, fallback_weight,
+                              contributors, reference, consistent, mode_code,
+                              result=result, best=best)
+            else:
+                rc = accum_fn(c_arr, a_arr, w_arr, coverage, fallback, fallback_weight,
+                              contributors, reference, consistent, mode_code)
+            used_native = (rc == 0)
+        if not used_native:
+            coverage += (1.0 - coverage) * alpha
+            visible = alpha > 0
+            previous = visible & (contributors > 0)
+            consistent &= np.all(colors == reference, axis=2) | ~previous
+            first_visible = visible & (contributors == 0)
+            np.copyto(reference, colors, where=first_visible[:, :, None])
+            fallback += colors * alpha[:, :, None]
+            fallback_weight += alpha
+            contributors += visible
+            if mode == 'hard':
+                score = weight * alpha
+                selected = visible & (score > best)
+                np.copyto(result, colors, where=selected[:, :, None])
+                np.copyto(best, score, where=selected)
+            elif mode == 'feather':
+                effective = weight * alpha
+                result += colors * effective[:, :, None]
+                total += effective
+        if mode == 'multiband':
             laplacian, weights = _pyramids(colors, alpha, weight, levels, should_cancel)
             if not numerator:
-                numerator = [np.zeros_like(layer) for layer in laplacian]
-                denominator = [np.zeros_like(layer) for layer in weights]
+                numerator = [np.zeros(layer.shape, np.float32) for layer in laplacian]
+                denominator = [np.zeros(layer.shape, np.float32) for layer in weights]
             for level, (layer, wgt) in enumerate(zip(laplacian, weights)):
+                _cancel(should_cancel)
+                if pyr_accum_fn is not None:
+                    l_arr = np.ascontiguousarray(layer, dtype=np.float32)
+                    w_arr = np.ascontiguousarray(wgt, dtype=np.float32)
+                    if pyr_accum_fn(l_arr, w_arr, numerator[level], denominator[level]) == 0:
+                        continue
                 numerator[level] += layer * wgt[:, :, None]
                 denominator[level] += wgt
             del laplacian, weights
-    missing = (total <= 1e-12 if mode == 'feather' else
-               best <= 0 if mode == 'hard' else denominator[0] <= 1e-12)
-    if mode == 'feather':
-        np.divide(result, total[:, :, None], out=result, where=total[:, :, None] > 1e-12)
-    elif mode == 'multiband':
+    if mode == 'multiband':
         result = None
         for level in range(levels - 1, -1, -1):
             _cancel(should_cancel)
             layer = numerator[level]
-            den = denominator[level][:, :, None]
-            np.divide(layer, den, out=layer, where=den > 1e-12)
-            np.copyto(layer, 0, where=(den[:, :, 0] <= 1e-12)[:, :, None])
+            den = denominator[level]
+            if normalize_fn is not None and normalize_fn(layer, den) == 0:
+                pass
+            else:
+                den3 = den[:, :, None]
+                np.divide(layer, den3, out=layer, where=den3 > 1e-12)
+                np.copyto(layer, 0, where=(den <= 1e-12)[:, :, None])
             result = layer if result is None else cv2.pyrUp(result, dstsize=(layer.shape[1], layer.shape[0])) + layer
-    repair = (fallback_weight > 0) & missing
-    if repair.any():
-        np.divide(fallback, fallback_weight[:, :, None], out=fallback, where=fallback_weight[:, :, None] > 0)
-        np.copyto(result, fallback, where=repair[:, :, None])
-    unchanged = (contributors > 0) & consistent
-    if unchanged.any():
-        np.copyto(result, reference, where=unchanged[:, :, None])
-    np.copyto(result, 0, where=(coverage <= 0)[:, :, None])
+    final_den = total if mode == 'feather' else best if mode == 'hard' else denominator[0]
+    if finalize_fn is None or finalize_fn(result, final_den, fallback, fallback_weight,
+                                          contributors, reference, consistent, coverage, mode_code) != 0:
+        missing = (total <= 1e-12 if mode == 'feather' else
+                   best <= 0 if mode == 'hard' else denominator[0] <= 1e-12)
+        if mode == 'feather':
+            np.divide(result, total[:, :, None], out=result, where=total[:, :, None] > 1e-12)
+        repair = (fallback_weight > 0) & missing
+        if repair.any():
+            np.divide(fallback, fallback_weight[:, :, None], out=fallback, where=fallback_weight[:, :, None] > 0)
+            np.copyto(result, fallback, where=repair[:, :, None])
+        unchanged = (contributors > 0) & consistent
+        if unchanged.any():
+            np.copyto(result, reference, where=unchanged[:, :, None])
+        np.copyto(result, 0, where=(coverage <= 0)[:, :, None])
     _cancel(should_cancel)
     return result, coverage

@@ -25,13 +25,18 @@ add_library(
   cpp/bayer_ahd.cpp
   cpp/bayer_ahd_avx2.cpp
   cpp/canvas_engine.cpp
+  cpp/compositing_kernels.cpp
   cpp/dtcwt_kernels.cpp
   cpp/ecc_solver.cpp
   cpp/fused_saliency_simd.cpp
+  cpp/gauss_pyramid.cpp
   cpp/gff_kernels.cpp
   cpp/gfg_kernels.cpp
   cpp/gpu_opencl_runtime.cpp
+  cpp/image_post_kernels.cpp
   cpp/live_preview_kernels.cpp
+  cpp/mosaic_finalize_kernels.cpp
+  cpp/mosaic_kernels.cpp
   cpp/native_ecc_align.cpp
   cpp/native_exposure.cpp
   cpp/native_openfocus_align.cpp
@@ -49,7 +54,12 @@ add_library(
   cpp/alignment_kernels.cpp
   cpp/lanczos_warp.cpp
   cpp/raw_kernels.cpp
+  cpp/retouch_kernels.cpp
   cpp/sensor_cleanup.cpp
+  cpp/stack_ops_kernels.cpp
+  cpp/stereo_3d_kernels.cpp
+  cpp/surface_smooth.cpp
+  cpp/timeseries_kernels.cpp
   cpp/misc_kernels.cpp
   cpp/io_kernels.cpp
   cpp/openfocus_a_weber.cpp
@@ -111,6 +121,7 @@ if(OPENFOCUS_BUILD_PYTHON)
     cpp/module_pipeline_py.cpp
     cpp/module_misc_py.cpp
     cpp/canvas_engine_py.cpp
+    cpp/compositing_kernels_py.cpp
     cpp/dtcwt_kernels_py.cpp
     cpp/gfg_kernels_py.cpp
     cpp/gff_kernels_py.cpp
@@ -119,6 +130,15 @@ if(OPENFOCUS_BUILD_PYTHON)
     cpp/live_preview_kernels_py.cpp
     cpp/openfocus_a_weber_py.cpp
     cpp/fused_saliency_simd_py.cpp
+    cpp/gauss_pyramid_py.cpp
+    cpp/image_post_kernels_py.cpp
+    cpp/mosaic_finalize_kernels_py.cpp
+    cpp/mosaic_kernels_py.cpp
+    cpp/retouch_kernels_py.cpp
+    cpp/stack_ops_kernels_py.cpp
+    cpp/stereo_3d_kernels_py.cpp
+    cpp/surface_smooth_py.cpp
+    cpp/timeseries_kernels_py.cpp
   )
 
   target_link_libraries(_openfocus_native PRIVATE openfocus_core)
@@ -181,9 +201,9 @@ if(MSVC)
     target_compile_options(openfocus_c PRIVATE /O2 /fp:precise /EHsc)
   endif()
   if(CMAKE_CXX_COMPILER_ID STREQUAL "Clang")
-    set_property(SOURCE cpp/background_area.cpp cpp/bayer_ahd.cpp cpp/canvas_engine.cpp cpp/misc_kernels.cpp cpp/dtcwt_kernels.cpp cpp/gfg_kernels.cpp cpp/gff_kernels.cpp cpp/io_kernels.cpp cpp/live_preview_kernels.cpp cpp/openfocus_a_weber.cpp cpp/fused_saliency_simd.cpp cpp/pipeline_ring.cpp cpp/openfocus_ab.cpp cpp/openfocus_b_depth.cpp cpp/openfocus_c.cpp cpp/openfocus_c_api.cpp cpp/openfocus_c_api_canvas.cpp cpp/openfocus_c_api_session.cpp cpp/openfocus_c_fuse.cpp cpp/openfocus_pipeline.cpp cpp/alignment_kernels.cpp cpp/lanczos_warp.cpp cpp/native_ecc_align.cpp cpp/native_exposure.cpp cpp/native_openfocus_align.cpp cpp/native_session.cpp cpp/native_cli_main.cpp APPEND PROPERTY COMPILE_OPTIONS /clang:-ffp-contract=off)
+    set_property(SOURCE cpp/background_area.cpp cpp/bayer_ahd.cpp cpp/canvas_engine.cpp cpp/compositing_kernels.cpp cpp/misc_kernels.cpp cpp/dtcwt_kernels.cpp cpp/gfg_kernels.cpp cpp/gff_kernels.cpp cpp/image_post_kernels.cpp cpp/io_kernels.cpp cpp/live_preview_kernels.cpp cpp/mosaic_finalize_kernels.cpp cpp/mosaic_kernels.cpp cpp/openfocus_a_weber.cpp cpp/fused_saliency_simd.cpp cpp/gauss_pyramid.cpp cpp/retouch_kernels.cpp cpp/stack_ops_kernels.cpp cpp/stereo_3d_kernels.cpp cpp/surface_smooth.cpp cpp/timeseries_kernels.cpp cpp/pipeline_ring.cpp cpp/openfocus_ab.cpp cpp/openfocus_b_depth.cpp cpp/openfocus_c.cpp cpp/openfocus_c_api.cpp cpp/openfocus_c_api_canvas.cpp cpp/openfocus_c_api_session.cpp cpp/openfocus_c_fuse.cpp cpp/openfocus_pipeline.cpp cpp/alignment_kernels.cpp cpp/lanczos_warp.cpp cpp/native_ecc_align.cpp cpp/native_exposure.cpp cpp/native_openfocus_align.cpp cpp/native_session.cpp cpp/native_cli_main.cpp APPEND PROPERTY COMPILE_OPTIONS /clang:-ffp-contract=off)
   else()
-    set_property(SOURCE cpp/background_area.cpp cpp/bayer_ahd.cpp cpp/canvas_engine.cpp cpp/misc_kernels.cpp cpp/dtcwt_kernels.cpp cpp/gfg_kernels.cpp cpp/gff_kernels.cpp cpp/io_kernels.cpp cpp/live_preview_kernels.cpp cpp/openfocus_a_weber.cpp cpp/fused_saliency_simd.cpp cpp/pipeline_ring.cpp cpp/openfocus_ab.cpp cpp/openfocus_b_depth.cpp cpp/openfocus_c.cpp cpp/openfocus_c_api.cpp cpp/openfocus_c_api_canvas.cpp cpp/openfocus_c_api_session.cpp cpp/openfocus_c_fuse.cpp cpp/openfocus_pipeline.cpp cpp/alignment_kernels.cpp cpp/lanczos_warp.cpp cpp/native_ecc_align.cpp cpp/native_exposure.cpp cpp/native_openfocus_align.cpp cpp/native_session.cpp cpp/native_cli_main.cpp APPEND PROPERTY COMPILE_OPTIONS /fp:strict)
+    set_property(SOURCE cpp/background_area.cpp cpp/bayer_ahd.cpp cpp/canvas_engine.cpp cpp/compositing_kernels.cpp cpp/misc_kernels.cpp cpp/dtcwt_kernels.cpp cpp/gfg_kernels.cpp cpp/gff_kernels.cpp cpp/image_post_kernels.cpp cpp/io_kernels.cpp cpp/live_preview_kernels.cpp cpp/mosaic_finalize_kernels.cpp cpp/mosaic_kernels.cpp cpp/openfocus_a_weber.cpp cpp/fused_saliency_simd.cpp cpp/gauss_pyramid.cpp cpp/retouch_kernels.cpp cpp/stack_ops_kernels.cpp cpp/stereo_3d_kernels.cpp cpp/surface_smooth.cpp cpp/timeseries_kernels.cpp cpp/pipeline_ring.cpp cpp/openfocus_ab.cpp cpp/openfocus_b_depth.cpp cpp/openfocus_c.cpp cpp/openfocus_c_api.cpp cpp/openfocus_c_api_canvas.cpp cpp/openfocus_c_api_session.cpp cpp/openfocus_c_fuse.cpp cpp/openfocus_pipeline.cpp cpp/alignment_kernels.cpp cpp/lanczos_warp.cpp cpp/native_ecc_align.cpp cpp/native_exposure.cpp cpp/native_openfocus_align.cpp cpp/native_session.cpp cpp/native_cli_main.cpp APPEND PROPERTY COMPILE_OPTIONS /fp:strict)
   endif()
   if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|AMD64|amd64)$")
     # SIMD and scalar kernels use separate rounding for multiply and add.
@@ -221,7 +241,7 @@ else()
   if(OPENFOCUS_BUILD_C_API_SHARED)
     target_compile_options(openfocus_c PRIVATE -O3 -fno-fast-math)
   endif()
-  set_property(SOURCE cpp/background_area.cpp cpp/bayer_ahd.cpp cpp/canvas_engine.cpp cpp/misc_kernels.cpp cpp/dtcwt_kernels.cpp cpp/gfg_kernels.cpp cpp/gff_kernels.cpp cpp/io_kernels.cpp cpp/live_preview_kernels.cpp cpp/fused_saliency_simd.cpp APPEND PROPERTY COMPILE_OPTIONS -ffp-contract=off)
+  set_property(SOURCE cpp/background_area.cpp cpp/bayer_ahd.cpp cpp/canvas_engine.cpp cpp/compositing_kernels.cpp cpp/misc_kernels.cpp cpp/dtcwt_kernels.cpp cpp/gfg_kernels.cpp cpp/gff_kernels.cpp cpp/image_post_kernels.cpp cpp/io_kernels.cpp cpp/live_preview_kernels.cpp cpp/mosaic_finalize_kernels.cpp cpp/mosaic_kernels.cpp cpp/fused_saliency_simd.cpp cpp/gauss_pyramid.cpp cpp/retouch_kernels.cpp cpp/stack_ops_kernels.cpp cpp/stereo_3d_kernels.cpp cpp/surface_smooth.cpp cpp/timeseries_kernels.cpp APPEND PROPERTY COMPILE_OPTIONS -ffp-contract=off)
   # Select A background blending and resampling round multiplication and addition separately.
   set_property(SOURCE cpp/openfocus_ab.cpp cpp/openfocus_b_depth.cpp cpp/openfocus_c.cpp cpp/openfocus_c_api.cpp cpp/openfocus_c_api_canvas.cpp cpp/openfocus_c_api_session.cpp cpp/openfocus_c_fuse.cpp cpp/openfocus_pipeline.cpp cpp/pipeline_ring.cpp cpp/alignment_kernels.cpp cpp/lanczos_warp.cpp cpp/native_ecc_align.cpp cpp/native_exposure.cpp cpp/native_openfocus_align.cpp cpp/native_session.cpp cpp/simd_neon.cpp cpp/openfocus_a_weber.cpp cpp/native_cli_main.cpp APPEND PROPERTY COMPILE_OPTIONS -ffp-contract=off)
   if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|AMD64|amd64)$")
