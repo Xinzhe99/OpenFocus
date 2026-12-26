@@ -2115,7 +2115,10 @@ openfocus retouch replay CHECKPOINT --base BASE --sources … --output RESULT
 
 `openfocus gui` launches detached; `--control` waits for the control channel and
 prints its connection JSON. `--native-gui` launches the optional native Qt6 C++
-frontend when available and currently rejects `--control`/`--socket`.
+frontend when available; with `--control` or `--socket NAME` it starts the
+native read-only status subset (`ping`, `app.info`, `app.state`,
+`stack.frames`, `render.state`, `output.list`, `batch.state`, `app.quit`),
+waits for it, and answers other documented commands with `unsupported`.
 `openfocus describe` and `version` need no input.
 The agent-facing workflow is documented in
 [AGENT_CONTROL_SPEC.md](./AGENT_CONTROL_SPEC.md) and

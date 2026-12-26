@@ -79,6 +79,30 @@ directly in a user-owned directory with group and other writes disabled.
 On shutdown the server removes its path if it still identifies the socket it
 created.
 
+### Native Qt6 frontend opt-in subset
+
+The optional native Qt6 frontend (`openfocus gui --native-gui`) uses the same
+discovery file, `openfocus/control/1` JSON framing, token authentication,
+request/response ids, and error envelope. Unlike the PyQt desktop it is
+opt-in: pass `--control` (default socket `OpenFocus-control-<pid>`) or
+`--socket NAME` (also accepted as `--control-socket NAME`) to enable the
+server. `OPENFOCUS_CONTROL_FILE` and `OPENFOCUS_DATA_DIR` isolate discovery
+files; the discovery file is removed on clean quit.
+
+The native server currently supports the read-only status and handshake
+commands `ping`, `app.info`, `app.state`, `stack.frames`, `render.state`,
+`output.list`, and `batch.state`, plus `app.quit` (`{force}`; closes the
+window after the reply). `app.info.control.commands` lists only those
+supported commands. Native status values map the loaded stack, excluded
+frames, selected method/alignment, session render progress/state, fused
+output presence, and batch activity; option/view/context/dialog sub-objects
+are empty or null because the native frontend does not expose them yet.
+Other documented commands return a structured `unsupported` error with a
+`Supported commands` hint; commands outside the protocol return `not_found`.
+`openfocus gui --native-gui --control` and `--socket NAME` wait for discovery
+and a successful `ping` before printing `{ready, backend: "native", socket,
+pid, version, discovery}`.
+
 ## 4. Framing
 
 One request per line, one response per line, UTF-8, max 1 MiB per line.

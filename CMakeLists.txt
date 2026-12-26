@@ -198,7 +198,7 @@ if(OPENFOCUS_BUILD_C_API_SHARED)
 endif()
 if(OPENFOCUS_BUILD_NATIVE_GUI)
   find_package(Threads REQUIRED)
-  find_package(Qt6 COMPONENTS Core Gui Widgets REQUIRED)
+  find_package(Qt6 COMPONENTS Core Gui Widgets Network REQUIRED)
   add_executable(
     openfocus-gui
     WIN32
@@ -213,6 +213,8 @@ if(OPENFOCUS_BUILD_NATIVE_GUI)
     cpp/native_gui_batch.hpp
     cpp/native_gui_canvas.cpp
     cpp/native_gui_canvas.hpp
+    cpp/native_gui_control.cpp
+    cpp/native_gui_control.hpp
     cpp/native_gui_depth.cpp
     cpp/native_gui_depth.hpp
     cpp/native_gui_i18n.cpp
@@ -237,6 +239,7 @@ if(OPENFOCUS_BUILD_NATIVE_GUI)
     Qt6::Core
     Qt6::Gui
     Qt6::Widgets
+    Qt6::Network
   )
   target_compile_definitions(
     openfocus-gui

@@ -26,6 +26,7 @@
 #include <QScreen>
 #include <QGuiApplication>
 #include <QCoreApplication>
+#include <QDebug>
 #include <QTimer>
 #include <QFileDialog>
 #include <QMessageBox>
@@ -73,6 +74,7 @@
 
 #include "native_gui_batch.hpp"
 #include "native_gui_canvas.hpp"
+#include "native_gui_control.hpp"
 #include "native_gui_depth.hpp"
 #include "native_gui_profiles.hpp"
 #include "native_gui_support.hpp"
@@ -202,6 +204,15 @@ public:
 
     bool applyStackExclusions(const QList<int>& excluded) { return openPaths(m_stackPaths, excluded, false); }
 
+    ControlSnapshot controlSnapshot() const {
+        ControlSnapshot s;
+        s.session = m_session.get(); s.stackPaths = m_stackPaths; s.excludedFrames = m_excludedFrames;
+        s.frameCount = m_frameCount; s.renderId = m_renderId; s.outputReady = m_outputReady; s.batchActive = m_batchActive;
+        s.outputWidth = m_canvas ? m_canvas->outputWidth() : 0; s.outputHeight = m_canvas ? m_canvas->outputHeight() : 0;
+        s.methodIndex = m_method ? m_method->currentIndex() : 1; s.alignIndex = m_align ? m_align->currentIndex() : 0;
+        return s;
+    }
+
     bool applyCropRect(int x, int y, int width, int height) {
         if (!m_canvas) return false;
         const int ow = m_canvas->outputWidth();
@@ -272,6 +283,7 @@ public:
             error(QString("Render"), QString::fromUtf8(of_last_error_message()));
             return false;
         }
+        ++m_renderId;
         m_outputReady = false;
         m_canvas->setOutputReady(false);
         m_reportedState = -1;
@@ -1932,6 +1944,7 @@ private:
     int m_wipeSplitValue = 50;
     bool m_outputReady = false;
     int m_reportedState = -1;
+    int m_renderId = 0;
     bool m_silent = false;
     bool m_cropActive = false;
     int m_cropX = 0;
@@ -1966,9 +1979,17 @@ int main(int argc, char** argv) {
         return app.exec();
     }
     QStringList inputs;
+    QString controlSocket;
+    bool control = false;
     for (int i = 1; i < args.size(); ++i) {
-        if (!args.at(i).startsWith(QString("-"))) inputs.append(args.at(i));
+        const QString a = args.at(i);
+        if (a == QString("--control")) control = true;
+        else if ((a == QString("--socket") || a == QString("--control-socket")) && i + 1 < args.size()) { control = true; controlSocket = args.at(++i); }
+        else if (a.startsWith(QString("--socket=")) || a.startsWith(QString("--control-socket="))) { control = true; controlSocket = a.mid(a.indexOf('=') + 1); }
+        else if (!a.startsWith(QString("-"))) inputs.append(a);
     }
+    std::unique_ptr<ControlServer> controlServer;
+    if (control) { QString controlError; controlServer = ControlServer::start(&window, controlSocket, [&window]() { return window.controlSnapshot(); }, &controlError); if (!controlServer) { qCritical().noquote() << "control:" << controlError; return 2; } }
     window.show();
     if (!inputs.isEmpty()) {
         QCoreApplication::processEvents();
