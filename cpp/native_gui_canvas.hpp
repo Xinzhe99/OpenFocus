@@ -12,6 +12,7 @@
 #include <vector>
 
 #include "native_gui_annotation.hpp"
+#include "native_gui_theme.hpp"
 #include "openfocus_c_api.h"
 
 class QPainter;
@@ -43,7 +44,8 @@ public:
     void zoomBy(double factor);
     bool renderInto(int vw, int vh, QByteArray* out_rgba, quint32* out_checksum);
     bool renderSourceInto(int vw, int vh, QByteArray* out_rgba, quint32* out_checksum);
-    void setTheme(bool dark);
+    void setUiTheme(openfocus::native_gui::ResolvedTheme theme);
+    openfocus::native_gui::ResolvedTheme uiTheme() const;
     void setAnnotationSettings(const openfocus::native_gui::AnnotationSettings& settings);
 
 signals:
@@ -98,7 +100,7 @@ private:
     QRect m_crop;
     QRectF m_selection;
     QPointF m_selAnchor;
-    bool m_darkTheme = true;
+    openfocus::native_gui::ResolvedTheme m_uiTheme = openfocus::native_gui::ResolvedTheme::Dark;
     QPointF m_dragAnchor;
     openfocus::native_gui::AnnotationSettings m_annotation;
     std::vector<uint8_t> m_buffer;

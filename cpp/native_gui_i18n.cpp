@@ -61,6 +61,10 @@ const QHash<QString, QString>& translations() {
         add("Clear Crop", "清除裁剪");
         add("Language", "语言");
         add("Toggle Theme", "切换主题");
+        add("Theme", "主题");
+        add("Light", "浅色");
+        add("Dark", "深色");
+        add("Neutral Gray", "中性灰");
         add("Render", "渲染");
         add("Start Render", "开始渲染");
         add("Cancel Render", "取消渲染");

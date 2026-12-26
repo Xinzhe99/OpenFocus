@@ -101,7 +101,6 @@ public:
                         + QString(" · ") + QString::fromUtf8(of_simd_isa_name()));
         setupUi();
         loadSettings();
-        applyTheme();
         m_timer = new QTimer(this);
         m_timer->setInterval(50);
         connect(m_timer, &QTimer::timeout, this, [this]() { pollState(); });
@@ -1390,7 +1389,8 @@ public:
         if (!run_profiles_smoke_or_exit(ProfileControls{m_method, m_radius, m_feather, m_smoothing, m_align, m_exposure, m_threads, m_format, m_quality}, QFileInfo(paths.at(0)).absoluteFilePath() + ".gui-smoke-profiles.ini")) return true;
         if (!run_tone_smoke_or_exit(m_session.get(), QFileInfo(paths.at(0)).absoluteFilePath() + QString(".gui-smoke-tone.png"))) return true;
         run_i18n_smoke_or_exit(this, QFileInfo(paths.at(0)).absoluteFilePath() + QString(".gui-smoke-i18n.ini"));
-        std::printf("native-gui smoke ok frames=%d source=%u rgba=%u export=ok export_png=ok export_qt=ok project=ok crop=ok reset=ok batch=ok watch=ok depth=ok profiles=ok tone=ok i18n=ok annotation=ok%s\n",
+        if (!run_theme_smoke_or_exit(this, QFileInfo(paths.at(0)).absoluteFilePath() + QString(".gui-smoke-theme.ini"))) return true;
+        std::printf("native-gui smoke ok frames=%d source=%u rgba=%u export=ok export_png=ok export_qt=ok project=ok crop=ok reset=ok batch=ok watch=ok depth=ok profiles=ok tone=ok i18n=ok annotation=ok theme=ok%s\n",
                     static_cast<int>(state.total_frames),
                     static_cast<unsigned>(sourceChecksum),
                     static_cast<unsigned>(checksum),
@@ -1507,14 +1507,7 @@ private:
     void loadSettings() {
         const auto settingsPtr = openSettings();
         QSettings& settings = *settingsPtr;
-        const QString theme = settings.value(QString("ui/theme"), QString("dark")).toString();
-        if (theme == QString("dark")) {
-            m_darkTheme = true;
-        } else if (theme == QString("system")) {
-            m_darkTheme = palette().color(QPalette::Window).lightness() < 128;
-        } else {
-            m_darkTheme = false;
-        }
+        restore_theme_preference(this, settings);
         m_method->setCurrentIndex(std::clamp(
             settings.value(QString("native-gui/method"), 1).toInt(), 0, m_method->count() - 1));
         m_radius->setValue(settings.value(QString("native-gui/radius"), 8).toInt());
@@ -1560,7 +1553,7 @@ private:
     void saveSettings() const {
         const auto settingsPtr = openSettings();
         QSettings& settings = *settingsPtr;
-        settings.setValue(QString("ui/theme"), m_darkTheme ? QString("dark") : QString("light"));
+        store_theme_preference(this, settings);
         settings.setValue(QString("native-gui/geometry"), saveGeometry());
         settings.setValue(QString("native-gui/method"), m_method->currentIndex());
         settings.setValue(QString("native-gui/radius"), m_radius->value());
@@ -1713,7 +1706,7 @@ private:
                 [this](int value) { wipeFrameChanged(value); });
         column->addWidget(m_wipeFrameSlider);
         m_frameLabel = new QLabel(side);
-        m_frameLabel->setStyleSheet("color:#8b93a5;");
+        m_frameLabel->setObjectName(QString("mutedLabel"));
         column->addWidget(m_frameLabel);
         m_wipeSplitSlider = new QSlider(Qt::Horizontal, side);
         m_wipeSplitSlider->setRange(0, 100);
@@ -1722,7 +1715,7 @@ private:
                 [this](int value) { wipeSplitChanged(value); });
         column->addWidget(m_wipeSplitSlider);
         m_splitLabel = new QLabel(side);
-        m_splitLabel->setStyleSheet("color:#8b93a5;");
+        m_splitLabel->setObjectName(QString("mutedLabel"));
         column->addWidget(m_splitLabel);
         updateWipeLabels();
 
@@ -1793,10 +1786,7 @@ private:
         m_clearCropAction->setEnabled(false);
         connect(m_clearCropAction, &QAction::triggered, this, [this]() { clearCrop(); });
         viewMenu->addAction(m_clearCropAction);
-        viewMenu->addSeparator(); install_depth_map_controls(m_session.get(), this, viewMenu); install_language_controls(this, viewMenu, m_settingsFile);
-        QAction* themeAction = new QAction(QString("Toggle &Theme"), this);
-        connect(themeAction, &QAction::triggered, this, [this]() { toggleTheme(); });
-        viewMenu->addAction(themeAction);
+        viewMenu->addSeparator(); install_depth_map_controls(m_session.get(), this, viewMenu); install_language_controls(this, viewMenu, m_settingsFile); install_theme_controls(this, viewMenu, m_settingsFile);
 
         QMenu* renderMenu = menuBar()->addMenu(QString("&Render"));
         QAction* startAction = new QAction(QString("&Start Render"), this);
@@ -1828,7 +1818,7 @@ private:
         QShortcut* exportKeys = new QShortcut(QKeySequence("Ctrl+E"), this);
         connect(exportKeys, &QShortcut::activated, this, [this]() { exportImage(); });
         QShortcut* themeKeys = new QShortcut(QKeySequence("Ctrl+T"), this);
-        connect(themeKeys, &QShortcut::activated, this, [this]() { toggleTheme(); });
+        connect(themeKeys, &QShortcut::activated, this, [this]() { cycle_theme(this); });
         QShortcut* fitKeys = new QShortcut(QKeySequence("Ctrl+0"), this);
         connect(fitKeys, &QShortcut::activated, this, [this]() { m_canvas->fitToWindow(); });
         QShortcut* zoomInKeys = new QShortcut(QKeySequence("Ctrl+="), this);
@@ -1840,7 +1830,7 @@ private:
 
         m_statusLabel = new QLabel(this);
         set_localized_text(m_statusLabel, "Ready — open a TIFF stack");
-        m_statusLabel->setStyleSheet("color:#8b93a5;");
+        m_statusLabel->setObjectName(QString("mutedLabel"));
         statusBar()->addWidget(m_statusLabel, 1);
         m_progress = new QProgressBar(this);
         m_progress->setRange(0, 0);
@@ -1884,48 +1874,6 @@ private:
         updateBatchUi();
     }
 
-    void toggleTheme() {
-        m_darkTheme = !m_darkTheme;
-        applyTheme();
-    }
-
-    void applyTheme() {
-        QPalette pal;
-        if (m_darkTheme) {
-            pal.setColor(QPalette::Window, QColor(28, 30, 34));
-            pal.setColor(QPalette::WindowText, QColor(228, 231, 236));
-            pal.setColor(QPalette::Base, QColor(17, 19, 22));
-            pal.setColor(QPalette::AlternateBase, QColor(32, 36, 42));
-            pal.setColor(QPalette::Text, QColor(228, 231, 236));
-            pal.setColor(QPalette::Button, QColor(42, 46, 52));
-            pal.setColor(QPalette::ButtonText, QColor(228, 231, 236));
-            pal.setColor(QPalette::Highlight, QColor(47, 128, 237));
-            pal.setColor(QPalette::HighlightedText, QColor(255, 255, 255));
-            pal.setColor(QPalette::PlaceholderText, QColor(125, 132, 145));
-            pal.setColor(QPalette::ToolTipBase, QColor(28, 30, 34));
-            pal.setColor(QPalette::ToolTipText, QColor(228, 231, 236));
-        } else {
-            pal.setColor(QPalette::Window, QColor(245, 247, 250));
-            pal.setColor(QPalette::WindowText, QColor(31, 35, 41));
-            pal.setColor(QPalette::Base, QColor(255, 255, 255));
-            pal.setColor(QPalette::AlternateBase, QColor(238, 242, 247));
-            pal.setColor(QPalette::Text, QColor(31, 35, 41));
-            pal.setColor(QPalette::Button, QColor(238, 242, 247));
-            pal.setColor(QPalette::ButtonText, QColor(31, 35, 41));
-            pal.setColor(QPalette::Highlight, QColor(47, 128, 237));
-            pal.setColor(QPalette::HighlightedText, QColor(255, 255, 255));
-            pal.setColor(QPalette::PlaceholderText, QColor(95, 107, 122));
-            pal.setColor(QPalette::ToolTipBase, QColor(245, 247, 250));
-            pal.setColor(QPalette::ToolTipText, QColor(31, 35, 41));
-        }
-        pal.setColor(QPalette::Link, QColor(47, 128, 237));
-        setPalette(pal);
-        if (m_canvas) m_canvas->setTheme(m_darkTheme);
-        setStyleSheet(m_darkTheme
-            ? QString("QPushButton#primary { background:#2f80ed; color:#ffffff; border:none; border-radius:4px; padding:6px 12px; } QPushButton#primary:disabled { background:#3a4250; color:#9aa3b2; }")
-            : QString("QPushButton#primary { background:#2f80ed; color:#ffffff; border:none; border-radius:4px; padding:6px 12px; } QPushButton#primary:disabled { background:#d7e3f4; color:#7d8a9a; }"));
-    }
-
     SessionPtr m_session;
     QString m_settingsFile;
     QString m_lastOpenDir;
@@ -1954,7 +1902,6 @@ private:
     QLabel* m_frameLabel = nullptr;
     QLabel* m_splitLabel = nullptr;
     QLabel* m_statusLabel = nullptr;
-    bool m_darkTheme = true;
     QProgressBar* m_progress = nullptr;
     CanvasWidget* m_canvas = nullptr;
     int m_frameCount = 0;

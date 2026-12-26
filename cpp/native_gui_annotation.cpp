@@ -595,7 +595,7 @@ public:
         form->addRow(QStringLiteral("Color"), m_color);
         layout->addLayout(form);
         m_status = new QLabel(this);
-        m_status->setStyleSheet(QStringLiteral("color:#8b93a5;"));
+        m_status->setObjectName(QStringLiteral("mutedLabel"));
         layout->addWidget(m_status);
         auto* buttons = new QHBoxLayout();
         m_reset = new QPushButton(QStringLiteral("Reset"), this);
