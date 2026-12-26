@@ -164,11 +164,16 @@ def test_v4_uses_largest_aligned_tile_in_reported_cpu_memory_budget():
     block, plan = policy.plan_neural_tiles(
         13, height, width, 3, 1024, 'CPU', estimate_linear_inference_bytes,
         snapshot=snapshot, output_bytes=output_bytes, streamed_crops=True)
-    assert 64 <= block < min(1024, height, width) and block % 64 == 0
-    next_required, _ = policy.neural_tile_bytes(
-        13, height, width, 3, block + 64, 'CPU', estimate_linear_inference_bytes,
-        output_bytes=output_bytes, streamed_crops=True)
-    assert plan.required_ram <= plan.ram_budget < next_required
+    from fusion_methods import neural_runtime
+    if neural_runtime._native_stackmff_logits_fn() is not None:
+        assert block == min(1024, height, width)
+        assert plan.required_ram <= plan.ram_budget
+    else:
+        assert 64 <= block < min(1024, height, width) and block % 64 == 0
+        next_required, _ = policy.neural_tile_bytes(
+            13, height, width, 3, block + 64, 'CPU', estimate_linear_inference_bytes,
+            output_bytes=output_bytes, streamed_crops=True)
+        assert plan.required_ram <= plan.ram_budget < next_required
     overlap = _planned_tile_overlap(128, height, block)
     _, _, coords = _ai_effective_tiling(13, block, height, width, overlap, 1)
     covered = np.zeros((height, width), dtype=bool)
@@ -281,6 +286,8 @@ def _check_late_cpu_fallback(monkeypatch):
 def test_v4_restarts_the_grid_when_directml_runs_out_of_memory(monkeypatch):
     from core import resource_policy as policy
     from fusion_methods import neural_runtime as runtime
+
+    monkeypatch.setenv('OPENFOCUS_DISABLE_NATIVE_STACKMFF', '1')
 
     frames = _stack((140, 155))
     snapshot = policy.ResourceSnapshot(available_ram=4 * 1024**3, total_ram=8 * 1024**3,

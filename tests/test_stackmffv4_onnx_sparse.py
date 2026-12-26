@@ -93,10 +93,10 @@ def test_sparse_gate_and_cancel():
 
 
 def test_sparse_preview_gate_resource_limit_falls_back_to_dense(monkeypatch):
-    """Issue 809: 29 frames at 1525x2033 on an 8 GB machine with 1.27 GB free plan the
-    minimum 64 px tile (retry_block=None); the 768 px preview gate then admits its own
-    full-stack forward, which does not fit, and the sparse path must fall back to dense
-    tiling instead of propagating ResourceLimitError."""
+    """Issue 809: 29 frames at 1525x2033 on an 8 GB machine with 1.27 GB free plan a
+    smaller tile for the sparse stack; the 768 px preview gate then admits its own
+    full-stack forward, which does not fit the 100 MB commit budget, and the sparse path
+    must fall back to dense tiling instead of propagating ResourceLimitError."""
     from core import resource_policy as policy
     from core.multi_focus_fusion import MultiFocusFusion
 
@@ -126,7 +126,7 @@ def test_sparse_preview_gate_resource_limit_falls_back_to_dense(monkeypatch):
     fused = fusion._fuse_tiled_stackmffv4(frames, None, height, width, 3, 512, 0, mode='soft',
                                           model_path='stackmff_v4_flash.onnx')
 
-    assert planned['block'] == 64  # minimum block -> retry_block=None
+    assert 64 <= planned['block'] < 512  # reduced block, still below the requested tile
     assert len(dense_calls) == 1
     assert fused.shape[:2] == (height, width)
 

@@ -1728,7 +1728,12 @@ def test_v4_admission_routing_fallback_and_retry(monkeypatch, tmp_path):
     block, plan = resource_policy.plan_neural_tiles(
         52, 3908, 5216, 3, 1024, 'CPU', neural_runtime.estimate_linear_inference_bytes,
         streamed_crops=True, snapshot=_snapshot(available_ram=14 * GiB, commit_headroom=12 * GiB), user_threads=2)
-    assert 512 <= block <= 576 and 605 * 52 * block**2 < plan.required_ram <= 12 * GiB and plan.native_threads == 2
+    assert plan.native_threads == 2
+    if neural_runtime._native_stackmff_logits_fn() is not None:
+        assert block == 1024 and plan.required_ram <= 12 * GiB
+        assert plan.required_ram < 605 * 52 * block**2
+    else:
+        assert 512 <= block <= 576 and 605 * 52 * block**2 < plan.required_ram <= 12 * GiB
 
     with monkeypatch.context() as m:
         frames = [np.zeros((512, 512, 3), np.uint8)] * 8
