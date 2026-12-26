@@ -23,19 +23,27 @@ try:
 except Exception:
     _IMAGECODECS_PACKBITS_ENCODE = None
 
-_NATIVE_PACKBITS_ENCODE = None
-_NATIVE_PACKBITS_ENCODE_RESOLVED = False
+_NATIVE_MODULE = None
+_NATIVE_MODULE_RESOLVED = False
+
+
+def _native_module():
+    global _NATIVE_MODULE, _NATIVE_MODULE_RESOLVED
+    if not _NATIVE_MODULE_RESOLVED:
+        from core._native import load_native
+        _NATIVE_MODULE = load_native()
+        _NATIVE_MODULE_RESOLVED = True
+    return _NATIVE_MODULE
 
 
 def _native_packbits_encode():
-    global _NATIVE_PACKBITS_ENCODE, _NATIVE_PACKBITS_ENCODE_RESOLVED
-    if not _NATIVE_PACKBITS_ENCODE_RESOLVED:
-        from core._native import load_native
-        native = load_native()
-        _NATIVE_PACKBITS_ENCODE = (
-            getattr(native, "of_io_packbits_encode", None) if native is not None else None)
-        _NATIVE_PACKBITS_ENCODE_RESOLVED = True
-    return _NATIVE_PACKBITS_ENCODE
+    native = _native_module()
+    return getattr(native, "of_io_packbits_encode", None) if native is not None else None
+
+
+def _native_packbits_encode_rows():
+    native = _native_module()
+    return getattr(native, "of_io_packbits_encode_rows", None) if native is not None else None
 
 PSD_SIGNATURE = b"8BPS"
 PSD_VERSION, PSB_VERSION = 1, 2
@@ -151,13 +159,22 @@ def packbits_decode(data: bytes | bytearray | memoryview, expected_length: Optio
     return bytes(out[:expected_length] if expected_length is not None else out)
 
 def _encode_rle_strip(strip: np.ndarray, cancelled=None, *, count_dtype: str = ">u2") -> Tuple[bytes, bytes]:
-    h, counts = strip.shape[0], np.empty(strip.shape[0], dtype=count_dtype)
-    enc = packbits_encode
+    arr = np.ascontiguousarray(strip, dtype=np.uint8)
+    h = arr.shape[0]
+    if h == 0:
+        return np.empty(0, dtype=count_dtype).tobytes(), b""
+    if cancelled is not None and cancelled():
+        raise ValueError("Layered PSD export cancelled")
+    count_bytes = 2 if count_dtype == ">u2" else 4 if count_dtype == ">u4" else 0
+    if count_bytes and (native_rows := _native_packbits_encode_rows()) is not None:
+        counts, packed = native_rows(arr, count_bytes)
+        return bytes(counts), bytes(packed)
+    counts = np.empty(h, dtype=count_dtype)
     chunks: list[bytes] = []
     for y in range(h):
         if cancelled is not None and (y & 63) == 0 and cancelled():
             raise ValueError("Layered PSD export cancelled")
-        encoded = enc(strip[y])
+        encoded = packbits_encode(arr[y])
         counts[y] = len(encoded)
         chunks.append(encoded)
     return counts.tobytes(), b"".join(chunks)
