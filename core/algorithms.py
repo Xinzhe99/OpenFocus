@@ -508,7 +508,7 @@ _FEATHER_B = ParameterSpec('feather', 'label_of_feather', 3, 0, 10)
 _LEVELS = ParameterSpec('N', 'compare_levels', 4, 1, 6)
 _MODE = ParameterSpec('mode', 'label_ai_mode', 'soft', choices=('soft', 'hard'), choice_labels=('radio_ai_soft', 'radio_ai_hard'))
 _V3_SCALE = ParameterSpec('inference_scale', 'label_ai_inference_scale', 'single', choices=('single', 'dual'), hint_key='label_ai_inference_scale_hint', choice_labels=('ai_inference_scale_single', 'ai_inference_scale_dual'))
-_SMOOTHING_AI = ParameterSpec('smoothing', 'label_ai_smoothing', 0.0, 0.0, 10.0, 0.5, 1, hint_key='label_ai_smoothing_hint')
+_SMOOTHING_AI = ParameterSpec('smoothing', 'label_ai_smoothing', 0.0, 0.0, 50.0, 0.5, 1, hint_key='label_ai_smoothing_hint')
 _ADAPTER = 'core.algorithm_adapters:'
 _ALIGN_FAILURE = ParameterSpec('failure_policy', 'label_align_failure_policy', 'continue', choices=('continue', 'fail'), choice_labels=('align_failure_continue', 'align_failure_fail'))
 _ALIGN_SHIFT_X = ParameterSpec('max_shift_x_ratio', 'label_align_max_shift_x', 0.25, 0.0, 1.0, 0.01, 2, hint_key='align_max_shift_x_hint')

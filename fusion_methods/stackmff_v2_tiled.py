@@ -283,7 +283,7 @@ def tiled_depth(source, model_path, use_gpu, should_cancel=None, execution_plan=
 def _tiled_depth_under_lease(source, model_path, use_gpu, should_cancel=None, execution_plan=None,
                              thread_count=None, resource_preference=RESOURCE_PREFERENCE_DEFAULT, tile_size=None,
                              tile_overlap=TILE_OVERLAP, progress_callback=None, result_count=0,
-                             tile_grid_callback=None, smoothing=0.0):
+                             tile_grid_callback=None, smoothing=0.0, raw_focus_callback=None):
     from core.multi_focus_fusion import _effective_tile_overlap, _tile_axis_starts
     from core.source_frames import is_direct_rgb_tiff
     from fusion_methods import neural_runtime
@@ -396,7 +396,10 @@ def _tiled_depth_under_lease(source, model_path, use_gpu, should_cancel=None, ex
     lo, hi = expected.min(), expected.max()
     expected -= lo
     expected /= hi - lo + 1e-8
-    depth_crop = _smooth_depth(expected[:source_h, :source_w], smoothing)
+    raw_depth = expected[:source_h, :source_w]
+    if raw_focus_callback is not None:
+        raw_focus_callback(raw_depth)
+    depth_crop = _smooth_depth(raw_depth, smoothing)
     index = create_frame((source_h, source_w), np.int64)
     for start in range(0, source_h, _STRIP_ROWS):
         common.cancel(should_cancel)
@@ -421,7 +424,7 @@ def _tiled_fusion_under_lease(input_source, img_resize, model_path, use_gpu, sho
                               execution_plan=None, thread_count=None, resource_preference=RESOURCE_PREFERENCE_DEFAULT,
                               tile_size=None, tile_overlap=TILE_OVERLAP, progress_callback=None,
                               exposure_gains=None, source_all_uint8=None, focus_callback=None,
-                              tile_grid_callback=None, smoothing=0.0):
+                              tile_grid_callback=None, smoothing=0.0, raw_focus_callback=None):
     source = _Source(input_source, img_resize, exposure_gains, should_cancel)
     total_tiles = 0
 
@@ -430,7 +433,11 @@ def _tiled_fusion_under_lease(input_source, img_resize, model_path, use_gpu, sho
         total_tiles = total
         progress_callback(done, total + 1)
 
-    depth_kwargs = {'smoothing': smoothing} if smoothing else {}
+    depth_kwargs = {}
+    if smoothing:
+        depth_kwargs['smoothing'] = smoothing
+    if raw_focus_callback is not None:
+        depth_kwargs['raw_focus_callback'] = raw_focus_callback
     depth, index = _tiled_depth_under_lease(
         source, model_path, use_gpu, should_cancel, execution_plan, thread_count, resource_preference,
         tile_size, tile_overlap, report_tile if progress_callback else None, 1, tile_grid_callback,

@@ -28,11 +28,11 @@ def _forward_probabilities(batch_input, model, device, sigma, should_cancel, thr
 
 
 def _effective_sigma(mode, smoothing=0.0):
-    return (0.0 if normalize_mode(mode) == 'hard' else SOFT_SIGMA) + max(0.0, float(smoothing or 0.0))
+    return 0.0 if normalize_mode(mode) == 'hard' else SOFT_SIGMA
 
 
 def _probabilities(batch_input, model, device, mode, should_cancel, threads, inference_scale, smoothing=0.0):
-    return _forward_probabilities(batch_input, model, device, _effective_sigma(mode, smoothing),
+    return _forward_probabilities(batch_input, model, device, _effective_sigma(mode),
                                   should_cancel, threads, inference_scale)
 
 
@@ -66,8 +66,29 @@ def _call_v3_blend_band(blend, src, row, stop, output, is_hard, probs, index, ex
         blend(src_band, np.ascontiguousarray(selected_indices[row:stop]), index, output)
 
 
-def _blend_tile(probs, frames, mode, should_cancel=None, focus_callback=None, *, threads=1):
+def _raw_focus_from_probs(probs, mode, should_cancel=None):
+    _cancel(should_cancel)
+    n_layers, height, width = probs.shape
+    if mode == 'hard':
+        return np.argmax(probs, axis=0).astype(np.float32)
+    expected = np.zeros((height, width), dtype=np.float32)
+    for index in range(1, n_layers):
+        _cancel(should_cancel)
+        expected += probs[index] * np.float32(index)
+    return expected
+
+
+def _blend_tile(probs, frames, mode, should_cancel=None, focus_callback=None, *, threads=1, smoothing=0.0):
     """Combine probabilities with one source frame at a time in 0-255."""
+    if float(smoothing or 0.0) > 0.0:
+        from fusion_methods._stackmff_focus_cache import reconstruct_from_focus_map, smooth_focus_map
+        raw_focus = _raw_focus_from_probs(probs, mode, should_cancel)
+        smoothed = smooth_focus_map(raw_focus, smoothing, normalized=False, n_frames=len(frames))
+        fused, out_focus = reconstruct_from_focus_map(
+            frames, smoothed, mode, normalized=False, should_cancel=should_cancel, output_float32=True)
+        if focus_callback is not None:
+            focus_callback(out_focus, len(frames) - 1)
+        return fused
     from core.frame_storage import create_transient_frame
     from core.source_frames import resolve_frame, validate_frame_source
     from fusion_methods.neural_runtime import run_neural_tasks
@@ -254,13 +275,14 @@ def _stackmffv3_batch_impl(tiles_list, model_path, use_gpu, mode='soft',
                           should_cancel=None, thread_count=None,
                           resource_preference=RESOURCE_PREFERENCE_DEFAULT, execution_plan=None,
                           focus_callback=None, *, tile_plan=None, inference_scale='single', smoothing=0.0):
+    blend = (_blend_tile if not smoothing else
+             lambda p, f, md, sc, fc, *, threads=1: _blend_tile(p, f, md, sc, fc, threads=threads, smoothing=smoothing))
     return common.attention_batch_fuse(
         tiles_list, model_path, use_gpu, mode, should_cancel, thread_count,
         resource_preference, execution_plan, focus_callback, tile_plan,
         _validate_tiles, normalize_mode, _prepare_inference, _stage_gray,
-        lambda b, m, d, md, sc, t: (_probabilities(b, m, d, md, sc, t, inference_scale, smoothing=smoothing)
-                                    if smoothing else _probabilities(b, m, d, md, sc, t, inference_scale)),
-        _blend_tile,
+        lambda b, m, d, md, sc, t: _probabilities(b, m, d, md, sc, t, inference_scale),
+        blend,
     )
 
 
