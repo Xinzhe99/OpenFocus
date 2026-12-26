@@ -15,7 +15,9 @@ def native_gui_candidates() -> list[Path]:
     if env:
         candidates.append(Path(env))
     if getattr(sys, "frozen", False):
-        candidates.append(Path(sys.executable).resolve().parent / "openfocus-gui.exe")
+        frozen_root = Path(sys.executable).resolve().parent
+        candidates.append(frozen_root / "native-gui" / "openfocus-gui.exe")
+        candidates.append(frozen_root / "openfocus-gui.exe")
     root = Path(__file__).resolve().parent.parent
     candidates.extend([
         root / "build" / "native" / "openfocus-gui.exe",

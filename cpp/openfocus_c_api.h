@@ -589,6 +589,23 @@ OF_API of_status_t of_session_render_output_viewport_bgra(
 );
 
 /*
+ * Renders one loaded source frame viewport directly into caller-owned out_bgra
+ * (BGRA32, 4 bytes/pixel), using the session's bounded DisplayPyramid cache.
+ * Usable before any render completes; after a completed render, alignment and
+ * exposure transforms are applied when available. frame_index must be in range.
+ */
+OF_API of_status_t of_session_render_source_viewport_bgra(
+    of_session_t* session,
+    int32_t frame_index,
+    uint8_t* out_bgra,
+    int32_t vw,
+    int32_t vh,
+    int64_t out_stride_bytes,
+    const of_viewport_spec_t* vp,
+    int32_t num_threads
+);
+
+/*
  * Single-pass wipe comparison rendering reference source frame `frame_index`
  * (side A: left/top) against the completed output (side B: right/bottom)
  * directly into caller-owned out_bgra using the session's bounded DisplayPyramid cache.
@@ -622,6 +639,33 @@ OF_API of_status_t of_session_export_output_tiff(
 OF_API of_status_t of_session_export_output_png(
     const of_session_t* session,
     const char* output_path
+);
+
+/*
+ * Atomically saves the session's loaded stack paths and current render options
+ * (defaults before first render, or last started render options) to a project file.
+ */
+OF_API of_status_t of_session_save_project(
+    const of_session_t* session,
+    const char* output_path
+);
+
+/*
+ * Loads stack paths and render options from a project file, replacing the session's
+ * loaded stack and options. Invalid or missing project files leave session state intact.
+ */
+OF_API of_status_t of_session_load_project(
+    of_session_t* session,
+    const char* input_path
+);
+
+/*
+ * Populates *out_opts with the session's current render options.
+ * The returned struct_size is always sizeof(of_fuse_options_t).
+ */
+OF_API of_status_t of_session_get_options(
+    const of_session_t* session,
+    of_fuse_options_t* out_opts
 );
 
 /* -------------------------------------------------------------------------- */

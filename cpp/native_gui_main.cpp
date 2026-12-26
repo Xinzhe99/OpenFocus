@@ -65,6 +65,8 @@
 #include <QJsonObject>
 #include <QJsonArray>
 #include <QSaveFile>
+#include <QSettings>
+#include <QCloseEvent>
 
 #include <algorithm>
 #include <cmath>
@@ -113,13 +115,14 @@ public:
     }
     void setOutputDimensions(int width, int height) { m_outputW = width; m_outputH = height; }
     void setFrameCount(int count) { m_frameCount = count; }
+    void setSourcePreviewEnabled(bool on) { m_sourcePreview = on; update(); }
     void setWipeEnabled(bool on) { m_wipeEnabled = on; update(); }
     void setWipeFrame(int frame) { m_wipeFrame = frame; update(); }
     void setWipeSplit(double split) { m_wipeSplit = std::clamp(split, 0.0, 1.0); update(); }
     void setWipeOrientation(int orientation) { m_orientation = orientation; update(); }
 
     void fitToWindow() {
-        if (!m_hasOutput || m_outputW <= 0 || m_outputH <= 0) return;
+        if (!m_session || m_frameCount <= 0 || m_outputW <= 0 || m_outputH <= 0) return;
         const double zoom = std::min(width() / static_cast<double>(m_outputW),
                                      height() / static_cast<double>(m_outputH));
         if (!(zoom > 0.0) || !std::isfinite(zoom)) return;
@@ -129,33 +132,11 @@ public:
     }
 
     bool renderInto(int vw, int vh, QByteArray* out_rgba, quint32* out_checksum) {
-        if (!m_session || !m_hasOutput || m_outputW <= 0 || m_outputH <= 0 || vw <= 0 || vh <= 0) return false;
-        if (!ensureBuffer(static_cast<size_t>(vw) * static_cast<size_t>(vh) * 4u)) return false;
-        const double zoom = std::min(vw / static_cast<double>(m_outputW),
-                                     vh / static_cast<double>(m_outputH));
-        if (!(zoom > 0.0) || !std::isfinite(zoom)) return false;
-        m_zoom = std::clamp(zoom, 0.05, 64.0);
-        m_srcX = (m_outputW - vw / m_zoom) / 2.0;
-        m_srcY = (m_outputH - vh / m_zoom) / 2.0;
-        const of_viewport_spec_t vp = viewportSpec(vw, vh);
-        const of_wipe_spec_t wp = wipeSpec();
-        const int frame = std::clamp(m_wipeFrame, 0, std::max(0, m_frameCount - 1));
-        const of_status_t rc = m_wipeEnabled
-            ? of_session_render_wipe_viewport_bgra(m_session, frame, m_buffer.data(), vw, vh,
-                                                   static_cast<int64_t>(vw) * 4, &vp, &wp, 0)
-            : of_session_render_output_viewport_bgra(m_session, m_buffer.data(), vw, vh,
-                                                      static_cast<int64_t>(vw) * 4, &vp, 0);
-        if (rc != OF_STATUS_OK) return false;
-        convertToRgba(vw, vh);
-        *out_rgba = QByteArray(m_rgba.constData(), static_cast<qsizetype>(vw) * vh * 4);
-        uint32_t hash = 2166136261u;
-        const uint8_t* bytes = reinterpret_cast<const uint8_t*>(m_rgba.constData());
-        for (size_t i = 0, n = static_cast<size_t>(vw) * vh * 4; i < n; ++i) {
-            hash ^= bytes[i];
-            hash *= 16777619u;
-        }
-        *out_checksum = hash;
-        return true;
+        return renderIntoImpl(vw, vh, false, out_rgba, out_checksum);
+    }
+
+    bool renderSourceInto(int vw, int vh, QByteArray* out_rgba, quint32* out_checksum) {
+        return renderIntoImpl(vw, vh, true, out_rgba, out_checksum);
     }
 
 signals:
@@ -166,27 +147,14 @@ protected:
         QPainter painter(this);
         painter.fillRect(rect(), QColor(18, 20, 24));
         const int vw = width(), vh = height();
-        if (!m_session || !m_hasOutput || vw <= 0 || vh <= 0) {
-            paintMessage(painter, QString("Open a stack, then Render"));
+        if (!m_session || m_frameCount <= 0 || vw <= 0 || vh <= 0) {
+            paintMessage(painter, QString("Open a stack to preview"));
             return;
         }
-        if (!ensureBuffer(static_cast<size_t>(vw) * static_cast<size_t>(vh) * 4u)) {
-            paintMessage(painter, QString("Out of memory"));
+        if (!prepareFrame(vw, vh, false)) {
+            paintMessage(painter, QString("Preview failed — ") + QString::fromUtf8(of_last_error_message()));
             return;
         }
-        const of_viewport_spec_t vp = viewportSpec(vw, vh);
-        const of_wipe_spec_t wp = wipeSpec();
-        const int frame = std::clamp(m_wipeFrame, 0, std::max(0, m_frameCount - 1));
-        const of_status_t rc = m_wipeEnabled
-            ? of_session_render_wipe_viewport_bgra(m_session, frame, m_buffer.data(), vw, vh,
-                                                   static_cast<int64_t>(vw) * 4, &vp, &wp, 0)
-            : of_session_render_output_viewport_bgra(m_session, m_buffer.data(), vw, vh,
-                                                      static_cast<int64_t>(vw) * 4, &vp, 0);
-        if (rc != OF_STATUS_OK) {
-            paintMessage(painter, QString("Render failed — ") + QString::fromUtf8(of_last_error_message()));
-            return;
-        }
-        convertToRgba(vw, vh);
         const QImage image(reinterpret_cast<const uchar*>(m_rgba.constData()), vw, vh,
                            static_cast<qsizetype>(vw) * 4, QImage::Format_RGBA8888);
         if (image.isNull()) {
@@ -197,7 +165,7 @@ protected:
     }
 
     void wheelEvent(QWheelEvent* event) override {
-        if (!m_hasOutput) { event->ignore(); return; }
+        if (!m_session || m_frameCount <= 0) { event->ignore(); return; }
         const int delta = event->angleDelta().y();
         if (delta == 0) { event->ignore(); return; }
         const double old_zoom = m_zoom;
@@ -213,7 +181,7 @@ protected:
     }
 
     void mousePressEvent(QMouseEvent* event) override {
-        if (!m_hasOutput || event->button() != Qt::LeftButton) { event->ignore(); return; }
+        if (!m_session || m_frameCount <= 0 || event->button() != Qt::LeftButton) { event->ignore(); return; }
         m_dragging = true;
         m_dragAnchor = event->position();
         event->accept();
@@ -257,6 +225,50 @@ protected:
 public:
     void setTheme(bool dark) { m_darkTheme = dark; }
 private:
+    bool prepareFrame(int vw, int vh, bool forceSource) {
+        if (!m_session || m_frameCount <= 0 || vw <= 0 || vh <= 0) return false;
+        if (!ensureBuffer(static_cast<size_t>(vw) * static_cast<size_t>(vh) * 4u)) return false;
+        const of_viewport_spec_t vp = viewportSpec(vw, vh);
+        const int frame = std::clamp(m_wipeFrame, 0, std::max(0, m_frameCount - 1));
+        of_status_t rc = OF_STATUS_OK;
+        if (forceSource || m_sourcePreview || !m_hasOutput) {
+            rc = of_session_render_source_viewport_bgra(
+                m_session, frame, m_buffer.data(), vw, vh, static_cast<int64_t>(vw) * 4, &vp, 0);
+        } else if (m_wipeEnabled) {
+            const of_wipe_spec_t wp = wipeSpec();
+            rc = of_session_render_wipe_viewport_bgra(
+                m_session, frame, m_buffer.data(), vw, vh, static_cast<int64_t>(vw) * 4, &vp, &wp, 0);
+        } else {
+            rc = of_session_render_output_viewport_bgra(
+                m_session, m_buffer.data(), vw, vh, static_cast<int64_t>(vw) * 4, &vp, 0);
+        }
+        if (rc != OF_STATUS_OK) return false;
+        convertToRgba(vw, vh);
+        return true;
+    }
+
+    bool renderIntoImpl(int vw, int vh, bool forceSource, QByteArray* out_rgba, quint32* out_checksum) {
+        if (!m_session || m_frameCount <= 0 || m_outputW <= 0 || m_outputH <= 0
+                || vw <= 0 || vh <= 0) return false;
+        if (!forceSource && !m_sourcePreview && !m_hasOutput) return false;
+        const double zoom = std::min(vw / static_cast<double>(m_outputW),
+                                     vh / static_cast<double>(m_outputH));
+        if (!(zoom > 0.0) || !std::isfinite(zoom)) return false;
+        m_zoom = std::clamp(zoom, 0.05, 64.0);
+        m_srcX = (m_outputW - vw / m_zoom) / 2.0;
+        m_srcY = (m_outputH - vh / m_zoom) / 2.0;
+        if (!prepareFrame(vw, vh, forceSource)) return false;
+        *out_rgba = QByteArray(m_rgba.constData(), static_cast<qsizetype>(vw) * vh * 4);
+        uint32_t hash = 2166136261u;
+        const uint8_t* bytes = reinterpret_cast<const uint8_t*>(m_rgba.constData());
+        for (size_t i = 0, n = static_cast<size_t>(vw) * vh * 4; i < n; ++i) {
+            hash ^= bytes[i];
+            hash *= 16777619u;
+        }
+        *out_checksum = hash;
+        return true;
+    }
+
     void paintMessage(QPainter& painter, const QString& message) const {
         painter.setPen(QColor(125, 132, 145));
         painter.drawText(rect(), Qt::AlignCenter, message);
@@ -319,6 +331,7 @@ private:
     of_session_t* m_session = nullptr;
     bool m_hasOutput = false;
     bool m_wipeEnabled = false;
+    bool m_sourcePreview = false;
     int m_outputW = 0;
     int m_outputH = 0;
     int m_frameCount = 0;
@@ -343,6 +356,7 @@ public:
                         + QString(" · C ABI ") + QString::fromUtf8(of_c_api_version())
                         + QString(" · ") + QString::fromUtf8(of_simd_isa_name()));
         setupUi();
+        loadSettings();
         applyTheme();
         m_timer = new QTimer(this);
         m_timer->setInterval(50);
@@ -363,6 +377,11 @@ public:
         }
         const int count = of_session_frame_count(m_session.get());
         m_frameCount = count;
+        if (count > 0) {
+            const QFileInfo first(paths.first());
+            m_lastOpenDir = first.isDir() ? QDir(paths.first()).absolutePath() : first.absolutePath();
+            recordRecentStack(paths);
+        }
         m_stackList->clear();
         int index = 0;
         for (const QString& path : paths) {
@@ -381,6 +400,7 @@ public:
         }
         m_canvas->setFrameCount(count);
         m_canvas->setOutputReady(false);
+        if (count > 0) m_canvas->fitToWindow();
         m_canvas->setWipeEnabled(m_wipeBox->isChecked());
         m_canvas->setWipeFrame(0);
         m_wipeFrameSlider->setRange(0, std::max(0, count - 1));
@@ -509,18 +529,20 @@ public:
             error(QString("Save Project"), QString("Open a TIFF stack before saving a project."));
             return;
         }
-        QString path = QFileDialog::getSaveFileName(this, QString("Save OpenFocus Project"), QDir::homePath(),
-                                                   QString("OpenFocus project (*.ofproj);;All files (*)"));
+        QString path = QFileDialog::getSaveFileName(this, QString("Save OpenFocus Project"),
+            m_lastOpenDir.isEmpty() ? QDir::homePath() : m_lastOpenDir,
+            QString("OpenFocus project (*.ofproj);;All files (*)"));
         if (path.isEmpty()) return;
         if (QFileInfo(path).suffix().isEmpty()) path += ".ofproj";
-        saveProjectTo(path);
+        if (saveProjectTo(path)) m_lastOpenDir = QFileInfo(path).absolutePath();
     }
 
     void openProject() {
-        const QString path = QFileDialog::getOpenFileName(this, QString("Open OpenFocus Project"), QDir::homePath(),
-                                                         QString("OpenFocus project (*.ofproj);;All files (*)"));
+        const QString path = QFileDialog::getOpenFileName(this, QString("Open OpenFocus Project"),
+            m_lastOpenDir.isEmpty() ? QDir::homePath() : m_lastOpenDir,
+            QString("OpenFocus project (*.ofproj);;All files (*)"));
         if (path.isEmpty()) return;
-        loadProjectFrom(path);
+        if (loadProjectFrom(path)) m_lastOpenDir = QFileInfo(path).absolutePath();
     }
 
     bool saveProjectTo(const QString& path) {
@@ -601,12 +623,13 @@ public:
         }
         const bool png = m_format && m_format->currentIndex() == 1;
         QString path = QFileDialog::getSaveFileName(this,
-            png ? QString("Export Output PNG") : QString("Export Output TIFF"), QDir::homePath(),
+            png ? QString("Export Output PNG") : QString("Export Output TIFF"),
+            m_lastSaveDir.isEmpty() ? QDir::homePath() : m_lastSaveDir,
             png ? QString("PNG image (*.png);;All files (*)")
                 : QString("TIFF image (*.tif *.tiff);;All files (*)"));
         if (path.isEmpty()) return;
         if (QFileInfo(path).suffix().isEmpty()) path += png ? ".png" : ".tif";
-        exportTo(path);
+        if (exportTo(path)) m_lastSaveDir = QFileInfo(path).absolutePath();
     }
 
     bool exportTo(const QString& path) {
@@ -628,13 +651,15 @@ public:
 
     void openFiles() {
         const QStringList paths = QFileDialog::getOpenFileNames(this, QString("Open Focus TIFF Stack"),
-            QDir::homePath(), QString("TIFF image (*.tif *.tiff);;All files (*)"));
+            m_lastOpenDir.isEmpty() ? QDir::homePath() : m_lastOpenDir,
+            QString("TIFF image (*.tif *.tiff);;All files (*)"));
         if (paths.isEmpty()) return;
         openPaths(paths);
     }
 
     void openFolder() {
-        const QString dir = QFileDialog::getExistingDirectory(this, QString("Open Focus Folder"), QDir::homePath());
+        const QString dir = QFileDialog::getExistingDirectory(this, QString("Open Focus Folder"),
+            m_lastOpenDir.isEmpty() ? QDir::homePath() : m_lastOpenDir);
         if (dir.isEmpty()) return;
         QStringList paths;
         paths << dir;
@@ -706,6 +731,33 @@ public:
         }
         m_silent = true;
         if (!openPaths(paths)) { QCoreApplication::exit(2); return true; }
+        const bool settingsCheck = qEnvironmentVariableIsSet("OPENFOCUS_NATIVE_GUI_SETTINGS");
+        if (settingsCheck) {
+            const int originalRadius = m_radius->value();
+            const int probeRadius = originalRadius == 12 ? 13 : 12;
+            m_radius->setValue(probeRadius);
+            saveSettings();
+            m_radius->setValue(originalRadius);
+            loadSettings();
+            if (m_radius->value() != probeRadius) {
+                std::fprintf(stderr, "smoke: settings roundtrip failed\n");
+                QCoreApplication::exit(2);
+                return true;
+            }
+            if (m_recentStacks.isEmpty() || m_recentMenu->actions().isEmpty()) {
+                std::fprintf(stderr, "smoke: recent stacks roundtrip failed\n");
+                QCoreApplication::exit(2);
+                return true;
+            }
+            m_radius->setValue(originalRadius);
+        }
+        QByteArray sourceRgba;
+        quint32 sourceChecksum = 0;
+        if (!m_canvas->renderSourceInto(320, 200, &sourceRgba, &sourceChecksum)) {
+            std::fprintf(stderr, "smoke: source preview failed\n");
+            QCoreApplication::exit(2);
+            return true;
+        }
         if (!startRender()) { QCoreApplication::exit(2); return true; }
         of_session_render_state_t state{};
         if (of_session_wait_render(m_session.get(), -1, &state) != OF_STATUS_OK
@@ -733,8 +785,11 @@ public:
         if (!saveProjectTo(projectPath)) { QCoreApplication::exit(2); return true; }
         if (!loadProjectFrom(projectPath)) { QCoreApplication::exit(2); return true; }
         QFile::remove(projectPath);
-        std::printf("native-gui smoke ok frames=%d rgba=%u export=ok export_png=ok project=ok\n",
-                    static_cast<int>(state.total_frames), static_cast<unsigned>(checksum));
+        std::printf("native-gui smoke ok frames=%d source=%u rgba=%u export=ok export_png=ok project=ok%s\n",
+                    static_cast<int>(state.total_frames),
+                    static_cast<unsigned>(sourceChecksum),
+                    static_cast<unsigned>(checksum),
+                    settingsCheck ? " settings=ok" : "");
         QCoreApplication::exit(0);
         return true;
     }
@@ -782,8 +837,126 @@ public:
         return true;
     }
 
+protected:
+    void closeEvent(QCloseEvent* event) override {
+        saveSettings();
+        QMainWindow::closeEvent(event);
+    }
+
 private:
+    void recordRecentStack(const QStringList& paths) {
+        if (paths.isEmpty()) return;
+        QStringList normalized;
+        normalized.reserve(paths.size());
+        for (const QString& path : paths) normalized.append(QFileInfo(path).absoluteFilePath());
+        m_recentStacks.removeAll(normalized);
+        m_recentStacks.prepend(normalized);
+        while (m_recentStacks.size() > 8) m_recentStacks.removeLast();
+        rebuildRecentMenu();
+    }
+
+    void rebuildRecentMenu() {
+        if (!m_recentMenu) return;
+        m_recentMenu->clear();
+        for (const QStringList& stack : m_recentStacks) {
+            QString label;
+            if (stack.size() == 1) {
+                const QFileInfo info(stack.first());
+                label = info.fileName().isEmpty() ? stack.first() : info.fileName();
+            } else {
+                label = QString("%1 files — %2").arg(stack.size())
+                    .arg(QFileInfo(stack.first()).dir().dirName());
+            }
+            QAction* action = m_recentMenu->addAction(label);
+            action->setToolTip(stack.join(QString("\n")));
+            connect(action, &QAction::triggered, this, [this, stack]() { openPaths(stack); });
+        }
+        if (!m_recentStacks.isEmpty()) {
+            m_recentMenu->addSeparator();
+            QAction* clear = m_recentMenu->addAction(QString("Clear Recent Stacks"));
+            connect(clear, &QAction::triggered, this, [this]() {
+                m_recentStacks.clear();
+                rebuildRecentMenu();
+            });
+        }
+        m_recentMenu->setEnabled(!m_recentStacks.isEmpty());
+    }
+
+    QString serializeRecentStacks() const {
+        QJsonArray root;
+        for (const QStringList& stack : m_recentStacks) {
+            QJsonArray item;
+            for (const QString& path : stack) item.append(path);
+            root.append(item);
+        }
+        return QString::fromUtf8(QJsonDocument(root).toJson(QJsonDocument::Compact));
+    }
+
+    void loadSettings() {
+        QSettings settings;
+        const QString theme = settings.value(QString("ui/theme"), QString("dark")).toString();
+        if (theme == QString("dark")) {
+            m_darkTheme = true;
+        } else if (theme == QString("system")) {
+            m_darkTheme = palette().color(QPalette::Window).lightness() < 128;
+        } else {
+            m_darkTheme = false;
+        }
+        m_method->setCurrentIndex(std::clamp(
+            settings.value(QString("native-gui/method"), 1).toInt(), 0, m_method->count() - 1));
+        m_radius->setValue(settings.value(QString("native-gui/radius"), 8).toInt());
+        m_feather->setValue(settings.value(QString("native-gui/feather"), 3).toInt());
+        m_smoothing->setValue(settings.value(QString("native-gui/smoothing"), 4.0).toDouble());
+        m_align->setCurrentIndex(std::clamp(
+            settings.value(QString("native-gui/align"), 0).toInt(), 0, m_align->count() - 1));
+        m_exposure->setCurrentIndex(std::clamp(
+            settings.value(QString("native-gui/exposure"), 0).toInt(), 0, m_exposure->count() - 1));
+        m_threads->setValue(settings.value(QString("native-gui/threads"), 0).toInt());
+        m_format->setCurrentIndex(std::clamp(
+            settings.value(QString("native-gui/format"), 0).toInt(), 0, m_format->count() - 1));
+        m_lastOpenDir = settings.value(QString("ui/last_stack_folder"), QString()).toString();
+        if (m_lastOpenDir.isEmpty()) m_lastOpenDir = QDir::homePath();
+        m_lastSaveDir = settings.value(QString("ui/last_image_save_dir"), QString()).toString();
+        if (m_lastSaveDir.isEmpty()) m_lastSaveDir = QDir::homePath();
+        const QByteArray geometry = settings.value(QString("native-gui/geometry")).toByteArray();
+        if (!geometry.isEmpty()) restoreGeometry(geometry);
+        m_recentStacks.clear();
+        const QJsonDocument recent = QJsonDocument::fromJson(
+            settings.value(QString("native-gui/recent_stacks")).toString().toUtf8());
+        if (recent.isArray()) {
+            for (const QJsonValue& value : recent.array()) {
+                if (m_recentStacks.size() >= 8) break;
+                QStringList stack;
+                for (const QJsonValue& path : value.toArray()) {
+                    const QString text = path.toString();
+                    if (!text.isEmpty()) stack.append(text);
+                }
+                if (!stack.isEmpty()) m_recentStacks.append(stack);
+            }
+        }
+        rebuildRecentMenu();
+    }
+
+    void saveSettings() const {
+        QSettings settings;
+        settings.setValue(QString("ui/theme"), m_darkTheme ? QString("dark") : QString("light"));
+        settings.setValue(QString("native-gui/geometry"), saveGeometry());
+        settings.setValue(QString("native-gui/method"), m_method->currentIndex());
+        settings.setValue(QString("native-gui/radius"), m_radius->value());
+        settings.setValue(QString("native-gui/feather"), m_feather->value());
+        settings.setValue(QString("native-gui/smoothing"), m_smoothing->value());
+        settings.setValue(QString("native-gui/align"), m_align->currentIndex());
+        settings.setValue(QString("native-gui/exposure"), m_exposure->currentIndex());
+        settings.setValue(QString("native-gui/threads"), m_threads->value());
+        settings.setValue(QString("native-gui/format"), m_format->currentIndex());
+        settings.setValue(QString("ui/last_stack_folder"), m_lastOpenDir);
+        settings.setValue(QString("ui/last_image_save_dir"), m_lastSaveDir);
+        settings.setValue(QString("native-gui/recent_stacks"), serializeRecentStacks());
+        settings.sync();
+    }
+
     void setupUi() {
+        resize(1120, 760);
         QWidget* central = new QWidget(this);
         QHBoxLayout* root = new QHBoxLayout(central);
         root->setContentsMargins(0, 0, 0, 0);
@@ -804,6 +977,14 @@ private:
         column->addWidget(m_stackList, 1);
         connect(m_stackList, &QListWidget::currentRowChanged, this,
                 [this](int row) { stackSelectionChanged(row); });
+
+        QCheckBox* sourcePreview = new QCheckBox(side);
+        sourcePreview->setText("Show source frame");
+        sourcePreview->setToolTip("Preview the selected stack frame instead of the fused output.");
+        sourcePreview->setChecked(false);
+        connect(sourcePreview, &QCheckBox::toggled, this,
+                [this](bool on) { m_canvas->setSourcePreviewEnabled(on); });
+        column->addWidget(sourcePreview);
 
         QLabel* fusionHeader = new QLabel(side);
         fusionHeader->setText("Fusion");
@@ -930,6 +1111,8 @@ private:
         QAction* openProjectAction = new QAction(QString("Open &Project..."), this);
         connect(openProjectAction, &QAction::triggered, this, [this]() { openProject(); });
         fileMenu->addAction(openProjectAction);
+        m_recentMenu = fileMenu->addMenu(QString("Recent &Stacks"));
+        m_recentMenu->setEnabled(false);
         QAction* exportAction = new QAction(QString("Export Output &Image..."), this);
         connect(exportAction, &QAction::triggered, this, [this]() { exportImage(); });
         fileMenu->addAction(exportAction);
@@ -981,7 +1164,6 @@ private:
 
     void toggleTheme() {
         m_darkTheme = !m_darkTheme;
-        m_canvas->setTheme(m_darkTheme);
         applyTheme();
     }
 
@@ -1016,13 +1198,17 @@ private:
         }
         pal.setColor(QPalette::Link, QColor(47, 128, 237));
         setPalette(pal);
+        if (m_canvas) m_canvas->setTheme(m_darkTheme);
         setStyleSheet(m_darkTheme
             ? QString("QPushButton#primary { background:#2f80ed; color:#ffffff; border:none; border-radius:4px; padding:6px 12px; } QPushButton#primary:disabled { background:#3a4250; color:#9aa3b2; }")
             : QString("QPushButton#primary { background:#2f80ed; color:#ffffff; border:none; border-radius:4px; padding:6px 12px; } QPushButton#primary:disabled { background:#d7e3f4; color:#7d8a9a; }"));
-        resize(1120, 760);
     }
 
     SessionPtr m_session;
+    QString m_lastOpenDir;
+    QString m_lastSaveDir;
+    QList<QStringList> m_recentStacks;
+    QMenu* m_recentMenu = nullptr;
     QTimer* m_timer = nullptr;
     QListWidget* m_stackList = nullptr;
     QComboBox* m_method = nullptr;
@@ -1057,6 +1243,14 @@ private:
 
 int main(int argc, char** argv) {
     QApplication app(argc, argv);
+    QCoreApplication::setOrganizationName(QString("OpenFocus"));
+    QCoreApplication::setApplicationName(QString("OpenFocus"));
+    if (qEnvironmentVariableIsSet("OPENFOCUS_NATIVE_GUI_SETTINGS")) {
+        const QString dir = qEnvironmentVariable("OPENFOCUS_NATIVE_GUI_SETTINGS");
+        QDir().mkpath(dir);
+        QSettings::setDefaultFormat(QSettings::IniFormat);
+        QSettings::setPath(QSettings::IniFormat, QSettings::UserScope, dir);
+    }
     MainWindow window;
     const QStringList args = QCoreApplication::arguments();
     if (window.runSmoke(args) || window.runShot(args)) return 0;

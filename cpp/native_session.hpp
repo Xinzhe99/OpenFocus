@@ -167,6 +167,18 @@ public:
         int32_t num_threads = 0
     );
 
+    // Renders one loaded source frame into caller-owned BGRA32 buffer; usable before
+    // any render completes and reuses the bounded DisplayPyramid cache.
+    void render_source_viewport_bgra(
+        size_t frame_index,
+        uint8_t* out_bgra,
+        int32_t vw,
+        int32_t vh,
+        int64_t out_stride_bytes,
+        const openfocus::canvas::ViewportSpec& vp,
+        int32_t num_threads = 0
+    );
+
     // Renders single-pass wipe comparison of reference source frame `frame_index`
     // (side A: left/top) against completed output (side B: right/bottom).
     void render_wipe_viewport_bgra(
@@ -183,6 +195,15 @@ public:
     // Atomically exports the completed output image as an uncompressed chunky RGB TIFF.
     void export_output_tiff(const std::string& output_path) const;
     void export_output_png(const std::string& output_path) const;
+
+    // Atomically saves the loaded stack paths and current render options to a project file.
+    void save_project(const std::string& output_path) const;
+
+    // Loads stack paths and render options from a project file, replacing session state.
+    void load_project(const std::string& input_path);
+
+    // Returns the current render options (defaults before first render; restored by load_project).
+    FuseOptions project_options() const;
 
     // Diagnostic helper returning current persistent DisplayPyramid cache memory in bytes.
     size_t pyramid_cache_bytes() const noexcept;
@@ -232,6 +253,7 @@ private:
     uint32_t stack_width_ = 0;
     uint32_t stack_height_ = 0;
     uint16_t stack_bps_ = 0;
+    FuseOptions project_options_{};
 
     RenderState state_ = RenderState::Idle;
     int32_t current_frame_ = 0;

@@ -68,6 +68,13 @@ void write_rgb_png_atomic(
     uint16_t bits_per_sample
 );
 
+// Atomically writes UTF-8 text to a sibling temp file and replaces ``output_path``.
+// Throws std::runtime_error on failure.
+void write_text_atomic(
+    const std::string& output_path,
+    const std::string& utf8_text
+);
+
 const char* compression_name(uint16_t code) noexcept;
 const char* photometric_name(uint16_t code) noexcept;
 const char* sample_format_name(uint16_t code) noexcept;
