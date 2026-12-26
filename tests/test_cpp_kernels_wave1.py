@@ -216,6 +216,95 @@ def test_depth_render_indices_mixed_and_strided_match_fallback(monkeypatch):
     assert np.array_equal(native, fallback)
 
 
+# --- Background fill: composite replacement background -----------------
+
+@pytest.mark.parametrize("dtype", [np.uint8, np.uint16, np.float32, np.float64])
+@pytest.mark.parametrize("channels", [3, 4])
+@pytest.mark.parametrize("onto", [False, True])
+@pytest.mark.parametrize("shift_kind", ["none", "mask", "front"])
+def test_background_composite_matches_fallback(monkeypatch, dtype, channels, onto, shift_kind):
+    import core._background_composite as bc
+    import core.background_fill as bf
+    rng = _rng(20261227)
+    h, w = 19, 23
+    shape = (h, w, channels)
+    if dtype == np.uint8:
+        fused = rng.integers(0, 256, shape, dtype=dtype)
+    elif dtype == np.uint16:
+        fused = rng.integers(0, 65536, shape, dtype=dtype)
+    else:
+        fused = rng.uniform(-3.0, 258.0, shape).astype(dtype)
+    fz = bf._u16(fused).astype(np.float32)
+    composite_onto = None
+    if onto:
+        composite_onto = fused.copy()
+        composite_onto[2:6, 3:9] = 0
+        composite_onto[-3:, :4] = 1
+    bgf = rng.uniform(0.0, 65535.0, (h, w, 3)).astype(np.float32)
+    bgf[0, 0] = (0.0, 65535.0, 128.5)
+    alpha = rng.uniform(0.0, 1.0, (h, w)).astype(np.float32)
+    alpha[2:6, 3:9] = 0.0
+    sub = rng.uniform(0.0, 1.0, (h, w)) > 0.5
+    shift = valid_bg = keep_front = None
+    if shift_kind != "none":
+        shift = rng.uniform(-8.0, 8.0, (h, w, 3)).astype(np.float32)
+        shift[2:6, 3:9] = 0.0
+        valid_bg = rng.uniform(0.0, 1.0, (h, w)) > 0.3
+        alpha[~valid_bg] = 0.0
+        if shift_kind == "front":
+            keep_front = rng.uniform(0.0, 1.0, (h, w)).astype(np.float32)
+    args = (fused, composite_onto, fz, bgf, alpha, sub, valid_bg, keep_front, shift, None)
+
+    calls = []
+    real_helper = bc._native_background_composite
+    monkeypatch.setattr(bc, "_native_background_composite", lambda: calls.append(1) or real_helper())
+    native = bf._composite_background_image(*args)
+    assert calls
+    _disable_native(monkeypatch)
+    fallback = bf._composite_background_image(*args)
+    assert native.dtype == fallback.dtype == dtype
+    assert native.tobytes() == fallback.tobytes()
+
+
+def test_background_composite_quantization_edges_match_fallback(monkeypatch):
+    from core import background_fill as bf
+    rng = _rng(17)
+    h, w = 256, 256
+    original = np.zeros((h, w, 3), np.uint8)
+    fz = np.zeros((h, w, 3), np.float32)
+    bgf = np.repeat(np.arange(65536, dtype=np.float32).reshape(h, w, 1), 3, axis=2)
+    alpha = np.ones((h, w), np.float32)
+    sub = np.zeros((h, w), bool)
+    # A fractional second row exercises the uint16 truncation before the
+    # round(out16 / 257) 8-bit conversion; extra channels cover clipping.
+    bgf[1, :, :] = np.linspace(-10.0, 65545.0, w, dtype=np.float32)[:, None]
+    args = (original, None, fz, bgf, alpha, sub, None, None, None, None)
+    native = bf._composite_background_image(*args)
+    _disable_native(monkeypatch)
+    fallback = bf._composite_background_image(*args)
+    assert np.array_equal(native, fallback)
+
+
+def test_background_composite_non_contiguous_falls_back(monkeypatch):
+    import core._background_composite as bc
+    from core import background_fill as bf
+    rng = _rng(23)
+    base = rng.integers(0, 256, (20, 35, 3), dtype=np.uint8)
+    original = base[:, 1:31]
+    assert not original.flags.c_contiguous
+    fz = bf._u16(original).astype(np.float32)
+    bgf = rng.uniform(0.0, 65535.0, (20, 30, 3)).astype(np.float32)
+    alpha = rng.uniform(0.0, 1.0, (20, 30)).astype(np.float32)
+    sub = rng.uniform(0.0, 1.0, (20, 30)) > 0.5
+    args = (original, None, fz, bgf, alpha, sub, None, None, None, None)
+    assert bc._composite_background_image_native(
+        original, bgf, alpha, sub, None, None, None, None, bf._check_cancel) is None
+    native = bf._composite_background_image(*args)
+    _disable_native(monkeypatch)
+    fallback = bf._composite_background_image(*args)
+    assert native.tobytes() == fallback.tobytes()
+
+
 # --- Mosaic: seam DP and blend accumulation ----------------------------
 
 def test_mosaic_seam_path_matches_fallback(monkeypatch):

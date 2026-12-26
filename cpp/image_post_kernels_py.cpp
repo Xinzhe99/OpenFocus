@@ -340,6 +340,133 @@ int32_t of_depth_render_indices_py(
     );
 }
 
+int32_t of_background_composite_py(
+    ConstCpuArray original,
+    ConstCpuArray bgf,
+    ConstCpuArray alpha,
+    std::optional<ConstCpuArray> shift,
+    ConstCpuArray sub,
+    std::optional<ConstCpuArray> valid_bg,
+    std::optional<ConstCpuArray> keep_front,
+    AnyCpuArray out,
+    int32_t row_start,
+    int32_t row_stop
+) {
+    if (original.ndim() != 3 || !is_c_contiguous(original)) {
+        throw std::invalid_argument("original must be a C-contiguous 3-D array");
+    }
+    const int64_t h = static_cast<int64_t>(original.shape(0));
+    const int64_t w = static_cast<int64_t>(original.shape(1));
+    const int64_t channels = static_cast<int64_t>(original.shape(2));
+    if (channels != 3 && channels != 4) {
+        throw std::invalid_argument("original must have 3 or 4 channels");
+    }
+    if (h > std::numeric_limits<int32_t>::max() || w > std::numeric_limits<int32_t>::max()) {
+        throw std::invalid_argument("original dimensions exceed int32 range");
+    }
+
+    int32_t elem_kind = -1;
+    if (original.dtype() == nb::dtype<uint8_t>()) {
+        elem_kind = openfocus::IMAGE_POST_U8;
+    } else if (original.dtype() == nb::dtype<uint16_t>()) {
+        elem_kind = openfocus::IMAGE_POST_U16;
+    } else if (original.dtype() == nb::dtype<float>()) {
+        elem_kind = openfocus::IMAGE_POST_F32;
+    } else if (original.dtype() == nb::dtype<double>()) {
+        elem_kind = openfocus::IMAGE_POST_F64;
+    } else {
+        throw std::invalid_argument("original must be uint8, uint16, float32, or float64");
+    }
+
+    if (bgf.ndim() != 3 || bgf.dtype() != nb::dtype<float>() || !is_c_contiguous(bgf)
+        || static_cast<int64_t>(bgf.shape(0)) != h
+        || static_cast<int64_t>(bgf.shape(1)) != w
+        || static_cast<int64_t>(bgf.shape(2)) != 3) {
+        throw std::invalid_argument("bgf must be a C-contiguous float32 (H, W, 3) array");
+    }
+    if (alpha.ndim() != 2 || alpha.dtype() != nb::dtype<float>() || !is_c_contiguous(alpha)
+        || static_cast<int64_t>(alpha.shape(0)) != h
+        || static_cast<int64_t>(alpha.shape(1)) != w) {
+        throw std::invalid_argument("alpha must be a C-contiguous float32 (H, W) array");
+    }
+    if (sub.ndim() != 2 || sub.dtype() != nb::dtype<bool>() || !is_c_contiguous(sub)
+        || static_cast<int64_t>(sub.shape(0)) != h
+        || static_cast<int64_t>(sub.shape(1)) != w) {
+        throw std::invalid_argument("sub must be a C-contiguous bool (H, W) array");
+    }
+    if (out.ndim() != 3 || out.dtype() != original.dtype() || !is_c_contiguous(out)
+        || static_cast<int64_t>(out.shape(0)) != h
+        || static_cast<int64_t>(out.shape(1)) != w
+        || static_cast<int64_t>(out.shape(2)) != channels) {
+        throw std::invalid_argument("out must match original shape/dtype and be C-contiguous");
+    }
+
+    const float* shift_ptr = nullptr;
+    if (shift.has_value()) {
+        const auto& s = *shift;
+        if (s.ndim() != 3 || s.dtype() != nb::dtype<float>() || !is_c_contiguous(s)
+            || static_cast<int64_t>(s.shape(0)) != h
+            || static_cast<int64_t>(s.shape(1)) != w
+            || static_cast<int64_t>(s.shape(2)) != 3) {
+            throw std::invalid_argument("shift must be a C-contiguous float32 (H, W, 3) array");
+        }
+        shift_ptr = static_cast<const float*>(s.data());
+    }
+    const uint8_t* valid_bg_ptr = nullptr;
+    if (valid_bg.has_value()) {
+        const auto& m = *valid_bg;
+        if (m.ndim() != 2 || m.dtype() != nb::dtype<bool>() || !is_c_contiguous(m)
+            || static_cast<int64_t>(m.shape(0)) != h
+            || static_cast<int64_t>(m.shape(1)) != w) {
+            throw std::invalid_argument("valid_bg must be a C-contiguous bool (H, W) array");
+        }
+        valid_bg_ptr = static_cast<const uint8_t*>(m.data());
+    }
+    const float* keep_front_ptr = nullptr;
+    if (keep_front.has_value()) {
+        const auto& k = *keep_front;
+        if (k.ndim() != 2 || k.dtype() != nb::dtype<float>() || !is_c_contiguous(k)
+            || static_cast<int64_t>(k.shape(0)) != h
+            || static_cast<int64_t>(k.shape(1)) != w) {
+            throw std::invalid_argument("keep_front must be a C-contiguous float32 (H, W) array");
+        }
+        keep_front_ptr = static_cast<const float*>(k.data());
+    }
+
+    if (row_stop < 0) {
+        row_stop = static_cast<int32_t>(h);
+    }
+    if (row_start < 0 || row_start > row_stop || row_stop > h) {
+        throw std::invalid_argument("row range must be within the original height");
+    }
+    if (h == 0 || w == 0 || row_start == row_stop) {
+        return 0;
+    }
+
+    const void* original_ptr = original.data();
+    const float* bgf_ptr = static_cast<const float*>(bgf.data());
+    const float* alpha_ptr = static_cast<const float*>(alpha.data());
+    const uint8_t* sub_ptr = static_cast<const uint8_t*>(sub.data());
+    void* out_ptr = out.data();
+    nb::gil_scoped_release release;
+    return openfocus::of_background_composite(
+        original_ptr,
+        bgf_ptr,
+        alpha_ptr,
+        shift_ptr,
+        sub_ptr,
+        valid_bg_ptr,
+        keep_front_ptr,
+        out_ptr,
+        static_cast<int32_t>(h),
+        static_cast<int32_t>(w),
+        static_cast<int32_t>(channels),
+        elem_kind,
+        row_start,
+        row_stop
+    );
+}
+
 }  // namespace
 
 void register_image_post_kernels(nb::module_& m) {
@@ -376,6 +503,20 @@ void register_image_post_kernels(nb::module_& m) {
         &of_depth_render_indices_py,
         nb::arg("indices"),
         nb::arg("frames"),
+        nb::arg("out"),
+        nb::arg("row_start") = 0,
+        nb::arg("row_stop") = -1
+    );
+    m.def(
+        "of_background_composite",
+        &of_background_composite_py,
+        nb::arg("original"),
+        nb::arg("bgf"),
+        nb::arg("alpha"),
+        nb::arg("shift"),
+        nb::arg("sub"),
+        nb::arg("valid_bg"),
+        nb::arg("keep_front"),
         nb::arg("out"),
         nb::arg("row_start") = 0,
         nb::arg("row_stop") = -1

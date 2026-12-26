@@ -573,4 +573,250 @@ int32_t of_depth_estimate_indices(
     return 0;
 }
 
+namespace {
+
+inline uint16_t background_quantize_u16(float scaled) {
+    // Matches np.clip(scaled, 0, 65535).astype(np.uint16): NaN casts to 0,
+    // infinities saturate, and fractional values truncate toward zero.
+    if (!(scaled == scaled) || scaled <= 0.0f) {
+        return 0;
+    }
+    if (scaled >= 65535.0f) {
+        return 65535;
+    }
+    return static_cast<uint16_t>(scaled);
+}
+
+template <typename OrigT>
+inline float background_base_channel(OrigT value);
+
+template <>
+inline float background_base_channel<uint8_t>(uint8_t value) {
+    return static_cast<float>(value) * 257.0f;
+}
+
+template <>
+inline float background_base_channel<uint16_t>(uint16_t value) {
+    return static_cast<float>(value);
+}
+
+template <>
+inline float background_base_channel<float>(float value) {
+    return static_cast<float>(background_quantize_u16(value * 257.0f));
+}
+
+template <>
+inline float background_base_channel<double>(double value) {
+    return static_cast<float>(background_quantize_u16(static_cast<float>(value) * 257.0f));
+}
+
+template <typename OrigT>
+inline OrigT background_store_changed(float comp);
+
+template <>
+inline uint8_t background_store_changed<uint8_t>(float comp) {
+    // background_fill._from16f for 8-bit output first truncates to uint16,
+    // then rounds out16 / 257.0 back to the 8-bit range.
+    const float scaled = static_cast<float>(background_quantize_u16(comp)) / 257.0f;
+    const float rounded = std::nearbyintf(scaled);
+    if (!(rounded >= 0.0f)) {
+        return 0;
+    }
+    if (rounded >= 255.0f) {
+        return 255;
+    }
+    return static_cast<uint8_t>(rounded);
+}
+
+template <>
+inline uint16_t background_store_changed<uint16_t>(float comp) {
+    return background_quantize_u16(comp);
+}
+
+template <>
+inline float background_store_changed<float>(float comp) {
+    return comp / 257.0f;
+}
+
+template <>
+inline double background_store_changed<double>(float comp) {
+    return static_cast<double>(comp / 257.0f);
+}
+
+template <typename OrigT, int Channels>
+void background_composite_rows(
+    const OrigT* original,
+    const float* bgf,
+    const float* alpha,
+    const float* shift,
+    const uint8_t* sub,
+    const uint8_t* valid_bg,
+    const float* keep_front,
+    OrigT* out,
+    int32_t width,
+    int32_t row_start,
+    int32_t row_stop
+) {
+    const int64_t row_px = static_cast<int64_t>(width);
+    const int64_t row_c = row_px * Channels;
+    const int64_t row_f = row_px * 3;
+    for (int32_t y = row_start; y < row_stop; ++y) {
+        const OrigT* orow = original + static_cast<int64_t>(y) * row_c;
+        const float* brow = bgf + static_cast<int64_t>(y) * row_f;
+        const float* arow = alpha + static_cast<int64_t>(y) * row_px;
+        const float* srow = shift == nullptr ? nullptr : shift + static_cast<int64_t>(y) * row_f;
+        const uint8_t* subrow = shift == nullptr ? nullptr : sub + static_cast<int64_t>(y) * row_px;
+        const uint8_t* vrow = (shift == nullptr || valid_bg == nullptr)
+            ? nullptr : valid_bg + static_cast<int64_t>(y) * row_px;
+        const float* krow = (shift == nullptr || keep_front == nullptr)
+            ? nullptr : keep_front + static_cast<int64_t>(y) * row_px;
+        OrigT* outrow = out + static_cast<int64_t>(y) * row_c;
+
+        for (int32_t x = 0; x < width; ++x) {
+            const int64_t pi = static_cast<int64_t>(x) * Channels;
+            const int64_t fi = static_cast<int64_t>(x) * 3;
+            const float opacity = arow[x];
+            const float one_minus = 1.0f - opacity;
+            const float base0 = background_base_channel<OrigT>(orow[pi + 0]);
+            const float base1 = background_base_channel<OrigT>(orow[pi + 1]);
+            const float base2 = background_base_channel<OrigT>(orow[pi + 2]);
+
+            const float left0 = base0 * one_minus;
+            const float right0 = brow[fi + 0] * opacity;
+            float comp0 = left0 + right0;
+            const float left1 = base1 * one_minus;
+            const float right1 = brow[fi + 1] * opacity;
+            float comp1 = left1 + right1;
+            const float left2 = base2 * one_minus;
+            const float right2 = brow[fi + 2] * opacity;
+            float comp2 = left2 + right2;
+
+            if (shift != nullptr) {
+                uint8_t mask = static_cast<uint8_t>(subrow[x] == 0);
+                if (vrow != nullptr && vrow[x] == 0) {
+                    mask = 0;
+                }
+                const float mask_f = mask != 0 ? 1.0f : 0.0f;
+                float corr0 = srow[fi + 0] * mask_f;
+                float corr1 = srow[fi + 1] * mask_f;
+                float corr2 = srow[fi + 2] * mask_f;
+                if (krow != nullptr) {
+                    const float keep = krow[x];
+                    corr0 *= keep;
+                    corr1 *= keep;
+                    corr2 *= keep;
+                }
+                comp0 = comp0 + corr0;
+                comp1 = comp1 + corr1;
+                comp2 = comp2 + corr2;
+            }
+
+            const bool unchanged = (comp0 == base0) && (comp1 == base1) && (comp2 == base2);
+            if (unchanged) {
+                outrow[pi + 0] = orow[pi + 0];
+                outrow[pi + 1] = orow[pi + 1];
+                outrow[pi + 2] = orow[pi + 2];
+            } else {
+                outrow[pi + 0] = background_store_changed<OrigT>(comp0);
+                outrow[pi + 1] = background_store_changed<OrigT>(comp1);
+                outrow[pi + 2] = background_store_changed<OrigT>(comp2);
+            }
+            if constexpr (Channels == 4) {
+                outrow[pi + 3] = orow[pi + 3];
+            }
+        }
+    }
+}
+
+template <typename OrigT>
+void background_composite_dispatch_channels(
+    const OrigT* original,
+    const float* bgf,
+    const float* alpha,
+    const float* shift,
+    const uint8_t* sub,
+    const uint8_t* valid_bg,
+    const float* keep_front,
+    OrigT* out,
+    int32_t width,
+    int32_t channels,
+    int32_t row_start,
+    int32_t row_stop
+) {
+    if (channels == 4) {
+        background_composite_rows<OrigT, 4>(
+            original, bgf, alpha, shift, sub, valid_bg, keep_front, out,
+            width, row_start, row_stop);
+    } else {
+        background_composite_rows<OrigT, 3>(
+            original, bgf, alpha, shift, sub, valid_bg, keep_front, out,
+            width, row_start, row_stop);
+    }
+}
+
+}  // namespace
+
+int32_t of_background_composite(
+    const void* original,
+    const float* bgf,
+    const float* alpha,
+    const float* shift,
+    const uint8_t* sub,
+    const uint8_t* valid_bg,
+    const float* keep_front,
+    void* out,
+    int32_t height,
+    int32_t width,
+    int32_t channels,
+    int32_t elem_kind,
+    int32_t row_start,
+    int32_t row_stop
+) {
+    if (height < 0 || width < 0 || (channels != 3 && channels != 4)) {
+        return -1;
+    }
+    if (row_stop < 0 || row_stop > height) {
+        row_stop = height;
+    }
+    if (row_start < 0 || row_start > row_stop) {
+        return -1;
+    }
+    if (height == 0 || width == 0 || row_start == row_stop) {
+        return 0;
+    }
+    if (original == nullptr || bgf == nullptr || alpha == nullptr || out == nullptr
+        || (shift != nullptr && sub == nullptr)) {
+        return -1;
+    }
+
+    switch (elem_kind) {
+        case IMAGE_POST_U8:
+            background_composite_dispatch_channels<uint8_t>(
+                static_cast<const uint8_t*>(original), bgf, alpha, shift,
+                sub, valid_bg, keep_front, static_cast<uint8_t*>(out),
+                width, channels, row_start, row_stop);
+            return 0;
+        case IMAGE_POST_U16:
+            background_composite_dispatch_channels<uint16_t>(
+                static_cast<const uint16_t*>(original), bgf, alpha, shift,
+                sub, valid_bg, keep_front, static_cast<uint16_t*>(out),
+                width, channels, row_start, row_stop);
+            return 0;
+        case IMAGE_POST_F32:
+            background_composite_dispatch_channels<float>(
+                static_cast<const float*>(original), bgf, alpha, shift,
+                sub, valid_bg, keep_front, static_cast<float*>(out),
+                width, channels, row_start, row_stop);
+            return 0;
+        case IMAGE_POST_F64:
+            background_composite_dispatch_channels<double>(
+                static_cast<const double*>(original), bgf, alpha, shift,
+                sub, valid_bg, keep_front, static_cast<double*>(out),
+                width, channels, row_start, row_stop);
+            return 0;
+        default:
+            return -2;
+    }
+}
+
 }  // namespace openfocus

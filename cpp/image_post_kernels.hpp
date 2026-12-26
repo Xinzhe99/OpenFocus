@@ -8,6 +8,7 @@ enum ImagePostElemKind : int32_t {
     IMAGE_POST_U8 = 0,
     IMAGE_POST_U16 = 1,
     IMAGE_POST_F32 = 2,
+    IMAGE_POST_F64 = 3,
 };
 
 /**
@@ -105,6 +106,38 @@ int32_t of_depth_render_indices(
     int32_t width,
     int32_t channels,
     bool out_is_u16,
+    int32_t row_start = 0,
+    int32_t row_stop = -1
+);
+
+/**
+ * Composite a replacement background into a contiguous BGR/BGRA image,
+ * matching core/background_fill.py::_composite_background_image without
+ * allocating per-band float32 temporaries.
+ *
+ * original is converted to the same uint16 intensity scale as background_fill
+ * uses before compositing (8-bit * 257, float * 257 clipped and truncated).
+ * bgf is the float32 BGR background (H, W, 3), alpha the float32 opacity map,
+ * and sub/valid_bg/keep_front are bool/float32 masks used only when shift is
+ * non-null. out must be C-contiguous with the same shape/dtype as original.
+ *
+ * elem_kind: 0 = uint8, 1 = uint16, 2 = float32, 3 = float64.
+ *
+ * Returns 0 on success, negative on invalid arguments.
+ */
+int32_t of_background_composite(
+    const void* original,
+    const float* bgf,
+    const float* alpha,
+    const float* shift,
+    const uint8_t* sub,
+    const uint8_t* valid_bg,
+    const float* keep_front,
+    void* out,
+    int32_t height,
+    int32_t width,
+    int32_t channels,
+    int32_t elem_kind,
     int32_t row_start = 0,
     int32_t row_stop = -1
 );
