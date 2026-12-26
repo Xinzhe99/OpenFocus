@@ -278,6 +278,9 @@ const QHash<QString, QString>& translations() {
         add("Project contains no sources.", "项目不包含源文件。");
         add("Project contains an empty source path.", "项目包含空的源文件路径。");
         add("Unsupported OpenFocus project format version.", "不支持的 OpenFocus 项目格式版本。");
+        add("Native GUI does not support resumable retouch projects.", "原生 GUI 不支持可恢复的修饰项目。");
+        add("Native GUI does not support project recovery documents.", "原生 GUI 不支持项目恢复文档。");
+        add("Native GUI does not support owned project sidecars.", "原生 GUI 不支持项目自有附属文件。");
         add("Not an OpenFocus project file.", "不是 OpenFocus 项目文件。");
         add("Render a stack before exporting.", "导出前请先渲染栈。");
         add("Could not render the full-resolution output image.", "无法渲染全分辨率输出图像。");
@@ -511,6 +514,14 @@ const QList<DynamicRule>& dynamic_rules() {
         add("^Folder (.+)$", [](const QRegularExpressionMatch& m) {
             return QString::fromUtf8("文件夹 %1").arg(m.captured(1));
         });
+        add("^Native GUI does not support non-default project field: (.+)$",
+            [](const QRegularExpressionMatch& m) {
+                return QString::fromUtf8("原生 GUI 不支持非默认项目字段：%1").arg(m.captured(1));
+            });
+        add("^Unsupported OpenFocus project root field: (.+)$",
+            [](const QRegularExpressionMatch& m) {
+                return QString::fromUtf8("不支持的 OpenFocus 项目根字段：%1").arg(m.captured(1));
+            });
         add("^Strokes: (\\d+)$", [](const QRegularExpressionMatch& m) {
             return QString::fromUtf8("笔触：%1").arg(m.captured(1));
         });

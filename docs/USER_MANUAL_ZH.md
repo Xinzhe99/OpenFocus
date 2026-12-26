@@ -1563,6 +1563,9 @@ openfocus retouch replay CHECKPOINT --base BASE --sources … --output RESULT
 `--socket NAME` 时会开启原生只读状态子集（`ping`、`app.info`、`app.state`、
 `stack.frames`、`render.state`、`output.list`、`batch.state`、`app.quit`），
 等待控制通道就绪，其他已文档化的命令返回 `unsupported` 错误。
+原生项目保存/加载会写入 Python v4 默认值，并拒绝无法保留的非默认项目
+字段（包括修饰/恢复数据），避免静默丢失；`native_gui_tone`/`native_gui_brush`
+设置仅属于原生前端，PyQt 桌面会忽略它们。
 `openfocus describe` 与 `version` 不需要输入。面向 Agent 的流程见
 [AGENT_CONTROL_SPEC.md](./AGENT_CONTROL_SPEC.md) 和
 `skills/openfocus-control/SKILL.md`；桌面版启动时会自动开启受令牌保护的本地 Agent 通道。

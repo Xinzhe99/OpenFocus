@@ -2119,6 +2119,10 @@ frontend when available; with `--control` or `--socket NAME` it starts the
 native read-only status subset (`ping`, `app.info`, `app.state`,
 `stack.frames`, `render.state`, `output.list`, `batch.state`, `app.quit`),
 waits for it, and answers other documented commands with `unsupported`.
+Native project save/load writes Python v4 defaults and rejects non-default
+project fields it cannot preserve (including retouch/recovery data) instead of
+silently dropping them; `native_gui_tone`/`native_gui_brush` settings are
+native-only and are ignored by the PyQt desktop.
 `openfocus describe` and `version` need no input.
 The agent-facing workflow is documented in
 [AGENT_CONTROL_SPEC.md](./AGENT_CONTROL_SPEC.md) and
