@@ -3,7 +3,6 @@
 #include "openfocus_c_api.h"
 
 #include <QDialog>
-#include <QImage>
 #include <QObject>
 #include <QString>
 
@@ -37,7 +36,6 @@ private:
     QLabel* m_info = nullptr;
     QCheckBox* m_capture = nullptr;
     QPushButton* m_export = nullptr;
-    QImage m_image;
     bool m_syncing = false;
 };
 
