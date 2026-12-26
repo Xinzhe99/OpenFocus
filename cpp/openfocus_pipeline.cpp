@@ -1010,6 +1010,61 @@ void pack_png_scanlines_cpp(
     }
 }
 
+void of_float_to_display_u8_cpp(
+    const ArrayView& src,
+    const ArrayView& dst,
+    int num_threads
+) {
+    if (!src.is_float || (src.itemsize != 4 && src.itemsize != 8)
+            || dst.is_float || dst.itemsize != 1
+            || (src.ndim != 2 && src.ndim != 3) || dst.ndim != src.ndim) {
+        throw std::invalid_argument("Unsupported array layout for of_float_to_display_u8");
+    }
+    const int64_t height = src.shape[0];
+    const int64_t width = src.shape[1];
+    const int64_t channels = (src.ndim == 2) ? 1 : src.shape[2];
+    if (dst.shape[0] != height || dst.shape[1] != width
+            || (dst.ndim == 3 && dst.shape[2] != channels)) {
+        throw std::invalid_argument("Destination shape mismatch for of_float_to_display_u8");
+    }
+    if (height <= 0 || width <= 0 || channels <= 0) {
+        return;
+    }
+    const int64_t row_elems = width * channels;
+    const bool packed = ((src.ndim == 2 && src.stride[1] == 1 && dst.stride[1] == 1)
+                         || (src.ndim == 3 && src.stride[2] == 1 && src.stride[1] == channels
+                             && dst.stride[2] == 1 && dst.stride[1] == channels));
+    if (!packed) {
+        throw std::invalid_argument("Unsupported array layout for of_float_to_display_u8");
+    }
+    const int64_t count = height * row_elems;
+    const int threads = (count >= 65536) ? std::max(1, num_threads) : 1;
+    parallel_bands(height, 128, threads, [&](int64_t start, int64_t stop) {
+        for (int64_t y = start; y < stop; ++y) {
+            uint8_t* dr = static_cast<uint8_t*>(dst.data) + y * dst.stride[0];
+            if (src.itemsize == 4) {
+                const float* sr = reinterpret_cast<const float*>(
+                    static_cast<const uint8_t*>(src.data) + y * src.stride[0] * 4);
+                for (int64_t i = 0; i < row_elems; ++i) {
+                    const float value = sr[i];
+                    dr[i] = !(value > 0.0f) ? 0u
+                        : (value >= 1.0f ? 255u
+                           : static_cast<uint8_t>(std::nearbyintf(value * 255.0f)));
+                }
+            } else {
+                const double* sr = reinterpret_cast<const double*>(
+                    static_cast<const uint8_t*>(src.data) + y * src.stride[0] * 8);
+                for (int64_t i = 0; i < row_elems; ++i) {
+                    const double value = sr[i];
+                    dr[i] = !(value > 0.0) ? 0u
+                        : (value >= 1.0 ? 255u
+                           : static_cast<uint8_t>(std::nearbyint(value * 255.0)));
+                }
+            }
+        }
+    });
+}
+
 void of_u16_to_display_u8_cpp(
     const ArrayView& src,
     const ArrayView& dst,

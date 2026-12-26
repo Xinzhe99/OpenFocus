@@ -86,8 +86,6 @@ def composite_transparent_for_display(image: np.ndarray, *, origin=(0, 0), scale
             raise ValueError('Separate alpha must match the BGR image dimensions')
         alpha = to_display_uint8(alpha)
     h, w = image.shape[:2]
-    rows = (np.floor((origin[1] + np.arange(h) * scale[1]) / 12).astype(np.int64) & 1).astype(np.uint16)
-    cols = (np.floor((origin[0] + np.arange(w) * scale[0]) / 12).astype(np.int64) & 1).astype(np.uint16)
     alpha = image[..., 3] if alpha is None else alpha
     out = np.empty((h, w, 3), dtype=np.uint8)
     try:
@@ -100,6 +98,8 @@ def composite_transparent_for_display(image: np.ndarray, *, origin=(0, 0), scale
             return out
     except (ImportError, OSError, RuntimeError, AttributeError, ValueError, TypeError):
         pass
+    rows = (np.floor((origin[1] + np.arange(h) * scale[1]) / 12).astype(np.int64) & 1).astype(np.uint16)
+    cols = (np.floor((origin[0] + np.arange(w) * scale[0]) / 12).astype(np.int64) & 1).astype(np.uint16)
     for top in range(0, h, 128):
         band = slice(top, top + 128)
         coverage = alpha[band].astype(np.uint16)
@@ -207,7 +207,7 @@ def to_display_uint8(img: np.ndarray) -> np.ndarray:
         if not img.ndim:
             return (np.clip(img, 0.0, 1.0) * 255.0).round().astype(np.uint8)
         out = np.empty_like(img, dtype=np.uint8, subok=False)
-        if img.size:
+        if img.size and not (_load_image_kernels() and _IMAGE_KERNELS.float_to_display_u8(img, out)):
             block = min(img.size, (256 * 1024) // img.dtype.itemsize)
             scratch = np.empty(block, dtype=img.dtype.newbyteorder('='))
             with np.nditer((img, out), flags=['external_loop', 'buffered'],
