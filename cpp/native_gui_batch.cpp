@@ -34,6 +34,7 @@ QString batch_format_suffix(int format) {
         case 2: return QString("jpg");
         case 3: return QString("bmp");
         case 4: return QString("webp");
+        case 5: return QString("psd");
         default: return QString("tif");
     }
 }
@@ -176,6 +177,7 @@ BatchJobState runBatchJob(
         case 2: qtFormat = QString("jpeg"); break;
         case 3: qtFormat = QString("bmp"); break;
         case 4: qtFormat = QString("webp"); break;
+        case 5: break;
         default: return fail(QString("Unsupported batch export format."));
     }
     if (!qtFormat.isEmpty() && !QImageWriter::supportedImageFormats().contains(qtFormat.toUtf8())) {
@@ -291,7 +293,7 @@ BatchJobState runBatchJob(
         return fail(QString("Could not render the full-resolution output image."));
     }
     if (annotation_active(job.annotation) || scalebar_active(job.scalebar)
-            || brush_active(job.brush)) {
+            || brush_active(job.brush) || job.format == 5) {
         QString outFormat;
         switch (job.format) {
             case 0: outFormat = QString("tif"); break;
@@ -299,6 +301,7 @@ BatchJobState runBatchJob(
             case 2: outFormat = QString("jpeg"); break;
             case 3: outFormat = QString("bmp"); break;
             case 4: outFormat = QString("webp"); break;
+            case 5: outFormat = QString("psd"); break;
             default: return fail(QString("Unsupported batch export format."));
         }
         if (!write_annotated_image(apply_scalebar_overlay(

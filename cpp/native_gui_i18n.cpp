@@ -388,13 +388,13 @@ const QHash<QString, QString>& translations() {
         add("Alignment: off, ECC, or OpenFocus.", "对齐：关闭、ECC 或 OpenFocus。");
         add("Exposure matching: off, scalar, or RGB gains.", "曝光匹配：关闭、标量或 RGB 增益。");
         add("Worker threads: 0 = automatic.", "工作线程：0 表示自动。");
-        add("Export format: TIFF/PNG are lossless; JPEG/BMP/WebP are 8-bit.",
-            "导出格式：TIFF/PNG 无损；JPEG/BMP/WebP 为 8 位。");
+        add("Export format: TIFF/PNG are lossless; JPEG/BMP/WebP/PSD are 8-bit.",
+            "导出格式：TIFF/PNG 无损；JPEG/BMP/WebP/PSD 为 8 位。");
         add("Encoder quality for JPEG and WebP.", "JPEG 和 WebP 的编码质量。");
         add("Fuse the stack (Ctrl+R).", "融合栈 (Ctrl+R)。");
         add("Cancel the active render.", "取消当前渲染。");
-        add("Write the fused output as TIFF, PNG, JPEG, BMP, or WebP (Ctrl+E).",
-            "将融合输出写入 TIFF、PNG、JPEG、BMP 或 WebP (Ctrl+E)。");
+        add("Write the fused output as TIFF, PNG, JPEG, BMP, WebP, or PSD (Ctrl+E).",
+            "将融合输出写入 TIFF、PNG、JPEG、BMP、WebP 或 PSD (Ctrl+E)。");
         add("Compare a source frame with the fused output (Ctrl+W).",
             "将源帧与融合输出进行比较 (Ctrl+W)。");
         add("Wipe split: left/right or top/bottom.", "擦除分割：左/右 或 上/下。");

@@ -39,6 +39,8 @@
 #include <QVBoxLayout>
 #include <QWidget>
 
+#include "native_gui_psd.hpp"
+
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
@@ -468,6 +470,9 @@ bool write_annotated_image(
     if (effective == QStringLiteral("tiff")) effective = QStringLiteral("tif");
     QImage rgb = image.convertToFormat(QImage::Format_RGB888);
     if (rgb.isNull()) return false;
+    if (effective == QStringLiteral("psd")) {
+        return write_psd_rgb(rgb, path, QFileInfo(path).completeBaseName());
+    }
     if (effective == QStringLiteral("tif")) {
         if (rgb.width() <= 0 || rgb.height() <= 0) return false;
         of_image_buffer_t buffer{};
