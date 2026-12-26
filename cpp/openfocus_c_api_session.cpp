@@ -53,6 +53,10 @@ void fill_c_fuse_options(
     out_opts->flags = opts.flags;
     out_opts->align_mode = opts.align_mode;
     out_opts->reserved_v11 = 0u;
+    out_opts->reverse_order = opts.reverse_order;
+    out_opts->base_frame_correct = opts.base_frame_correct;
+    out_opts->sharpen_output = opts.sharpen_output;
+    out_opts->sharpen_strength = opts.sharpen_strength;
 }
 
 void fill_render_state(

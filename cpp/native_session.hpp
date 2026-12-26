@@ -62,6 +62,10 @@ struct FuseOptions {
     int32_t num_threads = 0;
     uint32_t flags = kFuseFlagNone;
     int32_t align_mode = static_cast<int32_t>(AlignMode::None);
+    int32_t reverse_order = 0;
+    int32_t base_frame_correct = 0;
+    int32_t sharpen_output = 0;
+    int32_t sharpen_strength = 100;
 };
 
 // Global non-destructive retouch tone controls applied to completed output.

@@ -263,7 +263,7 @@ public:
         opts->feather = m_feather->value();
         opts->smoothing = m_smoothing->value();
         opts->num_threads = m_threads->value();
-        opts->align_mode = static_cast<int32_t>(m_align->currentIndex());
+        opts->align_mode = static_cast<int32_t>(m_align->currentIndex()); apply_render_settings_to_options(m_renderSettings, opts);
         const int exposure = m_exposure->currentIndex();
         opts->flags = exposure == 1 ? OF_FUSE_FLAG_MATCH_EXPOSURE
             : exposure == 2 ? OF_FUSE_FLAG_MATCH_EXPOSURE_RGB : OF_FUSE_FLAG_NONE;
@@ -309,11 +309,11 @@ public:
         m_radius->setValue(8);
         m_feather->setValue(3);
         m_smoothing->setValue(4.0);
-        m_align->setCurrentIndex(0);
+        m_align->setCurrentIndex(2);
         m_exposure->setCurrentIndex(0);
         m_threads->setValue(0);
         m_format->setCurrentIndex(0);
-        m_quality->setValue(90);
+        m_quality->setValue(90); reset_render_settings(m_renderSettings);
         clearCrop();
         set_localized_text(m_statusLabel, "Parameters reset to defaults");
     }
@@ -427,10 +427,7 @@ public:
         settings.insert(QString("alignment_method"), alignment_method_name(m_align->currentIndex()));
         settings.insert(QString("exposure_match"), m_exposure->currentIndex() != 0);
         settings.insert(QString("exposure_match_rgb"), m_exposure->currentIndex() == 2);
-        settings.insert(QString("base_frame_correct"), false);
-        settings.insert(QString("stack_reverse_order"), false);
-        settings.insert(QString("sharpen_output"), false);
-        settings.insert(QString("sharpen_strength"), 100);
+        store_render_settings_project(m_renderSettings, &settings);
         settings.insert(QString("sensor_denoise"), false);
         settings.insert(QString("auto_defect_repair"), false);
         settings.insert(QString("defect_mask_path"), QString());
@@ -646,13 +643,10 @@ public:
             }
         }
         const QJsonObject settings = root.value(QString("settings")).toObject();
-        if (settings.value(QString("stack_reverse_order")).toBool(false)
-                || settings.value(QString("base_frame_correct")).toBool(false)
-                || settings.value(QString("sharpen_output")).toBool(false)
-                || settings.value(QString("sensor_denoise")).toBool(false)
+        if (settings.value(QString("sensor_denoise")).toBool(false)
                 || settings.value(QString("auto_defect_repair")).toBool(false)
                 || !settings.value(QString("defect_mask_path")).toString().isEmpty()) {
-            error(QString("Open Project"), QString("Native GUI does not yet support correction, sharpening, or sensor cleanup."));
+            error(QString("Open Project"), QString("Native GUI does not yet support sensor cleanup or automatic defect repair."));
             return false;
         }
         QList<int> excludedFrames;
@@ -664,6 +658,7 @@ public:
         if (!restore_annotation_project_settings(this, settings.value(QString("watermark")).toObject())) { error(QString("Open Project"), QString("Native GUI does not support this watermark project configuration.")); return false; }
         if (!restore_scalebar_project_settings(this, settings)) { error(QString("Open Project"), QString("Native GUI does not support this scale-bar project configuration.")); return false; }
         if (!restore_brush_project_settings(this, settings)) { error(QString("Open Project"), QString("Native GUI does not support this retouch brush project configuration.")); return false; }
+        load_render_settings_project(m_renderSettings, settings);
         const QString method = settings.value(QString("fusion_method")).toString();
         const int methodIndex = fusion_method_index(method);
         if (methodIndex < 0) {
@@ -1245,7 +1240,7 @@ public:
         m_radius->setValue(17);
         resetParameters();
         if (m_method->currentIndex() != 1 || m_radius->value() != 8
-                || m_feather->value() != 3 || m_align->currentIndex() != 0
+                || m_feather->value() != 3 || m_align->currentIndex() != 2
                 || m_exposure->currentIndex() != 0 || m_threads->value() != 0
                 || m_format->currentIndex() != 0) {
             std::fprintf(stderr, "smoke: reset parameters failed\n");
@@ -1423,9 +1418,9 @@ public:
         if (!run_depth_smoke_or_exit(m_session.get(), QFileInfo(paths.at(0)).absoluteFilePath() + QString(".gui-smoke-depth.png"))) return true;
         if (!run_profiles_smoke_or_exit(ProfileControls{m_method, m_radius, m_feather, m_smoothing, m_align, m_exposure, m_threads, m_format, m_quality}, QFileInfo(paths.at(0)).absoluteFilePath() + ".gui-smoke-profiles.ini")) return true;
         if (!run_tone_smoke_or_exit(m_session.get(), QFileInfo(paths.at(0)).absoluteFilePath() + QString(".gui-smoke-tone.png"))) return true;
-        run_i18n_smoke_or_exit(this, QFileInfo(paths.at(0)).absoluteFilePath() + QString(".gui-smoke-i18n.ini"));
+        run_i18n_smoke_or_exit(this, QFileInfo(paths.at(0)).absoluteFilePath() + QString(".gui-smoke-i18n.ini")); if (!run_render_settings_smoke_or_exit(m_renderSettings, QFileInfo(projectPath).absoluteFilePath() + QString(".render-settings-smoke.ini"), [this]() { of_fuse_options_t opts{}; captureFuseOptions(&opts); return opts; })) return true;
         if (!run_theme_smoke_or_exit(this, QFileInfo(paths.at(0)).absoluteFilePath() + QString(".gui-smoke-theme.ini"))) return true;
-        std::printf("native-gui smoke ok frames=%d source=%u rgba=%u export=ok export_png=ok export_qt=ok project=ok crop=ok reset=ok batch=ok watch=ok depth=ok profiles=ok tone=ok i18n=ok annotation=ok theme=ok exclude=ok scalebar=ok brush=ok%s\n",
+        std::printf("native-gui smoke ok frames=%d source=%u rgba=%u export=ok export_png=ok export_qt=ok project=ok render=ok crop=ok reset=ok batch=ok watch=ok depth=ok profiles=ok tone=ok i18n=ok annotation=ok theme=ok exclude=ok scalebar=ok brush=ok%s\n",
                     static_cast<int>(state.total_frames),
                     static_cast<unsigned>(sourceChecksum),
                     static_cast<unsigned>(checksum),
@@ -1549,7 +1544,7 @@ private:
         m_feather->setValue(settings.value(QString("native-gui/feather"), 3).toInt());
         m_smoothing->setValue(settings.value(QString("native-gui/smoothing"), 4.0).toDouble());
         m_align->setCurrentIndex(std::clamp(
-            settings.value(QString("native-gui/align"), 0).toInt(), 0, m_align->count() - 1));
+            settings.value(QString("native-gui/align"), 2).toInt(), 0, m_align->count() - 1));
         m_exposure->setCurrentIndex(std::clamp(
             settings.value(QString("native-gui/exposure"), 0).toInt(), 0, m_exposure->count() - 1));
         m_threads->setValue(settings.value(QString("native-gui/threads"), 0).toInt());
@@ -1557,7 +1552,7 @@ private:
             settings.value(QString("native-gui/format"), 0).toInt(), 0, m_format->count() - 1));
         m_quality->setValue(std::clamp(
             settings.value(QString("native-gui/quality"), 90).toInt(), 1, 100));
-        restore_tone_preference(m_session.get(), settings.value(QString("native-gui/tones")).toString()); restore_annotation_preference(this, settings.value(QString("native-gui/annotation")).toString()); restore_scalebar_preference(this, settings.value(QString("native-gui/scalebar")).toString()); restore_brush_preference(this, settings.value(QString("native-gui/brush")).toString());
+        restore_tone_preference(m_session.get(), settings.value(QString("native-gui/tones")).toString()); restore_annotation_preference(this, settings.value(QString("native-gui/annotation")).toString()); restore_scalebar_preference(this, settings.value(QString("native-gui/scalebar")).toString()); restore_brush_preference(this, settings.value(QString("native-gui/brush")).toString()); load_render_settings(m_renderSettings, settings);
         m_lastOpenDir = settings.value(QString("ui/last_stack_folder"), QString()).toString();
         if (m_lastOpenDir.isEmpty()) m_lastOpenDir = QDir::homePath();
         m_lastSaveDir = settings.value(QString("ui/last_image_save_dir"), QString()).toString();
@@ -1588,7 +1583,7 @@ private:
     void saveSettings() const {
         const auto settingsPtr = openSettings();
         QSettings& settings = *settingsPtr;
-        store_theme_preference(this, settings);
+        store_theme_preference(this, settings); save_render_settings(m_renderSettings, settings);
         settings.setValue(QString("native-gui/geometry"), saveGeometry());
         settings.setValue(QString("native-gui/method"), m_method->currentIndex());
         settings.setValue(QString("native-gui/radius"), m_radius->value());
@@ -1670,7 +1665,7 @@ private:
         form->addRow(QString("Smoothing"), m_smoothing);
         m_align = new QComboBox(side);
         m_align->addItems(QStringList() << "None" << "ECC" << "OpenFocus");
-        m_align->setCurrentIndex(0);
+        m_align->setCurrentIndex(2);
         m_align->setToolTip("Alignment: off, ECC, or OpenFocus.");
         form->addRow(QString("Alignment"), m_align);
         m_exposure = new QComboBox(side);
@@ -1697,6 +1692,7 @@ private:
         m_quality->setValue(90);
         m_quality->setToolTip("Encoder quality for JPEG and WebP.");
         form->addRow(QString("Quality"), m_quality);
+        m_renderSettings = add_render_settings(side, form, m_align);
         column->addLayout(form);
 
         QHBoxLayout* buttons = new QHBoxLayout();
@@ -1923,6 +1919,7 @@ private:
     QDoubleSpinBox* m_smoothing = nullptr;
     QComboBox* m_align = nullptr;
     QComboBox* m_exposure = nullptr;
+    RenderSettingsControls* m_renderSettings = nullptr;
     QSpinBox* m_threads = nullptr;
     QComboBox* m_format = nullptr;
     QSpinBox* m_quality = nullptr;

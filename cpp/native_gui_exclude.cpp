@@ -770,6 +770,7 @@ void run_exclude_smoke_impl(
             restoreOriginal();
             return;
         }
+        batchFuse.align_mode = OF_ALIGN_OPENFOCUS;
         const QString batchPath = basePath + QStringLiteral(".batch.png");
         BatchJob job = batch_job_snapshot(
             originalPaths, 1, 90, false, 0, 0, 0, 0, batchFuse, of_tone_settings_t{},

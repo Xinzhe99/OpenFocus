@@ -307,6 +307,19 @@ const QHash<QString, QString>& translations() {
             "原生 GUI 尚不支持项目标签数据。");
         add("Native GUI does not yet support correction, sharpening, or sensor cleanup.",
             "原生 GUI 尚不支持校正、锐化或传感器清理。");
+        add("Native GUI does not yet support sensor cleanup or automatic defect repair.",
+            "原生 GUI 尚不支持传感器清理或自动缺陷修复。");
+        add("Reverse frame order", "反转帧顺序");
+        add("Frame order", "帧顺序");
+        add("Reverse the frame order before alignment and stacking.",
+            "在对齐和融合前反转帧顺序。");
+        add("Base-frame correction", "基准帧校正");
+        add("Blend the first frame's low-frequency tones into the fused output.",
+            "将首帧低频影调融合到输出图像。");
+        add("Sharpen output", "锐化输出");
+        add("Apply an unsharp mask to the fused output.", "对融合输出应用反锐化掩模。");
+        add("Sharpen strength", "锐化强度");
+        add("Output sharpening strength 0–200%.", "输出锐化强度 0–200%。");
         add("Native GUI does not yet support watermark projects.",
             "原生 GUI 尚不支持水印项目。");
         add("Invalid legacy OpenFocus kernel size.", "旧版 OpenFocus 核大小无效。");

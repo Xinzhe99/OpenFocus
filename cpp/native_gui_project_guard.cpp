@@ -13,8 +13,6 @@ constexpr double kTileOverlap = 128.0;
 constexpr double kTileThreshold = 2048.0;
 constexpr double kRegDownscaleWidth = 1024.0;
 constexpr double kAiBatchSize = 2.0;
-constexpr double kDefaultSharpenStrength = 100.0;
-
 bool integral_number(const QJsonValue& value, double expected) {
     if (!value.isDouble()) return false;
     const double number = value.toDouble();
@@ -162,11 +160,20 @@ bool validate_settings(const QJsonObject& root, QString* error) {
     auto rejectIf = [&](const QString& key, bool bad) {
         return !bad || reject_field(error, QStringLiteral("settings.") + key);
     };
-    if (settings.contains(QStringLiteral("sharpen_strength"))
-            && !rejectIf(QStringLiteral("sharpen_strength"),
-                         !integral_number(settings.value(QStringLiteral("sharpen_strength")),
-                                          kDefaultSharpenStrength))) {
-        return false;
+    for (const QString& key : {QStringLiteral("stack_reverse_order"),
+                               QStringLiteral("base_frame_correct"),
+                               QStringLiteral("sharpen_output")}) {
+        if (settings.contains(key)
+                && !rejectIf(key, !settings.value(key).isBool())) {
+            return false;
+        }
+    }
+    if (settings.contains(QStringLiteral("sharpen_strength"))) {
+        const QJsonValue strength = settings.value(QStringLiteral("sharpen_strength"));
+        const double value = strength.toDouble(-1.0);
+        const bool bad = !strength.isDouble() || !std::isfinite(value)
+            || std::floor(value) != value || value < 0.0 || value > 200.0;
+        if (!rejectIf(QStringLiteral("sharpen_strength"), bad)) return false;
     }
     if (settings.contains(QStringLiteral("defect_mask_sha256"))) {
         const QJsonValue digest = settings.value(QStringLiteral("defect_mask_sha256"));
@@ -268,7 +275,15 @@ bool validate_native_project_load(const QJsonObject& root, QString* error) {
 void apply_native_project_save_defaults(QJsonObject* root, QJsonObject* settings) {
     if (!root || !settings) return;
     QJsonObject updatedSettings = *settings;
-    updatedSettings.insert(QStringLiteral("sharpen_strength"), 100);
+    updatedSettings.insert(QStringLiteral("stack_reverse_order"),
+                           updatedSettings.value(QStringLiteral("stack_reverse_order")).toBool(false));
+    updatedSettings.insert(QStringLiteral("base_frame_correct"),
+                           updatedSettings.value(QStringLiteral("base_frame_correct")).toBool(false));
+    updatedSettings.insert(QStringLiteral("sharpen_output"),
+                           updatedSettings.value(QStringLiteral("sharpen_output")).toBool(false));
+    if (!updatedSettings.contains(QStringLiteral("sharpen_strength"))) {
+        updatedSettings.insert(QStringLiteral("sharpen_strength"), 100);
+    }
     updatedSettings.insert(QStringLiteral("defect_mask_sha256"), QString());
     updatedSettings.insert(QStringLiteral("exposure_reference_index"), QJsonValue::Null);
     updatedSettings.insert(QStringLiteral("tile_enabled"), true);
