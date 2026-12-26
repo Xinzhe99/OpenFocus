@@ -254,6 +254,8 @@ protected:
         event->accept();
     }
 
+public:
+    void setTheme(bool dark) { m_darkTheme = dark; }
 private:
     void paintMessage(QPainter& painter, const QString& message) const {
         painter.setPen(QColor(125, 132, 145));
@@ -286,7 +288,10 @@ private:
         vp.src_x = m_srcX;
         vp.src_y = m_srcY;
         vp.zoom = m_zoom;
-        vp.bg_color = {24, 20, 18, 255};
+        of_bgra_color_t bg{};
+        if (m_darkTheme) bg = of_bgra_color_t{24, 20, 18, 255};
+        else bg = of_bgra_color_t{245, 247, 250, 255};
+        vp.bg_color = bg;
         return vp;
     }
     of_wipe_spec_t wipeSpec() const {
@@ -324,6 +329,7 @@ private:
     double m_srcX = 0.0;
     double m_srcY = 0.0;
     bool m_dragging = false;
+    bool m_darkTheme = true;
     QPointF m_dragAnchor;
     std::vector<uint8_t> m_buffer;
     QByteArray m_rgba;
@@ -931,6 +937,11 @@ private:
         connect(quitAction, &QAction::triggered, this, [this]() { close(); });
         fileMenu->addAction(quitAction);
 
+        QMenu* viewMenu = menuBar()->addMenu(QString("&View"));
+        QAction* themeAction = new QAction(QString("Toggle &Theme"), this);
+        connect(themeAction, &QAction::triggered, this, [this]() { toggleTheme(); });
+        viewMenu->addAction(themeAction);
+
         QMenu* renderMenu = menuBar()->addMenu(QString("&Render"));
         QAction* startAction = new QAction(QString("&Start Render"), this);
         connect(startAction, &QAction::triggered, this, [this]() { startRender(); });
@@ -952,6 +963,8 @@ private:
         connect(openProjectKeys, &QShortcut::activated, this, [this]() { openProject(); });
         QShortcut* exportKeys = new QShortcut(QKeySequence("Ctrl+E"), this);
         connect(exportKeys, &QShortcut::activated, this, [this]() { exportImage(); });
+        QShortcut* themeKeys = new QShortcut(QKeySequence("Ctrl+T"), this);
+        connect(themeKeys, &QShortcut::activated, this, [this]() { toggleTheme(); });
         QShortcut* wipeKeys = new QShortcut(QKeySequence("Ctrl+W"), this);
         connect(wipeKeys, &QShortcut::activated, this, [this]() { toggleWipe(); });
 
@@ -966,23 +979,46 @@ private:
         statusBar()->addPermanentWidget(m_progress);
     }
 
+    void toggleTheme() {
+        m_darkTheme = !m_darkTheme;
+        m_canvas->setTheme(m_darkTheme);
+        applyTheme();
+    }
+
     void applyTheme() {
         QPalette pal;
-        pal.setColor(QPalette::Window, QColor(28, 30, 34));
-        pal.setColor(QPalette::WindowText, QColor(228, 231, 236));
-        pal.setColor(QPalette::Base, QColor(17, 19, 22));
-        pal.setColor(QPalette::AlternateBase, QColor(32, 36, 42));
-        pal.setColor(QPalette::Text, QColor(228, 231, 236));
-        pal.setColor(QPalette::Button, QColor(42, 46, 52));
-        pal.setColor(QPalette::ButtonText, QColor(228, 231, 236));
-        pal.setColor(QPalette::Highlight, QColor(47, 128, 237));
-        pal.setColor(QPalette::HighlightedText, QColor(255, 255, 255));
-        pal.setColor(QPalette::PlaceholderText, QColor(125, 132, 145));
-        pal.setColor(QPalette::ToolTipBase, QColor(28, 30, 34));
-        pal.setColor(QPalette::ToolTipText, QColor(228, 231, 236));
+        if (m_darkTheme) {
+            pal.setColor(QPalette::Window, QColor(28, 30, 34));
+            pal.setColor(QPalette::WindowText, QColor(228, 231, 236));
+            pal.setColor(QPalette::Base, QColor(17, 19, 22));
+            pal.setColor(QPalette::AlternateBase, QColor(32, 36, 42));
+            pal.setColor(QPalette::Text, QColor(228, 231, 236));
+            pal.setColor(QPalette::Button, QColor(42, 46, 52));
+            pal.setColor(QPalette::ButtonText, QColor(228, 231, 236));
+            pal.setColor(QPalette::Highlight, QColor(47, 128, 237));
+            pal.setColor(QPalette::HighlightedText, QColor(255, 255, 255));
+            pal.setColor(QPalette::PlaceholderText, QColor(125, 132, 145));
+            pal.setColor(QPalette::ToolTipBase, QColor(28, 30, 34));
+            pal.setColor(QPalette::ToolTipText, QColor(228, 231, 236));
+        } else {
+            pal.setColor(QPalette::Window, QColor(245, 247, 250));
+            pal.setColor(QPalette::WindowText, QColor(31, 35, 41));
+            pal.setColor(QPalette::Base, QColor(255, 255, 255));
+            pal.setColor(QPalette::AlternateBase, QColor(238, 242, 247));
+            pal.setColor(QPalette::Text, QColor(31, 35, 41));
+            pal.setColor(QPalette::Button, QColor(238, 242, 247));
+            pal.setColor(QPalette::ButtonText, QColor(31, 35, 41));
+            pal.setColor(QPalette::Highlight, QColor(47, 128, 237));
+            pal.setColor(QPalette::HighlightedText, QColor(255, 255, 255));
+            pal.setColor(QPalette::PlaceholderText, QColor(95, 107, 122));
+            pal.setColor(QPalette::ToolTipBase, QColor(245, 247, 250));
+            pal.setColor(QPalette::ToolTipText, QColor(31, 35, 41));
+        }
         pal.setColor(QPalette::Link, QColor(47, 128, 237));
         setPalette(pal);
-        setStyleSheet("QPushButton#primary { background:#2f80ed; color:#ffffff; border:none; border-radius:4px; padding:6px 12px; } QPushButton#primary:disabled { background:#3a4250; color:#9aa3b2; }");
+        setStyleSheet(m_darkTheme
+            ? QString("QPushButton#primary { background:#2f80ed; color:#ffffff; border:none; border-radius:4px; padding:6px 12px; } QPushButton#primary:disabled { background:#3a4250; color:#9aa3b2; }")
+            : QString("QPushButton#primary { background:#2f80ed; color:#ffffff; border:none; border-radius:4px; padding:6px 12px; } QPushButton#primary:disabled { background:#d7e3f4; color:#7d8a9a; }"));
         resize(1120, 760);
     }
 
@@ -1008,6 +1044,7 @@ private:
     QLabel* m_frameLabel = nullptr;
     QLabel* m_splitLabel = nullptr;
     QLabel* m_statusLabel = nullptr;
+    bool m_darkTheme = true;
     QProgressBar* m_progress = nullptr;
     CanvasWidget* m_canvas = nullptr;
     int m_frameCount = 0;
