@@ -146,3 +146,38 @@ def test_tiny_untagged_ifd1_thumbnail_does_not_degrade_display_preview(tmp_path)
     frame, = sources.scan_source(str(path), header_only=True)
     preview = sources.ensure_display_preview(frame)
     assert max(preview.shape[:2]) >= 512
+
+
+def test_unaligned_odd_offset_uncompressed_uint16_tiff_produces_real_preview(tmp_path, monkeypatch):
+    """Uncompressed 16-bit single-strip TIFFs that are not memmappable (e.g. odd byte offset
+    or non-native byte order) must decode strided rows instead of returning an X placeholder."""
+    import struct
+
+    img = _image(640, 960).astype(np.uint16) * 257
+
+    def _write_odd_offset(path, byteorder):
+        with tifffile.TiffWriter(path, byteorder=byteorder) as writer:
+            writer.write(img, photometric='rgb', compression=None, rowsperstrip=640, metadata=None)
+        with tifffile.TiffFile(path) as tif:
+            strip_off = int(tif.pages[0].dataoffsets[0])
+            tag_val_off = tif.pages[0].tags[273].valueoffset
+        raw = bytearray(path.read_bytes())
+        raw[strip_off:strip_off] = b'\x00'  # shift pixel strip by +1 byte -> odd offset
+        raw[tag_val_off:tag_val_off + 4] = struct.pack(f'{byteorder}I', strip_off + 1)
+        path.write_bytes(raw)
+
+    be_path = tmp_path / 'big_endian_odd.tif'
+    odd_path = tmp_path / 'little_endian_odd.tif'
+    _write_odd_offset(be_path, '>')
+    _write_odd_offset(odd_path, '<')
+
+    monkeypatch.setattr(sources, 'PREVIEW_DECODE_BUDGET', 64 * 1024)
+    for case_path in (be_path, odd_path):
+        with tifffile.TiffFile(case_path) as tif:
+            assert not tif.pages[0].is_memmappable
+        frame, = sources.scan_source(str(case_path), header_only=True)
+        preview = sources.ensure_display_preview(frame)
+        assert frame.preview_is_available
+        assert not isinstance(frame.preview, sources._UnavailablePreview)
+        assert max(preview.shape[:2]) >= 400
+        assert float(preview.mean()) > 50.0 and float(preview.std()) > 5.0

@@ -195,6 +195,56 @@ def _validate_tiff_alpha(page, should_cancel=None):
         _check_opencv_lzw_alpha(page, should_cancel)
 
 
+def _read_uncompressed_tiff_preview(page, step, channels, separate, should_cancel):
+    """Row-seek strided preview for uncompressed strip TIFFs that cannot be memmapped (e.g. odd offset or big-endian)."""
+    from core import source_frames as _sf
+
+    comp = getattr(page, 'compression', None)
+    if (comp is None or int(comp) != 1 or page.is_tiled
+            or getattr(page, 'fillorder', 1) != 1 or page.bitspersample not in (8, 16)
+            or not page.dataoffsets or not page.databytecounts):
+        return None
+    h, w = int(page.imagelength), int(page.imagewidth)
+    rps = int(page.rowsperstrip or h)
+    if rps <= 0 or h <= 0 or w <= 0:
+        return None
+    strips_per_plane = math.ceil(h / rps)
+    planes = channels if separate else 1
+    if len(page.dataoffsets) < strips_per_plane * planes or len(page.databytecounts) < strips_per_plane * planes:
+        return None
+    stored_dtype = np.dtype(page.dtype).newbyteorder(page.parent.byteorder)
+    row_samples = w if separate else w * channels
+    row_bytes = row_samples * stored_dtype.itemsize
+    fh = page.parent.filehandle
+    file_size = int(getattr(fh, 'size', 0) or 0)
+    out_h, out_w = math.ceil(h / step), math.ceil(w / step)
+    from core.resource_policy import require_memory
+    require_memory(out_h * out_w * channels * np.dtype(page.dtype).itemsize * 4 + row_bytes * 4)
+    small = np.empty((out_h, out_w, channels), dtype=page.dtype)
+    for plane in range(planes):
+        for out_y, y in enumerate(range(0, h, step)):
+            _sf._check_preview_cancel(should_cancel)
+            strip_idx = plane * strips_per_plane + (y // rps)
+            local_y = y % rps
+            bc = int(page.databytecounts[strip_idx])
+            base_off = int(page.dataoffsets[strip_idx])
+            if base_off <= 0 or (local_y + 1) * row_bytes > bc:
+                return None
+            pos = base_off + local_y * row_bytes
+            if file_size and pos + row_bytes > file_size:
+                return None
+            fh.seek(pos)
+            raw = fh.read(row_bytes)
+            if len(raw) != row_bytes:
+                return None
+            row = np.frombuffer(raw, dtype=stored_dtype)
+            if separate:
+                small[out_y, :, plane] = row[::step]
+            else:
+                small[out_y] = row.reshape(w, channels)[::step]
+    return small
+
+
 def _tiff_preview(page, should_cancel=None):
     from core import source_frames as _sf
     _sf._check_preview_cancel(should_cancel)
@@ -217,6 +267,8 @@ def _tiff_preview(page, should_cancel=None):
         sampled = mapped[:, ::step, ::step].transpose(1, 2, 0) if separate else mapped[::step, ::step]
         small = np.array(sampled if sampled.ndim == 3 else sampled[:, :, None], copy=True)
         del sampled, mapped
+    elif (uncompressed := _read_uncompressed_tiff_preview(page, step, channels, separate, should_cancel)) is not None:
+        small = uncompressed
     else:
         _, _, working = _tiff_segment_budget(page, channels, itemsize, small_bytes)
         if working > _sf.PREVIEW_DECODE_BUDGET:
