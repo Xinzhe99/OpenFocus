@@ -204,7 +204,9 @@ def _to_color_uint8(image: np.ndarray, *, rgb: bool) -> Tuple[np.ndarray, Option
     if disp.ndim == 2:
         return np.ascontiguousarray(cv2.cvtColor(disp, cv2.COLOR_GRAY2BGR), dtype=np.uint8), None
     if disp.ndim == 3 and disp.shape[2] in (3, 4):
-        color = cv2.cvtColor(disp[..., :3], cv2.COLOR_BGR2RGB) if rgb else disp[..., :3]
+        if rgb:
+            return disp[..., :3][..., ::-1], (disp[..., 3] if disp.shape[2] == 4 else None)
+        color = disp if disp.shape[2] == 3 else disp[..., :3]
         alpha = np.ascontiguousarray(disp[..., 3], dtype=np.uint8) if disp.shape[2] == 4 else None
         return np.ascontiguousarray(color, dtype=np.uint8), alpha
     raise ValueError(f"Unsupported PSD image shape: {disp.shape}")
