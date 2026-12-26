@@ -1310,6 +1310,9 @@ unsupported dtypes/layouts keep the Python fallback.
 | RAW preview gamma | 720 × 1080 float32 RGB | 50.96 ms | 14.73 ms | 3.46× |
 | Monochrome RAW proxy luma | 3000 × 4000 uint16 → uint8 | 101.8 ms | 3.5 ms | 29.1× |
 | Surface smooth, sparse NaN fill | 1500 × 2000, 1% NaN | 87.8 ms | 57.4 ms | 1.53× |
+| PSD RLE plane pipeline | 3 layers × 1200 × 1600, 19 planes | 57.0 ms | 38.2 ms | 1.49× |
+| StackMFF cached soft blend | 1500 × 2000, 4-frame RGB uint8 | 781.6 ms | 497.8 ms | 1.57× |
+| StackMFF cached soft reconstruct | 1500 × 2000, 4-frame RGB uint8 | 706.2 ms | 482.9 ms | 1.46× |
 
 Kernel-level gains do not establish whole-pipeline speedups. Current local
 end-to-end baselines (not before/after comparisons) from
@@ -1330,10 +1333,14 @@ Local Windows x64 measurements from the current tree:
 | --- | ---: | ---: |
 | Python wheel (cp313 win_amd64) | 10,888,163 | 10.4 MiB |
 | Source distribution (tar.gz) | 11,774,448 | 11.2 MiB |
-| Standalone pruned native GUI stage | 37,483,230 | 35.7 MiB |
+| Standalone pruned native GUI stage | 37,848,549 | 36.1 MiB |
 
 The standalone native stage duplicates Qt6 Core/Gui/Widgets/Network and plugins
-already shipped with PyQt6. Release staging now places the native executable
+already shipped with PyQt6. The latest stage (multi-output history, control
+workflow commands, flat PSD export, and TIFF calibration metadata) passes the
+full 3-frame smoke marker set including `outputs=ok psd=ok scalebar_meta=ok
+settings=ok`, with 15 required files present and 6 pruned. Release staging now
+places the native executable
 inside the bundled PyQt6/Qt6 runtime instead; the removed duplicate Qt payload
 is 29,564,336 bytes (28.19 MiB), with an expected local-equivalent net saving
 of ~30.5 MiB (the real MSVC PyQt6 runtime already contains the compiler
