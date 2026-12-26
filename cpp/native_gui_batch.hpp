@@ -9,6 +9,7 @@
 #include <atomic>
 #include <functional>
 
+class QCheckBox;
 class QLabel;
 class QListWidget;
 class QPushButton;
@@ -56,6 +57,19 @@ QString batch_default_output_path(
     int format,
     const QList<BatchJob>& pending);
 
+BatchJob batch_job_snapshot(
+    const QStringList& inputs,
+    int format,
+    int quality,
+    bool cropActive,
+    int cropX,
+    int cropY,
+    int cropW,
+    int cropH,
+    const of_fuse_options_t& fuse);
+
+QString batch_input_summary(const QStringList& inputs);
+
 class BatchWorker final : public QThread {
     Q_OBJECT
 public:
@@ -88,6 +102,10 @@ public:
         std::function<void()> defaultOutput;
         std::function<void()> run;
         std::function<void()> cancel;
+        std::function<void()> chooseWatchFolder;
+        std::function<void()> clearWatchFolder;
+        std::function<void(bool)> watchToggled;
+        std::function<void()> scanWatch;
     };
 
     explicit BatchQueueDialog(QWidget* parent = nullptr);
@@ -96,6 +114,7 @@ public:
     void refresh(const QList<BatchJob>& jobs);
     void updateItem(int index, const QList<BatchJob>& jobs);
     void updateState(bool active, bool hasStack, const QList<BatchJob>& jobs, const QString& outputDir);
+    void setWatchState(const QString& folder, bool enabled, const QString& status);
     void setCancelEnabled(bool enabled);
     int currentRow() const;
 
@@ -112,6 +131,12 @@ private:
     QPushButton* m_defaultOutputButton = nullptr;
     QPushButton* m_runButton = nullptr;
     QPushButton* m_cancelButton = nullptr;
+    QLabel* m_watchFolderLabel = nullptr;
+    QLabel* m_watchStatusLabel = nullptr;
+    QCheckBox* m_watchCheck = nullptr;
+    QPushButton* m_watchChooseButton = nullptr;
+    QPushButton* m_watchClearButton = nullptr;
+    QPushButton* m_watchScanButton = nullptr;
 };
 
 }  // namespace openfocus::native_gui
