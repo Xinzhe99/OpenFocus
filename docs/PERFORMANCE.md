@@ -1308,7 +1308,18 @@ unsupported dtypes/layouts keep the Python fallback.
 | Masked mosaic render | 2 × 1024 × 1024 tile 512 | 1968 ms | 415 ms | 4.75× |
 | Oriented 24 MP JPEG decode | orientation 3 | 267.4 ms | 199.1 ms | 1.34× |
 | RAW preview gamma | 720 × 1080 float32 RGB | 50.96 ms | 14.73 ms | 3.46× |
+| Monochrome RAW proxy luma | 3000 × 4000 uint16 → uint8 | 101.8 ms | 3.5 ms | 29.1× |
 
-Kernel-level gains do not establish whole-pipeline speedups. Representative
-and large-stack end-to-end time, peak RAM, scratch, and package-size evidence
-still needs a dedicated benchmark pass.
+Kernel-level gains do not establish whole-pipeline speedups. Current local
+end-to-end baselines (not before/after comparisons) from
+`tools/bench_default_pipeline.py`, OpenFocus B CPU, one run, no alignment or
+exposure matching, output encoded in memory:
+
+| Workload | Time | Peak RSS | Scratch |
+| --- | ---: | ---: | ---: |
+| 1600 × 1200 × 8 uint8 | 0.327 s | 174.0 MiB | none reported |
+| 1600 × 1200 × 8 uint16 | 0.352 s | 223.8 MiB | none reported |
+| 3840 × 2160 × 8 uint16 | 1.300 s | 845.0 MiB | none reported |
+
+Representative and large-stack before/after time, peak RAM, scratch, GPU, and
+package-size evidence still needs a dedicated benchmark pass.
