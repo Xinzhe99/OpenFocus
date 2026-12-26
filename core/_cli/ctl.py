@@ -67,6 +67,8 @@ def build_gui_parser() -> argparse.ArgumentParser:
                         help="Wait until the local control socket is ready and print JSON connection info")
     parser.add_argument("--socket", "--control-socket", dest="socket", default=None, metavar="NAME",
                         help="Explicit control socket name (implies --control)")
+    parser.add_argument("--native-gui", action="store_true",
+                        help="Launch the native Qt6 C++ frontend when available (no control channel yet)")
     parser.add_argument("paths", nargs="*", metavar="PATH", help="Optional files or folders to open")
     return parser
 
@@ -296,6 +298,19 @@ def _run_gui(argv: List[str]) -> int:
 
     paths = [os.path.abspath(os.path.expanduser(p)) for p in parsed.paths]
     root = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+    if parsed.native_gui:
+        if parsed.control or parsed.socket:
+            facade()._say("error: --native-gui does not support --control/--socket yet", file=sys.stderr)
+            return EXIT_ERROR
+        from core.native_gui import find_native_gui_executable
+        try:
+            executable = find_native_gui_executable()
+        except FileNotFoundError as exc:
+            facade()._say("error: " + str(exc), file=sys.stderr)
+            return EXIT_ERROR
+        process = facade()._spawn_detached([str(executable), *paths], os.path.dirname(os.path.abspath(str(executable))))
+        facade()._say(json.dumps({"launched": True, "pid": process.pid, "backend": "native"}))
+        return EXIT_OK
     if parsed.control or parsed.socket:
         from core.control.client import launch_gui
         from core.control.protocol import ControlError, discovery_path
