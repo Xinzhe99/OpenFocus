@@ -4,14 +4,11 @@ from __future__ import annotations
 import argparse
 import contextlib
 import os
-import platform
 import sys
-from importlib.util import find_spec
 from typing import Any, Iterator, List
 
-from constants import ALIGN_DEFAULT, TILE_THRESHOLD, app_display_version
+from constants import ALIGN_DEFAULT, TILE_THRESHOLD
 from core.algorithms import FUSION_DEFAULT, STACK_CROP_ALIGNMENTS, fusion_algorithms, registration_algorithms
-from core._cli.inputs import _filter_companion_jpegs, _list_folder_images
 from core._cli.runtime import EXIT_ERROR, EXIT_OK, EXIT_USAGE, emit_json, emit_json_error, facade
 from core._cli.spec import JsonAwareArgumentParser
 from utils.logging_setup import get_logger
@@ -54,6 +51,7 @@ def build_doctor_parser(*, json_errors: bool = False) -> argparse.ArgumentParser
 
 
 def _inspect_payload(args: argparse.Namespace) -> dict[str, Any]:
+    from core._cli.inputs import _filter_companion_jpegs, _list_folder_images
     from core.focus_order import order_by_focus
     from core.frame_storage import assess_scratch, readable_bytes
     from core.image_loader import ImageStackLoader, RAW_FORMATS
@@ -214,6 +212,10 @@ def _run_inspect_command(argv: List[str]) -> int:
 
 def doctor_payload() -> dict[str, Any]:
     """Collect hardware, native extension, GPU, codec, and AI weight diagnostics."""
+    import platform
+    from importlib.util import find_spec
+    from constants import app_display_version
+
     native_info: dict[str, Any] = {"available": False, "symbols": 0, "simd": None}
     try:
         from core._native import load_native

@@ -2,7 +2,6 @@
 from __future__ import annotations
 
 import datetime
-from fractions import Fraction
 import functools
 import math
 import numbers
@@ -221,6 +220,7 @@ def _format_shutter(raw: Any) -> str:
     inv = 1.0 / num
     if abs(inv - round(inv)) < 0.02 * inv and round(inv) >= 2:
         return f"1/{int(round(inv))}s"
+    from fractions import Fraction
     frac = Fraction(num).limit_denominator(10000)
     return f"{frac.numerator}/{frac.denominator}s"
 

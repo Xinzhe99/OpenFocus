@@ -2,13 +2,24 @@
 import sys
 
 from constants import app_display_version
-from utils.account_client import AccountClient, AccountError
-from utils.app_paths import user_data_dir
-from utils.report_client import ReportClient, ReportError
 
 
 def build_channel():
     return "release" if getattr(sys, "frozen", False) else "development"
+
+
+def __getattr__(name):
+    if name == "ReportClient":
+        from utils.report_client import ReportClient
+        return ReportClient
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
+
+
+def _report_client(location):
+    factory = globals().get("ReportClient")
+    if factory is None:
+        from utils.report_client import ReportClient as factory
+    return factory(location)
 
 
 def report_metadata(bundle, *, source, locale, severity='error'):
@@ -23,6 +34,7 @@ def report_metadata(bundle, *, source, locale, severity='error'):
 
 
 def _account_owner(account):
+    from utils.account_client import AccountClient
     client = account if account is not None else AccountClient()
     user = client.current_user()
     return client, (user.get('id') if isinstance(user, dict) else None)
@@ -31,7 +43,9 @@ def _account_owner(account):
 def send_bundle(bundle, *, source, locale, account=None, severity='error', require_account=False,
                 permission=None, cancel=None, deadline=None):
     """Send from a background worker, retaining account scope if offline."""
-    reports = ReportClient(user_data_dir() / 'reports')
+    from utils.app_paths import user_data_dir
+    from utils.report_client import ReportError
+    reports = _report_client(user_data_dir() / 'reports')
     client, owner_id = _account_owner(account)
     if (require_account and (not client.is_signed_in() or not owner_id)) or (
             client.is_signed_in() and (not isinstance(owner_id, str) or not owner_id)):
@@ -48,7 +62,9 @@ def send_bundle(bundle, *, source, locale, account=None, severity='error', requi
 def retry_reports(account=None, *, include_auto=False, account_only_auto=False,
                   permission=None, cancel=None, deadline=None):
     """Retry queued reports only under their original account or anonymously."""
-    reports = ReportClient(user_data_dir() / 'reports')
+    from utils.account_client import AccountError
+    from utils.app_paths import user_data_dir
+    reports = _report_client(user_data_dir() / 'reports')
     client, owner_id = _account_owner(account)
     token = None
     if owner_id:

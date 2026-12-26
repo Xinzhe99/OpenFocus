@@ -10,9 +10,7 @@ from PyQt6.QtWidgets import QApplication, QMessageBox
 from locales import trans
 from utils import diagnostics, logging_setup
 from utils.app_paths import user_data_dir
-from utils.report_bundle import snapshot_failure, snapshot_sign_in_failure
-from utils.report_client import ReportClient, automatic_snapshot, revoke_automatic
-from utils.reporting import build_channel, report_metadata, retry_reports
+from utils.reporting import build_channel
 from utils.settings_store import (
     REPORTS_AUTO_SEND_KEY, REPORTS_CHOICE_KEY, automatic_reports_allowed, get_settings,
 )
@@ -35,6 +33,7 @@ class _CleanupNotifier(QObject):
 
 def discard_automatic_reports():
     """Revoke synchronously, then delete queued automatic reports."""
+    from utils.report_client import ReportClient, revoke_automatic
     directory = user_data_dir() / 'reports'
     global _NOTIFIER
     if (app := QApplication.instance()) is not None and _NOTIFIER is None:
@@ -77,6 +76,7 @@ class _Retry(QObject):
             self.timer.start(1000)
 
     def _start(self):
+        from utils.report_client import automatic_snapshot
         self.in_flight = True
         self.attempts += 1
         window = self.window()
@@ -88,6 +88,8 @@ class _Retry(QObject):
         threading.Thread(target=self._run, args=args, daemon=True).start()
 
     def _run(self, account, auto_send, account_only, permission):
+        from utils.report_client import ReportClient
+        from utils.reporting import retry_reports
         try:
             retry_reports(account, include_auto=auto_send, account_only_auto=account_only, permission=permission)
             pending = bool(ReportClient(user_data_dir() / 'reports').pending_count)
@@ -139,6 +141,7 @@ class _FailureReports(logging.Handler):
         super().__init__(logging.ERROR)
         self.trigger = trigger
         self.settings_file, self.settings_format = settings.fileName(), settings.format()
+        from utils.report_client import ReportClient
         self.path = user_data_dir() / 'reports'
         self.local, self.facts = threading.local(), None
         self.reports = ReportClient(self.path)
@@ -165,6 +168,9 @@ class _FailureReports(logging.Handler):
             self.local.capturing = False
 
     def _capture(self, record):
+        from utils.report_bundle import snapshot_failure, snapshot_sign_in_failure
+        from utils.report_client import automatic_snapshot
+        from utils.reporting import report_metadata
         permission = automatic_snapshot(self.path)
         settings = QSettings(self.settings_file, self.settings_format)
         enabled = automatic_reports_allowed(settings)
