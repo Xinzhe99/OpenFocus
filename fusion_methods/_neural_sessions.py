@@ -154,6 +154,11 @@ def _load_native_stackmff():
     return None
 
 
+def _native_stackmff_logits_fn():
+    native = _load_native_stackmff()
+    return getattr(native, 'stackmff_native_logits', None) if native is not None else None
+
+
 def _probe_native_opencl():
     """Probe the built-in zero-dependency OpenCL GPU engine once per runtime generation."""
     if _native_stackmff_disabled():
@@ -322,6 +327,9 @@ def estimate_inference_bytes(n, h, w, kind, *, linear_layers: bool = False):
     workspace = 0
     if linear_layers:
         if kind == 'CPU':
+            if _native_stackmff_logits_fn() is not None:
+                # Native C++17 V4 streams one frame at a time: input/output planes plus O(1) state.
+                return int(n * pixels * 8) + int(pixels * 256) + (32 << 20)
             return n * pixels * 640 + (4 << 20)
         if kind == 'OPENCL':
             return n * pixels * 8 + (4 << 20)
@@ -854,6 +862,7 @@ _RUNTIME_EXPORTS = (
     '_finish_evicted', '_finish_traced_session', '_handle_worker_lost', '_is_v4_checkpoint',
     '_load_native_stackmff', '_log_session_failure', '_lookup_session', '_mark_cpu_fallback',
     '_matches_v4_digest', '_memory_refusal', '_native_arch', '_native_stackmff_disabled',
+    '_native_stackmff_logits_fn',
     '_pop_excess_sessions_locked', '_probe_native_opencl', '_provider', '_record_fallback',
     '_run_logits_for_device', '_run_native', '_run_native_builtin', '_run_ort', '_session', '_session_key',
     '_worker_covers_cuda_tile', 'apply_inference_budget', 'candidate_devices', 'estimate_inference_bytes',

@@ -118,3 +118,54 @@ def test_end_to_end_fusion_uses_builtin_opencl_gpu_when_available(method):
     out = fusion.fuse(frames, thread_count=2)
     assert out.shape == (64, 64, 3) and out.dtype == np.uint8
     assert 'OpenCL Native' in (fusion._actual_device or '') or neural_runtime.cached_device() == 'OPENCL'
+
+
+def test_v4_cpu_memory_estimate_is_bounded_by_native_streaming(monkeypatch):
+    monkeypatch.delenv('OPENFOCUS_DISABLE_NATIVE_STACKMFF', raising=False)
+    assert neural_runtime._native_stackmff_logits_fn() is not None
+    estimate = neural_runtime.estimate_linear_inference_bytes
+    pixels = 512 * 768
+    streaming = estimate(273, 512, 768, 'CPU')
+    assert streaming == 273 * pixels * 8 + pixels * 256 + (32 << 20)
+    assert streaming < 1.5 * 1024 ** 3
+    assert estimate(29, 1024, 1024, 'CPU') < 4 * 1024 ** 3
+
+    monkeypatch.setenv('OPENFOCUS_DISABLE_NATIVE_STACKMFF', '1')
+    assert neural_runtime._native_stackmff_logits_fn() is None
+    assert estimate(273, 512, 768, 'CPU') == 273 * pixels * 640 + (4 << 20)
+
+
+def test_v4_cpu_tile_admission_keeps_large_tiles_with_bounded_streaming(monkeypatch):
+    from core import resource_policy as policy
+
+    monkeypatch.delenv('OPENFOCUS_DISABLE_NATIVE_STACKMFF', raising=False)
+    snapshot = policy.ResourceSnapshot(available_ram=5.5 * 1024 ** 3, total_ram=16 * 1024 ** 3,
+                                       physical_cores=8, logical_cpus=16, device_kind='CPU')
+    ceiling = policy.ram_ceiling(snapshot)
+    assert ceiling == 4 * 1024 ** 3
+    block, plan = policy.plan_neural_tiles(
+        273, 1080, 1920, 3, 1024, 'CPU', neural_runtime.estimate_linear_inference_bytes,
+        streamed_crops=True, snapshot=snapshot)
+    assert block >= 512 and plan.device_kind == 'CPU' and plan.required_ram <= ceiling
+
+
+def test_v4_cpu_273_frame_preview_and_dense_admission_on_4gb_ceiling(monkeypatch):
+    from core import resource_policy as policy
+    from fusion_methods import neural_common
+
+    monkeypatch.delenv('OPENFOCUS_DISABLE_NATIVE_STACKMFF', raising=False)
+    snapshot = policy.ResourceSnapshot(available_ram=5.5 * 1024 ** 3, total_ram=16 * 1024 ** 3,
+                                       physical_cores=8, logical_cpus=16, device_kind='CPU')
+    ceiling = policy.ram_ceiling(snapshot)
+    assert ceiling == 4 * 1024 ** 3
+    monkeypatch.setattr(policy, 'probe_resources', lambda *a, **k: snapshot)
+    monkeypatch.setattr(policy, 'probe_memory', lambda *a, **k: snapshot)
+    preview = np.zeros((768, 512), np.uint8)
+    with neural_runtime.inference_job():
+        _, device, preview_plan = neural_common.plan_attention_inference(
+            'stackmffv4', [preview] * 273, weights_path('stackmff_v4_flash.onnx'), 'CPU', thread_count=4)
+    assert device == 'CPU' and preview_plan.required_ram <= ceiling
+    block, dense_plan = policy.plan_neural_tiles(
+        273, 768, 512, 3, 512, 'CPU', neural_runtime.estimate_linear_inference_bytes,
+        streamed_crops=True, snapshot=snapshot)
+    assert block == 512 and dense_plan.required_ram <= ceiling
