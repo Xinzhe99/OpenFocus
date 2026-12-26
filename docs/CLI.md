@@ -37,7 +37,7 @@ openfocus batch ./stackA ./stackB -d ./results --resume
 | `openfocus doctor` | Environment, C++17 native kernel, OpenCL GPU, RAM, and AI weight check. | — |
 | `openfocus describe [subcommand]` | Machine-readable JSON capabilities, method parameters, exit codes, and subcommand schemas. | — |
 | `openfocus ctl <cmd> \| commands` | Drive a running desktop GUI session over local IPC (`openfocus ctl --help`). | — |
-| `openfocus gui [paths...]` | Launch the desktop app (detached, `--control` to wait for the IPC socket, or `--native-gui` for the optional native Qt6 frontend). | — |
+| `openfocus gui [paths...]` | Launch the desktop app (detached, `--control` to wait for the IPC socket, or `--native-gui` for the optional native Qt6 frontend; `--control`/`--socket` enable its opt-in status subset). | — |
 | `openfocus recipe create\|run <file>` | Capture or replay a portable processing recipe JSON file. | — |
 | `openfocus retouch replay <ckpt>` | Replay a saved retouch checkpoint archive headlessly. | — |
 | `openfocus version` | Print the installed version. | — |

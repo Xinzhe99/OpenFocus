@@ -78,16 +78,72 @@ def test_openfocus_gui_native_flag_spawns_native_executable(monkeypatch, tmp_pat
     assert payload == {"launched": True, "pid": 4321, "backend": "native"}
 
 
-def test_openfocus_gui_native_flag_rejects_control(monkeypatch, tmp_path: Path):
+def test_openfocus_gui_native_control_forwards_args_and_waits(monkeypatch, tmp_path: Path):
     import core._cli.ctl as ctl
 
+    native_exe = tmp_path / "openfocus-gui.exe"
+    native_exe.write_bytes(b"gui")
+    image = tmp_path / "stack.tif"
+    image.write_bytes(b"tif")
+    discovery = tmp_path / "control.json"
+    seen = {}
+
+    def fake_spawn(command, cwd):
+        seen["command"] = command
+        seen["cwd"] = cwd
+        return SimpleNamespace(pid=4321, poll=lambda: None, kill=lambda: None)
+
+    def fake_wait(process, socket_name=None, timeout=45.0, before_mtime_ns=None):
+        seen["wait"] = (process.pid, socket_name, timeout, before_mtime_ns)
+        return {"socket": "custom-socket", "pid": 4321, "version": "2.2.3"}
+
+    class FakeFacade:
+        def _say(self, message, file=None):
+            seen["out"] = message
+
+        def _spawn_detached(self, command, cwd):
+            return fake_spawn(command, cwd)
+
+    monkeypatch.setenv("OPENFOCUS_CONTROL_FILE", str(discovery))
+    monkeypatch.setattr(ctl, "facade", lambda: FakeFacade())
+    monkeypatch.setattr(native_gui, "find_native_gui_executable", lambda: native_exe)
+    monkeypatch.setattr(native_gui, "wait_native_control", fake_wait)
+    monkeypatch.chdir(tmp_path)
+
+    assert ctl._run_gui(["--native-gui", "--control", "--socket", "custom-socket", image.name]) == ctl.EXIT_OK
+    assert seen["command"] == [str(native_exe), "--control", "--socket", "custom-socket", str(image)]
+    assert seen["wait"][1] == "custom-socket"
+    payload = json.loads(seen["out"])
+    assert payload == {
+        "ready": True, "backend": "native", "socket": "custom-socket", "pid": 4321,
+        "version": "2.2.3", "discovery": str(discovery),
+    }
+
+
+def test_openfocus_gui_native_control_socket_only_activates_channel(monkeypatch, tmp_path: Path):
+    import core._cli.ctl as ctl
+
+    native_exe = tmp_path / "openfocus-gui.exe"
+    native_exe.write_bytes(b"gui")
+    image = tmp_path / "stack.tif"
+    image.write_bytes(b"tif")
     seen = {}
 
     class FakeFacade:
         def _say(self, message, file=None):
-            seen["error"] = message
+            seen["out"] = message
 
+        def _spawn_detached(self, command, cwd):
+            seen["command"] = command
+            return SimpleNamespace(pid=4321, poll=lambda: None, kill=lambda: None)
+
+    monkeypatch.setenv("OPENFOCUS_CONTROL_FILE", str(tmp_path / "control.json"))
     monkeypatch.setattr(ctl, "facade", lambda: FakeFacade())
+    monkeypatch.setattr(native_gui, "find_native_gui_executable", lambda: native_exe)
+    monkeypatch.setattr(native_gui, "wait_native_control",
+                        lambda *args, **kwargs: {"socket": "only-socket", "pid": 4321, "version": "2.2.3"})
     monkeypatch.chdir(tmp_path)
-    assert ctl._run_gui(["--native-gui", "--control"]) == ctl.EXIT_ERROR
-    assert "does not support --control" in seen["error"]
+
+    assert ctl._run_gui(["--native-gui", "--socket", "only-socket", image.name]) == ctl.EXIT_OK
+    assert seen["command"] == [str(native_exe), "--socket", "only-socket", str(image)]
+    assert json.loads(seen["out"])["ready"] is True

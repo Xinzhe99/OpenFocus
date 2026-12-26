@@ -1559,6 +1559,10 @@ openfocus retouch replay CHECKPOINT --base BASE --sources … --output RESULT
 ```
 
 `openfocus gui` 会分离启动；`--control` 会等待控制通道建立并打印连接 JSON。
+`--native-gui` 启动可选的 Qt6 C++ 原生前端；同时传入 `--control` 或
+`--socket NAME` 时会开启原生只读状态子集（`ping`、`app.info`、`app.state`、
+`stack.frames`、`render.state`、`output.list`、`batch.state`、`app.quit`），
+等待控制通道就绪，其他已文档化的命令返回 `unsupported` 错误。
 `openfocus describe` 与 `version` 不需要输入。面向 Agent 的流程见
 [AGENT_CONTROL_SPEC.md](./AGENT_CONTROL_SPEC.md) 和
 `skills/openfocus-control/SKILL.md`；桌面版启动时会自动开启受令牌保护的本地 Agent 通道。

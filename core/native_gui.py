@@ -5,6 +5,7 @@ from __future__ import annotations
 import os
 import subprocess
 import sys
+import time
 from pathlib import Path
 
 
@@ -50,3 +51,39 @@ def launch_native_gui(args: list[str]) -> int:
     """Run the native GUI executable with forwarded args and return its exit code."""
     executable = find_native_gui_executable()
     return subprocess.run([str(executable), *args], check=False).returncode
+
+
+def wait_native_control(process, socket_name: str | None = None, timeout: float = 45.0,
+                        before_mtime_ns: int | None = None) -> dict:
+    """Wait for a native GUI control discovery file and verify it answers ping."""
+    from core.control.client import request, require_ok
+    from core.control.protocol import ControlError, discovery_path, read_discovery
+
+    path = discovery_path()
+    deadline = time.monotonic() + timeout
+    last_error = None
+    while time.monotonic() < deadline:
+        if process.poll() is not None and process.returncode != 0:
+            raise ControlError(
+                "internal", f"OpenFocus native GUI exited during startup ({process.returncode})",
+                "Start it manually with `openfocus gui --native-gui` to see the error.")
+        try:
+            payload = read_discovery(path)
+            matching = socket_name is None or payload["socket"] == socket_name
+            fresh = before_mtime_ns is None or path.stat().st_mtime_ns != before_mtime_ns
+            if matching and fresh:
+                if require_ok(request("ping", discovery=payload, timeout=2)).get("pong"):
+                    return payload
+            elif matching and process.poll() == 0:
+                try:
+                    if require_ok(request("ping", discovery=payload, timeout=2)).get("pong"):
+                        return payload
+                except ControlError:
+                    pass
+        except (ControlError, OSError) as error:
+            last_error = error
+        time.sleep(0.1)
+    hint = "Check that the native GUI started and its control socket is available."
+    if last_error is not None and getattr(last_error, "message", None):
+        hint = f"{last_error.message} {hint}"
+    raise ControlError("internal", "Timed out waiting for native GUI control", hint)
