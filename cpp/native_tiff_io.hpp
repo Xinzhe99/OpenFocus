@@ -81,6 +81,17 @@ void write_text_atomic(
     const std::string& utf8_text
 );
 
+// Reads IFD0 microscopy calibration tags (ImageDescription, XResolution,
+// ResolutionUnit) and applies the native subset of utils/scalebar.py rules.
+// Throws std::runtime_error on unreadable/non-TIFF files; malformed metadata
+// tags are ignored and yield found=false.
+struct TiffCalibrationInfo {
+    bool found = false;
+    double um_per_pixel = 0.0;
+};
+
+TiffCalibrationInfo detect_tiff_calibration(const std::string& path);
+
 const char* compression_name(uint16_t code) noexcept;
 const char* photometric_name(uint16_t code) noexcept;
 const char* sample_format_name(uint16_t code) noexcept;

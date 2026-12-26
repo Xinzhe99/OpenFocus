@@ -31,7 +31,18 @@ bool scalebar_active(const ScaleBarSettings& settings);
 bool scalebar_is_active(const QWidget* parent);
 ScaleBarSettings scalebar_snapshot(const QWidget* parent);
 void set_scalebar_settings(QWidget* parent, const ScaleBarSettings& settings);
-void install_scalebar_controls(QWidget* parent, QMenu* menu);
+void install_scalebar_controls(
+    QWidget* parent,
+    QMenu* menu,
+    std::function<QString()> firstFramePath = {});
+
+// Reads calibration from the first stack frame's TIFF metadata through the
+// additive native C ABI (OF_STATUS_OK). Returns false with an English status
+// message when no frame/calibration is available; nothing is persisted.
+bool detect_scalebar_metadata_calibration(
+    const QString& firstFramePath,
+    double* umPerPixel,
+    QString* error = nullptr);
 
 QString scalebar_preference_string(const QWidget* parent);
 void restore_scalebar_preference(QWidget* parent, const QString& value);
