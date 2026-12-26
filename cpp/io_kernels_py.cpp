@@ -6,6 +6,7 @@
 
 #include <cstdint>
 #include <stdexcept>
+#include <vector>
 
 namespace openfocus {
 namespace {
@@ -62,6 +63,19 @@ void of_io_tiff_postprocess_inplace_py(ContigArray arr, bool byteswap, bool unpr
     const ArrayView view = make_view(arr);
     nb::gil_scoped_release release;
     io::tiff_postprocess_inplace(view, byteswap, unpredict_hdiff, swap_rb, num_threads);
+}
+
+nb::bytes of_io_packbits_encode_py(ConstU8ContigArray src) {
+    const ArrayView src_view = make_view(src);
+    std::vector<std::uint8_t> out;
+    {
+        nb::gil_scoped_release release;
+        out = io::packbits_encode(src_view);
+    }
+    if (out.empty()) {
+        return nb::bytes("", 0);
+    }
+    return nb::bytes(reinterpret_cast<const char*>(out.data()), out.size());
 }
 
 int64_t of_io_packbits_decode_py(ConstU8ContigArray src, U8ContigArray dst) {
@@ -124,6 +138,8 @@ void register_io_kernels(nb::module_& m) {
           nb::arg("arr"), nb::arg("byteswap") = false,
           nb::arg("unpredict_hdiff") = false, nb::arg("swap_rb") = false,
           nb::arg("num_threads") = 0);
+    m.def("of_io_packbits_encode", &of_io_packbits_encode_py,
+          nb::arg("src"));
     m.def("of_io_packbits_decode", &of_io_packbits_decode_py,
           nb::arg("src"), nb::arg("dst"));
     m.def("of_io_bayer_luma_half", &of_io_bayer_luma_half_py,

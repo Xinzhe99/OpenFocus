@@ -23,6 +23,20 @@ try:
 except Exception:
     _IMAGECODECS_PACKBITS_ENCODE = None
 
+_NATIVE_PACKBITS_ENCODE = None
+_NATIVE_PACKBITS_ENCODE_RESOLVED = False
+
+
+def _native_packbits_encode():
+    global _NATIVE_PACKBITS_ENCODE, _NATIVE_PACKBITS_ENCODE_RESOLVED
+    if not _NATIVE_PACKBITS_ENCODE_RESOLVED:
+        from core._native import load_native
+        native = load_native()
+        _NATIVE_PACKBITS_ENCODE = (
+            getattr(native, "of_io_packbits_encode", None) if native is not None else None)
+        _NATIVE_PACKBITS_ENCODE_RESOLVED = True
+    return _NATIVE_PACKBITS_ENCODE
+
 PSD_SIGNATURE = b"8BPS"
 PSD_VERSION, PSB_VERSION = 1, 2
 PSD_MAX_DIMENSION, PSB_MAX_DIMENSION = 30000, 300000
@@ -96,17 +110,24 @@ def _packbits_encode_numpy(data: bytes | bytearray | memoryview | np.ndarray) ->
     return bytes(out)
 
 def packbits_encode(data: bytes | bytearray | memoryview | np.ndarray) -> bytes:
-    """Encode a single scanline using Apple/Adobe PackBits RLE."""
-    if isinstance(data, np.ndarray):
+    """Encode a single scanline using Apple/Adobe PackBits RLE (native C++17 when available)."""
+    is_array = isinstance(data, np.ndarray)
+    if is_array:
         if data.size == 0:
             return b""
-        if _IMAGECODECS_PACKBITS_ENCODE is not None:
-            return _IMAGECODECS_PACKBITS_ENCODE(np.ascontiguousarray(data, dtype=np.uint8).ravel())
-        return _packbits_encode_numpy(data)
-    mv = memoryview(data)
-    if len(mv) == 0:
-        return b""
-    return _IMAGECODECS_PACKBITS_ENCODE(mv) if _IMAGECODECS_PACKBITS_ENCODE is not None else _packbits_encode_numpy(mv)
+        arr = np.ascontiguousarray(data, dtype=np.uint8).ravel()
+        source = arr
+    else:
+        mv = memoryview(data)
+        if len(mv) == 0:
+            return b""
+        arr = np.frombuffer(mv, dtype=np.uint8)
+        source = mv
+    if (native := _native_packbits_encode()) is not None:
+        return bytes(native(arr))
+    if _IMAGECODECS_PACKBITS_ENCODE is not None:
+        return _IMAGECODECS_PACKBITS_ENCODE(source)
+    return _packbits_encode_numpy(source)
 
 def packbits_decode(data: bytes | bytearray | memoryview, expected_length: Optional[int] = None) -> bytes:
     """Decode a PackBits RLE scanline (native C++17 when available, pure Python fallback)."""
@@ -131,7 +152,7 @@ def packbits_decode(data: bytes | bytearray | memoryview, expected_length: Optio
 
 def _encode_rle_strip(strip: np.ndarray, cancelled=None, *, count_dtype: str = ">u2") -> Tuple[bytes, bytes]:
     h, counts = strip.shape[0], np.empty(strip.shape[0], dtype=count_dtype)
-    enc = _IMAGECODECS_PACKBITS_ENCODE if _IMAGECODECS_PACKBITS_ENCODE is not None else _packbits_encode_numpy
+    enc = packbits_encode
     chunks: list[bytes] = []
     for y in range(h):
         if cancelled is not None and (y & 63) == 0 and cancelled():
