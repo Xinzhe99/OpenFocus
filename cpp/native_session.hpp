@@ -196,6 +196,12 @@ public:
     void export_output_tiff(const std::string& output_path) const;
     void export_output_png(const std::string& output_path) const;
 
+    // Atomically exports a sub-rectangle of the completed output, preserving bit depth.
+    void export_output_region_tiff(
+        const std::string& output_path, int32_t x, int32_t y, int32_t width, int32_t height) const;
+    void export_output_region_png(
+        const std::string& output_path, int32_t x, int32_t y, int32_t width, int32_t height) const;
+
     // Atomically saves the loaded stack paths and current render options to a project file.
     void save_project(const std::string& output_path) const;
 
@@ -225,6 +231,9 @@ private:
         FuseOptions opts
     ) noexcept;
 
+    void export_output_region(
+        const std::string& output_path, int32_t x, int32_t y, int32_t width, int32_t height,
+        bool as_png) const;
     void clear_pyramids_locked(uint64_t new_generation) noexcept;
     void evict_ref_pyramids_to_budget_locked(size_t reserve_bytes) noexcept;
 
