@@ -1043,6 +1043,7 @@ void NativeSession::set_stack_paths(const std::vector<std::string>& raw_paths) {
     final_elapsed_ms_ = 0.0;
 
     output_buffer_.reset();
+    original_output_.reset();
     depth_map_.reset();
     ++output_generation_;
     const uint64_t gen = output_generation_;
@@ -1099,6 +1100,7 @@ void NativeSession::start_render_async(const FuseOptions& opts) {
         const uint16_t bps = stack_bps_;
 
         output_buffer_.reset();
+        original_output_.reset();
         depth_map_.reset();
         const bool capture_depth = depth_capture_;
         ++output_generation_;
@@ -1198,7 +1200,8 @@ void NativeSession::run_render_worker(
         } else {
             depth_map_.reset();
         }
-        output_buffer_ = std::move(shared_out);
+        original_output_ = shared_out;
+        output_buffer_ = present_toned_output_locked(shared_out);
         ++output_generation_;
         const uint64_t gen = output_generation_;
         {

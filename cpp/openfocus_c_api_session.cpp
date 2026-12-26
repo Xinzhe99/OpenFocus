@@ -69,6 +69,42 @@ void fill_render_state(
     out_state->elapsed_ms = snap.elapsed_ms;
 }
 
+void fill_c_tone_settings(
+    const openfocus::session::ToneSettings& tones,
+    of_tone_settings_t* out_settings
+) noexcept {
+    std::memset(out_settings, 0, sizeof(of_tone_settings_t));
+    out_settings->struct_size = static_cast<uint32_t>(sizeof(of_tone_settings_t));
+    out_settings->exposure = tones.exposure;
+    out_settings->contrast = tones.contrast;
+    out_settings->highlights = tones.highlights;
+    out_settings->shadows = tones.shadows;
+    out_settings->saturation = tones.saturation;
+    out_settings->temperature = tones.temperature;
+    out_settings->sharpen = tones.sharpen;
+}
+
+openfocus::session::ToneSettings parse_c_tone_settings(
+    const of_tone_settings_t* settings,
+    const char* api_name
+) {
+    if (settings == nullptr) {
+        throw std::invalid_argument(std::string(api_name) + ": settings must not be NULL");
+    }
+    if (settings->struct_size != static_cast<uint32_t>(sizeof(of_tone_settings_t))) {
+        throw std::invalid_argument(std::string(api_name) + ": settings->struct_size must equal sizeof(of_tone_settings_t)");
+    }
+    openfocus::session::ToneSettings tones{};
+    tones.exposure = settings->exposure;
+    tones.contrast = settings->contrast;
+    tones.highlights = settings->highlights;
+    tones.shadows = settings->shadows;
+    tones.saturation = settings->saturation;
+    tones.temperature = settings->temperature;
+    tones.sharpen = settings->sharpen;
+    return tones;
+}
+
 }  // namespace
 
 extern "C" {
@@ -621,6 +657,58 @@ OF_API of_status_t of_session_export_depth_png(
         return OF_STATUS_OK;
     } catch (...) {
         return translate_current_exception(/*runtime_is_io=*/true);
+    }
+}
+
+OF_API of_status_t of_tone_settings_init_defaults(
+    of_tone_settings_t* out_settings
+) {
+    clear_last_error();
+    if (out_settings == nullptr) {
+        set_last_error("of_tone_settings_init_defaults: out_settings must not be NULL");
+        return OF_STATUS_INVALID_ARG;
+    }
+    std::memset(out_settings, 0, sizeof(of_tone_settings_t));
+    out_settings->struct_size = static_cast<uint32_t>(sizeof(of_tone_settings_t));
+    return OF_STATUS_OK;
+}
+
+OF_API of_status_t of_session_set_tone_settings(
+    of_session_t* session,
+    const of_tone_settings_t* settings
+) {
+    clear_last_error();
+    if (session == nullptr) {
+        set_last_error("of_session_set_tone_settings: session must not be NULL");
+        return OF_STATUS_INVALID_ARG;
+    }
+    try {
+        session->impl.set_tone_settings(
+            parse_c_tone_settings(settings, "of_session_set_tone_settings"));
+        return OF_STATUS_OK;
+    } catch (...) {
+        return translate_current_exception(/*runtime_is_io=*/false);
+    }
+}
+
+OF_API of_status_t of_session_get_tone_settings(
+    const of_session_t* session,
+    of_tone_settings_t* out_settings
+) {
+    clear_last_error();
+    if (session == nullptr) {
+        set_last_error("of_session_get_tone_settings: session must not be NULL");
+        return OF_STATUS_INVALID_ARG;
+    }
+    if (out_settings == nullptr) {
+        set_last_error("of_session_get_tone_settings: out_settings must not be NULL");
+        return OF_STATUS_INVALID_ARG;
+    }
+    try {
+        fill_c_tone_settings(session->impl.tone_settings(), out_settings);
+        return OF_STATUS_OK;
+    } catch (...) {
+        return translate_current_exception(/*runtime_is_io=*/false);
     }
 }
 

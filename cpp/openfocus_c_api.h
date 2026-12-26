@@ -13,7 +13,7 @@
 #include <stdint.h>
 
 #define OF_C_API_VERSION_MAJOR 1
-#define OF_C_API_VERSION_MINOR 4
+#define OF_C_API_VERSION_MINOR 5
 #define OF_C_API_VERSION_PATCH 0
 
 #if defined(_WIN32) || defined(__CYGWIN__)
@@ -763,6 +763,48 @@ OF_API of_status_t of_session_render_depth_bgra(
 OF_API of_status_t of_session_export_depth_png(
     const of_session_t* session,
     const char* output_path
+);
+
+/* -------------------------------------------------------------------------- */
+/* Global Retouch Tone Controls (added in C ABI 1.5.0)                        */
+/* -------------------------------------------------------------------------- */
+
+typedef struct of_tone_settings_t {
+    uint32_t struct_size;       /* Populated with sizeof(of_tone_settings_t) */
+    float exposure;             /* Exposure in EV (2^x); 0 is identity */
+    float contrast;             /* Contrast in EV (2^x); 0 is identity */
+    float highlights;           /* [-1, 1], 0 is identity */
+    float shadows;              /* [-1, 1], 0 is identity */
+    float saturation;           /* [-1, 1], 0 is identity */
+    float temperature;          /* [-1, 1], 0 is identity */
+    float sharpen;              /* Unsharp strength percent [0, 200]; kernel amount = sharpen / 200 */
+} of_tone_settings_t;
+
+/*
+ * Populates out_settings with sizeof(of_tone_settings_t) and all identity values.
+ */
+OF_API of_status_t of_tone_settings_init_defaults(
+    of_tone_settings_t* out_settings
+);
+
+/*
+ * Applies global non-destructive retouch tone settings to the completed output.
+ * The originally fused output is retained; identity settings restore it exactly.
+ * Settings persist across subsequent renders and are applied to existing output,
+ * previews, and all output exports (TIFF/PNG/regions/viewport). Returns
+ * OF_STATUS_INVALID_ARG for malformed settings or out-of-range values.
+ */
+OF_API of_status_t of_session_set_tone_settings(
+    of_session_t* session,
+    const of_tone_settings_t* settings
+);
+
+/*
+ * Populates out_settings with the session's current tone settings.
+ */
+OF_API of_status_t of_session_get_tone_settings(
+    const of_session_t* session,
+    of_tone_settings_t* out_settings
 );
 
 /* -------------------------------------------------------------------------- */

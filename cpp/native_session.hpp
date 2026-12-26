@@ -64,6 +64,25 @@ struct FuseOptions {
     int32_t align_mode = static_cast<int32_t>(AlignMode::None);
 };
 
+// Global non-destructive retouch tone controls applied to completed output.
+// All-zero settings are the identity; sharpen is a strength percentage 0..200
+// matching utils/output_sharpen.py (kernel amount = sharpen / 200).
+struct ToneSettings {
+    float exposure = 0.0f;
+    float contrast = 0.0f;
+    float highlights = 0.0f;
+    float shadows = 0.0f;
+    float saturation = 0.0f;
+    float temperature = 0.0f;
+    float sharpen = 0.0f;
+};
+
+bool tone_settings_identity(const ToneSettings& settings) noexcept;
+
+// Validates finite values and the ranges used by utils/retouch.py and the
+// native sharpen kernel. Throws std::invalid_argument on invalid settings.
+void validate_tone_settings(const ToneSettings& settings);
+
 // Validates FuseOptions bounds and enum values. Throws std::invalid_argument
 // or UnsupportedError on invalid/unsupported fields.
 void validate_fuse_options(const FuseOptions& opts);
@@ -233,6 +252,13 @@ public:
     // Atomically exports the full-resolution turbo-colorized depth map as 8-bit RGB PNG.
     void export_depth_png(const std::string& output_path) const;
 
+    // Global retouch tone settings for the completed output. The original fused
+    // output is retained; applying tones rebuilds the presentable output/pyramid,
+    // and resetting to identity restores the original output exactly. Settings
+    // persist across subsequent renders and are identity by default.
+    void set_tone_settings(const ToneSettings& settings);
+    ToneSettings tone_settings() const;
+
     // Atomically saves the loaded stack paths and current render options to a project file.
     void save_project(const std::string& output_path) const;
 
@@ -276,6 +302,8 @@ private:
     void export_output_region(
         const std::string& output_path, int32_t x, int32_t y, int32_t width, int32_t height,
         bool as_png) const;
+    std::shared_ptr<const OutputBuffer> present_toned_output_locked(
+        std::shared_ptr<const OutputBuffer> original) const;
     void clear_pyramids_locked(uint64_t new_generation) noexcept;
     void evict_ref_pyramids_to_budget_locked(size_t reserve_bytes) noexcept;
 
@@ -316,6 +344,8 @@ private:
 
     uint64_t output_generation_ = 0;
     std::shared_ptr<const OutputBuffer> output_buffer_;
+    std::shared_ptr<const OutputBuffer> original_output_;
+    ToneSettings tone_settings_{};
     std::shared_ptr<const DepthMap> depth_map_;
     bool depth_capture_ = false;
 

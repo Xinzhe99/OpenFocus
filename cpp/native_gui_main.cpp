@@ -76,6 +76,7 @@
 #include "native_gui_depth.hpp"
 #include "native_gui_profiles.hpp"
 #include "native_gui_support.hpp"
+#include "native_gui_tone.hpp"
 #include "native_gui_watch.hpp"
 #include "openfocus_c_api.h"
 
@@ -318,7 +319,7 @@ public:
             m_progress->setValue(std::max(1, state.total_frames));
             m_outputReady = true;
             m_canvas->setOutputReady(true);
-            m_canvas->fitToWindow(); refresh_depth_map(this);
+            m_canvas->fitToWindow(); refresh_depth_map(this); refresh_tone_controls(this);
             m_startButton->setEnabled(m_frameCount >= 2);
             m_cancelButton->setEnabled(false);
             m_exportButton->setEnabled(true);
@@ -443,6 +444,7 @@ public:
         }
         root.insert(QString("source_transforms"), QJsonArray());
         root.insert(QString("unrecoverable_source_changes"), QJsonArray());
+        store_tone_project_settings(m_session.get(), &settings);
         root.insert(QString("settings"), settings);
         QSaveFile file(QFileInfo(path).absoluteFilePath());
         if (!file.open(QIODevice::WriteOnly | QIODevice::Text)) {
@@ -708,6 +710,7 @@ public:
             error(QString("Open Project"), QString("Project contains no readable TIFF frames."));
             return false;
         }
+        if (!restore_tone_project_settings(m_session.get(), settings)) { error(QString("Open Project"), QString("Project tone settings are invalid.")); return false; }
         if (roiActive && (roiFullW != m_canvas->outputWidth() || roiFullH != m_canvas->outputHeight()
                 || !applyCropRect(roiX, roiY, roiW, roiH))) {
             error(QString("Open Project"), QString("Project ROI selection does not match the loaded image."));
@@ -841,7 +844,7 @@ public:
             m_format ? m_format->currentIndex() : 0,
             m_quality ? m_quality->value() : 90,
             m_cropActive && m_cropW > 0 && m_cropH > 0,
-            m_cropX, m_cropY, m_cropW, m_cropH, fuse);
+            m_cropX, m_cropY, m_cropW, m_cropH, fuse, tone_settings_for_snapshot(m_session.get()));
     }
 
     bool appendBatchInputs(const QStringList& inputs, QString* outError) {
@@ -1308,8 +1311,7 @@ public:
             const QString configured = qEnvironmentVariable("OPENFOCUS_NATIVE_GUI_SMOKE_PROJECT");
             if (!configured.isEmpty()) projectPath = configured;
         }
-        if (!saveProjectTo(projectPath)) { QCoreApplication::exit(2); return true; }
-        if (!openDropped(QStringList() << projectPath)) { QCoreApplication::exit(2); return true; }
+        if (!run_tone_project_smoke_or_exit(m_session.get(), [this, projectPath]() { return saveProjectTo(projectPath); }, [this, projectPath]() { return openDropped(QStringList() << projectPath); })) return true;
         const bool cropRoundtrip = m_cropActive && m_cropX == cropX && m_cropY == cropY
             && m_cropW == cropW && m_cropH == cropH;
         clearCrop();
@@ -1386,15 +1388,9 @@ public:
             return true;
         }
         if (!run_depth_smoke_or_exit(m_session.get(), QFileInfo(paths.at(0)).absoluteFilePath() + QString(".gui-smoke-depth.png"))) return true;
-        QString profileError;
-        const bool profilesOk = run_profiles_smoke(ProfileControls{m_method, m_radius, m_feather,
-            m_smoothing, m_align, m_exposure, m_threads, m_format, m_quality},
-            QFileInfo(paths.at(0)).absoluteFilePath() + ".gui-smoke-profiles.ini", &profileError);
-        if (!profilesOk) {
-            std::fprintf(stderr, "smoke: settings profiles failed%s%s\n", profileError.isEmpty() ? "" : ": ", qPrintable(profileError));
-            QCoreApplication::exit(2); return true;
-        }
-        std::printf("native-gui smoke ok frames=%d source=%u rgba=%u export=ok export_png=ok export_qt=ok project=ok crop=ok reset=ok batch=ok watch=ok depth=ok profiles=ok%s\n",
+        if (!run_profiles_smoke_or_exit(ProfileControls{m_method, m_radius, m_feather, m_smoothing, m_align, m_exposure, m_threads, m_format, m_quality}, QFileInfo(paths.at(0)).absoluteFilePath() + ".gui-smoke-profiles.ini")) return true;
+        if (!run_tone_smoke_or_exit(m_session.get(), QFileInfo(paths.at(0)).absoluteFilePath() + QString(".gui-smoke-tone.png"))) return true;
+        std::printf("native-gui smoke ok frames=%d source=%u rgba=%u export=ok export_png=ok export_qt=ok project=ok crop=ok reset=ok batch=ok watch=ok depth=ok profiles=ok tone=ok%s\n",
                     static_cast<int>(state.total_frames),
                     static_cast<unsigned>(sourceChecksum),
                     static_cast<unsigned>(checksum),
@@ -1533,6 +1529,7 @@ private:
             settings.value(QString("native-gui/format"), 0).toInt(), 0, m_format->count() - 1));
         m_quality->setValue(std::clamp(
             settings.value(QString("native-gui/quality"), 90).toInt(), 1, 100));
+        restore_tone_preference(m_session.get(), settings.value(QString("native-gui/tones")).toString());
         m_lastOpenDir = settings.value(QString("ui/last_stack_folder"), QString()).toString();
         if (m_lastOpenDir.isEmpty()) m_lastOpenDir = QDir::homePath();
         m_lastSaveDir = settings.value(QString("ui/last_image_save_dir"), QString()).toString();
@@ -1574,6 +1571,7 @@ private:
         settings.setValue(QString("native-gui/threads"), m_threads->value());
         settings.setValue(QString("native-gui/format"), m_format->currentIndex());
         settings.setValue(QString("native-gui/quality"), m_quality->value());
+        settings.setValue(QString("native-gui/tones"), tone_preference_string(m_session.get()));
         settings.setValue(QString("ui/last_stack_folder"), m_lastOpenDir);
         settings.setValue(QString("ui/last_image_save_dir"), m_lastSaveDir);
         settings.setValue(QString("native-gui/recent_stacks"), serializeRecentStacks());
@@ -1817,6 +1815,7 @@ private:
         QAction* batchAction = new QAction(QString("Batch / &Watch Queue..."), this);
         connect(batchAction, &QAction::triggered, this, [this]() { openBatchDialog(); });
         renderMenu->addAction(batchAction);
+        install_tone_controls(m_session.get(), this, renderMenu);
 
         QShortcut* openKeys = new QShortcut(QKeySequence("Ctrl+O"), this);
         connect(openKeys, &QShortcut::activated, this, [this]() { openFiles(); });

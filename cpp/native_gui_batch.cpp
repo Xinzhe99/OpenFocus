@@ -73,7 +73,8 @@ BatchJob batch_job_snapshot(
     int cropY,
     int cropW,
     int cropH,
-    const of_fuse_options_t& fuse) {
+    const of_fuse_options_t& fuse,
+    const of_tone_settings_t& tone) {
     BatchJob job;
     job.inputs = inputs;
     job.format = format;
@@ -84,6 +85,7 @@ BatchJob batch_job_snapshot(
     job.cropW = cropW;
     job.cropH = cropH;
     job.fuse = fuse;
+    job.tone = tone;
     return job;
 }
 
@@ -216,6 +218,11 @@ BatchJobState runBatchJob(
         return fail(QString("Render ended unexpectedly (state %1).").arg(state.state));
     }
 
+    if (job.tone.struct_size != 0u
+            && of_session_set_tone_settings(session, &job.tone) != OF_STATUS_OK) {
+        *elapsedMs = timer.elapsed();
+        return fail(QString::fromUtf8(of_last_error_message()));
+    }
     if (progress) progress(state.total_frames, state.total_frames, QString("Exporting"));
     const QString absolute = QFileInfo(job.outputPath).absoluteFilePath();
     if (!QDir().mkpath(QFileInfo(absolute).absolutePath())) {

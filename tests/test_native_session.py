@@ -1,4 +1,4 @@
-"""End-to-end tests for C++17 NativeSession, C11 ABI v1.4.0 (of_session_* & of_gpu_*)."""
+"""End-to-end tests for C++17 NativeSession, C11 ABI v1.5.0 (of_session_* & of_gpu_*)."""
 from __future__ import annotations
 
 import ctypes
@@ -87,6 +87,19 @@ class OfDepthInfo(ctypes.Structure):
         ("height", ctypes.c_int32),
         ("frame_count", ctypes.c_int32),
         ("reserved", ctypes.c_uint32),
+    ]
+
+
+class OfToneSettings(ctypes.Structure):
+    _fields_ = [
+        ("struct_size", ctypes.c_uint32),
+        ("exposure", ctypes.c_float),
+        ("contrast", ctypes.c_float),
+        ("highlights", ctypes.c_float),
+        ("shadows", ctypes.c_float),
+        ("saturation", ctypes.c_float),
+        ("temperature", ctypes.c_float),
+        ("sharpen", ctypes.c_float),
     ]
 
 
@@ -234,6 +247,15 @@ def _bind_session_c_api(lib_path: Path) -> ctypes.CDLL:
     lib.of_session_export_depth_png.argtypes = [ctypes.c_void_p, ctypes.c_char_p]
     lib.of_session_export_depth_png.restype = ctypes.c_int
 
+    lib.of_tone_settings_init_defaults.argtypes = [ctypes.POINTER(OfToneSettings)]
+    lib.of_tone_settings_init_defaults.restype = ctypes.c_int
+
+    lib.of_session_set_tone_settings.argtypes = [ctypes.c_void_p, ctypes.POINTER(OfToneSettings)]
+    lib.of_session_set_tone_settings.restype = ctypes.c_int
+
+    lib.of_session_get_tone_settings.argtypes = [ctypes.c_void_p, ctypes.POINTER(OfToneSettings)]
+    lib.of_session_get_tone_settings.restype = ctypes.c_int
+
     lib.of_gpu_opencl_available.argtypes = []
     lib.of_gpu_opencl_available.restype = ctypes.c_int
 
@@ -313,7 +335,7 @@ int main(int argc, char** argv) {
         fprintf(stderr, "usage: c11_session_consumer <stack_dir> <out.tif>\n");
         return 2;
     }
-    if (strcmp(of_c_api_version(), "1.4.0") != 0) {
+    if (strcmp(of_c_api_version(), "1.5.0") != 0) {
         fprintf(stderr, "unexpected api version: %s\n", of_c_api_version());
         return 3;
     }
@@ -1170,5 +1192,134 @@ def test_session_depth_capture_preview_and_export(session_api: ctypes.CDLL, tmp_
             sess, preview.ctypes.data, preview.strides[0], 0
         ) == OF_STATUS_UNSUPPORTED
         assert session_api.of_last_error_message()
+    finally:
+        session_api.of_session_destroy(sess)
+
+
+@pytest.mark.parametrize("dtype", [np.uint8, np.uint16])
+def test_session_tone_settings_preview_export_and_reset(
+    session_api: ctypes.CDLL,
+    tmp_path: Path,
+    dtype: Any,
+):
+    """Global retouch tones match native adjust_tones, drive previews/exports, and reset exactly."""
+    frames = _make_synthetic_focus_stack(num_frames=4, height=64, width=80, dtype=np.dtype(dtype))
+    paths: list[Path] = []
+    for idx, frame in enumerate(frames):
+        path = tmp_path / f"tone_{dtype.__name__}_{idx}.tif"
+        tifffile.imwrite(path, frame, photometric="rgb", compression=None)
+        paths.append(path)
+    c_paths, _keep = _make_c_paths(paths)
+
+    sess = session_api.of_session_create()
+    assert sess is not None
+    try:
+        defaults = OfToneSettings()
+        assert session_api.of_tone_settings_init_defaults(ctypes.byref(defaults)) == OF_STATUS_OK
+        assert defaults.struct_size == ctypes.sizeof(OfToneSettings)
+        assert (defaults.exposure, defaults.contrast, defaults.highlights, defaults.shadows,
+                defaults.saturation, defaults.temperature, defaults.sharpen) == (0.0,) * 7
+
+        current = OfToneSettings()
+        assert session_api.of_session_get_tone_settings(sess, ctypes.byref(current)) == OF_STATUS_OK
+        assert session_api.of_session_get_tone_settings(sess, None) == OF_STATUS_INVALID_ARG
+        assert session_api.of_session_set_tone_settings(sess, None) == OF_STATUS_INVALID_ARG
+        assert session_api.of_session_set_tone_settings(None, ctypes.byref(defaults)) == OF_STATUS_INVALID_ARG
+
+        assert session_api.of_session_set_stack_paths(sess, c_paths, len(paths)) == OF_STATUS_OK
+        opts = OfFuseOptions()
+        assert session_api.of_fuse_options_init_defaults(ctypes.byref(opts)) == OF_STATUS_OK
+        opts.method = OF_METHOD_B
+        rstate = OfSessionRenderState()
+        assert session_api.of_session_start_render(sess, ctypes.byref(opts)) == OF_STATUS_OK
+        assert session_api.of_session_wait_render(sess, -1, ctypes.byref(rstate)) == OF_STATUS_OK
+        assert rstate.state == OF_SESSION_STATE_COMPLETED
+
+        original_tif = tmp_path / f"tone_original_{dtype.__name__}.tif"
+        original_png = tmp_path / f"tone_original_{dtype.__name__}.png"
+        assert session_api.of_session_export_output_tiff(sess, os.fsencode(str(original_tif))) == OF_STATUS_OK
+        assert session_api.of_session_export_output_png(sess, os.fsencode(str(original_png))) == OF_STATUS_OK
+        original = tifffile.imread(original_tif)
+
+        bad = OfToneSettings()
+        assert session_api.of_tone_settings_init_defaults(ctypes.byref(bad)) == OF_STATUS_OK
+        bad.saturation = 1.5
+        assert session_api.of_session_set_tone_settings(sess, ctypes.byref(bad)) == OF_STATUS_INVALID_ARG
+        bad = OfToneSettings()
+        assert session_api.of_tone_settings_init_defaults(ctypes.byref(bad)) == OF_STATUS_OK
+        bad.struct_size = 4
+        assert session_api.of_session_set_tone_settings(sess, ctypes.byref(bad)) == OF_STATUS_INVALID_ARG
+        assert session_api.of_session_get_tone_settings(sess, ctypes.byref(current)) == OF_STATUS_OK
+        assert (current.exposure, current.contrast, current.highlights, current.shadows,
+                current.saturation, current.temperature, current.sharpen) == (0.0,) * 7
+
+        tone = OfToneSettings()
+        assert session_api.of_tone_settings_init_defaults(ctypes.byref(tone)) == OF_STATUS_OK
+        tone.exposure = 0.35
+        tone.contrast = -0.2
+        tone.highlights = 0.4
+        tone.shadows = -0.3
+        tone.saturation = 0.5
+        tone.temperature = -0.25
+        assert session_api.of_session_set_tone_settings(sess, ctypes.byref(tone)) == OF_STATUS_OK
+        assert session_api.of_session_get_tone_settings(sess, ctypes.byref(current)) == OF_STATUS_OK
+        assert current.exposure == pytest.approx(tone.exposure)
+        assert current.contrast == pytest.approx(tone.contrast)
+        assert current.highlights == pytest.approx(tone.highlights)
+        assert current.shadows == pytest.approx(tone.shadows)
+        assert current.saturation == pytest.approx(tone.saturation)
+        assert current.temperature == pytest.approx(tone.temperature)
+        assert current.sharpen == 0.0
+
+        toned_tif = tmp_path / f"tone_toned_{dtype.__name__}.tif"
+        assert session_api.of_session_export_output_tiff(sess, os.fsencode(str(toned_tif))) == OF_STATUS_OK
+        from utils.retouch import adjust_tones
+        expected = adjust_tones(
+            original, 0.35, -0.2,
+            highlights=0.4, shadows=-0.3, saturation=0.5, temperature=-0.25,
+        )
+        actual = tifffile.imread(toned_tif)
+        assert actual.dtype == expected.dtype
+        assert np.array_equal(actual, expected)
+
+        preview = np.empty((64, 80, 4), dtype=np.uint8)
+        vp = OfViewportSpec(
+            struct_size=ctypes.sizeof(OfViewportSpec),
+            interp=OF_INTERP_NEAREST,
+            src_x=0.0,
+            src_y=0.0,
+            zoom=1.0,
+            bg_color=OfBgraColor(0, 0, 0, 255),
+            reserved=0,
+        )
+        assert session_api.of_session_render_output_viewport_bgra(
+            sess, preview.ctypes.data, 80, 64, 0, ctypes.byref(vp), 0
+        ) == OF_STATUS_OK
+        expected_bgr = expected[..., ::-1]
+        if expected.dtype == np.uint16:
+            expected_bgr = ((expected_bgr.astype(np.uint32) + 128) // 257).astype(np.uint8)
+        assert np.array_equal(preview[..., :3], expected_bgr)
+        assert np.all(preview[..., 3] == 255)
+
+        assert session_api.of_session_set_tone_settings(sess, ctypes.byref(defaults)) == OF_STATUS_OK
+        reset_tif = tmp_path / f"tone_reset_{dtype.__name__}.tif"
+        reset_png = tmp_path / f"tone_reset_{dtype.__name__}.png"
+        assert session_api.of_session_export_output_tiff(sess, os.fsencode(str(reset_tif))) == OF_STATUS_OK
+        assert session_api.of_session_export_output_png(sess, os.fsencode(str(reset_png))) == OF_STATUS_OK
+        assert np.array_equal(tifffile.imread(reset_tif), original)
+        assert reset_png.read_bytes() == original_png.read_bytes()
+
+        sharpen = OfToneSettings()
+        assert session_api.of_tone_settings_init_defaults(ctypes.byref(sharpen)) == OF_STATUS_OK
+        sharpen.sharpen = 120.0
+        assert session_api.of_session_set_tone_settings(sess, ctypes.byref(sharpen)) == OF_STATUS_OK
+        assert session_api.of_session_get_tone_settings(sess, ctypes.byref(current)) == OF_STATUS_OK
+        assert current.sharpen == pytest.approx(120.0)
+        sharpened_tif = tmp_path / f"tone_sharpen_{dtype.__name__}.tif"
+        assert session_api.of_session_export_output_tiff(sess, os.fsencode(str(sharpened_tif))) == OF_STATUS_OK
+        assert not np.array_equal(tifffile.imread(sharpened_tif), original)
+        assert session_api.of_session_set_tone_settings(sess, ctypes.byref(defaults)) == OF_STATUS_OK
+        assert session_api.of_session_export_output_tiff(sess, os.fsencode(str(reset_tif))) == OF_STATUS_OK
+        assert np.array_equal(tifffile.imread(reset_tif), original)
     finally:
         session_api.of_session_destroy(sess)
