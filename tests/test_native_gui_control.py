@@ -1,6 +1,7 @@
 """End-to-end native Qt6 GUI control channel tests (skipped without a build)."""
 from __future__ import annotations
 
+import json
 import os
 from pathlib import Path
 import subprocess
@@ -470,6 +471,125 @@ def test_native_gui_control_raster_stack_render_export_and_errors(tmp_path: Path
         assert exported["written"] is True and Path(exported["path"]).is_file()
         with Image.open(exported_path) as exported_image:
             assert exported_image.size == (48, 64)
+        baseline_bytes = exported_path.read_bytes()
+
+        def render_to_done() -> dict:
+            assert call("render.start")["started"] is True
+            deadline = time.monotonic() + 20
+            current = None
+            while time.monotonic() < deadline:
+                current = call("render.state")
+                if current["state"] in ("done", "cancelled", "error") and not current["busy"]:
+                    break
+                time.sleep(0.02)
+            assert current is not None and current["state"] == "done", current
+            return call("render.result")
+
+        project = tmp_path / "raster_roundtrip.ofproj"
+        assert call("project.save", path=str(project))["saved"] is True
+        saved_root = json.loads(project.read_text(encoding="utf-8"))
+        assert [Path(value).resolve() for value in saved_root["sources"]] == [
+            path.resolve() for path in frame_paths]
+        assert all(Path(value).is_absolute() for value in saved_root["source_folders"])
+        assert "watermark" in saved_root["settings"]
+        assert "native_gui_tone" in saved_root["settings"]
+        assert "native_gui_brush" in saved_root["settings"]
+        assert "stack_reverse_order" in saved_root["settings"]
+
+        # Project reload restores options, stack source paths, and exact output bytes.
+        assert call("option.set", name="reverse_order", value=True)["value"] is True
+        opened = call("project.open", path=str(project), force=True)
+        assert opened["loading"] is True
+        frames = call("stack.frames")
+        assert frames["count"] == 3 and frames["included"] == [0, 1, 2]
+        assert call("app.state")["options"]["reverse_order"] is False
+        assert render_to_done()["shape"] == [64, 48, 3]
+        reloaded_path = tmp_path / "raster_reloaded.png"
+        assert call("output.export", index=0, path=str(reloaded_path))["written"] is True
+        assert reloaded_path.read_bytes() == baseline_bytes
+
+        # Excluded-frame roundtrip through project save/load and byte-identical output.
+        assert call("stack.include", indices=[1], include=False)["included"] == [0, 2]
+        assert render_to_done()["shape"] == [64, 48, 3]
+        excluded_path = tmp_path / "raster_excluded.png"
+        assert call("output.export", index=0, path=str(excluded_path))["written"] is True
+        excluded_bytes = excluded_path.read_bytes()
+        assert excluded_bytes != baseline_bytes
+        excluded_project = tmp_path / "raster_excluded.ofproj"
+        assert call("project.save", path=str(excluded_project))["saved"] is True
+        assert json.loads(excluded_project.read_text(encoding="utf-8"))["settings"]["excluded_frames"] == [1]
+        assert call("stack.include", indices=[1], include=True)["included"] == [0, 1, 2]
+        assert call("project.open", path=str(excluded_project), force=True)["loading"] is True
+        assert call("stack.frames")["included"] == [0, 2]
+        assert render_to_done()["shape"] == [64, 48, 3]
+        excluded_reloaded = tmp_path / "raster_excluded_reloaded.png"
+        assert call("output.export", index=0, path=str(excluded_reloaded))["written"] is True
+        assert excluded_reloaded.read_bytes() == excluded_bytes
+
+        # Relative raster source paths resolve against source_folders/project dir.
+        relative_root = json.loads(json.dumps(saved_root))
+        relative_root["sources"] = [f"raster_stack/{path.name}" for path in frame_paths]
+        relative_root["source_folders"] = ["raster_stack"] * len(frame_paths)
+        relative_project = tmp_path / "raster_relative.ofproj"
+        relative_project.write_text(json.dumps(relative_root), encoding="utf-8")
+        assert call("project.open", path=str(relative_project), force=True)["loading"] is True
+        assert call("stack.frames")["count"] == 3
+        assert render_to_done()["shape"] == [64, 48, 3]
+        relative_path = tmp_path / "raster_relative.png"
+        assert call("output.export", index=0, path=str(relative_path))["written"] is True
+        assert relative_path.read_bytes() == baseline_bytes
+
+        # ROI + tone project settings apply after raster reload and crop/export.
+        styled_root = json.loads(json.dumps(saved_root))
+        styled_root["roi_selection"] = {"active": True, "size": [48, 64], "rect": [4, 5, 20, 18]}
+        tone = styled_root["settings"]["native_gui_tone"]
+        tone["exposure"] = 0.5
+        styled_project = tmp_path / "raster_styled.ofproj"
+        styled_project.write_text(json.dumps(styled_root), encoding="utf-8")
+        assert call("project.open", path=str(styled_project), force=True)["loading"] is True
+        assert render_to_done()["shape"] == [64, 48, 3]
+        styled_path = tmp_path / "raster_styled.png"
+        assert call("output.export", index=0, path=str(styled_path))["written"] is True
+        assert styled_path.read_bytes() != baseline_bytes
+        with Image.open(styled_path) as styled_image:
+            assert styled_image.size == (20, 18)
+
+        # Missing and unsupported/malformed raster projects fail closed clearly.
+        missing_root = json.loads(json.dumps(saved_root))
+        missing_root["sources"][0] = "raster_stack/missing.png"
+        missing_project = tmp_path / "raster_missing.ofproj"
+        missing_project.write_text(json.dumps(missing_root), encoding="utf-8")
+        with pytest.raises(ControlError) as missing_exc:
+            call("project.open", path=str(missing_project), force=True)
+        assert "missing" in missing_exc.value.message.lower()
+        assert call("stack.frames")["count"] == 3
+
+        corrupt_root = json.loads(json.dumps(saved_root))
+        corrupt_root["sources"][0] = str(bad_png)
+        corrupt_project = tmp_path / "raster_corrupt.ofproj"
+        corrupt_project.write_text(json.dumps(corrupt_root), encoding="utf-8")
+        with pytest.raises(ControlError) as corrupt_exc:
+            call("project.open", path=str(corrupt_project), force=True)
+        assert corrupt_exc.value.message
+        assert call("stack.frames")["count"] == 3
+
+        unsupported_root = json.loads(json.dumps(saved_root))
+        unsupported_root["sources"][0] = str(unsupported)
+        unsupported_project = tmp_path / "raster_unsupported_source.ofproj"
+        unsupported_project.write_text(json.dumps(unsupported_root), encoding="utf-8")
+        with pytest.raises(ControlError) as unsupported_exc:
+            call("project.open", path=str(unsupported_project), force=True)
+        assert unsupported_exc.value.message
+        assert call("stack.frames")["count"] == 3
+
+        guard_root = json.loads(json.dumps(saved_root))
+        guard_root["retouch_session"] = {"unsupported": True}
+        guard_project = tmp_path / "raster_guard.ofproj"
+        guard_project.write_text(json.dumps(guard_root), encoding="utf-8")
+        with pytest.raises(ControlError) as guard_exc:
+            call("project.open", path=str(guard_project), force=True)
+        assert "resumable" in guard_exc.value.message.lower()
+        assert call("stack.frames")["count"] == 3
 
         folder_started = call("stack.load", folder=str(stack))
         assert folder_started["loading"] is True

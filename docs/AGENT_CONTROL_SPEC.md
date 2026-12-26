@@ -123,8 +123,17 @@ dimension/frame-size mismatches fail with `load.error` while retaining the
 previous stack. Format coverage follows the linked Qt runtime's image plugins
 (PNG/JPEG/BMP are available in the bundled runtime; WebP and mixed
 TIFF+raster decoding require Qt WebP/TIFF plugins and otherwise fail clearly).
-Folder loads expand TIFF and raster extensions together in natural order. Native `project.open` and `project.save` remain TIFF-only and
-reject raster sources clearly; the watch-folder scanner also remains TIFF-only.
+Folder loads expand TIFF and raster extensions together in natural order.
+Native `project.save` / `project.open` support raster and mixed stacks too:
+sources are saved as absolute paths and loaded from absolute or relative
+`sources` + `source_folders` (relative entries resolve against the project
+directory), while excluded frames, render options, ROI, tone, watermark,
+scale-bar, and brush settings are restored; invalid, missing, corrupt, or
+unsupported raster projects fail closed with an error and leave the previous
+stack intact. Watch-folder scanning accepts TIFF/raster files in natural order,
+groups flat files and child stack folders, ignores derived `*_fused` outputs,
+settle-time, hidden, temp, and symlink entries, and renders watched raster jobs
+through the batch worker.
 `stack.include` validates every index before mutation. `method.set` and
 `method.parameters` cover native OpenFocus A/B/C (`radius`, `smoothing`,
 `feather`); `align.set` covers `none`/`ecc`/`openfocus` without alignment

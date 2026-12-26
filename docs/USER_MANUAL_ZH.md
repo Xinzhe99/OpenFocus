@@ -1596,8 +1596,11 @@ alpha/透明的图像及损坏/不支持的格式会以清晰错误拒绝；目�
 包含 TIFF 与上述栅格格式。TIFF+栅格混合栈仅当 Qt 提供 TIFF 插件时通过 Qt 解码，
 否则会明确拒绝（随附 Qt 运行库提供 PNG/JPEG/BMP；WebP 与 TIFF 插件可能缺失）。
 栅格栈使用内存中的 `of_session_set_stack_rgb` 路径，不生成临时 TIFF，并支持渲染/
-导出/排除帧/批处理任务；原生工程的打开/保存仍仅支持 TIFF，对栅格源图会明确
-拒绝；监视文件夹扫描也仍仅支持 TIFF。
+导出/排除帧/批处理任务。原生工程同样支持保存与重新加载栅格栈，保留排除帧、渲染
+选项、ROI 裁剪、水印、比例尺、画笔与色调设置；绝对/相对源路径会按
+`sources`/`source_folders` 解析，无效、缺失、损坏或不支持的工程会失败关闭。
+监视文件夹按自然顺序接受 TIFF 与栅格栈（平铺文件或子文件夹栈），忽略派生的
+`*_fused` 输出以及尚未写入稳定的临时文件，并将栅格任务加入批处理队列渲染。
 `openfocus describe` 与 `version` 不需要输入。面向 Agent 的流程见
 [AGENT_CONTROL_SPEC.md](./AGENT_CONTROL_SPEC.md) 和
 `skills/openfocus-control/SKILL.md`；桌面版启动时会自动开启受令牌保护的本地 Agent 通道。

@@ -1,14 +1,21 @@
 #include "native_gui_watch.hpp"
 
+#include "native_gui_batch.hpp"
 #include "native_gui_i18n.hpp"
+#include "native_gui_rasters.hpp"
 
 #include <QCollator>
+#include <QCoreApplication>
 #include <QDateTime>
 #include <QDir>
+#include <QElapsedTimer>
 #include <QFile>
 #include <QFileDialog>
 #include <QFileInfo>
 #include <QFileSystemWatcher>
+#include <QImage>
+#include <QImageReader>
+#include <QObject>
 #include <QTimer>
 #include <QWidget>
 
@@ -25,11 +32,6 @@ constexpr qint64 kSettleMs = 900;
 
 bool is_hidden_name(const QString& name) {
     return name.startsWith(QChar('.')) || name.startsWith(QChar('~'));
-}
-
-bool is_tiff_name(const QString& name) {
-    const QString suffix = QFileInfo(name).suffix().toLower();
-    return suffix == QString("tif") || suffix == QString("tiff");
 }
 
 bool is_temp_name(const QString& name) {
@@ -68,13 +70,13 @@ QString normalize_path(const QString& path) {
     return normalized;
 }
 
-QStringList list_tiff_files(const QDir& dir, qint64 settleMs, qint64 nowMs) {
+QStringList list_stack_files(const QDir& dir, qint64 settleMs, qint64 nowMs) {
     QStringList files;
     const QFileInfoList entries = dir.entryInfoList(QDir::Files | QDir::NoDotAndDotDot, QDir::NoSort);
     for (const QFileInfo& info : entries) {
         const QString name = info.fileName();
         if (info.isSymLink() || info.isHidden() || is_hidden_name(name)) continue;
-        if (is_temp_name(name) || !is_tiff_name(name) || is_derived_output_name(name)) continue;
+        if (is_temp_name(name) || !is_supported_stack_path(name) || is_derived_output_name(name)) continue;
         if (info.size() <= 0) continue;
         if (settleMs > 0) {
             const QDateTime modified = info.lastModified();
@@ -120,7 +122,7 @@ WatchScanResult scan_watch_folder(const QString& folder, qint64 min_file_age_ms)
     const qint64 nowMs = QDateTime::currentMSecsSinceEpoch();
     result.watchedDirs << root.absolutePath();
 
-    const QStringList flat = list_tiff_files(root, min_file_age_ms, nowMs);
+    const QStringList flat = list_stack_files(root, min_file_age_ms, nowMs);
     if (flat.size() >= 2) {
         WatchCandidate candidate;
         candidate.name = rootInfo.fileName().isEmpty()
@@ -139,12 +141,14 @@ WatchScanResult scan_watch_folder(const QString& folder, qint64 min_file_age_ms)
         if (dirInfo.isSymLink() || dirInfo.isHidden() || is_hidden_name(name)) continue;
         const QString childPath = dirInfo.absoluteFilePath();
         result.watchedDirs << childPath;
-        const QStringList files = list_tiff_files(QDir(childPath), min_file_age_ms, nowMs);
+        const QStringList files = list_stack_files(QDir(childPath), min_file_age_ms, nowMs);
         if (files.size() < 2) continue;
         WatchCandidate candidate;
         candidate.key = QString("folder:%1").arg(normalize_path(childPath));
         candidate.name = name;
-        candidate.inputs = QStringList() << childPath;
+        // Keep the filtered explicit frame list so derived *_fused outputs that
+        // were ignored by the scan are also excluded when the batch worker runs.
+        candidate.inputs = files;
         result.candidates << candidate;
     }
     return result;
@@ -343,7 +347,7 @@ bool run_watch_smoke(
     const WatchSmokeHooks& hooks,
     QString* error) {
     if (sourceTiffs.size() < 2) {
-        if (error) *error = QString("need at least two source TIFF frames");
+        if (error) *error = QString("need at least two source frames");
         return false;
     }
     const QFileInfo first(sourceTiffs.at(0));
@@ -360,6 +364,20 @@ bool run_watch_smoke(
         if (error) *error = text;
         return false;
     };
+    auto writeRaster = [&](const QString& path, int seed) {
+        QImage frame(48, 36, QImage::Format_RGB888);
+        if (frame.isNull()) return false;
+        for (int y = 0; y < frame.height(); ++y) {
+            uchar* row = frame.scanLine(y);
+            for (int x = 0; x < frame.width(); ++x) {
+                row[x * 3] = static_cast<uchar>((35 + x * 4 + seed * 29) % 256);
+                row[x * 3 + 1] = static_cast<uchar>((65 + y * 5 + seed * 17) % 256);
+                row[x * 3 + 2] = static_cast<uchar>((95 + (x + y) * 3 + seed * 41) % 256);
+            }
+        }
+        const bool jpeg = path.endsWith(QStringLiteral(".jpg"), Qt::CaseInsensitive);
+        return frame.save(path, jpeg ? "JPG" : "PNG", 95);
+    };
     rootDir.removeRecursively();
     if (!QDir().mkpath(watchRoot)) return fail(QString("could not create synthetic watch folder"));
     controller.setEnabled(false);
@@ -368,28 +386,108 @@ bool run_watch_smoke(
     controller.setEnabled(true);
     if (controller.queuedCount() != 0) return fail(QString("watch baseline enqueued existing stacks"));
     const QString stackDir = rootDir.filePath(QString("stack_a"));
-    if (!QDir().mkpath(stackDir)) return fail(QString("could not create synthetic stack subfolder"));
+    const QString rasterDir = rootDir.filePath(QString("stack_raster"));
+    if (!QDir().mkpath(stackDir) || !QDir().mkpath(rasterDir)) {
+        return fail(QString("could not create synthetic stack subfolders"));
+    }
     if (!QFile::copy(sourceTiffs.at(0), QDir(stackDir).filePath(QString("a.tif")))
             || !QFile::copy(sourceTiffs.at(1), QDir(stackDir).filePath(QString("b.tif")))) {
-        return fail(QString("could not seed synthetic stack subfolder"));
+        return fail(QString("could not seed synthetic TIFF stack subfolder"));
     }
     if (!QFile::copy(sourceTiffs.at(0), rootDir.filePath(QString("flat_1.tif")))
             || !QFile::copy(sourceTiffs.at(1), rootDir.filePath(QString("flat_2.tif")))) {
         return fail(QString("could not seed synthetic direct TIFF files"));
     }
+    if (!writeRaster(QDir(rasterDir).filePath(QString("r01.png")), 0)
+            || !writeRaster(QDir(rasterDir).filePath(QString("r02.jpg")), 1)
+            || !writeRaster(QDir(rasterDir).filePath(QString("r03.png")), 2)
+            || !QFile::copy(QDir(rasterDir).filePath(QString("r01.png")),
+                            QDir(rasterDir).filePath(QString("r01_fused.png")))
+            || !writeRaster(rootDir.filePath(QString("flat_3.png")), 3)
+            || !writeRaster(rootDir.filePath(QString("flat_4.jpg")), 4)) {
+        return fail(QString("could not seed synthetic raster watch files"));
+    }
+
+    const QList<WatchCandidate> settling = scan_watch_folder(rootDir.absolutePath(), 60000).candidates;
+    if (!settling.isEmpty()) return fail(QString("fresh watch files bypassed settle-time filter"));
+
+    const WatchScanResult scan = scan_watch_folder(rootDir.absolutePath(), 0);
+    if (!scan.error.isEmpty()) return fail(QString("direct watch scan failed: %1").arg(scan.error));
+    QStringList rasterInputs;
+    QStringList flatInputs;
+    for (const WatchCandidate& candidate : scan.candidates) {
+        if (candidate.name == QStringLiteral("stack_raster") || candidate.name == QStringLiteral("stack_a")) {
+            if (candidate.name == QStringLiteral("stack_raster")) rasterInputs = candidate.inputs;
+        } else if (candidate.name == rootDir.dirName()) {
+            flatInputs = candidate.inputs;
+        }
+    }
+    const QStringList expectedRaster = {
+        QDir(rasterDir).filePath(QStringLiteral("r01.png")),
+        QDir(rasterDir).filePath(QStringLiteral("r02.jpg")),
+        QDir(rasterDir).filePath(QStringLiteral("r03.png")),
+    };
+    if (rasterInputs != expectedRaster) {
+        return fail(QString("raster child stack grouping/natural order/derived filter mismatch"));
+    }
+    if (flatInputs.size() != 4
+            || QFileInfo(flatInputs.at(0)).fileName() != QStringLiteral("flat_1.tif")
+            || QFileInfo(flatInputs.at(1)).fileName() != QStringLiteral("flat_2.tif")
+            || QFileInfo(flatInputs.at(2)).fileName() != QStringLiteral("flat_3.png")
+            || QFileInfo(flatInputs.at(3)).fileName() != QStringLiteral("flat_4.jpg")) {
+        return fail(QString("flat TIFF+raster natural grouping mismatch"));
+    }
+
     if (!controller.scanNow()) {
         return fail(QString("manual watch scan failed: %1").arg(controller.lastError()));
     }
-    if (controller.queuedCount() != 2) {
-        return fail(QString("expected 2 watched stacks, got %1").arg(controller.queuedCount()));
+    if (controller.queuedCount() != 3) {
+        return fail(QString("expected 3 watched stacks (TIFF folder, flat mixed, raster folder), got %1")
+                        .arg(controller.queuedCount()));
     }
     if (hooks.verifyQueued && !hooks.verifyQueued()) {
         return fail(QString("watched stacks were not queued into the batch queue"));
     }
     if (!controller.scanNow()) return fail(QString("second manual watch scan failed"));
-    if (controller.queuedCount() != 2) {
+    if (controller.queuedCount() != 3) {
         return fail(QString("duplicate watched stacks were enqueued"));
     }
+
+    of_fuse_options_t fuse{};
+    if (of_fuse_options_init_defaults(&fuse) != OF_STATUS_OK) {
+        return fail(QString("watch batch fuse defaults failed"));
+    }
+    BatchJob job = batch_job_snapshot(
+        rasterInputs, 1, 90, false, 0, 0, 0, 0, fuse);
+    const QString batchPath = rootDir.filePath(QStringLiteral("stack_raster_fused_out.png"));
+    job.outputPath = batchPath;
+    int batchState = -1;
+    QString batchMessage;
+    BatchWorker worker(QList<BatchJob>() << job);
+    QObject::connect(&worker, &BatchWorker::jobFinished, &controller,
+                     [&batchState, &batchMessage](int, int state, const QString& message, double) {
+                         batchState = state;
+                         batchMessage = message;
+                     });
+    worker.start();
+    QElapsedTimer timer;
+    timer.start();
+    while (worker.isRunning() && timer.elapsed() < 30000) QCoreApplication::processEvents();
+    worker.wait(1000);
+    if (worker.isRunning()) {
+        worker.requestCancel();
+        worker.wait(30000);
+    }
+    QCoreApplication::processEvents();
+    if (batchState != static_cast<int>(BatchJobState::Completed)
+            || !QFileInfo::exists(batchPath)) {
+        return fail(QString("watched raster batch render failed: ") + batchMessage);
+    }
+    const QImage batchImage = QImageReader(batchPath).read();
+    if (batchImage.isNull() || batchImage.size() != QSize(48, 36)) {
+        return fail(QString("watched raster batch render output was invalid"));
+    }
+
     if (hooks.saveReload) {
         hooks.saveReload();
         if (!controller.isEnabled()
