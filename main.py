@@ -720,7 +720,6 @@ class OpenFocus(
 
         self._build_update_banner()
         self._build_update_indicator()
-        QTimer.singleShot(0, self._probe_stackmff_availability_async)
         self.status_timer = QTimer(self)
         self.status_timer.timeout.connect(self._update_dynamic_status)
         self.status_timer.start(2000)

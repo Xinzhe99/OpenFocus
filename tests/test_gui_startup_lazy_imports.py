@@ -38,3 +38,38 @@ assert proxy._impl is calls[0]
     })
     result = subprocess.run([sys.executable, "-c", code], env=env, capture_output=True, text=True, timeout=60)
     assert result.returncode == 0, result.stderr
+
+
+def test_startup_availability_probe_waits_for_first_paint(tmp_path):
+    """The accelerator probe must be armed by the first paint, not at construction."""
+    code = r'''
+import os
+from PyQt6.QtWidgets import QApplication
+import main
+
+pollers = []
+main._start_daemon_poller = lambda host, timer_attr, interval, target, poll_fn, **kwargs: pollers.append(timer_attr)
+app = QApplication.instance() or QApplication([])
+window = main.OpenFocus()
+assert not pollers, pollers
+assert not getattr(window, "_startup_probe_armed", False)
+window.show()
+assert not pollers, pollers
+for _ in range(20):
+    app.processEvents()
+    if pollers:
+        break
+assert window._startup_probe_armed is True
+assert any(name in ('_stackmff_probe_timer', '_device_probe_timer') for name in pollers), pollers
+window._force_quit = True
+window.close()
+'''
+    env = dict(os.environ)
+    env.update({
+        "QT_QPA_PLATFORM": "offscreen",
+        "OPENFOCUS_DISABLE_TELEMETRY": "1",
+        "OPENFOCUS_DATA_DIR": str(tmp_path / "data"),
+        "OPENFOCUS_LOG_DIR": str(tmp_path / "logs"),
+    })
+    result = subprocess.run([sys.executable, "-c", code], env=env, capture_output=True, text=True, timeout=120)
+    assert result.returncode == 0, result.stderr or result.stdout
