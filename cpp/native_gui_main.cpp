@@ -5,7 +5,8 @@
  * self-contained Qt6 Widgets application over the zero-Python openfocus_core
  * C ABI.  It opens TIFF stacks, runs background alignment/exposure/fusion on
  * the stateful NativeSession, renders the fused output and wipe comparisons
- * through the session DisplayPyramid cache, and exports the fused TIFF.  The
+ * through the session DisplayPyramid cache, exports TIFF/PNG plus Qt-encoded
+ * JPEG/BMP/WebP, and reads/writes Python-compatible .ofproj v4 subsets.  The
  * existing PyQt desktop remains unchanged until the native frontend reaches
  * feature parity.
  */
@@ -115,6 +116,35 @@ QString native_gui_settings_file() {
         return QDir(dataDir).filePath("settings.ini");
     }
     return QString();
+}
+
+QString fusion_method_name(int index) {
+    switch (index) {
+        case 0: return QString("openfocus_a");
+        case 1: return QString("openfocus_b");
+        case 2: return QString("openfocus_c");
+        default: return QString();
+    }
+}
+
+int fusion_method_index(const QString& name) {
+    if (name == QString("openfocus_a")) return 0;
+    if (name == QString("openfocus_b")) return 1;
+    if (name == QString("openfocus_c")) return 2;
+    return -1;
+}
+
+QString alignment_method_name(int index) {
+    if (index == 1) return QString("ecc");
+    if (index == 2) return QString("openfocus");
+    return QString("none");
+}
+
+int alignment_method_index(const QString& name) {
+    if (name == QString("none")) return 0;
+    if (name == QString("ecc")) return 1;
+    if (name == QString("openfocus")) return 2;
+    return -1;
 }
 
 std::vector<const char*> utf8_pointers(const QStringList& items, std::vector<QByteArray>& storage) {
@@ -626,21 +656,62 @@ public:
 
     bool saveProjectTo(const QString& path) {
         if (!m_session || m_stackPaths.isEmpty()) return false;
-        QJsonObject fusion;
-        fusion.insert(QString("method"), m_method->currentIndex());
-        fusion.insert(QString("radius"), m_radius->value());
-        fusion.insert(QString("feather"), m_feather->value());
-        fusion.insert(QString("smoothing"), m_smoothing->value());
-        fusion.insert(QString("align"), m_align->currentIndex());
-        fusion.insert(QString("exposure"), m_exposure->currentIndex());
-        fusion.insert(QString("threads"), m_threads->value());
-        fusion.insert(QString("format"), m_format->currentIndex());
-        QJsonArray frames;
-        for (const QString& frame : m_stackPaths) frames.append(frame);
+        const int methodIndex = std::clamp(m_method->currentIndex(), 0, 2);
+        const QString method = fusion_method_name(methodIndex);
+        const double smoothing = m_smoothing->value();
+        const double maxSmoothing = methodIndex == 0 ? 10.0 : (methodIndex == 1 ? 34.0 : 14.0);
+        if (!std::isfinite(smoothing) || smoothing < 1.0 || smoothing > maxSmoothing) {
+            error(QString("Save Project"),
+                  QString("OpenFocus smoothing must be between 1 and %1 to save a Python-compatible project.")
+                      .arg(maxSmoothing, 0, 'f', 0));
+            return false;
+        }
+        QJsonObject params;
+        params.insert(QString("smoothing"), smoothing);
+        if (methodIndex != 2) params.insert(QString("radius"), std::clamp(m_radius->value(), 1, 50));
+        if (methodIndex == 1) params.insert(QString("feather"), std::clamp(m_feather->value(), 0, 10));
+        QJsonObject methodParams;
+        methodParams.insert(method, params);
+        QJsonArray sources, sourceFolders, frameOrder;
+        for (qsizetype i = 0; i < m_stackPaths.size(); ++i) {
+            const QString absolute = QFileInfo(m_stackPaths.at(i)).absoluteFilePath();
+            sources.append(absolute);
+            sourceFolders.append(QFileInfo(absolute).absolutePath());
+            QJsonObject frame;
+            frame.insert(QString("source"), static_cast<int>(i));
+            frame.insert(QString("name"), QFileInfo(absolute).fileName());
+            frameOrder.append(frame);
+        }
+        QJsonObject settings;
+        settings.insert(QString("fusion_method"), method);
+        settings.insert(QString("alignment_method"), alignment_method_name(m_align->currentIndex()));
+        settings.insert(QString("exposure_match"), m_exposure->currentIndex() != 0);
+        settings.insert(QString("exposure_match_rgb"), m_exposure->currentIndex() == 2);
+        settings.insert(QString("base_frame_correct"), false);
+        settings.insert(QString("stack_reverse_order"), false);
+        settings.insert(QString("sharpen_output"), false);
+        settings.insert(QString("sharpen_strength"), 100);
+        settings.insert(QString("sensor_denoise"), false);
+        settings.insert(QString("auto_defect_repair"), false);
+        settings.insert(QString("defect_mask_path"), QString());
+        settings.insert(QString("thread_count"), m_threads->value());
+        settings.insert(QString("current_index"), -1);
+        settings.insert(QString("excluded_frames"), QJsonArray());
+        settings.insert(QString("method_parameters"), methodParams);
+        settings.insert(QString("registration_parameters"), QJsonObject());
+        settings.insert(QString("brightness_by_method"), QJsonObject());
         QJsonObject root;
-        root.insert(QString("schema"), QString("openfocus-project-v1"));
-        root.insert(QString("frames"), frames);
-        root.insert(QString("fusion"), fusion);
+        root.insert(QString("openfocus_project"), 4);
+        root.insert(QString("app_version"), QString::fromUtf8(of_engine_version()));
+        root.insert(QString("sources"), sources);
+        root.insert(QString("source_folders"), sourceFolders);
+        root.insert(QString("frame_order"), frameOrder);
+        root.insert(QString("scale_factor"), 1.0);
+        root.insert(QString("linear_raw"), false);
+        root.insert(QString("labels"), QJsonObject());
+        root.insert(QString("source_transforms"), QJsonArray());
+        root.insert(QString("unrecoverable_source_changes"), QJsonArray());
+        root.insert(QString("settings"), settings);
         QSaveFile file(QFileInfo(path).absoluteFilePath());
         if (!file.open(QIODevice::WriteOnly | QIODevice::Text)) {
             error(QString("Save Project"), file.errorString());
@@ -659,19 +730,7 @@ public:
         return true;
     }
 
-    bool loadProjectFrom(const QString& path) {
-        QFile file(QFileInfo(path).absoluteFilePath());
-        if (!file.open(QIODevice::ReadOnly)) {
-            error(QString("Open Project"), file.errorString());
-            return false;
-        }
-        QJsonParseError parse{};
-        const QJsonDocument doc = QJsonDocument::fromJson(file.readAll(), &parse);
-        if (parse.error != QJsonParseError::NoError) {
-            error(QString("Open Project"), parse.errorString());
-            return false;
-        }
-        const QJsonObject root = doc.object();
+    bool loadLegacyProjectFrom(const QJsonObject& root, const QString& path) {
         const QJsonArray frames = root.value(QString("frames")).toArray();
         QStringList paths;
         for (qsizetype i = 0; i < frames.size(); ++i) {
@@ -693,6 +752,226 @@ public:
         m_format->setCurrentIndex(fusion.value(QString("format")).toInt());
         m_statusLabel->setText(QString("Loaded project %1").arg(QFileInfo(path).fileName()));
         return true;
+    }
+
+    bool loadV4ProjectFrom(const QJsonObject& root, const QString& path) {
+        const QJsonValue versionValue = root.value(QString("openfocus_project"));
+        const double versionDouble = versionValue.toDouble(-1.0);
+        const int version = static_cast<int>(versionDouble);
+        if (!versionValue.isDouble() || versionDouble != version || version < 1 || version > 4) {
+            error(QString("Open Project"), QString("Unsupported OpenFocus project format version."));
+            return false;
+        }
+        const QJsonArray sources = root.value(QString("sources")).toArray();
+        if (sources.isEmpty()) {
+            error(QString("Open Project"), QString("Project contains no sources."));
+            return false;
+        }
+        const QJsonArray folders = root.value(QString("source_folders")).toArray();
+        const QString projectDir = QFileInfo(path).absolutePath();
+        QStringList resolvedSources;
+        for (qsizetype i = 0; i < sources.size(); ++i) {
+            const QString recorded = sources.at(i).toString();
+            if (recorded.isEmpty()) {
+                error(QString("Open Project"), QString("Project contains an empty source path."));
+                return false;
+            }
+            QString resolved = recorded;
+            if (!QFileInfo(recorded).isAbsolute()) {
+                const QString folder = i < folders.size() ? folders.at(i).toString() : QString();
+                QStringList candidates;
+                if (!folder.isEmpty()) {
+                    const QString base = QFileInfo(folder).isAbsolute() ? folder : QDir(projectDir).filePath(folder);
+                    candidates << QDir(base).filePath(QFileInfo(recorded).fileName());
+                }
+                candidates << QDir(projectDir).filePath(recorded);
+                resolved.clear();
+                for (const QString& candidate : candidates) {
+                    if (QFileInfo(candidate).isFile()) {
+                        resolved = QFileInfo(candidate).absoluteFilePath();
+                        break;
+                    }
+                }
+                if (resolved.isEmpty()) resolved = candidates.last();
+            } else {
+                resolved = QFileInfo(resolved).absoluteFilePath();
+            }
+            if (!QFileInfo(resolved).isFile()) {
+                error(QString("Open Project"), QString("Project source file is missing: %1").arg(resolved));
+                return false;
+            }
+            resolvedSources << resolved;
+        }
+        const QJsonArray frameOrder = root.value(QString("frame_order")).toArray();
+        QStringList paths;
+        if (!frameOrder.isEmpty()) {
+            for (qsizetype i = 0; i < frameOrder.size(); ++i) {
+                const QJsonObject frame = frameOrder.at(i).toObject();
+                const int source = frame.value(QString("source")).toInt(-1);
+                if (source < 0 || source >= resolvedSources.size()) {
+                    error(QString("Open Project"), QString("Project frame order references an invalid source."));
+                    return false;
+                }
+                if (frame.value(QString("page")).toInt(0) != 0
+                        || frame.value(QString("snapshot")).toBool(false)
+                        || !frame.value(QString("transforms")).toArray().isEmpty()) {
+                    error(QString("Open Project"), QString("Native GUI does not yet support multi-page, snapshot, or transformed frames."));
+                    return false;
+                }
+                paths << resolvedSources.at(source);
+            }
+        } else {
+            paths = resolvedSources;
+        }
+        if (paths.isEmpty()) {
+            error(QString("Open Project"), QString("Project contains no readable TIFF frames."));
+            return false;
+        }
+        if (!std::isfinite(root.value(QString("scale_factor")).toDouble(1.0))
+                || std::abs(root.value(QString("scale_factor")).toDouble(1.0) - 1.0) > 1e-9
+                || root.value(QString("linear_raw")).toBool(false)
+                || !root.value(QString("source_transforms")).toArray().isEmpty()
+                || !root.value(QString("unrecoverable_source_changes")).toArray().isEmpty()) {
+            error(QString("Open Project"), QString("Native GUI does not yet support scaled, transformed, or linear RAW projects."));
+            return false;
+        }
+        const QJsonObject roi = root.value(QString("roi_selection")).toObject();
+        if (roi.value(QString("active")).toBool(false) || root.contains(QString("alignment_roi"))) {
+            error(QString("Open Project"), QString("Native GUI does not yet support ROI or alignment-ROI projects."));
+            return false;
+        }
+        const QJsonObject labels = root.value(QString("labels")).toObject();
+        const QJsonArray labelItems = labels.value(QString("labels_v2")).toArray();
+        if (!labelItems.isEmpty()) {
+            error(QString("Open Project"), QString("Native GUI does not yet support label annotations."));
+            return false;
+        }
+        for (auto it = labels.begin(); it != labels.end(); ++it) {
+            if (it.key() != QString("labels_v2") && it.key() != QString("version")) {
+                error(QString("Open Project"), QString("Native GUI does not yet support project label data."));
+                return false;
+            }
+        }
+        const QJsonObject settings = root.value(QString("settings")).toObject();
+        if (!settings.value(QString("excluded_frames")).toArray().isEmpty()
+                || settings.value(QString("stack_reverse_order")).toBool(false)
+                || settings.value(QString("base_frame_correct")).toBool(false)
+                || settings.value(QString("sharpen_output")).toBool(false)
+                || settings.value(QString("sensor_denoise")).toBool(false)
+                || settings.value(QString("auto_defect_repair")).toBool(false)
+                || !settings.value(QString("defect_mask_path")).toString().isEmpty()
+                || settings.value(QString("scale_bar_enabled")).toBool(false)) {
+            error(QString("Open Project"), QString("Native GUI does not yet support excluded frames, correction, sharpening, sensor cleanup, or scale bars."));
+            return false;
+        }
+        const QJsonObject watermark = settings.value(QString("watermark")).toObject();
+        if (!watermark.value(QString("text")).toString().trimmed().isEmpty()
+                || watermark.value(QString("copyright_enabled")).toBool(false)) {
+            error(QString("Open Project"), QString("Native GUI does not yet support watermark projects."));
+            return false;
+        }
+        const QString method = settings.value(QString("fusion_method")).toString();
+        const int methodIndex = fusion_method_index(method);
+        if (methodIndex < 0) {
+            error(QString("Open Project"), QString("Unsupported native GUI fusion method: %1").arg(method));
+            return false;
+        }
+        const int alignIndex = alignment_method_index(settings.value(QString("alignment_method")).toString());
+        if (alignIndex < 0) {
+            error(QString("Open Project"), QString("Unsupported native GUI alignment method: %1")
+                  .arg(settings.value(QString("alignment_method")).toString()));
+            return false;
+        }
+        const QJsonObject methodParams = settings.value(QString("method_parameters")).toObject();
+        if (!methodParams.contains(method) || !methodParams.value(method).isObject()) {
+            error(QString("Open Project"), QString("Project has no parameters for %1.").arg(method));
+            return false;
+        }
+        QJsonObject params = methodParams.value(method).toObject();
+        double radius = params.value(QString("radius")).toDouble(8.0);
+        double feather = params.value(QString("feather")).toDouble(methodIndex == 1 ? 3.0 : 0.0);
+        double smoothing = params.value(QString("smoothing")).toDouble(4.0);
+        if (version < 4) {
+            const double kernel = params.value(QString("kernel_size")).toDouble(0.0);
+            if (params.contains(QString("kernel_size"))) {
+                const int ki = static_cast<int>(kernel);
+                if (kernel != ki || ki < 1 || (ki % 2) == 0 || methodIndex == 2) {
+                    error(QString("Open Project"), QString("Invalid legacy OpenFocus kernel size."));
+                    return false;
+                }
+                radius = std::max(1, ki / 2);
+            }
+            const QString oldKey = methodIndex == 1 ? QString("depth_smoothing") : QString("blend_smoothing");
+            const QString rawKey = params.contains(oldKey) ? oldKey
+                : (params.contains(QString("smoothing")) ? QString("smoothing") : QString());
+            if (!rawKey.isEmpty()) {
+                const double raw = params.value(rawKey).toDouble(-1.0);
+                if (!std::isfinite(raw) || raw < 0.0 || raw > 8.0) {
+                    error(QString("Open Project"), QString("Invalid legacy OpenFocus smoothing value."));
+                    return false;
+                }
+                const double scale = methodIndex == 1 ? 0.24 : (methodIndex == 2 ? 0.6 : 1.0);
+                smoothing = std::max(1.0, raw / scale);
+            }
+            if (methodIndex == 1 && !params.contains(QString("feather"))) {
+                feather = 0.0;
+            }
+        }
+        const double maxSmoothing = methodIndex == 0 ? 10.0 : (methodIndex == 1 ? 34.0 : 14.0);
+        if (!std::isfinite(radius) || radius < 1.0 || radius > 50.0
+                || !std::isfinite(feather) || feather < 0.0 || feather > 10.0
+                || !std::isfinite(smoothing) || smoothing < 1.0 || smoothing > maxSmoothing) {
+            error(QString("Open Project"), QString("Project algorithm parameters are outside native GUI ranges."));
+            return false;
+        }
+        const bool exposureMatch = settings.value(QString("exposure_match")).toBool(false);
+        const bool exposureRgb = settings.value(QString("exposure_match_rgb")).toBool(false);
+        if (exposureRgb && !exposureMatch) {
+            error(QString("Open Project"), QString("RGB exposure matching requires exposure matching enabled."));
+            return false;
+        }
+        const int exposureIndex = exposureMatch ? (exposureRgb ? 2 : 1) : 0;
+        const int threads = settings.value(QString("thread_count")).toInt(0);
+        if (threads < 0) {
+            error(QString("Open Project"), QString("Invalid project thread count."));
+            return false;
+        }
+        if (!openPaths(paths)) {
+            error(QString("Open Project"), QString("Project contains no readable TIFF frames."));
+            return false;
+        }
+        m_method->setCurrentIndex(methodIndex);
+        m_radius->setValue(static_cast<int>(std::llround(radius)));
+        m_feather->setValue(static_cast<int>(std::llround(feather)));
+        m_smoothing->setValue(smoothing);
+        m_align->setCurrentIndex(alignIndex);
+        m_exposure->setCurrentIndex(exposureIndex);
+        m_threads->setValue(std::clamp(threads, m_threads->minimum(), m_threads->maximum()));
+        m_statusLabel->setText(QString("Loaded OpenFocus project %1").arg(QFileInfo(path).fileName()));
+        return true;
+    }
+
+    bool loadProjectFrom(const QString& path) {
+        QFile file(QFileInfo(path).absoluteFilePath());
+        if (!file.open(QIODevice::ReadOnly)) {
+            error(QString("Open Project"), file.errorString());
+            return false;
+        }
+        QJsonParseError parse{};
+        const QJsonDocument doc = QJsonDocument::fromJson(file.readAll(), &parse);
+        if (parse.error != QJsonParseError::NoError) {
+            error(QString("Open Project"), parse.errorString());
+            return false;
+        }
+        const QJsonObject root = doc.object();
+        if (root.value(QString("schema")).toString() == QString("openfocus-project-v1")) {
+            return loadLegacyProjectFrom(root, path);
+        }
+        if (root.contains(QString("openfocus_project"))) {
+            return loadV4ProjectFrom(root, path);
+        }
+        error(QString("Open Project"), QString("Not an OpenFocus project file."));
+        return false;
     }
 
     void exportImage() {
@@ -941,10 +1220,15 @@ public:
                 return true;
             }
         }
-        const QString projectPath = QFileInfo(paths.at(0)).absoluteFilePath() + ".gui-smoke.ofproj";
+        QString projectPath = QFileInfo(paths.at(0)).absoluteFilePath() + ".gui-smoke.ofproj";
+        const bool keepProject = qEnvironmentVariableIsSet("OPENFOCUS_NATIVE_GUI_SMOKE_PROJECT");
+        if (keepProject) {
+            const QString configured = qEnvironmentVariable("OPENFOCUS_NATIVE_GUI_SMOKE_PROJECT");
+            if (!configured.isEmpty()) projectPath = configured;
+        }
         if (!saveProjectTo(projectPath)) { QCoreApplication::exit(2); return true; }
         if (!openDropped(QStringList() << projectPath)) { QCoreApplication::exit(2); return true; }
-        QFile::remove(projectPath);
+        if (!keepProject) QFile::remove(projectPath);
         std::printf("native-gui smoke ok frames=%d source=%u rgba=%u export=ok export_png=ok export_qt=ok project=ok reset=ok%s\n",
                     static_cast<int>(state.total_frames),
                     static_cast<unsigned>(sourceChecksum),
