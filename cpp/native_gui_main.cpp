@@ -86,6 +86,35 @@ struct SessionDeleter {
 };
 using SessionPtr = std::unique_ptr<of_session_t, SessionDeleter>;
 
+QString native_gui_settings_file() {
+    if (qEnvironmentVariableIsSet("OPENFOCUS_NATIVE_GUI_SETTINGS")) {
+        const QString dir = qEnvironmentVariable("OPENFOCUS_NATIVE_GUI_SETTINGS");
+        if (!dir.isEmpty()) {
+            QDir().mkpath(dir);
+            return QDir(dir).filePath("settings.ini");
+        }
+    }
+    const QString dataDirEnv = qEnvironmentVariable("OPENFOCUS_DATA_DIR");
+    if (!dataDirEnv.isEmpty()) {
+        const QString dir = QDir(QDir::cleanPath(dataDirEnv)).absolutePath();
+        QDir().mkpath(dir);
+        return QDir(dir).filePath("settings.ini");
+    }
+    const QString appDir = QCoreApplication::applicationDirPath();
+    for (const QString& base : {appDir, QDir::cleanPath(appDir + QString("/.."))}) {
+        if (!QFileInfo(QDir(base).filePath("OpenFocus.portable")).exists()) continue;
+        const QString dataDir = QDir(base).filePath("OpenFocusData");
+        if (!QDir().mkpath(dataDir)) continue;
+        QFile probe(QDir(dataDir).filePath(".write_test"));
+        if (!probe.open(QIODevice::WriteOnly)) continue;
+        probe.write("ok");
+        probe.close();
+        probe.remove();
+        return QDir(dataDir).filePath("settings.ini");
+    }
+    return QString();
+}
+
 std::vector<const char*> utf8_pointers(const QStringList& items, std::vector<QByteArray>& storage) {
     storage.clear();
     storage.reserve(items.size());
@@ -362,8 +391,9 @@ private:
 
 class MainWindow final : public QMainWindow {
 public:
-    explicit MainWindow()
+    explicit MainWindow(const QString& settingsFile = QString())
         : QMainWindow(nullptr), m_session(of_session_create()) {
+        m_settingsFile = settingsFile;
         setWindowTitle(QString("OpenFocus Native — ") + QString::fromUtf8(of_engine_version())
                         + QString(" · C ABI ") + QString::fromUtf8(of_c_api_version())
                         + QString(" · ") + QString::fromUtf8(of_simd_isa_name()));
@@ -755,7 +785,7 @@ public:
         }
         m_silent = true;
         if (!openPaths(paths)) { QCoreApplication::exit(2); return true; }
-        const bool settingsCheck = qEnvironmentVariableIsSet("OPENFOCUS_NATIVE_GUI_SETTINGS");
+        const bool settingsCheck = !m_settingsFile.isEmpty();
         if (settingsCheck) {
             const int originalRadius = m_radius->value();
             const int probeRadius = originalRadius == 12 ? 13 : 12;
@@ -927,8 +957,16 @@ private:
         return QString::fromUtf8(QJsonDocument(root).toJson(QJsonDocument::Compact));
     }
 
+    std::unique_ptr<QSettings> openSettings() const {
+        if (!m_settingsFile.isEmpty()) {
+            return std::make_unique<QSettings>(m_settingsFile, QSettings::IniFormat);
+        }
+        return std::make_unique<QSettings>();
+    }
+
     void loadSettings() {
-        QSettings settings;
+        const auto settingsPtr = openSettings();
+        QSettings& settings = *settingsPtr;
         const QString theme = settings.value(QString("ui/theme"), QString("dark")).toString();
         if (theme == QString("dark")) {
             m_darkTheme = true;
@@ -973,7 +1011,8 @@ private:
     }
 
     void saveSettings() const {
-        QSettings settings;
+        const auto settingsPtr = openSettings();
+        QSettings& settings = *settingsPtr;
         settings.setValue(QString("ui/theme"), m_darkTheme ? QString("dark") : QString("light"));
         settings.setValue(QString("native-gui/geometry"), saveGeometry());
         settings.setValue(QString("native-gui/method"), m_method->currentIndex());
@@ -1264,6 +1303,7 @@ private:
     }
 
     SessionPtr m_session;
+    QString m_settingsFile;
     QString m_lastOpenDir;
     QString m_lastSaveDir;
     QList<QStringList> m_recentStacks;
@@ -1304,13 +1344,7 @@ int main(int argc, char** argv) {
     QApplication app(argc, argv);
     QCoreApplication::setOrganizationName(QString("OpenFocus"));
     QCoreApplication::setApplicationName(QString("OpenFocus"));
-    if (qEnvironmentVariableIsSet("OPENFOCUS_NATIVE_GUI_SETTINGS")) {
-        const QString dir = qEnvironmentVariable("OPENFOCUS_NATIVE_GUI_SETTINGS");
-        QDir().mkpath(dir);
-        QSettings::setDefaultFormat(QSettings::IniFormat);
-        QSettings::setPath(QSettings::IniFormat, QSettings::UserScope, dir);
-    }
-    MainWindow window;
+    MainWindow window(native_gui_settings_file());
     const QStringList args = QCoreApplication::arguments();
     if (window.runSmoke(args) || window.runShot(args)) return 0;
     window.show();
