@@ -74,7 +74,8 @@ BatchJob batch_job_snapshot(
     int cropW,
     int cropH,
     const of_fuse_options_t& fuse,
-    const of_tone_settings_t& tone) {
+    const of_tone_settings_t& tone,
+    const AnnotationSettings& annotation) {
     BatchJob job;
     job.inputs = inputs;
     job.format = format;
@@ -86,6 +87,7 @@ BatchJob batch_job_snapshot(
     job.cropH = cropH;
     job.fuse = fuse;
     job.tone = tone;
+    job.annotation = annotation;
     return job;
 }
 
@@ -231,7 +233,7 @@ BatchJobState runBatchJob(
             .arg(QFileInfo(absolute).absolutePath()));
     }
     const QByteArray utf8Path = absolute.toUtf8();
-    if (job.format == 0 || job.format == 1) {
+    if (!annotation_active(job.annotation) && (job.format == 0 || job.format == 1)) {
         const of_status_t rc = job.format == 1
             ? (cropped
                 ? of_session_export_output_region_png(
@@ -273,6 +275,24 @@ BatchJobState runBatchJob(
     if (image.isNull()) {
         *elapsedMs = timer.elapsed();
         return fail(QString("Could not render the full-resolution output image."));
+    }
+    if (annotation_active(job.annotation)) {
+        QString outFormat;
+        switch (job.format) {
+            case 0: outFormat = QString("tif"); break;
+            case 1: outFormat = QString("png"); break;
+            case 2: outFormat = QString("jpeg"); break;
+            case 3: outFormat = QString("bmp"); break;
+            case 4: outFormat = QString("webp"); break;
+            default: return fail(QString("Unsupported batch export format."));
+        }
+        if (!write_annotated_image(apply_annotation_overlay(image, job.annotation),
+                absolute, outFormat, job.quality)) {
+            *elapsedMs = timer.elapsed();
+            return fail(QString("Could not write annotated output image."));
+        }
+        *elapsedMs = timer.elapsed();
+        return BatchJobState::Completed;
     }
     QSaveFile file(absolute);
     if (!file.open(QIODevice::WriteOnly)) {

@@ -70,6 +70,40 @@ const QHash<QString, QString>& translations() {
         add("Parameter Profiles...", "参数配置文件...");
         add("Retouch Tones...", "修饰色调...");
         add("Reset Retouch Tones", "重置修饰色调");
+        add("Text Watermark...", "文字水印...");
+        add("Reset Text Watermark", "重置文字水印");
+        add("Text Watermark", "文字水印");
+        add("Enable text watermark", "启用文字水印");
+        add("Text", "文本");
+        add("Watermark text", "水印文本");
+        add("Position", "位置");
+        add("Opacity", "不透明度");
+        add("Font size", "字体大小");
+        add("Color", "颜色");
+        add("White", "白色");
+        add("Black", "黑色");
+        add("Bottom Right", "右下");
+        add("Bottom Left", "左下");
+        add("Top Right", "右上");
+        add("Top Left", "左上");
+        add("Center", "居中");
+        add("Identity — no watermark overlay", "恒等 — 无水印叠加");
+        add("Preview active — overlay applies to exports", "预览已启用 — 叠加将应用于导出");
+        add("Enter watermark text to enable overlay.", "请输入水印文本以启用叠加。");
+        add("Add a text watermark/caption overlay to exported output with live preview.",
+            "为导出输出添加文字水印/标题叠加，并支持实时预览。");
+        add("Disable the text watermark and restore unannotated output.",
+            "禁用文字水印并恢复未叠加的输出。");
+        add("Set the watermark to disabled defaults and restore unannotated exports.",
+            "将水印重置为禁用默认值并恢复未叠加的导出。");
+        add("Undo the last watermark edit.", "撤销上一次水印编辑。");
+        add("Discard this dialog's watermark preview and restore the applied overlay.",
+            "放弃此对话框的水印预览并恢复已应用的叠加。");
+        add("Keep the current live preview as the applied watermark overlay.",
+            "将当前实时预览保留为已应用的水印叠加。");
+        add("Native GUI does not support this watermark project configuration.",
+            "原生 GUI 不支持此水印项目配置。");
+        add("Could not write annotated output image.", "无法写入带叠加的输出图像。");
         add("Capture Depth Map (OpenFocus B)", "捕获深度图 (OpenFocus B)");
         add("Depth Map...", "深度图...");
         add("Clear Recent Stacks", "清除最近栈");

@@ -90,6 +90,11 @@ void CanvasWidget::setWipeFrame(int frame) { m_wipeFrame = frame; update(); }
 void CanvasWidget::setWipeSplit(double split) { m_wipeSplit = std::clamp(split, 0.0, 1.0); update(); }
 void CanvasWidget::setWipeOrientation(int orientation) { m_orientation = orientation; update(); }
 void CanvasWidget::setTheme(bool dark) { m_darkTheme = dark; }
+void CanvasWidget::setAnnotationSettings(
+        const openfocus::native_gui::AnnotationSettings& settings) {
+    m_annotation = openfocus::native_gui::normalized_annotation_settings(settings);
+    update();
+}
 void CanvasWidget::paintEvent(QPaintEvent*) {
     QPainter painter(this);
     painter.fillRect(rect(), QColor(18, 20, 24));
@@ -109,6 +114,12 @@ void CanvasWidget::paintEvent(QPaintEvent*) {
         return;
     }
     painter.drawImage(QPoint(0, 0), image);
+    if (m_hasOutput && !m_sourcePreview && !m_wipeEnabled
+            && openfocus::native_gui::annotation_active(m_annotation)) {
+        const QRectF region = m_cropActive ? QRectF(m_crop) : QRectF(0, 0, m_outputW, m_outputH);
+        const QRectF target(sourceToCanvas(region.topLeft()), sourceToCanvas(region.bottomRight()));
+        openfocus::native_gui::paint_annotation_overlay(painter, target, m_annotation);
+    }
     if (m_cropSelecting && !m_selection.isNull() && !m_selection.isEmpty()) {
         const QRectF overlay(sourceToCanvas(m_selection.topLeft()),
                              sourceToCanvas(m_selection.bottomRight()));
