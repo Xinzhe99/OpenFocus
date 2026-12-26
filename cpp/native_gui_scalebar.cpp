@@ -907,7 +907,7 @@ void run_scalebar_smoke_impl(
     test.fontBold = true;
     set_scalebar_settings(parent, default_scalebar_settings());
     set_annotation_settings(parent, default_annotation_settings());
-    QStringList baselineBytes;
+    QList<QByteArray> baselineBytes;
     for (const QString& suffix : suffixes) {
         const QString path = basePath + QStringLiteral(".off.") + suffix;
         if (!exportFn(path)) {

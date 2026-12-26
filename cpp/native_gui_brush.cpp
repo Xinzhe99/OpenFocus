@@ -896,7 +896,7 @@ void run_brush_smoke_impl(
     set_brush_settings(parent, default_brush_settings());
     set_annotation_settings(parent, default_annotation_settings());
     set_scalebar_settings(parent, default_scalebar_settings());
-    QStringList baselineBytes;
+    QList<QByteArray> baselineBytes;
     for (const QString& suffix : suffixes) {
         const QString path = basePath + QStringLiteral(".off.") + suffix;
         if (!exportFn(path)) {

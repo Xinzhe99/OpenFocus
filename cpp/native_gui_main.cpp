@@ -117,39 +117,46 @@ public:
         }
     }
 
-    bool openPaths(const QStringList& paths) {
+    bool openPaths(const QStringList& paths, const QList<int>& requestedExcluded = QList<int>(), bool recordRecent = true) {
         if (paths.isEmpty() || !m_session) return false;
-        m_stackPaths = paths;
+        QStringList originalPaths;
+        QString resolveError;
+        if (!resolve_stack_frames(paths, &originalPaths, &resolveError)) { error(QString("Open Stack"), resolveError); return false; }
+        QList<int> excluded;
+        QString excludeError;
+        if (!normalize_excluded_frames(requestedExcluded, static_cast<int>(originalPaths.size()), &excluded, &excludeError)) { error(QString("Open Stack"), excludeError); return false; }
+        QStringList includedPaths;
+        if (!included_paths_for_exclusions(originalPaths, excluded, &includedPaths, &excludeError)) { error(QString("Open Stack"), excludeError); return false; }
+        m_stackPaths = originalPaths;
+        m_excludedFrames = excluded;
         std::vector<QByteArray> storage;
-        const auto pointers = utf8_pointers(paths, storage);
-        const of_status_t rc = of_session_set_stack_paths(
-            m_session.get(), pointers.data(), static_cast<int32_t>(pointers.size()));
-        if (rc != OF_STATUS_OK) {
-            error(QString("Open Stack"), QString::fromUtf8(of_last_error_message()));
-            return false;
-        }
+        const auto pointers = utf8_pointers(includedPaths, storage);
+        const of_status_t rc = of_session_set_stack_paths(m_session.get(), pointers.data(), static_cast<int32_t>(pointers.size()));
+        if (rc != OF_STATUS_OK) { error(QString("Open Stack"), QString::fromUtf8(of_last_error_message())); return false; }
         const int count = of_session_frame_count(m_session.get());
         m_frameCount = count;
         if (count > 0) {
             const QFileInfo first(paths.first());
             m_lastOpenDir = first.isDir() ? QDir(paths.first()).absolutePath() : first.absolutePath();
-            recordRecentStack(paths);
+            if (recordRecent) recordRecentStack(paths);
         }
         m_stackList->clear();
-        int index = 0;
-        for (const QString& path : paths) {
-            if (index >= count) break;
-            of_tiff_info_t info{};
-            if (of_session_frame_info(m_session.get(), index, &info) != OF_STATUS_OK) {
-                ++index;
+        int sessionIndex = 0;
+        for (qsizetype originalIndex = 0; originalIndex < m_stackPaths.size(); ++originalIndex) {
+            const QString path = m_stackPaths.at(originalIndex);
+            const QFileInfo file(path);
+            if (is_excluded_frame(excluded, static_cast<int>(originalIndex))) {
+                auto* item = new QListWidgetItem(file.fileName() + QString(" — ") + translate_text(QString("Excluded")), m_stackList);
+                item->setFlags(item->flags() & ~(Qt::ItemIsEnabled | Qt::ItemIsSelectable));
                 continue;
             }
-            const QFileInfo file(path);
-            const QString label = QString("%1 — %2×%3 · %4-bit")
-                .arg(file.fileName()).arg(info.width).arg(info.height).arg(info.bits_per_sample);
+            if (sessionIndex >= count) break;
+            of_tiff_info_t info{};
+            if (of_session_frame_info(m_session.get(), sessionIndex, &info) != OF_STATUS_OK) { ++sessionIndex; continue; }
+            const QString label = QString("%1 — %2×%3 · %4-bit").arg(file.fileName()).arg(info.width).arg(info.height).arg(info.bits_per_sample);
             m_stackList->addItem(new QListWidgetItem(label, m_stackList));
-            if (index == 0) m_canvas->setOutputDimensions(info.width, info.height);
-            ++index;
+            if (sessionIndex == 0) m_canvas->setOutputDimensions(info.width, info.height);
+            ++sessionIndex;
         }
         m_canvas->setFrameCount(count);
         m_canvas->setOutputReady(false);
@@ -181,15 +188,19 @@ public:
         m_cancelButton->setEnabled(false);
         m_exportButton->setEnabled(false);
         set_localized_text(m_statusLabel, count > 0
-            ? QString("Stack: %1 frames — ready to render").arg(count)
+            ? (excluded.isEmpty() ? QString("Stack: %1 frames — ready to render").arg(count)
+                                  : QString("Stack: %1 frames (%2 excluded) — ready to render").arg(count).arg(excluded.size()))
             : QString("Ready — open a TIFF stack"));
         setWindowTitle(QString("OpenFocus Native — %1 frames · ").arg(count)
                         + QString::fromUtf8(of_engine_version()));
-        if (count > 0) m_stackList->setCurrentRow(0);
+        set_exclude_stack(this, m_stackPaths, excluded);
+        if (count > 0) m_stackList->setCurrentRow(first_included_original_index(m_stackPaths, excluded));
         updateWipeLabels();
         updateBatchUi();
         return true;
     }
+
+    bool applyStackExclusions(const QList<int>& excluded) { return openPaths(m_stackPaths, excluded, false); }
 
     bool applyCropRect(int x, int y, int width, int height) {
         if (!m_canvas) return false;
@@ -413,7 +424,7 @@ public:
         settings.insert(QString("defect_mask_path"), QString());
         settings.insert(QString("thread_count"), m_threads->value());
         settings.insert(QString("current_index"), -1);
-        settings.insert(QString("excluded_frames"), QJsonArray());
+        store_excluded_frames(&settings, m_excludedFrames);
         settings.insert(QString("method_parameters"), methodParams);
         settings.insert(QString("registration_parameters"), QJsonObject());
         settings.insert(QString("brightness_by_method"), QJsonObject());
@@ -622,14 +633,19 @@ public:
             }
         }
         const QJsonObject settings = root.value(QString("settings")).toObject();
-        if (!settings.value(QString("excluded_frames")).toArray().isEmpty()
-                || settings.value(QString("stack_reverse_order")).toBool(false)
+        if (settings.value(QString("stack_reverse_order")).toBool(false)
                 || settings.value(QString("base_frame_correct")).toBool(false)
                 || settings.value(QString("sharpen_output")).toBool(false)
                 || settings.value(QString("sensor_denoise")).toBool(false)
                 || settings.value(QString("auto_defect_repair")).toBool(false)
                 || !settings.value(QString("defect_mask_path")).toString().isEmpty()) {
-            error(QString("Open Project"), QString("Native GUI does not yet support excluded frames, correction, sharpening, or sensor cleanup."));
+            error(QString("Open Project"), QString("Native GUI does not yet support correction, sharpening, or sensor cleanup."));
+            return false;
+        }
+        QList<int> excludedFrames;
+        QString excludedError;
+        if (!parse_excluded_frames(settings.value(QString("excluded_frames")), static_cast<int>(paths.size()), &excludedFrames, &excludedError)) {
+            error(QString("Open Project"), excludedError);
             return false;
         }
         if (!restore_annotation_project_settings(this, settings.value(QString("watermark")).toObject())) { error(QString("Open Project"), QString("Native GUI does not support this watermark project configuration.")); return false; }
@@ -701,7 +717,7 @@ public:
             error(QString("Open Project"), QString("Invalid project thread count."));
             return false;
         }
-        if (!openPaths(paths)) {
+        if (!openPaths(paths, excludedFrames)) {
             error(QString("Open Project"), QString("Project contains no readable TIFF frames."));
             return false;
         }
@@ -835,19 +851,19 @@ public:
         return true;
     }
 
-    BatchJob makeBatchJob(const QStringList& inputs) const {
+    BatchJob makeBatchJob(const QStringList& inputs, const QList<int>& excludedFrames = QList<int>()) const {
         of_fuse_options_t fuse{};
         captureFuseOptions(&fuse);
         return batch_job_snapshot(inputs,
             m_format ? m_format->currentIndex() : 0,
             m_quality ? m_quality->value() : 90,
             m_cropActive && m_cropW > 0 && m_cropH > 0,
-            m_cropX, m_cropY, m_cropW, m_cropH, fuse, tone_settings_for_snapshot(m_session.get()), annotation_snapshot(this), scalebar_snapshot(this), brush_snapshot(this));
+            m_cropX, m_cropY, m_cropW, m_cropH, fuse, tone_settings_for_snapshot(m_session.get()), annotation_snapshot(this), scalebar_snapshot(this), brush_snapshot(this), excludedFrames);
     }
 
-    bool appendBatchInputs(const QStringList& inputs, QString* outError) {
+    bool appendBatchInputs(const QStringList& inputs, QString* outError, const QList<int>& excludedFrames = QList<int>()) {
         if (m_batchActive || inputs.isEmpty()) return false;
-        BatchJob job = makeBatchJob(inputs);
+        BatchJob job = makeBatchJob(inputs, excludedFrames);
         if (job.fuse.struct_size != static_cast<uint32_t>(sizeof(job.fuse))) {
             if (outError) *outError = QString("Could not initialize fusion parameters.");
             return false;
@@ -867,9 +883,9 @@ public:
         return true;
     }
 
-    bool addBatchInputs(const QStringList& inputs) {
+    bool addBatchInputs(const QStringList& inputs, const QList<int>& excludedFrames = QList<int>()) {
         QString message;
-        if (appendBatchInputs(inputs, &message)) return true;
+        if (appendBatchInputs(inputs, &message, excludedFrames)) return true;
         if (!message.isEmpty()) error(QString("Batch Queue"), message);
         return false;
     }
@@ -880,7 +896,7 @@ public:
             error(QString("Batch Queue"), QString("Open at least two TIFF frames before adding a batch job."));
             return false;
         }
-        return addBatchInputs(m_stackPaths);
+        return addBatchInputs(m_stackPaths, m_excludedFrames);
     }
 
     void addBatchFolder() {
@@ -1128,10 +1144,12 @@ public:
     }
 
     void stackSelectionChanged(int row) {
-        if (row < 0 || row >= m_frameCount) return;
-        m_wipeFrame = row;
-        m_wipeFrameSlider->setValue(row);
-        m_canvas->setWipeFrame(row);
+        const int included = row >= 0 && row < m_stackPaths.size() && !is_excluded_frame(m_excludedFrames, row)
+            ? included_index_for_original(m_excludedFrames, row) : -1;
+        if (included < 0 || included >= m_frameCount) return;
+        m_wipeFrame = included;
+        m_wipeFrameSlider->setValue(included);
+        m_canvas->setWipeFrame(included);
         updateWipeLabels();
     }
 
@@ -1388,12 +1406,13 @@ public:
             QCoreApplication::exit(2);
             return true;
         }
+        if (!run_exclude_smoke_or_exit(this, [this](const QList<int>& e) { return applyStackExclusions(e); }, [this]() { if (!startRender()) return false; of_session_render_state_t s{}; if (of_session_wait_render(m_session.get(), -1, &s) != OF_STATUS_OK || s.state != OF_SESSION_STATE_COMPLETED) return false; pollState(); return true; }, [this](const QString& p) { return exportTo(p); }, QFileInfo(paths.at(0)).absoluteFilePath() + QString(".gui-smoke-exclude"), [this](const QString& p) { return saveProjectTo(p); }, [this](const QString& p) { return openDropped(QStringList() << p); })) return true;
         if (!run_depth_smoke_or_exit(m_session.get(), QFileInfo(paths.at(0)).absoluteFilePath() + QString(".gui-smoke-depth.png"))) return true;
         if (!run_profiles_smoke_or_exit(ProfileControls{m_method, m_radius, m_feather, m_smoothing, m_align, m_exposure, m_threads, m_format, m_quality}, QFileInfo(paths.at(0)).absoluteFilePath() + ".gui-smoke-profiles.ini")) return true;
         if (!run_tone_smoke_or_exit(m_session.get(), QFileInfo(paths.at(0)).absoluteFilePath() + QString(".gui-smoke-tone.png"))) return true;
         run_i18n_smoke_or_exit(this, QFileInfo(paths.at(0)).absoluteFilePath() + QString(".gui-smoke-i18n.ini"));
         if (!run_theme_smoke_or_exit(this, QFileInfo(paths.at(0)).absoluteFilePath() + QString(".gui-smoke-theme.ini"))) return true;
-        std::printf("native-gui smoke ok frames=%d source=%u rgba=%u export=ok export_png=ok export_qt=ok project=ok crop=ok reset=ok batch=ok watch=ok depth=ok profiles=ok tone=ok i18n=ok annotation=ok theme=ok scalebar=ok brush=ok%s\n",
+        std::printf("native-gui smoke ok frames=%d source=%u rgba=%u export=ok export_png=ok export_qt=ok project=ok crop=ok reset=ok batch=ok watch=ok depth=ok profiles=ok tone=ok i18n=ok annotation=ok theme=ok exclude=ok scalebar=ok brush=ok%s\n",
                     static_cast<int>(state.total_frames),
                     static_cast<unsigned>(sourceChecksum),
                     static_cast<unsigned>(checksum),
@@ -1789,7 +1808,7 @@ private:
         m_clearCropAction->setEnabled(false);
         connect(m_clearCropAction, &QAction::triggered, this, [this]() { clearCrop(); });
         viewMenu->addAction(m_clearCropAction);
-        viewMenu->addSeparator(); install_depth_map_controls(m_session.get(), this, viewMenu); install_language_controls(this, viewMenu, m_settingsFile); install_theme_controls(this, viewMenu, m_settingsFile);
+        viewMenu->addSeparator(); install_depth_map_controls(m_session.get(), this, viewMenu); install_language_controls(this, viewMenu, m_settingsFile); install_theme_controls(this, viewMenu, m_settingsFile); install_exclude_controls(this, viewMenu, [this](const QList<int>& e) { return applyStackExclusions(e); }, [this]() { return m_stackList ? m_stackList->currentRow() : -1; });
 
         QMenu* renderMenu = menuBar()->addMenu(QString("&Render"));
         QAction* startAction = new QAction(QString("&Start Render"), this);
@@ -1895,6 +1914,7 @@ private:
     QComboBox* m_format = nullptr;
     QSpinBox* m_quality = nullptr;
     QStringList m_stackPaths;
+    QList<int> m_excludedFrames;
     QPushButton* m_startButton = nullptr;
     QPushButton* m_cancelButton = nullptr;
     QPushButton* m_exportButton = nullptr;
