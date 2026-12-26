@@ -116,6 +116,13 @@ void of_lp_gather_normalized_detail_band_py(ConstAnyCpuArray fine_stack, ConstAn
     lp::gather_normalized_detail_band(fv, cv, wv, x0v, x1v, fxv, y0v, y1v, fyv, ov, rs, re);
 }
 
+void of_lp_raw_preview_gamma_bgr_py(ConstAnyCpuArray src_rgb, AnyCpuArray dst_bgr,
+                                    float inv_gamma, float toe_slope, int num_threads) {
+    const lp::LpView sv = make_lp_view(src_rgb), dv = make_lp_view(dst_bgr);
+    nb::gil_scoped_release release;
+    lp::raw_preview_gamma_bgr(sv, dv, inv_gamma, toe_slope, num_threads);
+}
+
 }  // namespace
 
 void register_live_preview_kernels(nb::module_& m) {
@@ -127,6 +134,9 @@ void register_live_preview_kernels(nb::module_& m) {
     m.def("of_lp_gather_normalized_detail_band", &of_lp_gather_normalized_detail_band_py);
     m.def("of_lp_weber_response", &of_lp_weber_response_py);
     m.def("of_lp_detail_energy_half", &of_lp_detail_energy_half_py);
+    m.def("of_lp_raw_preview_gamma_bgr", &of_lp_raw_preview_gamma_bgr_py,
+          nb::arg("src_rgb"), nb::arg("dst_bgr"), nb::arg("inv_gamma"), nb::arg("toe_slope"),
+          nb::arg("num_threads") = 0);
 }
 
 }  // namespace openfocus

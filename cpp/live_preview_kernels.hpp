@@ -44,4 +44,9 @@ void weber_response(const LpView& gray, const LpView& expected, const LpView& ou
 // both float32 in the reference reduction order. The 5x5 blur stays in Python.
 void detail_energy_half(const LpView& gray, const LpView& out);
 
+// Raw-develop preview gamma/toe conversion: float32 RGB [0, 1] (H, W, 3) to
+// uint8 BGR (H, W, 3), matching core/raw_develop.py::_render_from_linear_entry.
+void raw_preview_gamma_bgr(const LpView& src_rgb, const LpView& dst_bgr,
+                           float inv_gamma, float toe_slope, int num_threads = 0);
+
 }  // namespace openfocus::lp

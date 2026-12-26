@@ -197,6 +197,30 @@ def test_external_dng_converter_validation_invocation_and_fallback(tmp_path, mon
     assert exited == [True]
 
 
+@pytest.mark.parametrize("output_color", OUTPUT_COLOR_SPACES)
+@pytest.mark.parametrize("auto_bright", [False, True])
+def test_render_from_linear_entry_native_gamma_matches_fallback(
+    monkeypatch, output_color, auto_bright,
+):
+    from core import _native
+    mod = _native.load_native()
+    if mod is None or not hasattr(mod, "of_lp_raw_preview_gamma_bgr"):
+        pytest.skip("Native raw preview gamma kernel not built")
+    rng = np.random.default_rng(1207)
+    linear = rng.random((37, 53, 3), dtype=np.float32)
+    linear[0, 0] = 0.0
+    linear[-1, -1] = 1.0
+    weights = np.array([1.1, 1.0, 0.9], dtype=np.float64)
+    entry = rd._LinearPreviewEntry(linear, np.eye(3), weights, weights.copy(), weights.copy())
+    settings = RawDevelopSettings(output_color=output_color, auto_bright=auto_bright, exposure_ev=0.7)
+    native = rd._render_from_linear_entry(entry, settings)
+    monkeypatch.setattr(_native, "load_native", lambda: None)
+    fallback = rd._render_from_linear_entry(entry, settings)
+    assert native.dtype == fallback.dtype == np.uint8
+    assert native.shape == fallback.shape
+    assert native.tobytes() == fallback.tobytes()
+
+
 def test_raw_develop_loader_linear_preview_and_actual_pixels(tmp_path, monkeypatch):
     from core import resource_policy
     from utils import linear_dng
