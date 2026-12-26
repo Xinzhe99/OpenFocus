@@ -4,9 +4,11 @@
 #include <QDateTime>
 #include <QDir>
 #include <QFile>
+#include <QFileDialog>
 #include <QFileInfo>
 #include <QFileSystemWatcher>
 #include <QTimer>
+#include <QWidget>
 
 #include <algorithm>
 #include <utility>
@@ -92,6 +94,12 @@ QStringList list_tiff_files(const QDir& dir, qint64 settleMs, qint64 nowMs) {
 }
 
 }  // namespace
+
+QString choose_watch_folder(QWidget* parent, const QString& startDir) {
+    const QString dir = QFileDialog::getExistingDirectory(parent, QString("Watch Folder"),
+        startDir.isEmpty() ? QDir::homePath() : startDir);
+    return dir.isEmpty() ? QString() : QDir(dir).absolutePath();
+}
 
 WatchScanResult scan_watch_folder(const QString& folder, qint64 min_file_age_ms) {
     WatchScanResult result;

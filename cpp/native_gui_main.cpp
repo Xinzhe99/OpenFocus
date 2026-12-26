@@ -40,8 +40,8 @@
 #include <QLabel>
 #include <QProgressBar>
 #include <QStatusBar>
-#include <QMenuBar>
 #include <QMenu>
+#include <QMenuBar>
 #include <QAction>
 #include <QShortcut>
 #include <QKeySequence>
@@ -73,6 +73,7 @@
 
 #include "native_gui_batch.hpp"
 #include "native_gui_canvas.hpp"
+#include "native_gui_profiles.hpp"
 #include "native_gui_support.hpp"
 #include "native_gui_watch.hpp"
 #include "openfocus_c_api.h"
@@ -892,14 +893,10 @@ public:
 
     void chooseWatchFolder() {
         if (!m_watchController) return;
-        const QString start = !m_watchController->folder().isEmpty()
-            ? m_watchController->folder() : m_lastOpenDir;
-        const QString dir = QFileDialog::getExistingDirectory(this, QString("Watch Folder"),
-            start.isEmpty() ? QDir::homePath() : start);
+        const QString dir = choose_watch_folder(this, m_watchController->folder().isEmpty() ? m_lastOpenDir : m_watchController->folder());
         if (dir.isEmpty()) return;
-        const QString absolute = QDir(dir).absolutePath();
-        m_watchController->setFolder(absolute);
-        m_lastOpenDir = absolute;
+        m_watchController->setFolder(dir);
+        m_lastOpenDir = dir;
     }
 
     void chooseBatchOutputDir() {
@@ -1370,12 +1367,7 @@ public:
             return true;
         }
         WatchSmokeHooks watchHooks;
-        watchHooks.verifyQueued = [this]() {
-            return m_batchJobs.size() == 2
-                && std::all_of(m_batchJobs.begin(), m_batchJobs.end(), [](const BatchJob& job) {
-                       return job.status == BatchJobState::Queued && !job.outputPath.isEmpty()
-                           && !job.inputs.isEmpty(); });
-        };
+        watchHooks.verifyQueued = [this]() { return batch_jobs_queued(m_batchJobs, 2); };
         if (settingsCheck) {
             watchHooks.saveReload = [this]() {
                 saveSettings();
@@ -1392,7 +1384,15 @@ public:
             QCoreApplication::exit(2);
             return true;
         }
-        std::printf("native-gui smoke ok frames=%d source=%u rgba=%u export=ok export_png=ok export_qt=ok project=ok crop=ok reset=ok batch=ok watch=ok%s\n",
+        QString profileError;
+        const bool profilesOk = run_profiles_smoke(ProfileControls{m_method, m_radius, m_feather,
+            m_smoothing, m_align, m_exposure, m_threads, m_format, m_quality},
+            QFileInfo(paths.at(0)).absoluteFilePath() + ".gui-smoke-profiles.ini", &profileError);
+        if (!profilesOk) {
+            std::fprintf(stderr, "smoke: settings profiles failed%s%s\n", profileError.isEmpty() ? "" : ": ", qPrintable(profileError));
+            QCoreApplication::exit(2); return true;
+        }
+        std::printf("native-gui smoke ok frames=%d source=%u rgba=%u export=ok export_png=ok export_qt=ok project=ok crop=ok reset=ok batch=ok watch=ok profiles=ok%s\n",
                     static_cast<int>(state.total_frames),
                     static_cast<unsigned>(sourceChecksum),
                     static_cast<unsigned>(checksum),
@@ -1743,6 +1743,7 @@ private:
         root->addWidget(side);
         root->addWidget(m_canvas, 1);
         setCentralWidget(central);
+        m_profiles = new ProfileController(m_settingsFile, ProfileControls{m_method, m_radius, m_feather, m_smoothing, m_align, m_exposure, m_threads, m_format, m_quality}, this);
 
         QMenu* fileMenu = menuBar()->addMenu(QString("&File"));
         QAction* openFilesAction = new QAction(QString("&Open Files..."), this);
@@ -1810,6 +1811,7 @@ private:
         QAction* resetAction = new QAction(QString("Reset &Parameters"), this);
         connect(resetAction, &QAction::triggered, this, [this]() { resetParameters(); });
         renderMenu->addAction(resetAction);
+        m_profiles->addToMenu(renderMenu);
         QAction* batchAction = new QAction(QString("Batch / &Watch Queue..."), this);
         connect(batchAction, &QAction::triggered, this, [this]() { openBatchDialog(); });
         renderMenu->addAction(batchAction);
@@ -1971,6 +1973,7 @@ private:
     QList<BatchJob> m_batchJobs;
     BatchWorker* m_batchRunner = nullptr;
     WatchFolderController* m_watchController = nullptr;
+    ProfileController* m_profiles = nullptr;
     QString m_batchOutputDir;
     bool m_batchActive = false;
 };

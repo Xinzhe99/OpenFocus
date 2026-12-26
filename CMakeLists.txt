@@ -205,6 +205,8 @@ if(OPENFOCUS_BUILD_NATIVE_GUI)
     cpp/native_gui_batch.hpp
     cpp/native_gui_canvas.cpp
     cpp/native_gui_canvas.hpp
+    cpp/native_gui_profiles.cpp
+    cpp/native_gui_profiles.hpp
     cpp/native_gui_support.hpp
     cpp/native_gui_watch.cpp
     cpp/native_gui_watch.hpp

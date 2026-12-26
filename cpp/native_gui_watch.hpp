@@ -10,6 +10,7 @@
 
 class QFileSystemWatcher;
 class QTimer;
+class QWidget;
 
 namespace openfocus::native_gui {
 
@@ -30,6 +31,8 @@ struct WatchScanResult {
 // outputs, hidden/temp files, symlinks, empty files, and files newer than
 // min_file_age_ms are ignored. Keys are stable/case-normalized on Windows.
 WatchScanResult scan_watch_folder(const QString& folder, qint64 min_file_age_ms = 0);
+
+QString choose_watch_folder(QWidget* parent, const QString& startDir);
 
 class WatchFolderController final : public QObject {
     Q_OBJECT
