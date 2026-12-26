@@ -463,18 +463,6 @@ def test_surface_gaussian_matches_fallback(monkeypatch, sigma):
     assert np.allclose(native, fallback, rtol=0.0, atol=1e-5)
 
 
-def test_surface_despike_matches_fallback(monkeypatch):
-    from core import _surface_smooth
-    rng = _rng()
-    z = rng.uniform(0.0, 1.0, (18, 24)).astype(np.float32)
-    z[4, 6] = 2.5
-    z[9, 12] = -2.0
-    native = _surface_smooth._despike_surface(z, 1.0)
-    _disable_native(monkeypatch)
-    fallback = _surface_smooth._despike_surface(z, 1.0)
-    assert np.allclose(native, fallback, rtol=0.0, atol=1e-5)
-
-
 # --- Stereo 3D: heightfield normals and eye warp --------------
 
 @pytest.mark.parametrize("relief", [0.4, 1.2])

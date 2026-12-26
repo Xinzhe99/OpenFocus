@@ -527,9 +527,11 @@ def smooth_index_map(
             despike=bool(despike),
             confidence=confidence,
         )
-        valid = np.isfinite(out)
-        if valid.any():
+        if np.isinf(out).any():
+            valid = np.isfinite(out)
             out[valid] = np.clip(out[valid], 0.0, 1.0)
+        else:
+            np.clip(out, 0.0, 1.0, out=out)
         return out
     m = index01.astype(np.float32)
     if strength <= 0:
