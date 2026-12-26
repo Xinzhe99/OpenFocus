@@ -79,6 +79,7 @@
 #include "native_gui_outputs.hpp"
 #include "native_gui_depth.hpp"
 #include "native_gui_profiles.hpp"
+#include "native_gui_psd.hpp"
 #include "native_gui_support.hpp"
 #include "native_gui_tone.hpp"
 #include "native_gui_watch.hpp"
@@ -239,7 +240,7 @@ public:
         h.renderStart = [this](bool preview, ControlErrorInfo* e) { if (preview) { e->code = QStringLiteral("invalid_argument"); e->message = QStringLiteral("Preview renders are not supported by the native GUI."); return false; } if (m_batchActive) { e->code = QStringLiteral("busy"); e->message = QStringLiteral("A batch is running"); return false; } of_session_render_state_t s{}; if (m_session) of_session_get_render_state(m_session.get(), &s); if (s.state == OF_SESSION_STATE_RUNNING) { e->code = QStringLiteral("busy"); e->message = QStringLiteral("A render is already running"); e->hint = QStringLiteral("Wait for render.state to leave 'rendering' or call render.cancel."); return false; } if (!m_session || m_frameCount < 2) { e->message = QStringLiteral("At least two usable frames are required"); e->hint = QStringLiteral("Load a stack or include more frames first."); return false; } if (!startRender()) { e->message = m_lastControlError.isEmpty() ? QStringLiteral("Render did not start") : m_lastControlError; return false; } return true; };
         h.renderCancel = [this](bool* cancelling, ControlErrorInfo*) { of_session_render_state_t s{}; const bool running = m_session && of_session_get_render_state(m_session.get(), &s) == OF_STATUS_OK && s.state == OF_SESSION_STATE_RUNNING; if (running) cancelRender(); if (cancelling) *cancelling = running; return true; };
         h.outputSelect = [this](int index, ControlErrorInfo* e) { if (m_outputs && m_outputs->selectOutputAt(index)) return true; e->code = QStringLiteral("not_found"); e->message = QStringLiteral("No output at index %1").arg(index); return false; };
-        h.outputExport = [this](int index, const QString& path, QString* written, ControlErrorInfo* e) { if (!m_outputs) { e->message = QStringLiteral("No output available"); return false; } QString err; const bool ok = m_outputs->exportAt(index, path, m_format ? m_format->currentIndex() : 0, m_quality ? m_quality->value() : 90, m_cropActive, m_cropX, m_cropY, m_cropW, m_cropH, &err); if (!ok) { e->message = err.isEmpty() ? QStringLiteral("Export failed") : err; return false; } if (written) *written = QFileInfo(path).absoluteFilePath(); return true; };
+        h.outputExport = [this](int index, const QString& path, QString* written, ControlErrorInfo* e) { if (!m_outputs) { e->message = QStringLiteral("No output available"); return false; }     QString err; const bool ok = m_outputs->exportAt(index, path, export_format_code(m_format), m_quality ? m_quality->value() : 90, m_cropActive, m_cropX, m_cropY, m_cropW, m_cropH, &err); if (!ok) { e->message = err.isEmpty() ? QStringLiteral("Export failed") : err; return false; } if (written) *written = QFileInfo(path).absoluteFilePath(); return true; };
         h.projectSave = [this](const QString& path, QString* savedPath, ControlErrorInfo* e) { const bool prev = m_silent; m_silent = true; m_lastControlError.clear(); const bool ok = saveProjectTo(path); m_silent = prev; if (!ok) { e->message = m_lastControlError.isEmpty() ? QStringLiteral("Project was not saved") : m_lastControlError; return false; } m_projectPath = path; m_projectDirty = false; if (savedPath) *savedPath = path; return true; };
         h.projectOpen = [this](const QString& path, bool, ControlErrorInfo* e) { const bool prev = m_silent; m_silent = true; m_lastControlError.clear(); const bool ok = loadProjectFrom(path); m_silent = prev; if (!ok) { e->message = m_lastControlError.isEmpty() ? QStringLiteral("Project is invalid") : m_lastControlError; return false; } m_projectPath = path; m_projectDirty = false; ++m_loadId; m_loadBaseline = static_cast<int>(m_stackPaths.size()); m_loadFinished = true; m_loadError.clear(); return true; };
         return h;
@@ -810,19 +811,20 @@ public:
             return;
         }
         QString defaultSuffix = QString(".tif");
-        switch (m_format ? m_format->currentIndex() : 0) {
+        switch (export_format_code(m_format)) {
             case 1: defaultSuffix = QString(".png"); break;
             case 2: defaultSuffix = QString(".jpg"); break;
             case 3: defaultSuffix = QString(".bmp"); break;
             case 4: defaultSuffix = QString(".webp"); break;
+            case 5: defaultSuffix = QString(".psd"); break;
             default: break;
         }
         QString path = QFileDialog::getSaveFileName(this,
             translate_text(QString("Export Output Image")),
             m_lastSaveDir.isEmpty() ? QDir::homePath() : m_lastSaveDir,
-            QString("All images (*.tif *.tiff *.png *.jpg *.jpeg *.bmp *.webp);;"
+            QString("All images (*.tif *.tiff *.png *.jpg *.jpeg *.bmp *.webp *.psd);;"
                     "TIFF image (*.tif *.tiff);;PNG image (*.png);;JPEG image (*.jpg *.jpeg);;"
-                    "BMP image (*.bmp);;WebP image (*.webp);;All files (*)"));
+                    "BMP image (*.bmp);;WebP image (*.webp);;PSD image (*.psd);;All files (*)"));
         if (path.isEmpty()) return;
         if (QFileInfo(path).suffix().isEmpty()) path += defaultSuffix;
         if (exportTo(path)) m_lastSaveDir = QFileInfo(path).absolutePath();
@@ -831,7 +833,7 @@ public:
     bool exportTo(const QString& path) {
         if (!m_session || !m_outputReady) return false;
         QString exportError;
-        if (m_outputs && m_outputs->exportSelected(path, m_format ? m_format->currentIndex() : 0,
+        if (m_outputs && m_outputs->exportSelected(path, export_format_code(m_format),
                 m_quality ? m_quality->value() : 90, m_cropActive, m_cropX, m_cropY, m_cropW, m_cropH,
                 &exportError)) return true;
         if (!exportError.isEmpty()) error(QString("Export failed"), exportError);
@@ -842,7 +844,7 @@ public:
         of_fuse_options_t fuse{};
         captureFuseOptions(&fuse);
         return batch_job_snapshot(inputs,
-            m_format ? m_format->currentIndex() : 0,
+            export_format_code(m_format),
             m_quality ? m_quality->value() : 90,
             m_cropActive && m_cropW > 0 && m_cropH > 0,
             m_cropX, m_cropY, m_cropW, m_cropH, fuse, tone_settings_for_snapshot(m_session.get()), annotation_snapshot(this), scalebar_snapshot(this), brush_snapshot(this), excludedFrames);
@@ -1311,6 +1313,7 @@ public:
         if (!run_annotation_smoke_or_exit(this, [this](const QString& path) { return exportTo(path); }, QFileInfo(paths.at(0)).absoluteFilePath() + QString(".gui-smoke-annotation"))) return true;
         if (!run_scalebar_smoke_or_exit(this, [this](const QString& path) { return exportTo(path); }, QFileInfo(paths.at(0)).absoluteFilePath() + QString(".gui-smoke-scalebar"), paths)) return true;
         if (!run_brush_smoke_or_exit(this, [this](const QString& path) { return exportTo(path); }, QFileInfo(paths.at(0)).absoluteFilePath() + QString(".gui-smoke-brush"), paths)) return true;
+        if (!run_psd_smoke_or_exit(this, m_format, 5, [this](const QString& path) { return exportTo(path); }, QFileInfo(paths.at(0)).absoluteFilePath() + QStringLiteral(".gui-smoke-psd"))) { std::fprintf(stderr, "smoke: psd export failed\n"); QCoreApplication::exit(2); return true; }
         QString projectPath = QFileInfo(paths.at(0)).absoluteFilePath() + ".gui-smoke.ofproj";
         const bool keepProject = qEnvironmentVariableIsSet("OPENFOCUS_NATIVE_GUI_SMOKE_PROJECT");
         if (keepProject) {
@@ -1399,7 +1402,7 @@ public:
         if (!run_tone_smoke_or_exit(m_session.get(), QFileInfo(paths.at(0)).absoluteFilePath() + QString(".gui-smoke-tone.png"))) return true;
         run_i18n_smoke_or_exit(this, QFileInfo(paths.at(0)).absoluteFilePath() + QString(".gui-smoke-i18n.ini")); if (!run_render_settings_smoke_or_exit(m_renderSettings, QFileInfo(projectPath).absoluteFilePath() + QString(".render-settings-smoke.ini"), [this]() { of_fuse_options_t opts{}; captureFuseOptions(&opts); return opts; })) return true;
         if (!run_theme_smoke_or_exit(this, QFileInfo(paths.at(0)).absoluteFilePath() + QString(".gui-smoke-theme.ini"))) return true;
-        std::printf("native-gui smoke ok frames=%d source=%u rgba=%u export=ok export_png=ok export_qt=ok project=ok render=ok crop=ok reset=ok batch=ok watch=ok depth=ok profiles=ok tone=ok i18n=ok annotation=ok theme=ok exclude=ok scalebar=ok outputs=ok brush=ok%s\n",
+        std::printf("native-gui smoke ok frames=%d source=%u rgba=%u export=ok export_png=ok export_qt=ok project=ok render=ok crop=ok reset=ok batch=ok watch=ok depth=ok profiles=ok tone=ok i18n=ok annotation=ok theme=ok exclude=ok scalebar=ok outputs=ok psd=ok brush=ok%s\n",
                     static_cast<int>(state.total_frames),
                     static_cast<unsigned>(sourceChecksum),
                     static_cast<unsigned>(checksum),
@@ -1662,9 +1665,11 @@ private:
         QStringList formats;
         formats << "TIFF" << "PNG" << "JPEG" << "BMP";
         if (QImageWriter::supportedImageFormats().contains("webp")) formats << "WebP";
+        formats << "PSD";
         m_format->addItems(formats);
+        m_format->setItemData(m_format->findText("PSD"), 5);
         m_format->setCurrentIndex(0);
-        m_format->setToolTip("Export format: TIFF/PNG are lossless; JPEG/BMP/WebP are 8-bit.");
+        m_format->setToolTip("Export format: TIFF/PNG are lossless; JPEG/BMP/WebP/PSD are 8-bit.");
         form->addRow(QString("Export format"), m_format);
         m_quality = new QSpinBox(side);
         m_quality->setRange(1, 100);
@@ -1750,7 +1755,7 @@ private:
             [this](const QString& text) { if (m_statusLabel) set_localized_text(m_statusLabel, text); },
             [this]() { exportImage(); },
             [this](const QString& folder, QString* exportError) {
-                return m_outputs->exportAll(folder, m_format ? m_format->currentIndex() : 0,
+                return m_outputs->exportAll(folder, export_format_code(m_format),
                     m_quality ? m_quality->value() : 90, m_cropActive, m_cropX, m_cropY, m_cropW, m_cropH,
                     exportError);
             },

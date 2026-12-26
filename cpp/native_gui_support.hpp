@@ -1,6 +1,7 @@
 #pragma once
 
 #include <QByteArray>
+#include <QComboBox>
 #include <QCoreApplication>
 #include <QDir>
 #include <QFile>
@@ -20,6 +21,12 @@
 #include <vector>
 
 namespace openfocus::native_gui {
+
+inline int export_format_code(const QComboBox* combo) {
+    if (!combo) return 0;
+    const QVariant data = combo->currentData();
+    return data.isValid() ? data.toInt() : combo->currentIndex();
+}
 
 inline QString settings_file() {
     if (qEnvironmentVariableIsSet("OPENFOCUS_NATIVE_GUI_SETTINGS")) {

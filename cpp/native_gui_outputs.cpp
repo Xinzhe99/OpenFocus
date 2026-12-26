@@ -99,7 +99,8 @@ QString normalizeFormat(QString effective) {
     }
     if (effective == QStringLiteral("tiff")) return QStringLiteral("tif");
     if (effective == QStringLiteral("tif") || effective == QStringLiteral("png")
-            || effective == QStringLiteral("bmp") || effective == QStringLiteral("webp")) {
+            || effective == QStringLiteral("bmp") || effective == QStringLiteral("webp")
+            || effective == QStringLiteral("psd")) {
         return effective;
     }
     return {};
@@ -461,6 +462,7 @@ QString OutputController::formatFromIndex(int index) {
         case 2: return QStringLiteral("jpg");
         case 3: return QStringLiteral("bmp");
         case 4: return QStringLiteral("webp");
+        case 5: return QStringLiteral("psd");
         default: return QStringLiteral("tif");
     }
 }
@@ -471,6 +473,7 @@ QString OutputController::extensionFromIndex(int index) {
         case 2: return QStringLiteral("jpg");
         case 3: return QStringLiteral("bmp");
         case 4: return QStringLiteral("webp");
+        case 5: return QStringLiteral("psd");
         default: return QStringLiteral("tif");
     }
 }
@@ -794,7 +797,7 @@ bool OutputController::exportAt(int index, const QString& path, int formatIndex,
         if (error) *error = QStringLiteral("Could not render the full-resolution output image.");
         return false;
     }
-    if (overlaysActive(m_parent) || format == QStringLiteral("tif")) {
+    if (overlaysActive(m_parent) || format == QStringLiteral("tif") || format == QStringLiteral("psd")) {
         if (!write_annotated_image(image, absolute, format, quality)) {
             if (error) *error = QStringLiteral("Could not write annotated output image.");
             return false;

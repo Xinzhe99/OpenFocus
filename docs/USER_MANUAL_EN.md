@@ -2123,6 +2123,13 @@ Native project save/load writes Python v4 defaults and rejects non-default
 project fields it cannot preserve (including retouch/recovery data) instead of
 silently dropping them; `native_gui_tone`/`native_gui_brush` settings are
 native-only and are ignored by the PyQt desktop.
+Native GUI export also offers **PSD** (Ctrl+E, Outputs export, export-all, and
+batch snapshots): a flat 8-bit RGB Adobe PSD v1 with one visible merged layer
+and PackBits/RLE layer and merged composite data. Active brush, watermark, and
+scale-bar overlays are composed before writing; invalid/grayscale outputs are
+rejected. This native subset intentionally omits the Python exporter's
+multi-layer winner masks, per-layer feathered masks, ICC/EXIF/XMP resources,
+and PSB output.
 `openfocus describe` and `version` need no input.
 The agent-facing workflow is documented in
 [AGENT_CONTROL_SPEC.md](./AGENT_CONTROL_SPEC.md) and

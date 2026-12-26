@@ -226,6 +226,8 @@ if(OPENFOCUS_BUILD_NATIVE_GUI)
     cpp/native_gui_i18n.hpp
     cpp/native_gui_profiles.cpp
     cpp/native_gui_profiles.hpp
+    cpp/native_gui_psd.cpp
+    cpp/native_gui_psd.hpp
     cpp/native_gui_project_guard.cpp
     cpp/native_gui_project_guard.hpp
     cpp/native_gui_render_settings.cpp

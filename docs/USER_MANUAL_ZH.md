@@ -1566,6 +1566,11 @@ openfocus retouch replay CHECKPOINT --base BASE --sources … --output RESULT
 原生项目保存/加载会写入 Python v4 默认值，并拒绝无法保留的非默认项目
 字段（包括修饰/恢复数据），避免静默丢失；`native_gui_tone`/`native_gui_brush`
 设置仅属于原生前端，PyQt 桌面会忽略它们。
+原生前端导出也提供 **PSD**（Ctrl+E、输出列表导出、全部导出和批处理快照）：
+平面 8 位 RGB Adobe PSD v1，包含一个可见合并图层以及 PackBits/RLE 压缩的图层
+与合并合成数据。启用的画笔、水印和比例尺叠加会在写入前合成；灰度或无效输出会被
+拒绝。该原生子集不包含 Python 导出器的多层优胜者遮罩、逐层羽化遮罩、
+ICC/EXIF/XMP 资源以及 PSB 输出。
 `openfocus describe` 与 `version` 不需要输入。面向 Agent 的流程见
 [AGENT_CONTROL_SPEC.md](./AGENT_CONTROL_SPEC.md) 和
 `skills/openfocus-control/SKILL.md`；桌面版启动时会自动开启受令牌保护的本地 Agent 通道。
