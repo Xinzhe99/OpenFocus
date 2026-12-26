@@ -119,15 +119,22 @@ def system_facts() -> dict:
     from importlib import metadata
     import platform
     from utils import memory
-    from utils.platform_utils import cached_compute_gpu
+    from utils.platform_utils import cached_compute_gpu, physical_core_count
+    from utils.runtime_limits import NATIVE_THREAD_ENV_VARS
     gpu = cached_compute_gpu()
+    try:
+        physical_cores = physical_core_count()
+    except Exception:
+        physical_cores = 0
     facts = {
         "OpenFocus": app_display_version(),
         "date": datetime.datetime.now().isoformat(timespec="seconds"),
         "session": session_id(), "pid": os.getpid(),
         "platform": platform.platform(), "machine": platform.machine(),
         "python": sys.version.split()[0], "frozen": bool(getattr(sys, "frozen", False)),
-        "cpu_count": os.cpu_count(), "log": str(session_log_path()),
+        "cpu_count": os.cpu_count(), "physical_cores": physical_cores,
+        "native_thread_env": {name: os.environ[name] for name in NATIVE_THREAD_ENV_VARS if name in os.environ},
+        "log": str(session_log_path()),
         "ram": (f"{memory.total_memory_bytes() / 1024 ** 3:.1f} GB total, "
                 f"{memory.available_memory_bytes() / 1024 ** 3:.1f} GB free"),
         "gpu (neural acceleration)": gpu if gpu is not None else "not checked",

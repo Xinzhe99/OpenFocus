@@ -8,7 +8,7 @@ from contextlib import contextmanager
 from constants import CLI_SUBCOMMANDS, app_display_version, RESOURCE_PREFERENCE_DEFAULT
 
 # Must precede numpy/torch imports so MKL and torch OpenMP runtimes coexist.
-os.environ.setdefault("KMP_DUPLICATE_LIB_OK", "TRUE")
+from utils.runtime_limits import configure_native_thread_env; configure_native_thread_env()
 
 # Windowed PyInstaller builds may set streams to None even with inherited handles.
 def _is_cli_invocation(argv):
