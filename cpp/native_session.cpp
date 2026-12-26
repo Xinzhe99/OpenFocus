@@ -1252,6 +1252,17 @@ void NativeSession::set_stack_paths(const std::vector<std::string>& raw_paths) {
         }
     }
 
+    install_stack(std::move(expanded), std::move(infos), std::move(specs), width, height, bps);
+}
+
+void NativeSession::install_stack(
+    std::vector<std::string> paths,
+    std::vector<openfocus::native_cli::TiffImageInfo> infos,
+    std::vector<openfocus::TiffFrameSpec> specs,
+    uint32_t width,
+    uint32_t height,
+    uint16_t bps
+) {
     // Stage 2: cancel & deterministically join any in-flight render before replacing stack state.
     cancel_render();
     std::lock_guard<std::mutex> tlock(thread_mutex_);
@@ -1261,7 +1272,7 @@ void NativeSession::set_stack_paths(const std::vector<std::string>& raw_paths) {
 
     // Stage 3: atomically install new stack and reset stale output / pyramids.
     std::lock_guard<std::mutex> lock(mutex_);
-    stack_paths_ = std::move(expanded);
+    stack_paths_ = std::move(paths);
     stack_infos_ = std::move(infos);
     stack_specs_ = std::move(specs);
     stack_width_ = width;
@@ -1287,6 +1298,88 @@ void NativeSession::set_stack_paths(const std::vector<std::string>& raw_paths) {
         std::lock_guard<std::mutex> plock(pyramid_mutex_);
         clear_pyramids_locked(gen);
     }
+}
+
+void NativeSession::set_stack_rgb_frames(
+    const std::vector<std::shared_ptr<const std::vector<uint8_t>>>& frames,
+    uint32_t width,
+    uint32_t height,
+    uint16_t bits_per_sample,
+    const std::vector<std::string>& source_paths
+) {
+    if (frames.empty()) {
+        if (!source_paths.empty()) {
+            throw std::invalid_argument("source paths require at least one RGB frame");
+        }
+        install_stack({}, {}, {}, 0u, 0u, 0u);
+        return;
+    }
+    if (frames.size() > 65536u) {
+        throw std::invalid_argument("stack exceeds maximum of 65536 frames");
+    }
+    if (width == 0u || height == 0u || width > 65536u || height > 65536u) {
+        throw std::invalid_argument("RGB frame dimensions must be in 1..65536");
+    }
+    if (bits_per_sample != 8u && bits_per_sample != 16u) {
+        throw std::invalid_argument("RGB frames must be 8-bit or 16-bit");
+    }
+    if (!source_paths.empty() && source_paths.size() != frames.size()) {
+        throw std::invalid_argument("source paths must be empty or match the RGB frame count");
+    }
+    const uint64_t itemsize = static_cast<uint64_t>(bits_per_sample / 8u);
+    const uint64_t row_bytes = static_cast<uint64_t>(width) * 3u * itemsize;
+    if (row_bytes == 0u
+            || static_cast<uint64_t>(height) > std::numeric_limits<uint64_t>::max() / row_bytes) {
+        throw std::invalid_argument("RGB frame byte size overflow");
+    }
+    const uint64_t expected_bytes = row_bytes * static_cast<uint64_t>(height);
+    if (expected_bytes > (uint64_t{2} << 30)) {
+        throw std::invalid_argument("RGB frame exceeds 2 GiB in-memory limit");
+    }
+
+    std::vector<std::string> paths;
+    std::vector<openfocus::native_cli::TiffImageInfo> infos;
+    std::vector<openfocus::TiffFrameSpec> specs;
+    paths.reserve(frames.size());
+    infos.reserve(frames.size());
+    specs.reserve(frames.size());
+    for (size_t i = 0u; i < frames.size(); ++i) {
+        if (!frames[i] || frames[i]->size() != expected_bytes) {
+            throw std::invalid_argument(
+                "RGB frame " + std::to_string(i) + " byte size mismatch");
+        }
+        const std::string label = source_paths.empty()
+            ? ("frame_" + std::to_string(i))
+            : source_paths[i];
+        if (label.empty()) {
+            throw std::invalid_argument("RGB source path entries must be non-empty strings");
+        }
+        openfocus::native_cli::TiffImageInfo info{};
+        info.path = label;
+        info.file_size = expected_bytes;
+        info.width = width;
+        info.height = height;
+        info.bits_per_sample = bits_per_sample;
+        info.uniform_bits_per_sample = true;
+        info.samples_per_pixel = 3u;
+        info.photometric = 2u;
+        info.compression = 1u;
+        info.planar_config = 1u;
+        info.predictor = 1u;
+        info.sample_format = 1u;
+        info.orientation = 1u;
+        info.rows_per_strip = height;
+        info.strip_offsets = {0u};
+        info.strip_byte_counts = {expected_bytes};
+        info.total_strip_bytes = expected_bytes;
+        auto spec = openfocus::native_cli::make_tiff_frame_spec(info, /*swap_rb=*/false);
+        spec.memory = frames[i];
+        paths.push_back(label);
+        infos.push_back(std::move(info));
+        specs.push_back(std::move(spec));
+    }
+    install_stack(std::move(paths), std::move(infos), std::move(specs),
+                  width, height, bits_per_sample);
 }
 
 size_t NativeSession::frame_count() const noexcept {

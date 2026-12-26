@@ -13,7 +13,7 @@
 #include <stdint.h>
 
 #define OF_C_API_VERSION_MAJOR 1
-#define OF_C_API_VERSION_MINOR 7
+#define OF_C_API_VERSION_MINOR 8
 #define OF_C_API_VERSION_PATCH 0
 
 #if defined(_WIN32) || defined(__CYGWIN__)
@@ -535,6 +535,33 @@ OF_API of_status_t of_session_set_stack_paths(
     of_session_t* session,
     const char* const* paths,
     int32_t count
+);
+
+/*
+ * Replaces the session's loaded stack with `count` pre-decoded packed RGB
+ * frames held in caller memory (additive since C ABI 1.8.0). Every frame is
+ * a tightly packed chunky RGB buffer of `frame_bytes[i]` bytes with
+ * width * height * 3 * (bits_per_sample / 8) bytes, in native host byte order
+ * (8-bit RGB or native-endian uint16 RGB; no alpha, no row padding). All frames
+ * must share width, height and bits_per_sample (8 or 16; dimensions 1..65536).
+ * The ABI validates arguments, copies each payload into session-owned memory
+ * before returning (the caller may free/reuse buffers immediately), cancels and
+ * joins any active render, and resets stale outputs/pyramids.
+ * `source_paths` is optional: NULL/omitted uses synthetic frame_N labels, or a
+ * `count`-entry array of non-empty UTF-8 original labels (e.g. source files).
+ * Passing count == 0 clears the stack cleanly (all other arguments ignored).
+ * Returns OF_STATUS_INVALID_ARG for invalid arguments/unsupported dimensions or
+ * bit depth, and OF_STATUS_UNSUPPORTED/IO_ERROR/INTERNAL as translated.
+ */
+OF_API of_status_t of_session_set_stack_rgb(
+    of_session_t* session,
+    int32_t count,
+    const uint8_t* const* frames,
+    const uint64_t* frame_bytes,
+    uint32_t width,
+    uint32_t height,
+    uint16_t bits_per_sample,
+    const char* const* source_paths
 );
 
 /* Returns the number of loaded frames in session, or 0 if session is NULL. */

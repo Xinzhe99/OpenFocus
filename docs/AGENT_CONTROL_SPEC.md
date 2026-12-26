@@ -114,6 +114,17 @@ Native `stack.load` accepts `folder` or explicit `files` with `scale:1`,
 `append:false`, and `linear_raw:false`; loading runs synchronously on the GUI
 thread, increments `load_id`, and reports `finished:true` in `stack.frames`
 with `load.error` on a failed path decode while retaining the previous stack.
+Native `stack.load` also accepts PNG, JPEG, BMP, and WebP raster stacks (and
+mixed TIFF+raster stacks): 8-bit RGB/grayscale frames or exact 16-bit
+RGBX64/Grayscale16 (or fully opaque RGBA64) are decoded through Qt
+`QImageReader` and installed with the original source paths, without temp TIFF
+files; alpha/transparent images, unknown extensions, corrupt images, and
+dimension/frame-size mismatches fail with `load.error` while retaining the
+previous stack. Format coverage follows the linked Qt runtime's image plugins
+(PNG/JPEG/BMP are available in the bundled runtime; WebP and mixed
+TIFF+raster decoding require Qt WebP/TIFF plugins and otherwise fail clearly).
+Folder loads expand TIFF and raster extensions together in natural order. Native `project.open` and `project.save` remain TIFF-only and
+reject raster sources clearly; the watch-folder scanner also remains TIFF-only.
 `stack.include` validates every index before mutation. `method.set` and
 `method.parameters` cover native OpenFocus A/B/C (`radius`, `smoothing`,
 `feather`); `align.set` covers `none`/`ecc`/`openfocus` without alignment

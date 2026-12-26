@@ -2157,6 +2157,19 @@ sparse/standard/dense density, modeled on the Python watermark layout. Single
 mode with default angle 0 keeps existing bytes and legacy QSettings defaults;
 font families, custom positions, EXIF macros, copyright prefix/suffix, and
 source/registered scopes remain unsupported and are rejected fail-closed.
+The native **Open...** / drag-drop / control `stack.load` paths accept TIFF,
+PNG, JPEG, BMP, and (when the Qt runtime provides its WebP image plugin) WebP
+stacks with 8-bit RGB or grayscale input, plus exact 16-bit RGB/grayscale
+images when Qt decodes them cleanly; all frames must share dimensions and bit
+depth, alpha/transparent images and unsupported/corrupt formats are rejected
+with clear errors, and folder scans include TIFF and these raster formats in
+natural order. Mixed TIFF+raster stacks are decoded via Qt only when its TIFF
+plugin is available and are rejected clearly otherwise (the bundled Qt
+runtime supplies PNG/JPEG/BMP; WebP and TIFF plugins may be absent). Raster
+stacks use the in-memory `of_session_set_stack_rgb` path without temp TIFF
+files and work with render/export/exclusions/batch jobs; native project
+open/save remains TIFF-only and rejects raster sources clearly, and the
+watch-folder scanner stays TIFF-only.
 `openfocus describe` and `version` need no input.
 The agent-facing workflow is documented in
 [AGENT_CONTROL_SPEC.md](./AGENT_CONTROL_SPEC.md) and

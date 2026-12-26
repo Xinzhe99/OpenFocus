@@ -1,4 +1,4 @@
-"""End-to-end tests for C++17 NativeSession, C11 ABI v1.7.0 (of_session_* & of_gpu_*)."""
+"""End-to-end tests for C++17 NativeSession, C11 ABI v1.8.0 (of_session_* & of_gpu_*)."""
 from __future__ import annotations
 
 import ctypes
@@ -134,6 +134,18 @@ def _bind_session_c_api(lib_path: Path) -> ctypes.CDLL:
         ctypes.c_int32,
     ]
     lib.of_session_set_stack_paths.restype = ctypes.c_int
+
+    lib.of_session_set_stack_rgb.argtypes = [
+        ctypes.c_void_p,
+        ctypes.c_int32,
+        ctypes.POINTER(ctypes.POINTER(ctypes.c_uint8)),
+        ctypes.POINTER(ctypes.c_uint64),
+        ctypes.c_uint32,
+        ctypes.c_uint32,
+        ctypes.c_uint16,
+        ctypes.POINTER(ctypes.c_char_p),
+    ]
+    lib.of_session_set_stack_rgb.restype = ctypes.c_int
 
     lib.of_session_frame_count.argtypes = [ctypes.c_void_p]
     lib.of_session_frame_count.restype = ctypes.c_int32
@@ -335,7 +347,7 @@ int main(int argc, char** argv) {
         fprintf(stderr, "usage: c11_session_consumer <stack_dir> <out.tif>\n");
         return 2;
     }
-    if (strcmp(of_c_api_version(), "1.7.0") != 0) {
+    if (strcmp(of_c_api_version(), "1.8.0") != 0) {
         fprintf(stderr, "unexpected api version: %s\n", of_c_api_version());
         return 3;
     }
@@ -540,6 +552,91 @@ def test_session_directory_natural_sort_and_clear(session_api: ctypes.CDLL, tmp_
         assert rstate.state == OF_SESSION_STATE_IDLE
     finally:
         session_api.of_session_destroy(sess)
+
+
+def test_session_memory_rgb_frames_match_tiff_reference(
+    session_api: ctypes.CDLL,
+    tmp_path: Path,
+):
+    """C ABI 1.8.0 in-memory packed RGB frames render identically to TIFF files."""
+    frames = _make_synthetic_focus_stack(
+        num_frames=3, height=32, width=40, dtype=np.dtype(np.uint8))
+    frame_paths: list[Path] = []
+    for idx, frame in enumerate(frames):
+        p = tmp_path / f"mem_{idx}.tif"
+        tifffile.imwrite(p, frame, photometric="rgb", compression=None)
+        frame_paths.append(p)
+    c_paths, _keep_paths = _make_c_paths(frame_paths)
+
+    payloads = [np.ascontiguousarray(frame).tobytes() for frame in frames]
+    c_buffers = [(ctypes.c_uint8 * len(payload)).from_buffer_copy(payload) for payload in payloads]
+    frame_ptrs = (ctypes.POINTER(ctypes.c_uint8) * len(c_buffers))(
+        *[ctypes.cast(buf, ctypes.POINTER(ctypes.c_uint8)) for buf in c_buffers])
+    frame_sizes = (ctypes.c_uint64 * len(payloads))(*[len(payload) for payload in payloads])
+
+    opts = OfFuseOptions()
+    assert session_api.of_fuse_options_init_defaults(ctypes.byref(opts)) == OF_STATUS_OK
+    opts.radius = 4
+    opts.num_threads = 2
+
+    tiff_sess = session_api.of_session_create()
+    mem_sess = session_api.of_session_create()
+    assert tiff_sess is not None and mem_sess is not None
+    try:
+        assert session_api.of_session_set_stack_paths(
+            tiff_sess, c_paths, len(frame_paths)) == OF_STATUS_OK
+        assert session_api.of_session_set_stack_rgb(
+            mem_sess, len(frames), frame_ptrs, frame_sizes,
+            frames[0].shape[1], frames[0].shape[0], 8, c_paths) == OF_STATUS_OK
+        assert session_api.of_session_frame_count(mem_sess) == len(frames)
+        info = OfTiffInfo()
+        assert session_api.of_session_frame_info(mem_sess, 0, ctypes.byref(info)) == OF_STATUS_OK
+        assert (info.width, info.height, info.bits_per_sample, info.channels) == (40, 32, 8, 3)
+
+        state = OfSessionRenderState()
+        for sess in (tiff_sess, mem_sess):
+            assert session_api.of_session_start_render(sess, ctypes.byref(opts)) == OF_STATUS_OK
+            assert session_api.of_session_wait_render(sess, -1, ctypes.byref(state)) == OF_STATUS_OK
+            assert state.state == OF_SESSION_STATE_COMPLETED
+        tiff_out = tmp_path / "mem_ref_tiff.tif"
+        mem_out = tmp_path / "mem_ref_memory.tif"
+        assert session_api.of_session_export_output_tiff(
+            tiff_sess, os.fsencode(str(tiff_out))) == OF_STATUS_OK
+        assert session_api.of_session_export_output_tiff(
+            mem_sess, os.fsencode(str(mem_out))) == OF_STATUS_OK
+        assert np.array_equal(tifffile.imread(tiff_out), tifffile.imread(mem_out))
+
+        # Caller buffers may be freed/reused immediately after safe ABI copy.
+        for buf in c_buffers:
+            ctypes.memset(buf, 0, ctypes.sizeof(buf))
+        mem_out2 = tmp_path / "mem_ref_after_reuse.tif"
+        assert session_api.of_session_export_output_tiff(
+            mem_sess, os.fsencode(str(mem_out2))) == OF_STATUS_OK
+        assert np.array_equal(tifffile.imread(mem_out), tifffile.imread(mem_out2))
+
+        # Validation: null arrays, size mismatch, bad bits, bad dims, empty source path.
+        one_ptr = (ctypes.POINTER(ctypes.c_uint8) * 1)(frame_ptrs[0])
+        one_size = (ctypes.c_uint64 * 1)(len(payloads[0]))
+        assert session_api.of_session_set_stack_rgb(
+            mem_sess, 1, None, one_size, 40, 32, 8, None) == OF_STATUS_INVALID_ARG
+        assert session_api.of_session_set_stack_rgb(
+            mem_sess, 1, one_ptr, None, 40, 32, 8, None) == OF_STATUS_INVALID_ARG
+        wrong_size = (ctypes.c_uint64 * 1)(len(payloads[0]) - 1)
+        assert session_api.of_session_set_stack_rgb(
+            mem_sess, 1, one_ptr, wrong_size, 40, 32, 8, None) == OF_STATUS_INVALID_ARG
+        assert session_api.of_session_set_stack_rgb(
+            mem_sess, 1, one_ptr, one_size, 40, 32, 12, None) == OF_STATUS_INVALID_ARG
+        assert session_api.of_session_set_stack_rgb(
+            mem_sess, 1, one_ptr, one_size, 0, 32, 8, None) == OF_STATUS_INVALID_ARG
+        empty_source = (ctypes.c_char_p * 1)(b"")
+        assert session_api.of_session_set_stack_rgb(
+            mem_sess, 1, one_ptr, one_size, 40, 32, 8, empty_source) == OF_STATUS_INVALID_ARG
+        assert session_api.of_session_set_stack_rgb(
+            mem_sess, 0, None, None, 0, 0, 0, None) == OF_STATUS_OK
+        assert session_api.of_session_frame_count(mem_sess) == 0
+    finally:
+        session_api.of_session_destroy(tiff_sess)
+        session_api.of_session_destroy(mem_sess)
 
 
 def test_session_project_roundtrip_preserves_stack_and_options(

@@ -9,6 +9,7 @@
 #include <cstdint>
 #include <cstring>
 #include <limits>
+#include <memory>
 #include <new>
 #include <stdexcept>
 #include <string>
@@ -154,6 +155,87 @@ OF_API of_status_t of_session_set_stack_paths(
             raw.emplace_back(paths[i]);
         }
         session->impl.set_stack_paths(raw);
+        return OF_STATUS_OK;
+    } catch (...) {
+        return translate_current_exception(/*runtime_is_io=*/true);
+    }
+}
+
+OF_API of_status_t of_session_set_stack_rgb(
+    of_session_t* session,
+    int32_t count,
+    const uint8_t* const* frames,
+    const uint64_t* frame_bytes,
+    uint32_t width,
+    uint32_t height,
+    uint16_t bits_per_sample,
+    const char* const* source_paths
+) {
+    clear_last_error();
+    if (session == nullptr) {
+        set_last_error("of_session_set_stack_rgb: session must not be NULL");
+        return OF_STATUS_INVALID_ARG;
+    }
+    if (count < 0) {
+        set_last_error("of_session_set_stack_rgb: count must be >= 0");
+        return OF_STATUS_INVALID_ARG;
+    }
+    if (count == 0) {
+        try {
+            session->impl.set_stack_paths({});
+            return OF_STATUS_OK;
+        } catch (...) {
+            return translate_current_exception(/*runtime_is_io=*/true);
+        }
+    }
+    if (frames == nullptr || frame_bytes == nullptr) {
+        set_last_error("of_session_set_stack_rgb: frames and frame_bytes must not be NULL when count > 0");
+        return OF_STATUS_INVALID_ARG;
+    }
+    if (width == 0u || height == 0u || width > 65536u || height > 65536u) {
+        set_last_error("of_session_set_stack_rgb: dimensions must be in 1..65536");
+        return OF_STATUS_INVALID_ARG;
+    }
+    if (bits_per_sample != 8u && bits_per_sample != 16u) {
+        set_last_error("of_session_set_stack_rgb: bits_per_sample must be 8 or 16");
+        return OF_STATUS_INVALID_ARG;
+    }
+    const uint64_t itemsize = static_cast<uint64_t>(bits_per_sample / 8u);
+    const uint64_t expected_bytes = static_cast<uint64_t>(width) * static_cast<uint64_t>(height) * 3u * itemsize;
+    if (expected_bytes > (uint64_t{2} << 30)) {
+        set_last_error("of_session_set_stack_rgb: frame exceeds 2 GiB in-memory limit");
+        return OF_STATUS_INVALID_ARG;
+    }
+    try {
+        std::vector<std::string> paths;
+        if (source_paths != nullptr) {
+            paths.reserve(static_cast<size_t>(count));
+            for (int32_t i = 0; i < count; ++i) {
+                if (source_paths[i] == nullptr || source_paths[i][0] == '\0') {
+                    set_last_error(
+                        "of_session_set_stack_rgb: source path entries must be non-empty strings");
+                    return OF_STATUS_INVALID_ARG;
+                }
+                paths.emplace_back(source_paths[i]);
+            }
+        }
+        std::vector<std::shared_ptr<const std::vector<uint8_t>>> copied;
+        copied.reserve(static_cast<size_t>(count));
+        for (int32_t i = 0; i < count; ++i) {
+            if (frames[i] == nullptr) {
+                set_last_error("of_session_set_stack_rgb: frame pointers must not be NULL");
+                return OF_STATUS_INVALID_ARG;
+            }
+            if (frame_bytes[i] != expected_bytes) {
+                set_last_error(
+                    "of_session_set_stack_rgb: frame byte size does not match width/height/bits");
+                return OF_STATUS_INVALID_ARG;
+            }
+            auto payload = std::make_shared<std::vector<uint8_t>>(static_cast<size_t>(expected_bytes));
+            std::memcpy(payload->data(), frames[i], static_cast<size_t>(expected_bytes));
+            copied.push_back(std::move(payload));
+        }
+        session->impl.set_stack_rgb_frames(copied, width, height, bits_per_sample, paths);
         return OF_STATUS_OK;
     } catch (...) {
         return translate_current_exception(/*runtime_is_io=*/true);

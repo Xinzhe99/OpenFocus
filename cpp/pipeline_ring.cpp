@@ -668,6 +668,16 @@ void read_rgb_tiff_into(
     if (expected_bytes % (3u * static_cast<size_t>(itemsize)) != 0u) {
         throw std::runtime_error("tiff ring: non-RGB byte count for '" + spec.path + "'");
     }
+    if (spec.memory) {
+        if (spec.memory->size() != expected_bytes) {
+            throw std::runtime_error(
+                "tiff ring: in-memory frame byte count mismatch for '" + spec.path + "'");
+        }
+        std::memcpy(dst, spec.memory->data(), expected_bytes);
+        swap_tiff_channels_inplace(dst, expected_bytes, itemsize, false,
+                                   spec.swap_rb && apply_swap_rb, warp_threads);
+        return;
+    }
 
     if (spec.compression == 1u && spec.strip_offsets.empty()) {
         if (spec.data_bytes != static_cast<uint64_t>(expected_bytes)) {

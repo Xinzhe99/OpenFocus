@@ -7,6 +7,7 @@
 #include <cstdint>
 #include <exception>
 #include <limits>
+#include <memory>
 #include <mutex>
 #include <string>
 #include <thread>
@@ -38,6 +39,10 @@ struct RingWarpGainSummary {
 // the red and blue channels in place after reading.
 struct TiffFrameSpec {
     std::string path;
+    // Optional in-memory packed RGB payload (native-endian uint8/uint16 chunky
+    // RGB). When set, read_rgb_tiff_into copies these bytes instead of opening
+    // `path`; TIFF specs leave it null and keep the existing file path.
+    std::shared_ptr<const std::vector<uint8_t>> memory;
     uint64_t data_offset = 0;
     uint64_t data_bytes = 0;
     bool big_endian = false;

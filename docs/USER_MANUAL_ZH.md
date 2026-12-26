@@ -1589,6 +1589,15 @@ Ctrl+Alt+O），使用与 Python 兼容的 `.oftemplate` v2 JSON。模板仅保�
 稀疏/标准/密集密度，布局规则参考 Python 水印。默认角度 0 的单点模式保持原有输出
 字节与旧版 QSettings 默认值；字体族、自定义位置、EXIF 宏、版权前后缀以及源图/配准
 作用域仍不支持，并会以失败关闭方式拒绝。
+原生界面通过 **打开...**、拖放或控制通道 `stack.load` 接受 TIFF、PNG、JPEG、
+BMP 以及（当 Qt 运行库提供 WebP 图像插件时）WebP 图像栈：支持 8 位 RGB/灰度
+输入，以及 Qt 能无损解码的 16 位 RGB/灰度图像；所有帧必须尺寸与位深一致，带
+alpha/透明的图像及损坏/不支持的格式会以清晰错误拒绝；目录扫描按自然顺序同时
+包含 TIFF 与上述栅格格式。TIFF+栅格混合栈仅当 Qt 提供 TIFF 插件时通过 Qt 解码，
+否则会明确拒绝（随附 Qt 运行库提供 PNG/JPEG/BMP；WebP 与 TIFF 插件可能缺失）。
+栅格栈使用内存中的 `of_session_set_stack_rgb` 路径，不生成临时 TIFF，并支持渲染/
+导出/排除帧/批处理任务；原生工程的打开/保存仍仅支持 TIFF，对栅格源图会明确
+拒绝；监视文件夹扫描也仍仅支持 TIFF。
 `openfocus describe` 与 `version` 不需要输入。面向 Agent 的流程见
 [AGENT_CONTROL_SPEC.md](./AGENT_CONTROL_SPEC.md) 和
 `skills/openfocus-control/SKILL.md`；桌面版启动时会自动开启受令牌保护的本地 Agent 通道。
