@@ -1,0 +1,103 @@
+#pragma once
+
+#include <QByteArray>
+#include <QImage>
+#include <QPointF>
+#include <QRect>
+#include <QRectF>
+#include <QStringList>
+#include <QWidget>
+
+#include <cstdint>
+#include <vector>
+
+#include "openfocus_c_api.h"
+
+class QPainter;
+class QPaintEvent;
+class QWheelEvent;
+class QMouseEvent;
+class QDragEnterEvent;
+class QDropEvent;
+
+class CanvasWidget final : public QWidget {
+    Q_OBJECT
+public:
+    explicit CanvasWidget(of_session_t* session, QWidget* parent = nullptr);
+
+    void setOutputReady(bool ready);
+    QImage fullOutputImage();
+    void setOutputDimensions(int width, int height);
+    void setFrameCount(int count);
+    void setCropRect(const QRect& rect);
+    void setCropSelecting(bool on);
+    int outputWidth() const;
+    int outputHeight() const;
+    void setSourcePreviewEnabled(bool on);
+    void setWipeEnabled(bool on);
+    void setWipeFrame(int frame);
+    void setWipeSplit(double split);
+    void setWipeOrientation(int orientation);
+    void fitToWindow();
+    void zoomBy(double factor);
+    bool renderInto(int vw, int vh, QByteArray* out_rgba, quint32* out_checksum);
+    bool renderSourceInto(int vw, int vh, QByteArray* out_rgba, quint32* out_checksum);
+    void setTheme(bool dark);
+
+signals:
+    void filesDropped(const QStringList& paths);
+    void cropSelected(const QRectF& rect);
+
+protected:
+    void paintEvent(QPaintEvent* event) override;
+    void wheelEvent(QWheelEvent* event) override;
+    void mousePressEvent(QMouseEvent* event) override;
+    void mouseMoveEvent(QMouseEvent* event) override;
+    void mouseReleaseEvent(QMouseEvent* event) override;
+    void mouseDoubleClickEvent(QMouseEvent* event) override;
+    void dragEnterEvent(QDragEnterEvent* event) override;
+    void dropEvent(QDropEvent* event) override;
+
+private:
+    bool prepareFrame(int vw, int vh, bool forceSource);
+    bool renderIntoImpl(int vw, int vh, bool forceSource, QByteArray* out_rgba, quint32* out_checksum);
+    void paintMessage(QPainter& painter, const QString& message) const;
+    int viewWidth() const;
+    int viewHeight() const;
+    double viewOriginX() const;
+    double viewOriginY() const;
+    QPointF canvasToSource(const QPointF& point) const;
+    QPointF sourceToCanvas(const QPointF& point) const;
+    QPointF clampToOutput(QPointF point) const;
+    void centerView();
+    void clampView();
+    bool ensureBuffer(size_t count);
+    of_viewport_spec_t viewportSpec(int vw, int vh) const;
+    of_wipe_spec_t wipeSpec() const;
+    void convertToRgba(int vw, int vh);
+
+    of_session_t* m_session = nullptr;
+    bool m_hasOutput = false;
+    bool m_wipeEnabled = false;
+    bool m_sourcePreview = false;
+    int m_outputW = 0;
+    int m_outputH = 0;
+    int m_frameCount = 0;
+    int m_wipeFrame = 0;
+    int m_orientation = 0;
+    double m_wipeSplit = 0.5;
+    double m_zoom = 1.0;
+    double m_srcX = 0.0;
+    double m_srcY = 0.0;
+    bool m_dragging = false;
+    bool m_cropActive = false;
+    bool m_cropSelecting = false;
+    bool m_selecting = false;
+    QRect m_crop;
+    QRectF m_selection;
+    QPointF m_selAnchor;
+    bool m_darkTheme = true;
+    QPointF m_dragAnchor;
+    std::vector<uint8_t> m_buffer;
+    QByteArray m_rgba;
+};

@@ -1,0 +1,434 @@
+#include "native_gui_batch.hpp"
+
+#include "native_gui_support.hpp"
+
+#include <QDir>
+#include <QElapsedTimer>
+#include <QFileInfo>
+#include <QHBoxLayout>
+#include <QImage>
+#include <QImageWriter>
+#include <QLabel>
+#include <QListWidget>
+#include <QPushButton>
+#include <QSaveFile>
+#include <QVBoxLayout>
+
+#include <algorithm>
+#include <cstdint>
+#include <functional>
+#include <limits>
+#include <new>
+#include <utility>
+#include <vector>
+
+namespace openfocus::native_gui {
+
+QString batch_format_suffix(int format) {
+    switch (format) {
+        case 1: return QString("png");
+        case 2: return QString("jpg");
+        case 3: return QString("bmp");
+        case 4: return QString("webp");
+        default: return QString("tif");
+    }
+}
+
+QString batch_default_output_path(
+    const QStringList& inputs,
+    const QString& outputDir,
+    int format,
+    const QList<BatchJob>& pending) {
+    if (inputs.isEmpty()) return {};
+    const QFileInfo first(inputs.first());
+    const QString base = first.isDir() ? first.fileName() : first.completeBaseName();
+    const QString stem = base.isEmpty() ? QString("stack") : base;
+    const QString dir = outputDir.isEmpty() ? first.absolutePath() : QDir(outputDir).absolutePath();
+    const QString ext = batch_format_suffix(format);
+    const QDir host(dir);
+    auto taken = [&](const QString& path) {
+        if (QFileInfo::exists(path)) return true;
+        for (const BatchJob& job : pending) {
+            if (job.outputPath == path) return true;
+        }
+        return false;
+    };
+    QString candidate = host.filePath(QString("%1_fused.%2").arg(stem, ext));
+    for (int suffix = 2; taken(candidate); ++suffix) {
+        candidate = host.filePath(QString("%1_fused_%2.%3").arg(stem).arg(suffix).arg(ext));
+    }
+    return candidate;
+}
+
+namespace {
+
+using ProgressFn = std::function<void(int, int, const QString&)>;
+
+BatchJobState runBatchJob(
+    of_session_t* session,
+    const BatchJob& job,
+    const std::atomic<bool>& cancel,
+    const ProgressFn& progress,
+    QString* message,
+    double* elapsedMs) {
+    *elapsedMs = 0.0;
+    auto fail = [&](const QString& text) {
+        *message = text;
+        return BatchJobState::Failed;
+    };
+    if (!session) return fail(QString("Native session unavailable."));
+    if (job.inputs.isEmpty()) return fail(QString("Batch job has no input paths."));
+    if (job.outputPath.trimmed().isEmpty()) return fail(QString("Batch job has no output path."));
+
+    std::vector<QByteArray> storage;
+    const auto pointers = utf8_pointers(job.inputs, storage);
+    const of_status_t setRc = of_session_set_stack_paths(
+        session, pointers.data(), static_cast<int32_t>(pointers.size()));
+    if (setRc != OF_STATUS_OK) return fail(QString::fromUtf8(of_last_error_message()));
+    const int frameCount = of_session_frame_count(session);
+    if (frameCount < 2) {
+        return fail(QString("Open at least two TIFF frames (found %1).").arg(frameCount));
+    }
+    of_tiff_info_t info{};
+    if (of_session_frame_info(session, 0, &info) != OF_STATUS_OK) {
+        return fail(QString::fromUtf8(of_last_error_message()));
+    }
+    if (info.width == 0 || info.height == 0
+            || info.width > static_cast<uint32_t>(std::numeric_limits<int32_t>::max())
+            || info.height > static_cast<uint32_t>(std::numeric_limits<int32_t>::max())) {
+        return fail(QString("Output dimensions are not supported by the native GUI."));
+    }
+    const qint64 fullW = static_cast<qint64>(info.width);
+    const qint64 fullH = static_cast<qint64>(info.height);
+    if (job.cropActive && (job.cropX < 0 || job.cropY < 0 || job.cropW <= 0 || job.cropH <= 0
+            || static_cast<qint64>(job.cropX) + job.cropW > fullW
+            || static_cast<qint64>(job.cropY) + job.cropH > fullH)) {
+        return fail(QString("Crop ROI %1×%2 at %3,%4 is outside output %5×%6.")
+            .arg(job.cropW).arg(job.cropH).arg(job.cropX).arg(job.cropY).arg(fullW).arg(fullH));
+    }
+    const bool cropped = job.cropActive && job.cropW > 0 && job.cropH > 0;
+    QString qtFormat;
+    switch (job.format) {
+        case 0: case 1: break;
+        case 2: qtFormat = QString("jpeg"); break;
+        case 3: qtFormat = QString("bmp"); break;
+        case 4: qtFormat = QString("webp"); break;
+        default: return fail(QString("Unsupported batch export format."));
+    }
+    if (!qtFormat.isEmpty() && !QImageWriter::supportedImageFormats().contains(qtFormat.toUtf8())) {
+        return fail(QString("Image format is not supported in this build: %1").arg(qtFormat));
+    }
+    if (cancel.load()) {
+        *message = QString("Cancelled");
+        return BatchJobState::Cancelled;
+    }
+
+    QElapsedTimer timer;
+    timer.start();
+    if (of_session_start_render(session, &job.fuse) != OF_STATUS_OK) {
+        *elapsedMs = timer.elapsed();
+        return fail(QString::fromUtf8(of_last_error_message()));
+    }
+    of_session_render_state_t state{};
+    int lastFrame = -1;
+    QString lastStage;
+    qint64 lastEmit = -1000;
+    for (;;) {
+        if (cancel.load()) of_session_cancel_render(session);
+        const of_status_t waitRc = of_session_wait_render(session, 30, &state);
+        if (waitRc != OF_STATUS_OK) {
+            *elapsedMs = timer.elapsed();
+            return fail(QString::fromUtf8(of_last_error_message()));
+        }
+        if (state.state == OF_SESSION_STATE_COMPLETED || state.state == OF_SESSION_STATE_CANCELLED
+                || state.state == OF_SESSION_STATE_FAILED || state.state == OF_SESSION_STATE_IDLE) {
+            break;
+        }
+        if (progress) {
+            const QString stage = QString::fromUtf8(state.stage);
+            const qint64 now = timer.elapsed();
+            if (state.current_frame != lastFrame || stage != lastStage || now - lastEmit >= 150) {
+                progress(state.current_frame, state.total_frames, stage);
+                lastFrame = state.current_frame;
+                lastStage = stage;
+                lastEmit = now;
+            }
+        }
+    }
+    if (state.state == OF_SESSION_STATE_CANCELLED) {
+        *message = QString("Cancelled");
+        *elapsedMs = timer.elapsed();
+        return BatchJobState::Cancelled;
+    }
+    if (state.state == OF_SESSION_STATE_FAILED) {
+        *elapsedMs = timer.elapsed();
+        return fail(state.last_error[0] != '\0' ? QString::fromUtf8(state.last_error)
+                                                : QString("Render failed."));
+    }
+    if (state.state != OF_SESSION_STATE_COMPLETED) {
+        *elapsedMs = timer.elapsed();
+        return fail(QString("Render ended unexpectedly (state %1).").arg(state.state));
+    }
+
+    if (progress) progress(state.total_frames, state.total_frames, QString("Exporting"));
+    const QString absolute = QFileInfo(job.outputPath).absoluteFilePath();
+    if (!QDir().mkpath(QFileInfo(absolute).absolutePath())) {
+        *elapsedMs = timer.elapsed();
+        return fail(QString("Could not create output directory: %1")
+            .arg(QFileInfo(absolute).absolutePath()));
+    }
+    const QByteArray utf8Path = absolute.toUtf8();
+    if (job.format == 0 || job.format == 1) {
+        const of_status_t rc = job.format == 1
+            ? (cropped
+                ? of_session_export_output_region_png(
+                    session, job.cropX, job.cropY, job.cropW, job.cropH, utf8Path.constData())
+                : of_session_export_output_png(session, utf8Path.constData()))
+            : (cropped
+                ? of_session_export_output_region_tiff(
+                    session, job.cropX, job.cropY, job.cropW, job.cropH, utf8Path.constData())
+                : of_session_export_output_tiff(session, utf8Path.constData()));
+        *elapsedMs = timer.elapsed();
+        if (rc != OF_STATUS_OK) return fail(QString::fromUtf8(of_last_error_message()));
+        return BatchJobState::Completed;
+    }
+
+    const int w = cropped ? job.cropW : static_cast<int>(info.width);
+    const int h = cropped ? job.cropH : static_cast<int>(info.height);
+    std::vector<uint8_t> bgra;
+    try {
+        bgra.assign(static_cast<size_t>(w) * static_cast<size_t>(h) * 4u, 0u);
+    } catch (const std::bad_alloc&) {
+        *elapsedMs = timer.elapsed();
+        return fail(QString("Out of memory rendering the full-resolution output."));
+    } catch (...) {
+        *elapsedMs = timer.elapsed();
+        return fail(QString("Could not allocate the full-resolution output buffer."));
+    }
+    of_viewport_spec_t vp{};
+    vp.struct_size = static_cast<uint32_t>(sizeof(vp));
+    vp.interp = OF_INTERP_NEAREST;
+    vp.src_x = cropped ? static_cast<double>(job.cropX) : 0.0;
+    vp.src_y = cropped ? static_cast<double>(job.cropY) : 0.0;
+    vp.zoom = 1.0;
+    if (of_session_render_output_viewport_bgra(
+            session, bgra.data(), w, h, static_cast<int64_t>(w) * 4, &vp, 0) != OF_STATUS_OK) {
+        *elapsedMs = timer.elapsed();
+        return fail(QString::fromUtf8(of_last_error_message()));
+    }
+    const QImage image(bgra.data(), w, h, w * 4, QImage::Format_ARGB32);
+    if (image.isNull()) {
+        *elapsedMs = timer.elapsed();
+        return fail(QString("Could not render the full-resolution output image."));
+    }
+    QSaveFile file(absolute);
+    if (!file.open(QIODevice::WriteOnly)) {
+        *elapsedMs = timer.elapsed();
+        return fail(file.errorString());
+    }
+    QImageWriter writer(&file, qtFormat.toUtf8());
+    writer.setQuality(std::clamp(job.quality, 1, 100));
+    if (!writer.write(image)) {
+        *elapsedMs = timer.elapsed();
+        return fail(writer.errorString());
+    }
+    if (!file.commit()) {
+        *elapsedMs = timer.elapsed();
+        return fail(file.errorString());
+    }
+    *elapsedMs = timer.elapsed();
+    return BatchJobState::Completed;
+}
+
+}  // namespace
+
+BatchWorker::BatchWorker(QList<BatchJob> jobs, QObject* parent)
+    : QThread(parent), m_jobs(std::move(jobs)) {}
+
+void BatchWorker::requestCancel() noexcept { m_cancel.store(true); }
+
+void BatchWorker::run() {
+    of_session_t* session = of_session_create();
+    if (!session) {
+        for (int i = 0; i < m_jobs.size(); ++i) {
+            emit jobFinished(i, static_cast<int>(BatchJobState::Failed),
+                             QString("Could not create the native session."), 0.0);
+        }
+        emit batchFinished(false, 0, m_jobs.size(), false);
+        return;
+    }
+    int completed = 0;
+    int failed = 0;
+    bool cancelled = false;
+    for (int i = 0; i < m_jobs.size(); ++i) {
+        if (m_cancel.load()) {
+            cancelled = true;
+            emit jobFinished(i, static_cast<int>(BatchJobState::Cancelled),
+                             QString("Cancelled"), 0.0);
+            continue;
+        }
+        emit jobStarted(i);
+        QString message;
+        double elapsedMs = 0.0;
+        const BatchJobState state = runBatchJob(
+            session, m_jobs.at(i), m_cancel,
+            [this, i](int current, int total, const QString& stage) {
+                emit jobProgress(i, current, total, stage);
+            },
+            &message, &elapsedMs);
+        if (state == BatchJobState::Completed) ++completed;
+        else if (state == BatchJobState::Failed) ++failed;
+        else cancelled = true;
+        emit jobFinished(i, static_cast<int>(state), message, elapsedMs);
+    }
+    of_session_destroy(session);
+    emit batchFinished(failed == 0 && !cancelled, completed, failed, cancelled);
+}
+
+namespace {
+
+QString batchJobText(const BatchJob& job) {
+    QString state;
+    switch (job.status) {
+        case BatchJobState::Queued: state = QString("Queued"); break;
+        case BatchJobState::Running:
+            state = job.totalFrames > 0
+                ? QString("Rendering %1/%2").arg(job.currentFrame).arg(job.totalFrames)
+                : QString("Rendering");
+            break;
+        case BatchJobState::Completed: state = QString("Done"); break;
+        case BatchJobState::Failed: state = QString("Failed"); break;
+        case BatchJobState::Cancelled: state = QString("Cancelled"); break;
+    }
+    return QString("%1 · %2").arg(state, job.label);
+}
+
+QString batchJobTooltip(const BatchJob& job) {
+    QString tip = QString("Inputs:\n%1\nOutput:\n%2")
+        .arg(job.inputs.join(QChar('\n')), job.outputPath);
+    if (!job.message.isEmpty()) tip += QString("\n%1").arg(job.message);
+    return tip;
+}
+
+}  // namespace
+
+BatchQueueDialog::BatchQueueDialog(QWidget* parent) : QDialog(parent) {
+    setWindowTitle(QString("Batch Render Queue"));
+    resize(560, 380);
+    auto* layout = new QVBoxLayout(this);
+    layout->setContentsMargins(10, 10, 10, 10);
+    layout->setSpacing(8);
+    m_outputLabel = new QLabel(this);
+    m_outputLabel->setStyleSheet("color:#8b93a5;");
+    layout->addWidget(m_outputLabel);
+    m_list = new QListWidget(this);
+    layout->addWidget(m_list, 1);
+    connect(m_list, &QListWidget::currentRowChanged, this, [this](int) {
+        if (m_removeButton) {
+            m_removeButton->setEnabled(!m_active && m_list->currentRow() >= 0);
+        }
+    });
+    auto* addRow = new QHBoxLayout();
+    m_addStackButton = new QPushButton(QString("Add Current Stack"), this);
+    m_addStackButton->setToolTip(
+        "Queue the open stack with the current fusion parameters, format, quality, and crop ROI.");
+    connect(m_addStackButton, &QPushButton::clicked, this, [this]() {
+        if (m_callbacks.addStack) m_callbacks.addStack();
+    });
+    addRow->addWidget(m_addStackButton);
+    m_addFolderButton = new QPushButton(QString("Add Folder..."), this);
+    m_addFolderButton->setToolTip("Queue a folder of TIFF frames as one stack.");
+    connect(m_addFolderButton, &QPushButton::clicked, this, [this]() {
+        if (m_callbacks.addFolder) m_callbacks.addFolder();
+    });
+    addRow->addWidget(m_addFolderButton);
+    m_removeButton = new QPushButton(QString("Remove"), this);
+    m_removeButton->setToolTip("Remove the selected queued job.");
+    connect(m_removeButton, &QPushButton::clicked, this, [this]() {
+        if (m_callbacks.remove) m_callbacks.remove();
+    });
+    addRow->addWidget(m_removeButton);
+    m_clearButton = new QPushButton(QString("Clear"), this);
+    m_clearButton->setToolTip("Remove every queued batch job.");
+    connect(m_clearButton, &QPushButton::clicked, this, [this]() {
+        if (m_callbacks.clear) m_callbacks.clear();
+    });
+    addRow->addWidget(m_clearButton);
+    layout->addLayout(addRow);
+    auto* outputRow = new QHBoxLayout();
+    m_outputButton = new QPushButton(QString("Output Folder..."), this);
+    m_outputButton->setToolTip("Choose the folder for jobs added from now on.");
+    connect(m_outputButton, &QPushButton::clicked, this, [this]() {
+        if (m_callbacks.chooseOutput) m_callbacks.chooseOutput();
+    });
+    outputRow->addWidget(m_outputButton);
+    m_defaultOutputButton = new QPushButton(QString("Same as Input"), this);
+    m_defaultOutputButton->setToolTip("Write each job next to its input stack.");
+    connect(m_defaultOutputButton, &QPushButton::clicked, this, [this]() {
+        if (m_callbacks.defaultOutput) m_callbacks.defaultOutput();
+    });
+    outputRow->addWidget(m_defaultOutputButton);
+    outputRow->addStretch(1);
+    layout->addLayout(outputRow);
+    auto* runRow = new QHBoxLayout();
+    m_runButton = new QPushButton(QString("Run Batch"), this);
+    m_runButton->setObjectName(QString("primary"));
+    m_runButton->setToolTip("Render and export every queued job sequentially.");
+    connect(m_runButton, &QPushButton::clicked, this, [this]() {
+        if (m_callbacks.run) m_callbacks.run();
+    });
+    runRow->addWidget(m_runButton);
+    m_cancelButton = new QPushButton(QString("Cancel Batch"), this);
+    m_cancelButton->setToolTip("Cancel the active batch job and skip remaining jobs.");
+    connect(m_cancelButton, &QPushButton::clicked, this, [this]() {
+        if (m_callbacks.cancel) m_callbacks.cancel();
+    });
+    runRow->addWidget(m_cancelButton);
+    auto* closeButton = new QPushButton(QString("Close"), this);
+    connect(closeButton, &QPushButton::clicked, this, [this]() { hide(); });
+    runRow->addWidget(closeButton);
+    layout->addLayout(runRow);
+}
+
+void BatchQueueDialog::setCallbacks(Callbacks callbacks) { m_callbacks = std::move(callbacks); }
+
+void BatchQueueDialog::refresh(const QList<BatchJob>& jobs) {
+    const int selected = m_list->currentRow();
+    m_list->clear();
+    for (const BatchJob& job : jobs) {
+        auto* item = new QListWidgetItem(batchJobText(job), m_list);
+        item->setToolTip(batchJobTooltip(job));
+    }
+    if (selected >= 0 && selected < m_list->count()) m_list->setCurrentRow(selected);
+    if (m_list->count() > 0 && m_list->currentRow() < 0) m_list->setCurrentRow(0);
+}
+
+void BatchQueueDialog::updateItem(int index, const QList<BatchJob>& jobs) {
+    if (index < 0 || index >= jobs.size() || index >= m_list->count()) return;
+    const BatchJob& job = jobs.at(index);
+    QListWidgetItem* item = m_list->item(index);
+    item->setText(batchJobText(job));
+    item->setToolTip(batchJobTooltip(job));
+}
+
+void BatchQueueDialog::updateState(
+    bool active, bool hasStack, const QList<BatchJob>& jobs, const QString& outputDir) {
+    m_active = active;
+    m_outputLabel->setText(outputDir.isEmpty()
+        ? QString("Output folder: next to each input")
+        : QString("Output folder: %1").arg(outputDir));
+    m_addStackButton->setEnabled(!active && hasStack);
+    m_addFolderButton->setEnabled(!active);
+    m_removeButton->setEnabled(!active && m_list->currentRow() >= 0);
+    m_clearButton->setEnabled(!active && !jobs.isEmpty());
+    m_outputButton->setEnabled(!active);
+    m_defaultOutputButton->setEnabled(!active);
+    m_runButton->setEnabled(!active && !jobs.isEmpty());
+    m_cancelButton->setEnabled(active);
+}
+
+void BatchQueueDialog::setCancelEnabled(bool enabled) { m_cancelButton->setEnabled(enabled); }
+
+int BatchQueueDialog::currentRow() const { return m_list ? m_list->currentRow() : -1; }
+
+}  // namespace openfocus::native_gui
