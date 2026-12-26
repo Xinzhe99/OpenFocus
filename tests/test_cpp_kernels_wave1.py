@@ -305,6 +305,81 @@ def test_background_composite_non_contiguous_falls_back(monkeypatch):
     assert native.tobytes() == fallback.tobytes()
 
 
+# --- Fusion input normalization ---------------------------------------
+
+@pytest.mark.parametrize("dtype", [np.uint8, np.uint16, np.float32, np.float64])
+@pytest.mark.parametrize("shape", [(21, 27), (21, 27, 1), (21, 27, 3), (21, 27, 4), (11, 13, 2)])
+def test_normalize_fuse_input_matches_fallback(monkeypatch, dtype, shape):
+    from utils.image_utils import normalize_fuse_input
+    rng = _rng(101)
+    if dtype == np.uint8:
+        frame = rng.integers(0, 256, shape, dtype=dtype)
+    elif dtype == np.uint16:
+        frame = rng.integers(0, 65536, shape, dtype=dtype)
+    elif dtype == np.float32:
+        frame = rng.uniform(-10.0, 300.0, shape).astype(dtype)
+    else:
+        frame = rng.uniform(-1e5, 1e5, shape).astype(dtype)
+    partner = rng.integers(0, 65536, shape, dtype=np.uint16)
+    frames = [frame, partner]
+    native, is_16 = normalize_fuse_input(frames)
+    assert is_16
+    assert native[1] is not partner and native[1].dtype == np.float32
+    if dtype == np.float32:
+        assert native[0] is frame
+    _disable_native(monkeypatch)
+    fallback, fallback_16 = normalize_fuse_input(frames)
+    assert fallback_16 == is_16
+    for got, want in zip(native, fallback):
+        assert got.dtype == want.dtype == np.float32
+        assert np.array_equal(got, want)
+        assert got.tobytes() == want.tobytes()
+
+
+@pytest.mark.parametrize("dtype", [np.uint8, np.uint16, np.float64])
+def test_normalize_float_frame_strided_matches_fallback(monkeypatch, dtype):
+    import core._fusion_helpers as fh
+    rng = _rng(102)
+    if dtype == np.uint8:
+        base = rng.integers(0, 256, (25, 31, 3), dtype=dtype)
+    elif dtype == np.uint16:
+        base = rng.integers(0, 65536, (25, 31, 3), dtype=dtype)
+    else:
+        base = rng.uniform(-1000.0, 1000.0, (25, 31, 3)).astype(dtype)
+    for frame in (base, base[:, ::-1], base[::2, ::2], base[:, :, ::-1]):
+        native, owned = fh._normalize_float_frame(frame, None)
+        _disable_native(monkeypatch)
+        fallback, fallback_owned = fh._normalize_float_frame(frame, None)
+        assert owned == fallback_owned
+        assert native.dtype == fallback.dtype == np.float32
+        assert np.array_equal(native, fallback)
+        assert native.tobytes() == fallback.tobytes()
+
+
+def test_normalize_f32_rows_direct_edges_and_row_range():
+    import core._native as native_mod
+    mod = native_mod.load_native()
+    values = np.arange(65536, dtype=np.uint16).reshape(256, 256)
+    out = np.empty(values.shape, np.float32)
+    assert mod.of_normalize_f32_rows(values, out, 0, values.shape[0], 255.0 / 65535.0, 0) == 0
+    expected = values.astype(np.float32) * (255.0 / 65535.0)
+    assert out.tobytes() == expected.tobytes()
+
+    rng = _rng(103)
+    source = rng.uniform(-1e5, 1e5, (301, 19, 3)).astype(np.float64)
+    view = source[::-1, ::-1, ::-1]
+    dst = np.full(view.shape, -999.0, np.float32)
+    assert mod.of_normalize_f32_rows(view, dst, 127, 259, 1.0, 1) == 0
+    rows = slice(127, 259)
+    assert dst[rows].tobytes() == view[rows].astype(np.float32).tobytes()
+    assert np.all(dst[:127] == -999.0) and np.all(dst[259:] == -999.0)
+    with pytest.raises((ValueError, RuntimeError)):
+        mod.of_normalize_f32_rows(source, np.empty(source.shape, np.float32), -1, 10, 1.0, 0)
+    empty = np.empty((0, 5, 3), np.uint16)
+    empty_out = np.empty(empty.shape, np.float32)
+    assert mod.of_normalize_f32_rows(empty, empty_out, 0, 0, 255.0 / 65535.0, 0) == 0
+
+
 # --- Mosaic: seam DP and blend accumulation ----------------------------
 
 def test_mosaic_seam_path_matches_fallback(monkeypatch):

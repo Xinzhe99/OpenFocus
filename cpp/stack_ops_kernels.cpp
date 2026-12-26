@@ -96,6 +96,88 @@ int32_t of_exposure_normalize_gain(
     return 0;
 }
 
+namespace {
+
+template <typename T>
+void normalize_f32_strided_rows(
+    const T* src, int64_t stride_row, int64_t stride_col, int64_t stride_ch,
+    float* dst, int32_t width, int32_t channels, int32_t row_start, int32_t row_stop,
+    float pre_scale, bool apply_scale) {
+    const int64_t row_elems = static_cast<int64_t>(width) * channels;
+    for (int32_t y = row_start; y < row_stop; ++y) {
+        const T* srow = src + static_cast<int64_t>(y) * stride_row;
+        float* drow = dst + static_cast<int64_t>(y) * row_elems;
+        for (int32_t x = 0; x < width; ++x) {
+            const T* sp = srow + static_cast<int64_t>(x) * stride_col;
+            float* dp = drow + static_cast<int64_t>(x) * channels;
+            for (int32_t c = 0; c < channels; ++c) {
+                float value = static_cast<float>(sp[static_cast<int64_t>(c) * stride_ch]);
+                if (apply_scale) value *= pre_scale;
+                dp[c] = value;
+            }
+        }
+    }
+}
+
+}  // namespace
+
+int32_t of_normalize_f32_rows(
+    const void* src, int64_t stride_row, int64_t stride_col, int64_t stride_ch,
+    void* dst, int32_t height, int32_t width, int32_t channels,
+    int32_t src_kind, float pre_scale, int32_t row_start, int32_t row_stop,
+    int32_t num_threads) {
+    if (height < 0 || width < 0 || channels <= 0 || src_kind < 0 || src_kind > 3) return -1;
+    if (row_stop < 0 || row_stop > height) row_stop = height;
+    if (row_start < 0 || row_start > row_stop) return -1;
+    if (height == 0 || width == 0 || row_start == row_stop) return 0;
+    if (!src || !dst) return -1;
+
+    const int64_t row_elems = static_cast<int64_t>(width) * channels;
+    const int32_t height_band = row_stop - row_start;
+    const bool contiguous = stride_row == row_elems && stride_col == channels
+        && (channels == 1 || stride_ch == 1);
+    const bool apply_scale = pre_scale != 1.0f;
+
+    if (contiguous && src_kind <= 2 && (channels == 1 || channels == 3 || channels == 4)) {
+        const int32_t itemsize = src_kind == 0 ? 1 : (src_kind == 1 ? 2 : 4);
+        const int64_t offset = static_cast<int64_t>(row_start) * row_elems;
+        const auto* src_band = static_cast<const char*>(src) + offset * itemsize;
+        auto* dst_band = static_cast<float*>(dst) + offset;
+        return of_exposure_normalize_gain(
+            src_band, dst_band, height_band, width, channels, src_kind, 2,
+            1.0f, 1.0f, 1.0f, pre_scale, 0.0f, 1.0f, false, num_threads);
+    }
+
+    auto* dst_base = static_cast<float*>(dst);
+    auto run_rows = [&](int64_t y0, int64_t y1) {
+        const int32_t start = row_start + static_cast<int32_t>(y0);
+        const int32_t stop = row_start + static_cast<int32_t>(y1);
+        if (src_kind == 0) {
+            normalize_f32_strided_rows<uint8_t>(
+                static_cast<const uint8_t*>(src), stride_row, stride_col, stride_ch,
+                dst_base, width, channels, start, stop, pre_scale, apply_scale);
+        } else if (src_kind == 1) {
+            normalize_f32_strided_rows<uint16_t>(
+                static_cast<const uint16_t*>(src), stride_row, stride_col, stride_ch,
+                dst_base, width, channels, start, stop, pre_scale, apply_scale);
+        } else if (src_kind == 2) {
+            normalize_f32_strided_rows<float>(
+                static_cast<const float*>(src), stride_row, stride_col, stride_ch,
+                dst_base, width, channels, start, stop, pre_scale, apply_scale);
+        } else {
+            normalize_f32_strided_rows<double>(
+                static_cast<const double*>(src), stride_row, stride_col, stride_ch,
+                dst_base, width, channels, start, stop, pre_scale, apply_scale);
+        }
+    };
+    if (static_cast<int64_t>(height_band) * width >= kParallelPixels) {
+        parallel_bands(height_band, kBandRows, num_threads, run_rows);
+    } else {
+        run_rows(0, height_band);
+    }
+    return 0;
+}
+
 int32_t of_retouch_apply_dab_gain(
     void* target, int64_t dst_row_stride_elems, const void* src, int64_t src_row_stride_elems,
     const float* blend, int64_t blend_stride, int32_t height, int32_t width,
