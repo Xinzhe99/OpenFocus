@@ -617,6 +617,34 @@ def _bayer_luma_proxy(
                float(blacks[0]), float(blacks[1]), float(blacks[2]), float(blacks[3]),
                float(white_val), float(wb_r), float(wb_b), float(exp_shift), srgb_lut, out, 0)
             return out
+    if full_res and vis.dtype == np.uint16 and out_dtype in (np.uint8, np.uint16):
+        (rr, rc), (g0r, g0c), (g1r, g1c), (br, bc) = layout
+        layout_ok = (
+            h > 0 and w > 0 and h % 2 == 0 and w % 2 == 0
+            and all(0 <= v <= 1 for pos in layout for v in pos)
+            and len({(rr, rc), (g0r, g0c), (g1r, g1c), (br, bc)}) == 4
+        )
+        if layout_ok:
+            from core._native import load_native
+            native = load_native()
+            prep = getattr(native, "of_raw_bayer_luma_full_prepare", None) if native is not None else None
+            apply = getattr(native, "of_raw_bayer_luma_full_apply", None) if native is not None else None
+            if prep is not None and apply is not None:
+                gh, gw = h // 2, w // 2
+                chroma_half = np.empty((gh, gw), dtype=np.int16)
+                g_full = np.empty((h, w), dtype=np.uint16)
+                lut_g0 = _luma_lut(float(blacks[1]), float(white_val), 1.0, 0.0, exp_shift, np.dtype(np.uint16).str)
+                lut_g1 = _luma_lut(float(blacks[2]), float(white_val), 1.0, 0.0, exp_shift, np.dtype(np.uint16).str)
+                prep(vis, chroma_half, g_full, lut_g0, lut_g1,
+                     rr, rc, g0r, g0c, g1r, g1c, br, bc,
+                     float(blacks[0]), float(blacks[1]), float(blacks[2]), float(blacks[3]),
+                     float(white_val), float(wb_r), float(wb_b), float(exp_shift), 0)
+                require_memory_fn(h * w * (4 + out_dtype.itemsize))
+                chroma_full = cv2.resize(chroma_half, (w, h), interpolation=cv2.INTER_LINEAR)
+                del chroma_half
+                out = np.empty((h, w), dtype=out_dtype)
+                apply(g_full, chroma_full, srgb_lut, out, 0)
+                return out
     r_lin, g0_lin, g1_lin, b_lin = (
         np.clip((vis[r::2, c::2].astype(np.float32) - np.float32(blk))
                 * np.float32(wb * exp_shift / max(1.0, white_val - blk)), 0.0, 1.0)

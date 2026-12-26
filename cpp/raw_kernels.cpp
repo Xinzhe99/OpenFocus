@@ -261,4 +261,258 @@ void of_lut_swap_bgr_u16_cpp(
     );
 }
 
+void of_raw_bayer_luma_full_prepare(
+        const ArrayView& vis,
+        const ArrayView& chroma_half,
+        const ArrayView& g_full,
+        const ArrayView& lut_g0,
+        const ArrayView& lut_g1,
+        int rr, int rc, int g0r, int g0c, int g1r, int g1c, int br, int bc,
+        double blk_r, double blk_g0, double blk_g1, double blk_b,
+        double white_val, double wb_r, double wb_b, double exp_shift,
+        int num_threads) {
+    if (vis.ndim != 2 || vis.itemsize != 2 || vis.is_signed || vis.is_float) {
+        throw std::invalid_argument("of_raw_bayer_luma_full_prepare expects uint16 vis");
+    }
+    if (chroma_half.ndim != 2 || chroma_half.itemsize != 2
+            || !chroma_half.is_signed || chroma_half.is_float) {
+        throw std::invalid_argument("of_raw_bayer_luma_full_prepare expects int16 chroma_half");
+    }
+    if (g_full.ndim != 2 || g_full.itemsize != 2 || g_full.is_signed || g_full.is_float) {
+        throw std::invalid_argument("of_raw_bayer_luma_full_prepare expects uint16 g_full");
+    }
+    if (lut_g0.ndim != 1 || lut_g0.itemsize != 2 || lut_g0.is_signed || lut_g0.is_float
+            || lut_g0.shape[0] < 65536) {
+        throw std::invalid_argument("of_raw_bayer_luma_full_prepare expects uint16 lut_g0");
+    }
+    if (lut_g1.ndim != 1 || lut_g1.itemsize != 2 || lut_g1.is_signed || lut_g1.is_float
+            || lut_g1.shape[0] < 65536) {
+        throw std::invalid_argument("of_raw_bayer_luma_full_prepare expects uint16 lut_g1");
+    }
+    const int64_t h = vis.shape[0];
+    const int64_t w = vis.shape[1];
+    if (h == 0 || w == 0) {
+        return;
+    }
+    if ((h & 1) != 0 || (w & 1) != 0) {
+        throw std::invalid_argument("of_raw_bayer_luma_full_prepare requires even dimensions");
+    }
+    const int64_t gh = h / 2;
+    const int64_t gw = w / 2;
+    if (chroma_half.shape[0] != gh || chroma_half.shape[1] != gw) {
+        throw std::invalid_argument("chroma_half shape mismatch for of_raw_bayer_luma_full_prepare");
+    }
+    if (g_full.shape[0] != h || g_full.shape[1] != w) {
+        throw std::invalid_argument("g_full shape mismatch for of_raw_bayer_luma_full_prepare");
+    }
+    const auto coord_ok = [](int r, int c) { return r >= 0 && r <= 1 && c >= 0 && c <= 1; };
+    if (!coord_ok(rr, rc) || !coord_ok(g0r, g0c) || !coord_ok(g1r, g1c) || !coord_ok(br, bc)) {
+        throw std::invalid_argument("Bayer layout coordinates must be 0 or 1");
+    }
+
+    const float sc_r = static_cast<float>(wb_r * exp_shift / std::max(1.0, white_val - blk_r));
+    const float sc_g0 = static_cast<float>(exp_shift / std::max(1.0, white_val - blk_g0));
+    const float sc_g1 = static_cast<float>(exp_shift / std::max(1.0, white_val - blk_g1));
+    const float sc_b = static_cast<float>(wb_b * exp_shift / std::max(1.0, white_val - blk_b));
+    const float bf_r = static_cast<float>(blk_r);
+    const float bf_g0 = static_cast<float>(blk_g0);
+    const float bf_g1 = static_cast<float>(blk_g1);
+    const float bf_b = static_cast<float>(blk_b);
+    const float kR = static_cast<float>(0.299);
+    const float kB = static_cast<float>(0.114);
+    const float kHalf = static_cast<float>(0.5);
+    const float kLumaMax = static_cast<float>(65535.0);
+
+    const auto* vbase = static_cast<const uint16_t*>(vis.data);
+    const int64_t vsy = vis.stride[0];
+    const int64_t vsx = vis.stride[1];
+    const auto* lut0_base = static_cast<const uint16_t*>(lut_g0.data);
+    const auto* lut1_base = static_cast<const uint16_t*>(lut_g1.data);
+    const int64_t lut0_stride = lut_g0.stride[0];
+    const int64_t lut1_stride = lut_g1.stride[0];
+    auto* chroma_base = static_cast<int16_t*>(chroma_half.data);
+    const int64_t csy = chroma_half.stride[0];
+    const int64_t csx = chroma_half.stride[1];
+    auto* g_base = static_cast<uint16_t*>(g_full.data);
+    const int64_t gsy = g_full.stride[0];
+    const int64_t gsx = g_full.stride[1];
+
+    const int64_t step_x = 2 * vsx;
+    const int64_t off_r = rc * vsx;
+    const int64_t off_g0 = g0c * vsx;
+    const int64_t off_g1 = g1c * vsx;
+    const int64_t off_b = bc * vsx;
+    const int64_t row_r = rr * vsy;
+    const int64_t row_g0 = g0r * vsy;
+    const int64_t row_g1 = g1r * vsy;
+    const int64_t row_b = br * vsy;
+    const int64_t row2 = 2 * vsy;
+
+    openfocus::parallel_bands(
+        gh,
+        64,
+        num_threads,
+        [&](int64_t y0, int64_t y1) {
+            for (int64_t y = y0; y < y1; ++y) {
+                const uint16_t* rrow = vbase + (row2 * y) + row_r + off_r;
+                const uint16_t* g0row = vbase + (row2 * y) + row_g0 + off_g0;
+                const uint16_t* g1row = vbase + (row2 * y) + row_g1 + off_g1;
+                const uint16_t* brow = vbase + (row2 * y) + row_b + off_b;
+                int16_t* crow = chroma_base + y * csy;
+                uint16_t* gy0 = g_base + (2 * y + g0r) * gsy + g0c * gsx;
+                uint16_t* gy1 = g_base + (2 * y + g1r) * gsy + g1c * gsx;
+                for (int64_t x = 0; x < gw; ++x) {
+                    const int64_t xoff = x * step_x;
+                    const uint16_t raw_r = rrow[xoff];
+                    const uint16_t raw_g0 = g0row[xoff];
+                    const uint16_t raw_g1 = g1row[xoff];
+                    const uint16_t raw_b = brow[xoff];
+
+                    float r_lin = (static_cast<float>(raw_r) - bf_r) * sc_r;
+                    r_lin = r_lin < 0.0f ? 0.0f : (r_lin > 1.0f ? 1.0f : r_lin);
+                    float g0_lin = (static_cast<float>(raw_g0) - bf_g0) * sc_g0;
+                    g0_lin = g0_lin < 0.0f ? 0.0f : (g0_lin > 1.0f ? 1.0f : g0_lin);
+                    float g1_lin = (static_cast<float>(raw_g1) - bf_g1) * sc_g1;
+                    g1_lin = g1_lin < 0.0f ? 0.0f : (g1_lin > 1.0f ? 1.0f : g1_lin);
+                    float b_lin = (static_cast<float>(raw_b) - bf_b) * sc_b;
+                    b_lin = b_lin < 0.0f ? 0.0f : (b_lin > 1.0f ? 1.0f : b_lin);
+
+                    const float g_avg = (g0_lin + g1_lin) * kHalf;
+                    const float weighted = kR * (r_lin - g_avg) + kB * (b_lin - g_avg);
+                    const float chroma = weighted * kLumaMax;
+                    crow[x * csx] = static_cast<int16_t>(std::nearbyintf(chroma));
+
+                    gy0[x * 2 * gsx] = lut0_base[static_cast<int64_t>(raw_g0) * lut0_stride];
+                    gy1[x * 2 * gsx] = lut1_base[static_cast<int64_t>(raw_g1) * lut1_stride];
+                }
+            }
+        }
+    );
+
+    const int c_top = (g0r == 0 && g0c == 1) ? 0 : 1;
+    const int top_col = c_top;
+    const int bottom_col = 1 - c_top;
+    openfocus::parallel_bands(
+        gh,
+        64,
+        num_threads,
+        [&](int64_t y0, int64_t y1) {
+            for (int64_t y = y0; y < y1; ++y) {
+                const int64_t yp = y > 0 ? y - 1 : 0;
+                const int64_t yn = y + 1 < gh ? y + 1 : gh - 1;
+                const uint16_t* g0row = g_base + (2 * y + g0r) * gsy + g0c * gsx;
+                const uint16_t* g1row = g_base + (2 * y + g1r) * gsy + g1c * gsx;
+                const uint16_t* g0next = g_base + (2 * yn + g0r) * gsy + g0c * gsx;
+                const uint16_t* g1prev = g_base + (2 * yp + g1r) * gsy + g1c * gsx;
+                uint16_t* top_row = g_base + (2 * y) * gsy + top_col * gsx;
+                uint16_t* bottom_row = g_base + (2 * y + 1) * gsy + bottom_col * gsx;
+                for (int64_t x = 0; x < gw; ++x) {
+                    const int64_t xr0 = c_top ? (x + 1 < gw ? x + 1 : gw - 1) : (x > 0 ? x - 1 : 0);
+                    const int64_t xr1 = c_top == 0 ? (x + 1 < gw ? x + 1 : gw - 1) : (x > 0 ? x - 1 : 0);
+                    const uint32_t g0 = g0row[x * 2 * gsx];
+                    const uint32_t g1 = g1row[x * 2 * gsx];
+                    const uint32_t top_sum = g0 + g0row[xr0 * 2 * gsx] + g1
+                            + g1prev[x * 2 * gsx] + 2u;
+                    const uint32_t bottom_sum = g1 + g1row[xr1 * 2 * gsx] + g0
+                            + g0next[x * 2 * gsx] + 2u;
+                    top_row[x * 2 * gsx] = static_cast<uint16_t>(top_sum >> 2);
+                    bottom_row[x * 2 * gsx] = static_cast<uint16_t>(bottom_sum >> 2);
+                }
+            }
+        }
+    );
+}
+
+void of_raw_bayer_luma_full_apply(
+        const ArrayView& g_full,
+        const ArrayView& chroma_full,
+        const ArrayView& srgb_lut,
+        const ArrayView& out,
+        int num_threads) {
+    if (g_full.ndim != 2 || g_full.itemsize != 2 || g_full.is_signed || g_full.is_float) {
+        throw std::invalid_argument("of_raw_bayer_luma_full_apply expects uint16 g_full");
+    }
+    if (chroma_full.ndim != 2 || chroma_full.itemsize != 2
+            || !chroma_full.is_signed || chroma_full.is_float) {
+        throw std::invalid_argument("of_raw_bayer_luma_full_apply expects int16 chroma_full");
+    }
+    if (srgb_lut.ndim != 1 || srgb_lut.shape[0] < 65536 || srgb_lut.is_float || srgb_lut.is_signed) {
+        throw std::invalid_argument("invalid lut for of_raw_bayer_luma_full_apply");
+    }
+    if (out.ndim != 2) {
+        throw std::invalid_argument("of_raw_bayer_luma_full_apply expects 2D output");
+    }
+    const int64_t h = out.shape[0];
+    const int64_t w = out.shape[1];
+    const bool lut_u8 = srgb_lut.itemsize == 1;
+    const bool lut_u16 = srgb_lut.itemsize == 2;
+    const bool out_u8 = out.itemsize == 1 && !out.is_signed && !out.is_float;
+    const bool out_u16 = out.itemsize == 2 && !out.is_signed && !out.is_float;
+    if (!((lut_u8 && out_u8) || (lut_u16 && out_u16))) {
+        throw std::invalid_argument("of_raw_bayer_luma_full_apply supports matching uint8 or uint16 lut/out");
+    }
+    if (g_full.shape[0] != h || g_full.shape[1] != w
+            || chroma_full.shape[0] != h || chroma_full.shape[1] != w) {
+        throw std::invalid_argument("shape mismatch for of_raw_bayer_luma_full_apply");
+    }
+    if (h == 0 || w == 0) {
+        return;
+    }
+    const auto* g_base = static_cast<const uint16_t*>(g_full.data);
+    const auto* c_base = static_cast<const int16_t*>(chroma_full.data);
+    const int64_t gsy = g_full.stride[0];
+    const int64_t gsx = g_full.stride[1];
+    const int64_t csy = chroma_full.stride[0];
+    const int64_t csx = chroma_full.stride[1];
+    const int64_t lstride = srgb_lut.stride[0];
+    auto* o_base = out.data;
+    const int64_t osy = out.stride[0];
+    const int64_t osx = out.stride[1];
+
+    openfocus::parallel_bands(
+        h,
+        64,
+        num_threads,
+        [&](int64_t y0, int64_t y1) {
+            if (out_u8) {
+                const auto* lut = static_cast<const uint8_t*>(srgb_lut.data);
+                auto* ob = static_cast<uint8_t*>(o_base);
+                for (int64_t y = y0; y < y1; ++y) {
+                    const uint16_t* grow = g_base + y * gsy;
+                    const int16_t* crow = c_base + y * csy;
+                    uint8_t* orow = ob + y * osy;
+                    for (int64_t x = 0; x < w; ++x) {
+                        int32_t v = static_cast<int32_t>(grow[x * gsx])
+                                + static_cast<int32_t>(crow[x * csx]);
+                        if (v < 0) {
+                            v = 0;
+                        } else if (v > 65535) {
+                            v = 65535;
+                        }
+                        orow[x * osx] = lut[static_cast<int64_t>(v) * lstride];
+                    }
+                }
+            } else {
+                const auto* lut = static_cast<const uint16_t*>(srgb_lut.data);
+                auto* ob = static_cast<uint16_t*>(o_base);
+                for (int64_t y = y0; y < y1; ++y) {
+                    const uint16_t* grow = g_base + y * gsy;
+                    const int16_t* crow = c_base + y * csy;
+                    uint16_t* orow = ob + y * osy;
+                    for (int64_t x = 0; x < w; ++x) {
+                        int32_t v = static_cast<int32_t>(grow[x * gsx])
+                                + static_cast<int32_t>(crow[x * csx]);
+                        if (v < 0) {
+                            v = 0;
+                        } else if (v > 65535) {
+                            v = 65535;
+                        }
+                        orow[x * osx] = lut[static_cast<int64_t>(v) * lstride];
+                    }
+                }
+            }
+        }
+    );
+}
+
 }

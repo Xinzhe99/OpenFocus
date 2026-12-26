@@ -219,6 +219,64 @@ def test_bayer_proxies_match_python_fallback_bit_exact(monkeypatch, out_dtype, l
 
 
 @pytest.mark.parametrize("out_dtype", [np.uint8, np.uint16])
+@pytest.mark.parametrize("layout", [
+    ((0, 0), (0, 1), (1, 0), (1, 1)),  # RGGB
+    ((1, 1), (0, 1), (1, 0), (0, 0)),  # BGGR
+    ((0, 1), (0, 0), (1, 1), (1, 0)),  # GRBG
+    ((1, 0), (0, 0), (1, 1), (0, 1)),  # GBRG
+])
+def test_bayer_full_res_luma_matches_python_fallback_bit_exact(
+    monkeypatch, out_dtype, layout,
+):
+    mod = _require_io_kernels()
+    if not hasattr(mod, "of_raw_bayer_luma_full_prepare"):
+        pytest.skip("Native C++17 full-res Bayer luma kernels not built")
+    rng = np.random.default_rng(313)
+    vis = rng.integers(0, 65536, (130, 166), dtype=np.uint16)
+    blacks = (512.0, 510.0, 514.0, 508.0)
+    white = 15200.0
+    wb = (1.85, 1.0, 1.45)
+
+    native = raw_proxy._bayer_luma_proxy(
+        vis, layout, blacks, white, wb, 1.25, 2.4, 12.92, np.dtype(out_dtype),
+        full_res=True, require_memory_fn=lambda _n: None,
+    )
+    monkeypatch.setattr(_native, "load_native", lambda: None)
+    fallback = raw_proxy._bayer_luma_proxy(
+        vis, layout, blacks, white, wb, 1.25, 2.4, 12.92, np.dtype(out_dtype),
+        full_res=True, require_memory_fn=lambda _n: None,
+    )
+    np.testing.assert_array_equal(native, fallback)
+
+
+@pytest.mark.parametrize("shape", [(2, 2), (6, 10), (34, 18)])
+def test_bayer_full_res_luma_edge_dimensions_and_strided_input_match_fallback(
+    monkeypatch, shape,
+):
+    mod = _require_io_kernels()
+    if not hasattr(mod, "of_raw_bayer_luma_full_apply"):
+        pytest.skip("Native C++17 full-res Bayer luma kernels not built")
+    rng = np.random.default_rng(317)
+    base = rng.integers(0, 65536, (shape[0] * 2 + 4, shape[1] * 2 + 6), dtype=np.uint16)
+    vis = base[1:1 + shape[0] * 2:2, 2:2 + shape[1] * 2:2]
+    layout = ((0, 0), (0, 1), (1, 0), (1, 1))
+    blacks = (100.0, 200.0, 300.0, 400.0)
+    white = 65535.0
+    wb = (0.25, 1.0, 2.5)
+
+    native = raw_proxy._bayer_luma_proxy(
+        vis, layout, blacks, white, wb, 0.3, 1.0, 0.0, np.dtype(np.uint16),
+        full_res=True, require_memory_fn=lambda _n: None,
+    )
+    monkeypatch.setattr(_native, "load_native", lambda: None)
+    fallback = raw_proxy._bayer_luma_proxy(
+        vis, layout, blacks, white, wb, 0.3, 1.0, 0.0, np.dtype(np.uint16),
+        full_res=True, require_memory_fn=lambda _n: None,
+    )
+    np.testing.assert_array_equal(native, fallback)
+
+
+@pytest.mark.parametrize("out_dtype", [np.uint8, np.uint16])
 def test_xtrans_luma_proxy_matches_python_fallback_bit_exact(monkeypatch, out_dtype):
     _require_io_kernels()
     rng = np.random.default_rng(404)
