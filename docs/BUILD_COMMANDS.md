@@ -49,10 +49,12 @@ python tools/build_native_gui.py \
 ```
 
 Set `QT_QPA_PLATFORM_PLUGIN_PATH=<stage>/platforms` and `QT_PLUGIN_PATH=<stage>`
-when running the staged executable offscreen for smoke checks. The `--smoke`
-and `--shot` command modes return nonzero when their checks fail; provide a
-stack large enough for scale-bar and overlay checks. Feature coverage and
-known subset limits are listed in [FEATURE_MAP.md](FEATURE_MAP.md).
+when running the staged executable for smoke checks. The Windows stage keeps
+only the `qwindows` platform plugin, so leave `QT_QPA_PLATFORM` unset (or set
+`windows`); requesting `offscreen` requires a full Qt plugin directory. The
+`--smoke` and `--shot` command modes return nonzero when their checks fail;
+provide a stack large enough for scale-bar and overlay checks. Feature coverage
+and known subset limits are listed in [FEATURE_MAP.md](FEATURE_MAP.md).
 
 ## macOS desktop package
 
