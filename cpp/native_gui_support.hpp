@@ -1,0 +1,84 @@
+#pragma once
+
+#include <QByteArray>
+#include <QCoreApplication>
+#include <QDir>
+#include <QFile>
+#include <QFileInfo>
+#include <QString>
+#include <QStringList>
+
+#include <vector>
+
+namespace openfocus::native_gui {
+
+inline QString settings_file() {
+    if (qEnvironmentVariableIsSet("OPENFOCUS_NATIVE_GUI_SETTINGS")) {
+        const QString dir = qEnvironmentVariable("OPENFOCUS_NATIVE_GUI_SETTINGS");
+        if (!dir.isEmpty()) {
+            QDir().mkpath(dir);
+            return QDir(dir).filePath(QString("settings.ini"));
+        }
+    }
+    const QString dataDirEnv = qEnvironmentVariable("OPENFOCUS_DATA_DIR");
+    if (!dataDirEnv.isEmpty()) {
+        const QString dir = QDir(QDir::cleanPath(dataDirEnv)).absolutePath();
+        QDir().mkpath(dir);
+        return QDir(dir).filePath(QString("settings.ini"));
+    }
+    const QString appDir = QCoreApplication::applicationDirPath();
+    for (const QString& base : {appDir, QDir::cleanPath(appDir + QString("/.."))}) {
+        if (!QFileInfo(QDir(base).filePath(QString("OpenFocus.portable"))).exists()) continue;
+        const QString dataDir = QDir(base).filePath(QString("OpenFocusData"));
+        if (!QDir().mkpath(dataDir)) continue;
+        QFile probe(QDir(dataDir).filePath(QString(".write_test")));
+        if (!probe.open(QIODevice::WriteOnly)) continue;
+        probe.write("ok");
+        probe.close();
+        probe.remove();
+        return QDir(dataDir).filePath(QString("settings.ini"));
+    }
+    return QString();
+}
+
+inline QString fusion_method_name(int index) {
+    switch (index) {
+        case 0: return QString("openfocus_a");
+        case 1: return QString("openfocus_b");
+        case 2: return QString("openfocus_c");
+        default: return QString();
+    }
+}
+
+inline int fusion_method_index(const QString& name) {
+    if (name == QString("openfocus_a")) return 0;
+    if (name == QString("openfocus_b")) return 1;
+    if (name == QString("openfocus_c")) return 2;
+    return -1;
+}
+
+inline QString alignment_method_name(int index) {
+    if (index == 1) return QString("ecc");
+    if (index == 2) return QString("openfocus");
+    return QString("none");
+}
+
+inline int alignment_method_index(const QString& name) {
+    if (name == QString("none")) return 0;
+    if (name == QString("ecc")) return 1;
+    if (name == QString("openfocus")) return 2;
+    return -1;
+}
+
+inline std::vector<const char*> utf8_pointers(
+    const QStringList& items, std::vector<QByteArray>& storage) {
+    storage.clear();
+    storage.reserve(items.size());
+    for (const QString& item : items) storage.push_back(item.toUtf8());
+    std::vector<const char*> pointers;
+    pointers.reserve(storage.size());
+    for (const QByteArray& encoded : storage) pointers.push_back(encoded.constData());
+    return pointers;
+}
+
+}  // namespace openfocus::native_gui

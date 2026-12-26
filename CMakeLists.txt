@@ -201,6 +201,7 @@ if(OPENFOCUS_BUILD_NATIVE_GUI)
     openfocus-gui
     WIN32
     cpp/native_gui_main.cpp
+    cpp/native_gui_support.hpp
   )
   target_link_libraries(
     openfocus-gui
