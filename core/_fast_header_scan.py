@@ -15,6 +15,8 @@ import zlib
 
 import numpy as np
 
+from core._tiff_compat import TIFF_EXTENSIONS
+
 _HEADER_PARSE_ERRORS = (struct.error, ValueError, TypeError, OverflowError, IndexError)
 
 _JPEG_SIMPLE_MARKERS = frozenset((0xC4, 0xDB, 0xDD, 0xFE))
@@ -673,7 +675,7 @@ def try_fast_scan_header(path: str, extension: str, scale: float, page_index, sh
         return fast_scan_png_header(path, scale, should_cancel, metadata_out, profiles_out)
     if extension in _JPEG_EXTENSIONS:
         return fast_scan_jpeg_header(path, scale, should_cancel, metadata_out, profiles_out)
-    if extension in (".tif", ".tiff") and page_index is None:
+    if extension in TIFF_EXTENSIONS and page_index is None:
         return fast_scan_tiff_header(path, scale, should_cancel, metadata_out, px_size_out, profiles_out)
     return None
 
@@ -857,8 +859,8 @@ def map_native_rgb_tiffs(frames, should_cancel=None):
                 continue
         if isinstance(frame, SourceFrame) and frame.scale == 1 and not frame.transforms and frame.orientation == 1:
             ext = os.path.splitext(frame.path)[1].lower()
-            is_tiff_rgb = not frame.raw_sensor_shape and frame.linear_metadata is None and ext in (".tif", ".tiff")
-            is_dng_u16 = frame.linear_metadata is not None and frame.dtype == np.dtype(np.uint16) and ext in (".dng", ".tif", ".tiff")
+            is_tiff_rgb = not frame.raw_sensor_shape and frame.linear_metadata is None and ext in TIFF_EXTENSIONS
+            is_dng_u16 = frame.linear_metadata is not None and frame.dtype == np.dtype(np.uint16) and ext in (".dng", *TIFF_EXTENSIONS)
             if is_tiff_rgb or is_dng_u16:
                 frame = map_direct_tiff_frame(frame, is_dng_u16)
         result.append(frame)

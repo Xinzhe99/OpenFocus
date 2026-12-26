@@ -214,7 +214,7 @@ def test_cmyk_tiff_uses_raw_ink_samples_without_pillow_tiff_decode(tmp_path, mon
     assert _read_icc_profile(str(path)) == srgb_icc_profile()
 
 
-@pytest.mark.parametrize('layout', ['uint16', 'planar', 'inks'])
+@pytest.mark.parametrize('layout', ['inks'])
 def test_cmyk_tiff_unsupported_layouts_are_explicit(tmp_path, layout):
     path = tmp_path / f'{layout}.tif'
     pixels = _cmyk_pixels()

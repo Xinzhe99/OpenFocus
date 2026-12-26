@@ -21,6 +21,7 @@ from PIL import Image
 from constants import RESOURCE_PREFERENCE_DEFAULT
 from core._jpeg_fast_preview import fast_single_scan_jpeg_preview as _fast_single_scan_jpeg_preview
 from core.frame_storage import is_mapped_frame, store_frame
+from core._tiff_compat import TIFF_EXTENSIONS
 from core.fusion_color import FusionColorTransform
 from utils.image_utils import read_image_exif  # noqa: F401
 from utils.logging_setup import get_logger
@@ -674,7 +675,7 @@ class SourceFrame(_FrameViewMixin):
                 image = decode_image(self.path, allow_transparent_png=True, scale_factor=self.scale,
                                      raw_develop_settings=(self._raw_develop_override or _active_raw_develop_settings()))
                 scaled_at_decode = 0 < self.scale <= 1
-            elif os.path.splitext(self.path)[1].lower() in ('.tif', '.tiff'):
+            elif os.path.splitext(self.path)[1].lower() in TIFF_EXTENSIONS:
                 image = decode_tiff_page(self.path, self.page, preserve_grayscale=self.ndim == 2, maxworkers=_tiff_workers.get())
             else:
                 kw = {'preserve_grayscale': self.ndim == 2}
@@ -1300,7 +1301,7 @@ def scan_source(path, scale=1.0, *, linear=False, header_only=False, page_index=
             _record_decode_phase('file_open_meta', started)
             return fast[0]
     stamp, frames = _fingerprint(path), []
-    tiff_source = extension in ('.tif', '.tiff')
+    tiff_source = extension in TIFF_EXTENSIONS
     tif_context = nullcontext(None)
     if tiff_source or (extension == '.dng' and is_raw_source(path) and is_dng_file(path)):
         import tifffile
