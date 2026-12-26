@@ -33,6 +33,7 @@ except ImportError:
     RAWPY_AVAILABLE = False
 
 from core._jpeg_dct import _decode_jpeg_dct_scaled, decode_jpeg_reduced, is_scaled_jpeg  # noqa: F401 - re-exported
+from core._tiff_compat import TIFF_EXTENSIONS
 from core.frame_storage import store_frame
 from utils.image_utils import SourceExifTooLarge, _sanitize_exif, export_exif, read_image_exif
 from utils.logging_setup import get_logger
@@ -45,7 +46,7 @@ RAW_FORMATS = {
     '.kdc', '.mdc', '.mef', '.mos', '.mrw', '.nef', '.nrw', '.orf', '.ori', '.pef', '.raf', '.raw', '.rdc', '.rw2', '.rwl', '.srf', '.sr2', '.srw', '.sti', '.x3f',
 }
 _JPEG_EXTENSIONS = ('.jpg', '.jpeg', '.jpe', '.jfif')
-_TIFF_EXTENSIONS = ('.tif', '.tiff')
+_TIFF_EXTENSIONS = TIFF_EXTENSIONS
 _EXIF_IMAGE_EXTENSIONS = ('.jpg', '.jpeg', '.jpe', '.jfif', '.png', '.webp')
 _PARALLEL_DECODE_FORMATS = {'.jpg', '.jpeg', '.jpe', '.jfif', '.png', '.bmp', '.webp'}
 _MAX_DECODE_WORKERS = 8
@@ -381,32 +382,8 @@ def _tiff_tag_val(page, name, default):
 
 def validate_tiff_page(path, page):
     """Validate display TIFF metadata only; return whether samples are CMYK."""
-    _validate_depth(path, page.dtype)
-    photometric = int(page.photometric)
-    if photometric == 3:
-        cmap = page.tags.get('ColorMap')
-        if page.samplesperpixel != 1 or not 1 <= page.bitspersample <= 16 or cmap is None or cmap.count != 3 * (1 << page.bitspersample) or int(cmap.dtype) != 3:
-            raise UnsupportedColorSpace(f"Invalid indexed TIFF color map or sample layout: {path}")
-        return False
-    if photometric != 5:
-        return False
-    import tifffile
-    if (np.dtype(page.dtype).itemsize != 1 or page.bitspersample != 8 or page.samplesperpixel != 4
-            or int(page.planarconfig) != 1 or page.extrasamples or _tiff_tag_val(page, 'InkSet', 1) != 1
-            or _tiff_tag_val(page, 'NumberOfInks', 4) != 4 or int(page.predictor) not in (1, 2)):
-        raise UnsupportedColorSpace(
-            f"Unsupported CMYK TIFF layout: {path} (dtype={page.dtype}, bits={page.bitspersample}, "
-            f"samples={page.samplesperpixel}, planar={page.planarconfig}). Convert to 8-bit or 16-bit RGB TIFF.")
-    compression = int(page.compression)
-    try:
-        if compression not in (1, 5, 8, 32946, 32773):
-            raise ValueError('only supported lossless CMYK codecs are accepted')
-        tifffile.TIFF.DECOMPRESSORS[compression]
-    except (KeyError, ImportError, ValueError) as exc:
-        raise UnsupportedColorSpace(f"Unsupported CMYK TIFF compression: {path} ({page.compression}). "
-                                    "Convert to uncompressed RGB TIFF or install the required TIFF codec.") from exc
-    _cmyk_profiles(path, _tiff_tag_val(page, 'InterColorProfile', b''))
-    return True
+    from core._tiff_compat import validate_tiff_page_compat
+    return validate_tiff_page_compat(path, page)
 
 
 def _decode_strips_parallel(page, maxworkers, *, swap_rb=False):
@@ -479,12 +456,13 @@ def _opencv_tiff_page(path, page_index, page, maxworkers):
         return None
     dtype, channels = page.dtype, int(page.samplesperpixel)
     orientation = page.tags.get('Orientation')
+    from core._tiff_compat import tiff_page_needs_compat
     if (dtype not in (np.uint8, np.uint16) or not dtype.isnative
             or int(page.bitspersample) != dtype.itemsize * 8
             or int(page.planarconfig) != 1 or int(page.fillorder) != 1
-            or int(page.photometric) not in (0, 1, 2) or channels not in (1, 3, 4)
+            or int(page.photometric) not in (1, 2) or channels not in (1, 3, 4)
             or not _within_opencv_decode_limits(page.imagewidth, page.imagelength)
-            or _stored_tiff_layout(page) is not None
+            or _stored_tiff_layout(page) is not None or tiff_page_needs_compat(page)
             or (orientation is not None and int(orientation.value) != 1)):
         return None
     decode = getattr(cv2, 'imdecodemulti', None)
@@ -523,11 +501,8 @@ def decode_tiff_page(path, page_index=None, *, preserve_grayscale=False, maxwork
         if int(page.photometric) == 3:
             return decode_indexed_tiff_page(page)
         if cmyk:
-            samples = page.asarray(maxworkers=maxworkers)
-            _validate_depth(path, samples.dtype)
-            if samples.dtype != np.uint8 or samples.shape != (page.imagelength, page.imagewidth, 4):
-                raise UnsupportedColorSpace(f"Unexpected CMYK TIFF decoded layout: {path}: {samples.shape}/{samples.dtype}")
-            return _orient_tiff_pixels(page, cmyk_to_bgr(PILImage.fromarray(samples, 'CMYK'), path, _tiff_tag_val(page, 'InterColorProfile', b'')))
+            from core._tiff_compat import cmyk_tiff_page_to_bgr
+            return _orient_tiff_pixels(page, cmyk_tiff_page_to_bgr(page, maxworkers=maxworkers, path=path))
         if page.samplesperpixel == 2:
             try:
                 samples = page.asarray(maxworkers=maxworkers)
@@ -551,12 +526,31 @@ def decode_tiff_page(path, page_index=None, *, preserve_grayscale=False, maxwork
         image = _read_stored_tiff_page(tif.filehandle, stored) if stored is not None else None
         if image is None and page_index >= 0:
             image = _decode_compressed_tiff_page(tif, page, maxworkers)
+        if image is None and page_index >= 0:
+            from core._tiff_compat import decode_tiff_page_compat, tiff_page_needs_compat
+            if tiff_page_needs_compat(page, tif):
+                try:
+                    image = decode_tiff_page_compat(path, page, maxworkers=maxworkers, preserve_grayscale=preserve_grayscale)
+                except (UnsupportedTransparency, UnsupportedDepth, UnsupportedColorSpace):
+                    raise
+                except (KeyError, ImportError, OSError, ValueError):
+                    image = None
     if image is None:
         ok, decoded = cv2.imdecodemulti(np.memmap(path, dtype=np.uint8, mode='r'), flags=cv2.IMREAD_UNCHANGED, range=(page_index, page_index + 1))
-        if not ok or len(decoded) != 1:
+        if ok and len(decoded) == 1:
+            from core._source_frame_tiff import _orient_opencv_tiff
+            image = _orient_opencv_tiff(page, decoded[0])
+        elif page_index >= 0 and page.is_tiled:
+            from core._tiff_compat import decode_tiff_page_compat
+            try:
+                with tifffile.TiffFile(path) as fallback_tif:
+                    image = decode_tiff_page_compat(path, fallback_tif.pages[page_index], maxworkers=maxworkers, preserve_grayscale=preserve_grayscale)
+            except (UnsupportedTransparency, UnsupportedDepth, UnsupportedColorSpace):
+                raise
+            except Exception as exc:
+                raise ValueError(f"Could not decode TIFF page {page_index + 1}: {path}") from exc
+        else:
             raise ValueError(f"Could not decode TIFF page {page_index + 1}: {path}")
-        from core._source_frame_tiff import _orient_opencv_tiff
-        image = _orient_opencv_tiff(page, decoded[0])
     _validate_depth(path, image.dtype)
     if _has_transparency(image):
         raise UnsupportedTransparency(f"Transparent TIFF pages are unsupported: {path}")
@@ -1060,7 +1054,7 @@ def apply_exif_orientation(path: str, img: np.ndarray) -> np.ndarray:
     if not PIL_AVAILABLE:
         return img
     try:
-        if os.path.splitext(path)[1].lower() not in ('.jpg', '.jpeg', '.jpe', '.jfif', '.tif', '.tiff', '.png', '.webp'):
+        if os.path.splitext(path)[1].lower() not in ('.jpg', '.jpeg', '.jpe', '.jfif', '.png', '.webp', *_TIFF_EXTENSIONS):
             return img
         with PILImage.open(path) as pil_img:
             orientation = read_image_exif(pil_img).get(274, 1)
@@ -1302,7 +1296,7 @@ def drop_companion_jpeg_paths(paths: List[str]) -> List[str]:
 
 class ImageStackLoader:
     """图像栈加载器"""
-    SUPPORTED_FORMATS = {'.jpg', '.jpeg', '.jpe', '.jfif', '.png', '.bmp', '.tiff', '.tif', '.webp'}
+    SUPPORTED_FORMATS = {'.jpg', '.jpeg', '.jpe', '.jfif', '.png', '.bmp', '.webp', *_TIFF_EXTENSIONS}
     if HEIF_AVAILABLE:
         SUPPORTED_FORMATS |= {'.heic', '.heif'}
     if RAWPY_AVAILABLE:
