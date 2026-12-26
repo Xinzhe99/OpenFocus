@@ -7,7 +7,6 @@ import struct
 import threading
 import zlib
 from collections import deque
-from concurrent.futures import ThreadPoolExecutor, wait
 from functools import lru_cache
 from typing import Iterable, Optional
 
@@ -938,6 +937,8 @@ def _write_tiff_page(handle, image, exif, profile, params, should_cancel, bigtif
                 _check_write_cancelled(should_cancel)
                 write_strip(encode_strip(start))
         else:
+            from concurrent.futures import ThreadPoolExecutor, wait
+
             starts = iter(remaining_starts)
             with ThreadPoolExecutor(max_workers=workers) as pool:
                 window = deque()

@@ -19,7 +19,6 @@ from controllers._render_helpers import (
 from core.algorithms import get_registration
 from locales import trans
 from ui.display_profiles import display_profile_for
-from ui.qt_image_utils import cv2_to_pixmap
 from ui.ui_utils import show_message_box
 from utils import recovery
 from utils.logging_setup import get_logger, log_action
@@ -208,6 +207,7 @@ class _RenderCompletionMixin:
 
                 display = develop_linear(display, metadata)
             managed, profiles = getattr(window, "enable_ui_icc_preview", True), ctx.get("frame_icc_profiles") or (b"",)
+            from ui.qt_image_utils import cv2_to_pixmap
             profile_for = _rm_attr("display_profile_for", display_profile_for)
             pixmap = _rm_attr("cv2_to_pixmap", cv2_to_pixmap)(
                 display, icc_profile=profiles[0] if metadata is None else b"", apply_icc=managed,

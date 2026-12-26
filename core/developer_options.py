@@ -4,12 +4,10 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 import json
-import socket
 import sys
 from typing import TYPE_CHECKING, Any, Callable, Mapping, Optional
 
-from constants import app_display_version
-from utils import account_client as _account_client
+from constants import ACCOUNT_BASE_URL, app_display_version
 from utils.logging_setup import get_logger
 from utils.settings_store import get_settings
 
@@ -71,12 +69,13 @@ def _validate_base_url(url: str) -> str:
     raise ValueError("Developer API base URL must use HTTPS (or loopback HTTP for tests)")
 
 def _default_headers(bearer_token: Optional[str] = None) -> dict[str, str]:
+    from utils._http_client import RUN_ID, RUN_STARTED
     headers = {
         "Accept": "application/json", "Content-Type": "application/json",
         "User-Agent": f"OpenFocus/{app_display_version()}",
         "X-OpenFocus-Platform": {"win32": "windows", "darwin": "macos"}.get(sys.platform, "linux"),
-        "X-OpenFocus-Run": _account_client._RUN_ID,
-        "X-OpenFocus-Run-Started": str(_account_client._RUN_STARTED),
+        "X-OpenFocus-Run": RUN_ID,
+        "X-OpenFocus-Run-Started": str(RUN_STARTED),
     }
     if isinstance(bearer_token, str) and bearer_token.strip():
         headers["Authorization"] = f"Bearer {bearer_token.strip()}"
@@ -181,13 +180,14 @@ def verify_developer_key_remote(
     timeout: float = DEFAULT_TIMEOUT_SEC, bearer_token: Optional[str] = None,
 ) -> DeveloperKeyVerificationResult:
     """Verify an admin-issued developer key via ``POST /api/v1/developer/verify-key``."""
+    import socket
     import urllib.error
     from http.client import HTTPException
     from utils.tls import classify_network_error
 
     if not (cleaned := (key or "").strip()):
         return _fail("invalid", "empty_key")
-    url = f"{_validate_base_url(base_url or _account_client.BASE_URL)}{DEVELOPER_VERIFY_ROUTE}"
+    url = f"{_validate_base_url(base_url or ACCOUNT_BASE_URL)}{DEVELOPER_VERIFY_ROUTE}"
     body = json.dumps({"key": cleaned}, separators=(",", ":")).encode("utf-8")
     try:
         resp = (transport or _default_transport)("POST", url, _default_headers(bearer_token), body, float(timeout))

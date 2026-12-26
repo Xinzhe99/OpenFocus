@@ -192,6 +192,9 @@ def setup_menus(window: QMainWindow) -> None:
     def _safe_call(target, method: str, *args):
         return lambda *_a, **_k: getattr(target, method, lambda *_args, **_kw: None)(*args)
 
+    def _lazy_call(attr: str, method: str, *args):
+        return lambda *_a, **_k: getattr(getattr(window, attr), method, lambda *_args, **_kw: None)(*args)
+
     def _find_command() -> None:
         from dialogs.command_finder import CommandFinder
         if hasattr(window, "_sync_substack_actions"):
@@ -235,14 +238,14 @@ def setup_menus(window: QMainWindow) -> None:
         ("menu_open_template", window.open_template_dialog),
         ("menu_save_template", window.save_template_dialog),
         None,
-        ("action_save", window.export_manager.save_result, {"shortcut": "Ctrl+S"}),
-        ("menu_export_all", window.output_manager.export_all_results),
-        ("action_export_layered_psd", _safe_call(window.export_manager, "export_layered_psd_dialog"), {"trans_key": "action_export_layered_psd"}),
-        ("action_export_contrast_map", _safe_call(window.export_manager, "export_contrast_map_dialog"), {"trans_key": "action_export_contrast_map"}),
+        ("action_save", _lazy_call("export_manager", "save_result"), {"shortcut": "Ctrl+S"}),
+        ("menu_export_all", _lazy_call("output_manager", "export_all_results")),
+        ("action_export_layered_psd", _lazy_call("export_manager", "export_layered_psd_dialog"), {"trans_key": "action_export_layered_psd"}),
+        ("action_export_contrast_map", _lazy_call("export_manager", "export_contrast_map_dialog"), {"trans_key": "action_export_contrast_map"}),
         None,
         ("menu", "menu_save_stack", (
-            ("menu", "menu_registered_stack", _stack_export_entries(window, "reg", "registered", window.export_manager.save_result_stack, "Ctrl+Shift+S")),
-            ("menu", "menu_input_stack", _stack_export_entries(window, "input", "input", window.export_manager.save_processed_input_stack)),
+            ("menu", "menu_registered_stack", _stack_export_entries(window, "reg", "registered", _lazy_call("export_manager", "save_result_stack"), "Ctrl+Shift+S")),
+            ("menu", "menu_input_stack", _stack_export_entries(window, "input", "input", _lazy_call("export_manager", "save_processed_input_stack"))),
         )),
         ("action_export_html_animation", lambda: window.export_manager.export_html_animation(), {"trans_key": "action_export_html_animation"}),
         None,
@@ -298,13 +301,13 @@ def setup_menus(window: QMainWindow) -> None:
             ("menu", "menu_scale_remove", _target_remove_entries("action_scale_remove_", "scalebar_remove_", window.remove_scale_bar, ("source", "output")), {"set_trans_key": True}),
         ), {"set_trans_key": True}),
         ("menu", "menu_labels", (
-            ("action_add_label", window.label_manager.show_add_label_dialog, {"enabled": False, "attr": "add_label_action"}),
+            ("action_add_label", _lazy_call("label_manager", "show_add_label_dialog"), {"enabled": False, "attr": "add_label_action"}),
             ("menu", "menu_remove_labels", (
-                ("action_del_reg_label", window.label_manager.delete_registered_labels, {"text_key": "label_target_registered", "trans_key": "label_target_registered", "enabled": False, "attr": "del_reg_label_action"}),
-                ("action_del_output_label", window.label_manager.delete_output_labels, {"text_key": "label_target_output", "trans_key": "label_target_output", "enabled": False, "attr": "del_output_label_action"}),
-                ("action_del_input_label", window.label_manager.delete_input_labels, {"text_key": "label_target_input", "trans_key": "label_target_input", "enabled": False, "attr": "del_input_label_action"}),
+                ("action_del_reg_label", _lazy_call("label_manager", "delete_registered_labels"), {"text_key": "label_target_registered", "trans_key": "label_target_registered", "enabled": False, "attr": "del_reg_label_action"}),
+                ("action_del_output_label", _lazy_call("label_manager", "delete_output_labels"), {"text_key": "label_target_output", "trans_key": "label_target_output", "enabled": False, "attr": "del_output_label_action"}),
+                ("action_del_input_label", _lazy_call("label_manager", "delete_input_labels"), {"text_key": "label_target_input", "trans_key": "label_target_input", "enabled": False, "attr": "del_input_label_action"}),
                 None,
-                ("action_del_all_labels", window.label_manager.delete_all_labels, {"text_key": "action_del_all_labels", "trans_key": "action_del_all_labels", "enabled": False, "attr": "del_all_labels_action"}),
+                ("action_del_all_labels", _lazy_call("label_manager", "delete_all_labels"), {"text_key": "action_del_all_labels", "trans_key": "action_del_all_labels", "enabled": False, "attr": "del_all_labels_action"}),
             ), {"set_trans_key": True}),
         ), {"set_trans_key": True}),
         ("menu", "menu_watermark", (

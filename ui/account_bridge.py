@@ -1,4 +1,5 @@
 """Account session restoration, community gallery bridge, and developer grant mixin."""
+import sys
 import threading
 
 from PyQt6.QtCore import Qt, QTimer
@@ -13,9 +14,15 @@ class AccountBridgeMixin:
     """Account session loading/verification, gallery entrypoints, and community feature toggles."""
 
     def _start_account_load(self) -> None:
-        from dialogs.account import _AccountJob
-        from utils.account_client import AccountClient
-        job = self._account_load_job = _AccountJob(lambda _started: AccountClient(), self)
+        from ui.account_job import _AccountJob
+        account_module = sys.modules.get("dialogs.account")
+        job_class = getattr(account_module, "_AccountJob", _AccountJob) if account_module is not None else _AccountJob
+
+        def _load_client(_started):
+            from utils.account_client import AccountClient
+            return AccountClient()
+
+        job = self._account_load_job = job_class(_load_client, self)
         job.finished.connect(self._account_loaded)
         job.finished.connect(job._release)
         job.start()

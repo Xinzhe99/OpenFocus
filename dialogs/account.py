@@ -1,21 +1,20 @@
 """Optional desktop account dialog; all account I/O runs off the GUI thread."""
 from datetime import date
 import threading
-import time
 
-from PyQt6.QtCore import QObject, QSize, QTimer, QUrl, QUrlQuery, Qt, pyqtSignal
+from PyQt6.QtCore import QSize, QTimer, QUrl, QUrlQuery, Qt
 from PyQt6.QtGui import QColor, QDesktopServices, QIcon, QPainter, QPixmap
 from PyQt6.QtWidgets import QCheckBox, QDialog, QLabel, QLineEdit, QWidget
 
 from locales import trans
 from ui import styles as ui_styles
 from ui._qt_builders import make_button, make_card, make_hbox, make_vbox
-from utils.account_client import BASE_URL, AccountClient, AccountError, _sign_in_stage, log_sign_in_failure
+from utils.account_client import BASE_URL, AccountClient, _sign_in_stage
 from utils.design_tokens import palette
 from utils.settings_store import enable_account_default_reports
 from ui.ui_utils import resource_path
 
-_ACTIVE_JOBS = set()
+from ui.account_job import _AccountJob, _ACTIVE_JOBS
 _SIGN_IN_OPERATIONS = ("email", "github", "google", "browser")
 _REPORT_TERMS_VERSION = date(2026, 11, 11)
 _ERROR_KEYS = {
@@ -42,48 +41,6 @@ def enable_disclosed_reports(window, version):
         disclosed = False
     if disclosed:
         enable_account_default_reports(window)
-
-
-class _AccountJob(QObject):
-    started = pyqtSignal()
-    finished = pyqtSignal(object, object)
-
-    def __init__(self, call, owner, *, sign_in_method=None, cancel=None):
-        super().__init__()
-        self.call = call
-        self.owner = owner
-        self.sign_in_method = sign_in_method
-        self.cancel = cancel
-        self._thread = None
-
-    def _release(self, _result, _error):
-        self._thread.join()
-        _ACTIVE_JOBS.discard(self)
-        self.deleteLater()
-
-    def start(self):
-        _ACTIVE_JOBS.add(self)
-        self._thread = threading.Thread(target=self._run, daemon=True)
-        self._thread.start()
-
-    def _run(self):
-        stage = _sign_in_stage.set("unknown")
-        started_at = time.monotonic()
-        try:
-            try:
-                value = self.call(self.started.emit)
-            except AccountError as exc:
-                error = exc
-            except Exception:
-                error = AccountError("unknown")
-            else:
-                self.finished.emit(value, None)
-                return
-            if self.sign_in_method is not None and (self.cancel is None or not self.cancel.is_set()):
-                log_sign_in_failure(self.sign_in_method, error, round((time.monotonic() - started_at) * 1000))
-            self.finished.emit(None, error)
-        finally:
-            _sign_in_stage.reset(stage)
 
 
 class AccountDialog(QDialog):

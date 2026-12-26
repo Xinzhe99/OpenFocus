@@ -27,7 +27,9 @@ from utils.logging_setup import get_logger, log_action
 
 _logger = get_logger(__name__)
 
-BASE_URL = "https://account.openfocus.top"
+from constants import ACCOUNT_BASE_URL
+
+BASE_URL = ACCOUNT_BASE_URL
 _SESSION_FILENAME = "account-session"
 _DEVICE_FILENAME = "account-device"
 _MAX_DEVICE_RECORD = 4096

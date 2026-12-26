@@ -6,8 +6,6 @@ and community features. `AccountDialog` opens on demand from the Help menu.
 from PyQt6 import sip
 from PyQt6.QtCore import QObject
 
-from dialogs.account import AccountDialog
-
 
 class DesktopAccess(QObject):
     def __init__(self, window):
@@ -26,6 +24,7 @@ class DesktopAccess(QObject):
         """Open the optional sign-in / account dialog from the Help menu."""
         if self._dialog is not None:
             return
+        from dialogs.account import AccountDialog
         dialog = self._dialog = AccountDialog(self._window)
         try:
             dialog.exec()
