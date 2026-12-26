@@ -89,6 +89,12 @@ void of_lp_gather_continuous_band_py(ConstAnyCpuArray stack_bgr, ConstAnyCpuArra
     lp::gather_continuous_band(sv, dv, ov, rs, re);
 }
 
+void of_lp_weber_response_py(ConstAnyCpuArray gray, ConstAnyCpuArray expected, AnyCpuArray out) {
+    const lp::LpView gv = make_lp_view(gray), ev = make_lp_view(expected), ov = make_lp_view(out);
+    nb::gil_scoped_release release;
+    lp::weber_response(gv, ev, ov);
+}
+
 void of_lp_gather_normalized_detail_band_py(ConstAnyCpuArray fine_stack, ConstAnyCpuArray coarse_stack,
                                             ConstAnyCpuArray winner, ConstAnyCpuArray x0_arr,
                                             ConstAnyCpuArray x1_arr, ConstAnyCpuArray fx_arr,
@@ -113,6 +119,7 @@ void register_live_preview_kernels(nb::module_& m) {
     m.def("of_lp_gather_indexed_band", &of_lp_gather_indexed_band_py);
     m.def("of_lp_gather_continuous_band", &of_lp_gather_continuous_band_py);
     m.def("of_lp_gather_normalized_detail_band", &of_lp_gather_normalized_detail_band_py);
+    m.def("of_lp_weber_response", &of_lp_weber_response_py);
 }
 
 }  // namespace openfocus
