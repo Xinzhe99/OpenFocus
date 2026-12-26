@@ -1402,7 +1402,7 @@ public:
         if (!run_tone_smoke_or_exit(m_session.get(), QFileInfo(paths.at(0)).absoluteFilePath() + QString(".gui-smoke-tone.png"))) return true;
         run_i18n_smoke_or_exit(this, QFileInfo(paths.at(0)).absoluteFilePath() + QString(".gui-smoke-i18n.ini")); if (!run_render_settings_smoke_or_exit(m_renderSettings, QFileInfo(projectPath).absoluteFilePath() + QString(".render-settings-smoke.ini"), [this]() { of_fuse_options_t opts{}; captureFuseOptions(&opts); return opts; })) return true;
         if (!run_theme_smoke_or_exit(this, QFileInfo(paths.at(0)).absoluteFilePath() + QString(".gui-smoke-theme.ini"))) return true;
-        std::printf("native-gui smoke ok frames=%d source=%u rgba=%u export=ok export_png=ok export_qt=ok project=ok render=ok crop=ok reset=ok batch=ok watch=ok depth=ok profiles=ok tone=ok i18n=ok annotation=ok theme=ok exclude=ok scalebar=ok outputs=ok psd=ok brush=ok%s\n",
+        std::printf("native-gui smoke ok frames=%d source=%u rgba=%u export=ok export_png=ok export_qt=ok project=ok render=ok crop=ok reset=ok batch=ok watch=ok depth=ok profiles=ok tone=ok i18n=ok annotation=ok theme=ok exclude=ok scalebar=ok scalebar_meta=ok outputs=ok psd=ok brush=ok%s\n",
                     static_cast<int>(state.total_frames),
                     static_cast<unsigned>(sourceChecksum),
                     static_cast<unsigned>(checksum),
@@ -1829,7 +1829,7 @@ private:
         QAction* batchAction = new QAction(QString("Batch / &Watch Queue..."), this);
         connect(batchAction, &QAction::triggered, this, [this]() { openBatchDialog(); });
         renderMenu->addAction(batchAction);
-        install_tone_controls(m_session.get(), this, renderMenu); install_annotation_controls(this, renderMenu); install_scalebar_controls(this, renderMenu); install_brush_controls(this, renderMenu); m_outputs->addToMenu(renderMenu);
+        install_tone_controls(m_session.get(), this, renderMenu); install_annotation_controls(this, renderMenu); install_scalebar_controls(this, renderMenu, [this]() { return m_stackPaths.isEmpty() ? QString() : m_stackPaths.first(); }); install_brush_controls(this, renderMenu); m_outputs->addToMenu(renderMenu);
 
         QShortcut* openKeys = new QShortcut(QKeySequence("Ctrl+O"), this);
         connect(openKeys, &QShortcut::activated, this, [this]() { openFiles(); });

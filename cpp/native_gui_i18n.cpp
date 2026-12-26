@@ -121,6 +121,15 @@ const QHash<QString, QString>& translations() {
             "请输入正的校准值以启用比例尺。");
         add("Manual calibration in micrometres per pixel; a positive value is required to draw the bar.",
             "以微米/像素为单位的手动校准；需为正值才能绘制比例尺。");
+        add("From metadata", "从元数据读取");
+        add("Read calibration from the first stack frame's TIFF metadata.",
+            "从首个栈帧的 TIFF 元数据读取校准。");
+        add("Metadata calibration applied; scale bar enabled.",
+            "已应用元数据校准；比例尺已启用。");
+        add("No stack frame is available for metadata calibration.",
+            "没有可用于元数据校准的栈帧。");
+        add("No calibration metadata found in the first frame.",
+            "首个帧中未找到校准元数据。");
         add("Font size in output pixels; 0 selects an automatic size.",
             "输出像素中的字体大小；0 表示自动选择大小。");
         add("Add a calibrated scale bar overlay to exported output with live preview.",

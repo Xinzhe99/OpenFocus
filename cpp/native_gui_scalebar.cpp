@@ -4,6 +4,7 @@
 #include "native_gui_batch.hpp"
 #include "native_gui_canvas.hpp"
 #include "native_gui_i18n.hpp"
+#include "openfocus_c_api.h"
 
 #include <QAction>
 #include <QCheckBox>
@@ -390,6 +391,54 @@ QByteArray read_file_bytes(const QString& path) {
     return file.readAll();
 }
 
+void append_le16(QByteArray& bytes, quint16 value) {
+    bytes.append(static_cast<char>(value & 0xFFu));
+    bytes.append(static_cast<char>((value >> 8) & 0xFFu));
+}
+
+void append_le32(QByteArray& bytes, quint32 value) {
+    bytes.append(static_cast<char>(value & 0xFFu));
+    bytes.append(static_cast<char>((value >> 8) & 0xFFu));
+    bytes.append(static_cast<char>((value >> 16) & 0xFFu));
+    bytes.append(static_cast<char>((value >> 24) & 0xFFu));
+}
+
+bool write_smoke_calibration_tiff(const QString& path) {
+    const QByteArray desc = QByteArrayLiteral("ImageJ=1.54\nunit=mm\n");
+    const quint32 descCount = static_cast<quint32>(desc.size() + 1);
+    const quint32 entryCount = 13u;
+    const quint32 dataStart = 8u + 2u + entryCount * 12u + 4u;
+    const quint32 bitsOffset = dataStart;
+    const quint32 descOffset = bitsOffset + 6u;
+    const quint32 rationalOffset = descOffset + descCount;
+    const quint32 pixelsOffset = rationalOffset + 8u;
+    QByteArray bytes;
+    bytes.append("II", 2);
+    append_le16(bytes, 42);
+    append_le32(bytes, 8);
+    append_le16(bytes, static_cast<quint16>(entryCount));
+    auto entry = [&](quint16 tag, quint16 type, quint32 count, quint32 value) {
+        append_le16(bytes, tag); append_le16(bytes, type); append_le32(bytes, count);
+        if (type == 3 && count == 1) { append_le16(bytes, static_cast<quint16>(value)); append_le16(bytes, 0); }
+        else { append_le32(bytes, value); }
+    };
+    entry(256, 4, 1, 1); entry(257, 4, 1, 1); entry(258, 3, 3, bitsOffset);
+    entry(259, 3, 1, 1); entry(262, 3, 1, 2); entry(270, 2, descCount, descOffset);
+    entry(273, 4, 1, pixelsOffset); entry(277, 3, 1, 3); entry(278, 4, 1, 1);
+    entry(279, 4, 1, 3); entry(282, 5, 1, rationalOffset); entry(284, 3, 1, 1);
+    entry(296, 3, 1, 2);
+    append_le32(bytes, 0);
+    append_le16(bytes, 8); append_le16(bytes, 8); append_le16(bytes, 8);
+    bytes.append(desc);
+    bytes.append('\0');
+    append_le32(bytes, 4);
+    append_le32(bytes, 1);
+    bytes.append("RGB", 3);
+    QFile file(path);
+    if (!file.open(QIODevice::WriteOnly)) return false;
+    return file.write(bytes) == bytes.size();
+}
+
 bool image_differs(const QImage& a, const QImage& b) {
     if (a.isNull() || b.isNull() || a.size() != b.size()) return false;
     const QImage left = a.convertToFormat(QImage::Format_ARGB32);
@@ -479,7 +528,8 @@ public:
     using PreviewCallback = std::function<void(const ScaleBarSettings&)>;
     using ApplyCallback = std::function<void(const ScaleBarSettings&)>;
 
-    explicit ScaleBarDialog(QWidget* parent) : QDialog(parent) {
+    explicit ScaleBarDialog(QWidget* parent, std::function<QString()> firstFramePath = {})
+        : QDialog(parent), m_firstFramePath(std::move(firstFramePath)) {
         setWindowTitle(QStringLiteral("Scale Bar"));
         setModal(false);
         setMinimumWidth(460);
@@ -497,7 +547,15 @@ public:
         m_calibration->setObjectName(QStringLiteral("scalebarCalibration"));
         m_calibration->setToolTip(QStringLiteral(
             "Manual calibration in micrometres per pixel; a positive value is required to draw the bar."));
-        form->addRow(QStringLiteral("Calibration (µm/px)"), m_calibration);
+        auto* calibrationRow = new QHBoxLayout();
+        calibrationRow->setContentsMargins(0, 0, 0, 0);
+        calibrationRow->addWidget(m_calibration, 1);
+        m_metadata = new QPushButton(QStringLiteral("From metadata"), this);
+        m_metadata->setObjectName(QStringLiteral("scalebarFromMetadata"));
+        m_metadata->setToolTip(QStringLiteral(
+            "Read calibration from the first stack frame's TIFF metadata."));
+        calibrationRow->addWidget(m_metadata);
+        form->addRow(QStringLiteral("Calibration (µm/px)"), calibrationRow);
         m_position = new QComboBox(this);
         m_position->setObjectName(QStringLiteral("scalebarPosition"));
         const struct {
@@ -561,6 +619,7 @@ public:
         });
         buttons->addWidget(applyButton);
         layout->addLayout(buttons);
+        connect(m_metadata, &QPushButton::clicked, this, [this]() { detectFromMetadata(); });
         connect(m_enabled, &QCheckBox::toggled, this, [this](bool) { previewChanged(); });
         connect(m_calibration, QOverload<double>::of(&QDoubleSpinBox::valueChanged), this,
                 [this](double) { previewChanged(); });
@@ -638,6 +697,29 @@ private:
         updateButtons();
     }
 
+    void detectFromMetadata() {
+        const QString path = m_firstFramePath ? m_firstFramePath() : QString();
+        double um = 0.0;
+        QString error;
+        if (!detect_scalebar_metadata_calibration(path, &um, &error)) {
+            set_localized_text(m_status, error.isEmpty()
+                ? QStringLiteral("No calibration metadata found in the first frame.") : error);
+            return;
+        }
+        m_syncing = true;
+        m_enabled->setChecked(true);
+        m_calibration->setValue(std::clamp(um, m_calibration->minimum(), m_calibration->maximum()));
+        m_syncing = false;
+        ScaleBarSettings next = controlsValue();
+        if (!same_scalebar_settings(next, m_pending)) {
+            pushHistory(m_pending);
+            m_pending = next;
+            if (m_onPreview) m_onPreview(m_pending);
+        }
+        updateButtons();
+        set_localized_text(m_status, QStringLiteral("Metadata calibration applied; scale bar enabled."));
+    }
+
     void resetAll() {
         const ScaleBarSettings defaults = default_scalebar_settings();
         if (same_scalebar_settings(m_pending, defaults)) {
@@ -688,8 +770,10 @@ private:
     QDoubleSpinBox* m_fontSize = nullptr;
     QCheckBox* m_bold = nullptr;
     QLabel* m_status = nullptr;
+    QPushButton* m_metadata = nullptr;
     QPushButton* m_reset = nullptr;
     QPushButton* m_undo = nullptr;
+    std::function<QString()> m_firstFramePath;
     QList<ScaleBarSettings> m_history;
     ScaleBarSettings m_pending;
     ScaleBarSettings m_baseline;
@@ -702,8 +786,8 @@ QPointer<QObject> g_scalebar_controller;
 
 class ScaleBarController final : public QObject {
 public:
-    explicit ScaleBarController(QWidget* parent)
-        : QObject(parent), m_parent(parent) {
+    ScaleBarController(QWidget* parent, std::function<QString()> firstFramePath = {})
+        : QObject(parent), m_parent(parent), m_firstFramePath(std::move(firstFramePath)) {
         g_scalebar_controller = this;
         apply_to_canvas(m_parent, m_applied);
     }
@@ -740,7 +824,7 @@ public:
 
     void openDialog() {
         if (!m_dialog) {
-            auto* dialog = new ScaleBarDialog(m_parent);
+            auto* dialog = new ScaleBarDialog(m_parent, m_firstFramePath);
             dialog->setCallbacks(
                 [this](const ScaleBarSettings& value) { preview(value); },
                 [this](const ScaleBarSettings& value) { commit(value); });
@@ -782,6 +866,7 @@ private:
     }
 
     QWidget* m_parent = nullptr;
+    std::function<QString()> m_firstFramePath;
     ScaleBarSettings m_applied;
     QPointer<QDialog> m_dialog;
     QAction* m_resetAction = nullptr;
@@ -794,10 +879,34 @@ ScaleBarController* active_controller(const QWidget* parent) {
 
 }  // namespace
 
-void install_scalebar_controls(QWidget* parent, QMenu* menu) {
+void install_scalebar_controls(
+        QWidget* parent,
+        QMenu* menu,
+        std::function<QString()> firstFramePath) {
     if (!parent || !menu || !g_scalebar_controller.isNull()) return;
-    auto* controller = new ScaleBarController(parent);
+    auto* controller = new ScaleBarController(parent, std::move(firstFramePath));
     controller->addToMenu(menu);
+}
+
+bool detect_scalebar_metadata_calibration(
+        const QString& firstFramePath,
+        double* umPerPixel,
+        QString* error) {
+    if (error) error->clear();
+    if (umPerPixel) *umPerPixel = 0.0;
+    if (firstFramePath.trimmed().isEmpty()) {
+        if (error) *error = QStringLiteral("No stack frame is available for metadata calibration.");
+        return false;
+    }
+    double value = 0.0;
+    const QByteArray encoded = QFile::encodeName(firstFramePath);
+    const of_status_t rc = of_detect_tiff_calibration_um(encoded.constData(), &value);
+    if (rc == OF_STATUS_OK && std::isfinite(value) && value > 0.0) {
+        if (umPerPixel) *umPerPixel = value;
+        return true;
+    }
+    if (error) *error = QStringLiteral("No calibration metadata found in the first frame.");
+    return false;
 }
 
 ScaleBarSettings scalebar_snapshot(const QWidget* parent) {
@@ -888,6 +997,7 @@ void run_scalebar_smoke_impl(
             }
         }
         QFile::remove(basePath + QStringLiteral(".ini"));
+        QFile::remove(basePath + QStringLiteral(".meta.tif"));
     };
     cleanup();
     if (nice_bar_um(3.84) != 5.0 || next_shorter_nice(5.0) != 2.0
@@ -896,6 +1006,56 @@ void run_scalebar_smoke_impl(
             || format_length(5000.0) != QStringLiteral("5 mm")) {
         fail(QStringLiteral("scale bar nice length or formatted caption mismatch"));
         return;
+    }
+    {
+        const QString metaPath = basePath + QStringLiteral(".meta.tif");
+        QFile::remove(metaPath);
+        double detected = 0.0;
+        QString metaError;
+        if (!write_smoke_calibration_tiff(metaPath)
+                || !detect_scalebar_metadata_calibration(metaPath, &detected, &metaError)
+                || std::abs(detected - 250.0) > 1e-9) {
+            fail(QStringLiteral("metadata calibration auto-detection failed: ") + metaError);
+            cleanup();
+            return;
+        }
+        if (detect_scalebar_metadata_calibration(basePath + QStringLiteral(".meta-missing.tif"),
+                                                 &detected, &metaError)) {
+            fail(QStringLiteral("missing calibration metadata was not reported"));
+            cleanup();
+            return;
+        }
+        ScaleBarDialog dialog(parent, [metaPath]() { return metaPath; });
+        auto* toMeta = dialog.findChild<QPushButton*>(QStringLiteral("scalebarFromMetadata"));
+        auto* enabled = dialog.findChild<QCheckBox*>(QStringLiteral("scalebarEnabled"));
+        auto* calibration = dialog.findChild<QDoubleSpinBox*>(QStringLiteral("scalebarCalibration"));
+        if (!toMeta || !enabled || !calibration) {
+            fail(QStringLiteral("From metadata button is missing from the scale bar dialog"));
+            cleanup();
+            return;
+        }
+        toMeta->click();
+        if (!enabled->isChecked() || std::abs(calibration->value() - 250.0) > 1e-9) {
+            fail(QStringLiteral("From metadata did not fill and enable the manual calibration"));
+            cleanup();
+            return;
+        }
+        ScaleBarDialog missingDialog(parent, [basePath]() {
+            return basePath + QStringLiteral(".meta-missing.tif");
+        });
+        auto* missingButton = missingDialog.findChild<QPushButton*>(QStringLiteral("scalebarFromMetadata"));
+        auto* status = missingDialog.findChild<QLabel*>(QStringLiteral("mutedLabel"));
+        if (!missingButton || !status) {
+            fail(QStringLiteral("From metadata failure status label is missing"));
+            cleanup();
+            return;
+        }
+        missingButton->click();
+        if (status->text().trimmed().isEmpty()) {
+            fail(QStringLiteral("From metadata failure did not show a status message"));
+            cleanup();
+            return;
+        }
     }
 
     ScaleBarSettings test;

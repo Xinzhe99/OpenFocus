@@ -1571,6 +1571,9 @@ openfocus retouch replay CHECKPOINT --base BASE --sources … --output RESULT
 与合并合成数据。启用的画笔、水印和比例尺叠加会在写入前合成；灰度或无效输出会被
 拒绝。该原生子集不包含 Python 导出器的多层优胜者遮罩、逐层羽化遮罩、
 ICC/EXIF/XMP 资源以及 PSB 输出。
+原生比例尺对话框的 **从元数据读取** 按钮会从首个栈帧的 TIFF 元数据读取 OME
+`PhysicalSizeX`、ImageJ `unit=`/XResolution 或 ResolutionUnit=3 校准值，填入手动
+µm/px 字段并启用比例尺；不会持久化元数据模式，项目/QSettings 格式仍仅限手动模式。
 `openfocus describe` 与 `version` 不需要输入。面向 Agent 的流程见
 [AGENT_CONTROL_SPEC.md](./AGENT_CONTROL_SPEC.md) 和
 `skills/openfocus-control/SKILL.md`；桌面版启动时会自动开启受令牌保护的本地 Agent 通道。

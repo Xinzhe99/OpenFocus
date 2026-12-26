@@ -13,7 +13,7 @@
 #include <stdint.h>
 
 #define OF_C_API_VERSION_MAJOR 1
-#define OF_C_API_VERSION_MINOR 6
+#define OF_C_API_VERSION_MINOR 7
 #define OF_C_API_VERSION_PATCH 0
 
 #if defined(_WIN32) || defined(__CYGWIN__)
@@ -60,7 +60,8 @@ typedef enum of_status_t {
     OF_STATUS_CANCELLED = 3,
     OF_STATUS_OUT_OF_MEMORY = 4,
     OF_STATUS_UNSUPPORTED = 5,
-    OF_STATUS_INTERNAL = 6
+    OF_STATUS_INTERNAL = 6,
+    OF_STATUS_NOT_FOUND = 7
 } of_status_t;
 
 /*
@@ -138,6 +139,19 @@ typedef struct of_tiff_info_t {
  * Populates *out_info (including out_info->struct_size = sizeof(of_tiff_info_t)).
  */
 OF_API of_status_t of_inspect_tiff(const char* path, of_tiff_info_t* out_info);
+
+/*
+ * Detects TIFF IFD0 microscopy calibration in micrometres per pixel using the
+ * native subset of utils/scalebar.py rules: OME PhysicalSizeX/PhysicalSizeXUnit,
+ * ImageJ "ImageJ=" + "unit=" with XResolution, and ResolutionUnit=3 (cm)
+ * 1e4/XResolution, with finite plausible bounds [1e-4, 1e3]. Reads classic TIFF
+ * and BigTIFF tags without decoding pixels. Returns OF_STATUS_OK and writes
+ * *out_um_per_px on success, OF_STATUS_NOT_FOUND (out=0) when tags are absent,
+ * malformed, or implausible, OF_STATUS_INVALID_ARG for null/empty inputs, and
+ * OF_STATUS_IO_ERROR for unreadable/non-TIFF files. Malformed metadata tags do
+ * not throw or break normal TIFF opening.
+ */
+OF_API of_status_t of_detect_tiff_calibration_um(const char* path, double* out_um_per_px);
 
 /* -------------------------------------------------------------------------- */
 /* Output image buffer handle                                                 */

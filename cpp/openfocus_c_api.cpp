@@ -275,6 +275,30 @@ OF_API void of_cancel_token_destroy(of_cancel_token_t* token) {
     delete token;
 }
 
+OF_API of_status_t of_detect_tiff_calibration_um(const char* path, double* out_um_per_px) {
+    clear_last_error();
+    if (path == nullptr || path[0] == '\0') {
+        set_last_error("of_detect_tiff_calibration_um: path must be a non-empty string");
+        return OF_STATUS_INVALID_ARG;
+    }
+    if (out_um_per_px == nullptr) {
+        set_last_error("of_detect_tiff_calibration_um: out_um_per_px must not be NULL");
+        return OF_STATUS_INVALID_ARG;
+    }
+    *out_um_per_px = 0.0;
+    try {
+        const auto calibration = openfocus::native_cli::detect_tiff_calibration(std::string(path));
+        if (!calibration.found || !(calibration.um_per_pixel > 0.0)) {
+            set_last_error("of_detect_tiff_calibration_um: no plausible TIFF calibration metadata");
+            return OF_STATUS_NOT_FOUND;
+        }
+        *out_um_per_px = calibration.um_per_pixel;
+        return OF_STATUS_OK;
+    } catch (...) {
+        return translate_current_exception(/*runtime_is_io=*/true);
+    }
+}
+
 OF_API of_status_t of_inspect_tiff(const char* path, of_tiff_info_t* out_info) {
     clear_last_error();
     if (path == nullptr || path[0] == '\0') {

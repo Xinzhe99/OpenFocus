@@ -2130,6 +2130,11 @@ scale-bar overlays are composed before writing; invalid/grayscale outputs are
 rejected. This native subset intentionally omits the Python exporter's
 multi-layer winner masks, per-layer feathered masks, ICC/EXIF/XMP resources,
 and PSB output.
+The native scale-bar dialog's **From metadata** button reads OME `PhysicalSizeX`,
+ImageJ `unit=`/XResolution, or ResolutionUnit=3 calibration from the first stack
+frame's TIFF metadata, fills the manual µm/px field, and enables the scale bar;
+it does not persist a metadata mode, and project/QSettings formats remain
+manual-only.
 `openfocus describe` and `version` need no input.
 The agent-facing workflow is documented in
 [AGENT_CONTROL_SPEC.md](./AGENT_CONTROL_SPEC.md) and

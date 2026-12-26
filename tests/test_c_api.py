@@ -6,6 +6,7 @@ import os
 from pathlib import Path
 import re
 import shutil
+import struct
 import subprocess
 import sys
 import threading
@@ -59,6 +60,7 @@ EXPECTED_EXPORTED_SYMBOLS = frozenset({
     "of_cancel_token_is_cancelled",
     "of_cancel_token_destroy",
     "of_inspect_tiff",
+    "of_detect_tiff_calibration_um",
     "of_image_buffer_destroy",
     "of_image_buffer_write_tiff",
     "of_fuse_options_init_defaults",
@@ -114,6 +116,7 @@ OF_STATUS_CANCELLED = 3
 OF_STATUS_OUT_OF_MEMORY = 4
 OF_STATUS_UNSUPPORTED = 5
 OF_STATUS_INTERNAL = 6
+OF_STATUS_NOT_FOUND = 7
 
 OF_METHOD_A = 0
 OF_METHOD_B = 1
@@ -347,6 +350,9 @@ def _bind_c_api(lib_path: Path) -> ctypes.CDLL:
 
     lib.of_inspect_tiff.argtypes = [ctypes.c_char_p, ctypes.POINTER(OfTiffInfo)]
     lib.of_inspect_tiff.restype = ctypes.c_int
+
+    lib.of_detect_tiff_calibration_um.argtypes = [ctypes.c_char_p, ctypes.POINTER(ctypes.c_double)]
+    lib.of_detect_tiff_calibration_um.restype = ctypes.c_int
 
     lib.of_image_buffer_destroy.argtypes = [ctypes.POINTER(OfImageBuffer)]
     lib.of_image_buffer_destroy.restype = None
@@ -818,7 +824,7 @@ int main(int argc, char** argv) {
     if (api_ver == NULL || eng_ver == NULL || simd == NULL) {
         return 3;
     }
-    if (strcmp(api_ver, "1.6.0") != 0) {
+    if (strcmp(api_ver, "1.7.0") != 0) {
         fprintf(stderr, "unexpected api version: %s\n", api_ver);
         return 4;
     }
@@ -1050,7 +1056,7 @@ int main(int argc, char** argv) {
 
 
 def test_version_capabilities_and_cancel_token(c_api: ctypes.CDLL):
-    assert c_api.of_c_api_version().decode("utf-8") == "1.6.0"
+    assert c_api.of_c_api_version().decode("utf-8") == "1.7.0"
     assert c_api.of_engine_version().decode("utf-8") == APP_VERSION
     assert c_api.of_simd_isa_name().decode("utf-8") in {"AVX-512", "AVX2", "NEON", "Scalar"}
 
@@ -1070,6 +1076,95 @@ def test_version_capabilities_and_cancel_token(c_api: ctypes.CDLL):
         assert c_api.of_cancel_token_is_cancelled(token) == 1
     finally:
         c_api.of_cancel_token_destroy(token)
+
+
+def _write_calibration_fixture(path: Path, description: str, resolution: tuple[int, int], resolutionunit: int) -> None:
+    pixels = np.zeros((4, 4, 3), dtype=np.uint8)
+    tifffile.imwrite(
+        path,
+        pixels,
+        photometric="rgb",
+        metadata=None,
+        resolution=resolution,
+        resolutionunit=resolutionunit,
+        extratags=[(270, "s", 0, description, False)],
+    )
+
+
+@pytest.mark.parametrize(
+    ("description", "resolution", "resolutionunit", "expected"),
+    [
+        ('<OME><Pixels PhysicalSizeX="0.25" PhysicalSizeXUnit="mm"/></OME>', (1, 1), 2, 250.0),
+        ('<OME><Pixels PhysicalSizeX="250" PhysicalSizeXUnit="nm"/></OME>', (1, 1), 2, 0.25),
+        ('<OME><Pixels PhysicalSizeX="0.5"/></OME>', (1, 1), 2, 0.5),
+        ('<OME><Pixels PhysicalSizeX="0.0005" PhysicalSizeXUnit="m"/></OME>', (1, 1), 2, 500.0),
+        ("ImageJ=1.54\nunit=um\n", (2, 1), 2, 0.5),
+        ("ImageJ=1.54\nunit=mm\n", (2, 1), 2, 500.0),
+        ("plain", (25, 1), 3, 400.0),
+        ("plain", (2, 1), 2, None),
+    ],
+)
+def test_detect_tiff_calibration_matches_python(
+    c_api: ctypes.CDLL,
+    tmp_path: Path,
+    description: str,
+    resolution: tuple[int, int],
+    resolutionunit: int,
+    expected: float | None,
+) -> None:
+    from utils.scalebar import detect_px_size_um
+
+    path = tmp_path / "calibrated.tif"
+    _write_calibration_fixture(path, description, resolution, resolutionunit)
+    out = ctypes.c_double(-1.0)
+    status = c_api.of_detect_tiff_calibration_um(os.fsencode(str(path)), ctypes.byref(out))
+    python_value = detect_px_size_um(str(path))
+    if expected is None:
+        assert status == OF_STATUS_NOT_FOUND
+        assert out.value == 0.0
+        assert python_value is None
+    else:
+        assert status == OF_STATUS_OK
+        assert out.value == pytest.approx(expected, rel=1e-12)
+        assert python_value == pytest.approx(out.value, rel=1e-12)
+
+
+def test_detect_tiff_calibration_malformed_tags_are_graceful(c_api: ctypes.CDLL, tmp_path: Path) -> None:
+    path = tmp_path / "malformed.tif"
+    _write_calibration_fixture(path, "ImageJ=1.54\nunit=um\n", (2, 1), 2)
+    data = bytearray(path.read_bytes())
+    assert data[:2] == b"II"
+    ifd = struct.unpack_from("<I", data, 4)[0]
+    count = struct.unpack_from("<H", data, ifd)[0]
+    entries = {}
+    for index in range(count):
+        offset = ifd + 2 + index * 12
+        tag = struct.unpack_from("<H", data, offset)[0]
+        entries[tag] = offset
+    assert 282 in entries
+    rational_entry = entries[282]
+    rational_offset = struct.unpack_from("<I", data, rational_entry + 8)[0]
+    data[rational_offset:rational_offset + 8] = b"\x00" * 8  # zero denominator
+    malformed = tmp_path / "zero_denominator.tif"
+    malformed.write_bytes(data)
+    out = ctypes.c_double(123.0)
+    assert c_api.of_detect_tiff_calibration_um(os.fsencode(str(malformed)), ctypes.byref(out)) == OF_STATUS_NOT_FOUND
+    assert out.value == 0.0
+    info = OfTiffInfo()
+    assert c_api.of_inspect_tiff(os.fsencode(str(malformed)), ctypes.byref(info)) == OF_STATUS_OK
+
+    # Malformed tag type/offset: detector not found, TIFF inspection unaffected.
+    bad_type = bytearray(path.read_bytes())
+    struct.pack_into("<H", bad_type, rational_entry + 2, 99)
+    bad_path = tmp_path / "bad_tag_type.tif"
+    bad_path.write_bytes(bad_type)
+    assert c_api.of_detect_tiff_calibration_um(os.fsencode(str(bad_path)), ctypes.byref(out)) == OF_STATUS_NOT_FOUND
+    assert c_api.of_inspect_tiff(os.fsencode(str(bad_path)), ctypes.byref(info)) == OF_STATUS_OK
+
+    invalid = tmp_path / "invalid_argument.tif"
+    invalid.write_bytes(b"not a tiff")
+    assert c_api.of_detect_tiff_calibration_um(None, ctypes.byref(out)) == OF_STATUS_INVALID_ARG
+    assert c_api.of_detect_tiff_calibration_um(os.fsencode(str(invalid)), None) == OF_STATUS_INVALID_ARG
 
 
 def test_inspect_tiff_variants_and_errors(c_api: ctypes.CDLL, tmp_path: Path):

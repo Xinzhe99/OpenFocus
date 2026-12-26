@@ -4,6 +4,8 @@
 #include <array>
 #include <atomic>
 #include <cerrno>
+#include <cmath>
+#include <cstdlib>
 #include <cstring>
 #include <filesystem>
 #include <fstream>
@@ -1047,6 +1049,226 @@ void write_text_atomic(const std::string& output_path, const std::string& utf8_t
         std::filesystem::remove(tmp_path, rm_ec);
         throw;
     }
+}
+
+namespace {
+
+std::string lower_trimmed(const std::string& input) {
+    size_t begin = 0;
+    size_t end = input.size();
+    while (begin < end && (input[begin] == ' ' || input[begin] == '\t'
+                           || input[begin] == '\r' || input[begin] == '\n' || input[begin] == '\0')) {
+        ++begin;
+    }
+    while (end > begin && (input[end - 1] == ' ' || input[end - 1] == '\t'
+                           || input[end - 1] == '\r' || input[end - 1] == '\n' || input[end - 1] == '\0')) {
+        --end;
+    }
+    std::string out = input.substr(begin, end - begin);
+    for (char& ch : out) {
+        if (ch >= 'A' && ch <= 'Z') ch = static_cast<char>(ch - 'A' + 'a');
+    }
+    return out;
+}
+
+bool unit_factor(const std::string& raw, double* factor) {
+    static const std::unordered_map<std::string, double> units = {
+        {"nm", 1e-3}, {"nanometer", 1e-3}, {"nanometers", 1e-3},
+        {"um", 1.0}, {"\xC2\xB5m", 1.0}, {"\xB5m", 1.0}, {"\xCE\xBCm", 1.0},
+        {"micron", 1.0}, {"microns", 1.0}, {"micronmeter", 1.0},
+        {"micrometer", 1.0}, {"micrometers", 1.0},
+        {"mm", 1e3}, {"millimeter", 1e3}, {"millimeters", 1e3},
+        {"cm", 1e4}, {"centimeter", 1e4}, {"centimeters", 1e4},
+        {"m", 1e6}, {"meter", 1e6}, {"meters", 1e6},
+    };
+    const auto it = units.find(lower_trimmed(raw));
+    if (it == units.end()) return false;
+    *factor = it->second;
+    return true;
+}
+
+bool plausible_um(double value) {
+    return std::isfinite(value) && value >= 1e-4 && value <= 1e3;
+}
+
+bool find_quoted(const std::string& text, const std::string& key, std::string* out) {
+    const size_t pos = text.find(key);
+    if (pos == std::string::npos) return false;
+    size_t at = pos + key.size();
+    if (at >= text.size() || text[at] != '"') return false;
+    ++at;
+    const size_t end = text.find('"', at);
+    if (end == std::string::npos) return false;
+    *out = text.substr(at, end - at);
+    return true;
+}
+
+bool parse_decimal(const std::string& token, double* out) {
+    if (token.empty()) return false;
+    for (char ch : token) {
+        if (!((ch >= '0' && ch <= '9') || ch == '.' || ch == 'e' || ch == 'E'
+              || ch == '+' || ch == '-')) {
+            return false;
+        }
+    }
+    char* end = nullptr;
+    const double value = std::strtod(token.c_str(), &end);
+    if (end == token.c_str() || *end != '\0' || !std::isfinite(value)) return false;
+    *out = value;
+    return true;
+}
+
+bool read_calibration_tag_bytes(
+        std::ifstream& in,
+        const RawTag& tag,
+        bool be,
+        bool bigtiff,
+        uint64_t file_size,
+        uint64_t max_count,
+        std::vector<uint8_t>* out) {
+    const size_t elem_size = tiff_type_size(tag.ftype);
+    if (elem_size == 0u || tag.count == 0u || tag.count > max_count
+            || tag.count > std::numeric_limits<uint64_t>::max() / elem_size) {
+        return false;
+    }
+    const uint64_t total_bytes = tag.count * elem_size;
+    const size_t inline_limit = bigtiff ? 8u : 4u;
+    try {
+        if (total_bytes <= inline_limit) {
+            out->assign(tag.inline_bytes, tag.inline_bytes + total_bytes);
+            return true;
+        }
+        const uint64_t offset = bigtiff
+            ? read_u64(tag.inline_bytes, be)
+            : static_cast<uint64_t>(read_u32(tag.inline_bytes, be));
+        if (offset > file_size || total_bytes > file_size - offset) return false;
+        out->resize(static_cast<size_t>(total_bytes));
+        read_exact(in, offset, out->data(), out->size(), "<metadata>");
+        return true;
+    } catch (...) {
+        return false;
+    }
+}
+
+}  // namespace
+
+TiffCalibrationInfo detect_tiff_calibration(const std::string& path) {
+    const TiffImageInfo info = inspect_tiff(path);
+    std::ifstream in(std::filesystem::u8path(path), std::ios::binary);
+    if (!in) {
+        throw std::runtime_error("Cannot open TIFF file: '" + path + "'");
+    }
+    uint8_t header[16]{};
+    read_exact(in, 0u, header, 8u, path);
+    uint64_t ifd_offset = 0u;
+    if (info.is_bigtiff) {
+        read_exact(in, 8u, header + 8, 8u, path);
+        ifd_offset = read_u64(header + 8, info.big_endian);
+    } else {
+        ifd_offset = static_cast<uint64_t>(read_u32(header + 4, info.big_endian));
+    }
+    const uint64_t count_bytes = info.is_bigtiff ? 8u : 2u;
+    const uint64_t entry_bytes = info.is_bigtiff ? 20u : 12u;
+    uint8_t cnt_buf[8]{};
+    read_exact(in, ifd_offset, cnt_buf, static_cast<size_t>(count_bytes), path);
+    const uint64_t n_entries = info.is_bigtiff
+        ? read_u64(cnt_buf, info.big_endian)
+        : static_cast<uint64_t>(read_u16(cnt_buf, info.big_endian));
+    std::vector<uint8_t> table(static_cast<size_t>(n_entries * entry_bytes));
+    read_exact(in, ifd_offset + count_bytes, table.data(), table.size(), path);
+
+    std::unordered_map<uint16_t, RawTag> tags;
+    for (uint64_t i = 0; i < n_entries; ++i) {
+        const uint8_t* ep = table.data() + static_cast<size_t>(i * entry_bytes);
+        const uint16_t tag_id = read_u16(ep, info.big_endian);
+        if (tag_id != 270u && tag_id != 282u && tag_id != 296u) continue;
+        RawTag raw{};
+        raw.ftype = read_u16(ep + 2, info.big_endian);
+        if (info.is_bigtiff) {
+            raw.count = read_u64(ep + 4, info.big_endian);
+            std::memcpy(raw.inline_bytes, ep + 12, 8u);
+        } else {
+            raw.count = static_cast<uint64_t>(read_u32(ep + 4, info.big_endian));
+            std::memcpy(raw.inline_bytes, ep + 8, 4u);
+        }
+        tags[tag_id] = raw;
+    }
+
+    std::string description;
+    const auto desc_it = tags.find(270u);
+    if (desc_it != tags.end() && desc_it->second.ftype == kTypeAscii) {
+        std::vector<uint8_t> bytes;
+        if (read_calibration_tag_bytes(in, desc_it->second, info.big_endian, info.is_bigtiff,
+                                       info.file_size, 1u << 20, &bytes)) {
+            size_t len = 0;
+            while (len < bytes.size() && bytes[len] != 0u) ++len;
+            description.assign(reinterpret_cast<const char*>(bytes.data()), len);
+        }
+    }
+
+    bool has_xres = false;
+    double xres = 0.0;
+    const auto xres_it = tags.find(282u);
+    if (xres_it != tags.end() && xres_it->second.ftype == kTypeRational) {
+        std::vector<uint8_t> bytes;
+        if (read_calibration_tag_bytes(in, xres_it->second, info.big_endian, info.is_bigtiff,
+                                       info.file_size, 16u, &bytes) && bytes.size() >= 8u) {
+            const uint32_t num = read_u32(bytes.data(), info.big_endian);
+            const uint32_t den = read_u32(bytes.data() + 4, info.big_endian);
+            if (den != 0u) {
+                xres = static_cast<double>(num) / static_cast<double>(den);
+                has_xres = std::isfinite(xres) && xres > 0.0;
+            }
+        }
+    }
+
+    uint16_t resunit = 2u;
+    const auto unit_it = tags.find(296u);
+    if (unit_it != tags.end() && unit_it->second.ftype == kTypeShort
+            && unit_it->second.count >= 1u) {
+        resunit = read_u16(unit_it->second.inline_bytes, info.big_endian);
+    }
+
+    TiffCalibrationInfo result;
+    if (description.find("PhysicalSizeX=") != std::string::npos) {
+        std::string value_text;
+        std::string unit_text = "\xC2\xB5m";
+        std::string found_unit;
+        double value = 0.0;
+        if (find_quoted(description, "PhysicalSizeX=", &value_text)
+                && parse_decimal(value_text, &value)) {
+            if (find_quoted(description, "PhysicalSizeXUnit=", &found_unit)) unit_text = found_unit;
+            double factor = 0.0;
+            if (unit_factor(unit_text, &factor) && plausible_um(value * factor)) {
+                result.found = true;
+                result.um_per_pixel = value * factor;
+                return result;
+            }
+        }
+    }
+    if (description.find("ImageJ=") != std::string::npos && has_xres) {
+        const size_t at = description.find("unit=");
+        if (at != std::string::npos) {
+            size_t begin = at + 5u;
+            size_t end = begin;
+            while (end < description.size() && description[end] != '\r'
+                   && description[end] != '\n' && description[end] != ';') {
+                ++end;
+            }
+            double factor = 0.0;
+            if (unit_factor(description.substr(begin, end - begin), &factor)
+                    && plausible_um(factor / xres)) {
+                result.found = true;
+                result.um_per_pixel = factor / xres;
+                return result;
+            }
+        }
+    }
+    if (resunit == 3u && has_xres && plausible_um(1e4 / xres)) {
+        result.found = true;
+        result.um_per_pixel = 1e4 / xres;
+    }
+    return result;
 }
 
 const char* compression_name(uint16_t code) noexcept {
