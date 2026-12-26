@@ -8,7 +8,6 @@ import sys
 from typing import List
 
 from core.cli_i18n import Message
-from core._cli.inputs import _cli_raw_develop_settings
 from core._cli.outputs import _save
 from core._cli.runtime import (
     EXIT_ERROR, EXIT_OK, EXIT_USAGE, _flush_telemetry, _record_telemetry, facade, json_file_destination,
@@ -17,12 +16,6 @@ from core._cli.runtime import (
 
 def _run_retouch_command(argv: List[str]) -> int:
     """Replay a checkpoint against its original base and processed frames."""
-    from core.image_loader import _read_icc_profile
-    from core.render_context import RenderContext, SourceFrame
-    from core.source_coverage import SourceCoverage
-    from utils.retouch import RetouchDocument
-    from utils.retouch_checkpoint import read_checkpoint
-
     parser = argparse.ArgumentParser(prog="openfocus retouch")
     commands = parser.add_subparsers(dest="command", required=True)
     replay = commands.add_parser("replay", help="replay a retouch checkpoint")
@@ -31,6 +24,12 @@ def _run_retouch_command(argv: List[str]) -> int:
     replay.add_argument("--sources", nargs="+", required=True, help="processed source images in checkpoint order")
     replay.add_argument("--output", "-o", required=True, help="output PNG or TIFF")
     args = parser.parse_args(argv)
+
+    from core.image_loader import _read_icc_profile
+    from core.render_context import RenderContext, SourceFrame
+    from core.source_coverage import SourceCoverage
+    from utils.retouch import RetouchDocument
+    from utils.retouch_checkpoint import read_checkpoint
 
     try:
         if os.path.splitext(args.output)[1].lower() not in (".png", ".tif", ".tiff"):
@@ -129,6 +128,7 @@ def _run_recipe_command(argv: List[str]) -> int:
 
 def _suggest_duplicates(args):
     """Review ordered, single-frame files without changing the source stack."""
+    from core._cli.inputs import _cli_raw_develop_settings
     from core.image_loader import ImageStackLoader, iter_decoded_sources
     from core.raw_develop import override_raw_develop_settings
     from core.stack_review import analyze_frames

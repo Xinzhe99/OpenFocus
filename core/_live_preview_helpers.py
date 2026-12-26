@@ -16,6 +16,8 @@ from typing import Any, Optional
 import cv2
 import numpy as np
 
+from core._live_preview_constants import LIVE_PREVIEW_CLASSIC_METHODS, PREVIEW_SIZES
+
 __all__ = [
     "PREVIEW_SIZES", "LIVE_PREVIEW_CLASSIC_METHODS", "ADAPTIVE_PROXY_MIN_EDGE", "ADAPTIVE_STACK_THRESHOLD",
     "NormalizedTransforms", "resolve_target_edge", "translation_3x3", "as_matrix_3x3", "transform_to_3x3",
@@ -28,8 +30,6 @@ __all__ = [
     "session_proxy_size", "session_get_source_frame", "session_render", "unpack_render_result",
 ]
 
-PREVIEW_SIZES: dict[str, int] = {"small": 480, "medium": 720, "large": 1024}
-LIVE_PREVIEW_CLASSIC_METHODS: tuple[str, ...] = ("guided_filter", "gfgfgf", "dct", "dtcwt")
 ADAPTIVE_STACK_THRESHOLD = 30
 ADAPTIVE_PROXY_MIN_EDGE = 256
 

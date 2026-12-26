@@ -22,6 +22,9 @@ import cv2
 import numpy as np
 from constants import ALIGN_DEFAULT
 from core import _live_preview_helpers
+from core._live_preview_constants import (
+    DEFAULT_PREVIEW_SIZE, LIVE_PREVIEW_CLASSIC_METHODS, LIVE_PREVIEW_METHODS, PREVIEW_SIZES,
+)
 from core._live_preview_helpers import (
     session_get_source_frame as session_get_source_frame,
     session_proxy_size as session_proxy_size,
@@ -29,8 +32,7 @@ from core._live_preview_helpers import (
     unpack_render_result as unpack_render_result,
 )
 from core._live_preview_helpers import (
-    PREVIEW_SIZES, approx_array_bytes, chunk_ranges, lru_get, lru_put, normalize_cached_transforms, normalize_hist_counts,
-    LIVE_PREVIEW_CLASSIC_METHODS,
+    approx_array_bytes, chunk_ranges, lru_get, lru_put, normalize_cached_transforms, normalize_hist_counts,
     adaptive_proxy_edge, decode_jpeg_reduced, decode_lane_workers, default_preview_cache_bytes,
     prepare_slot_cost, resolve_target_edge, scale_matrix, transform_to_3x3, translation_3x3,
     uniform_depth_histogram, valid_crop_from_matrices, weber_laplacian_response,
@@ -43,8 +45,6 @@ __all__ = [
 ]
 
 _logger = get_logger(__name__)
-DEFAULT_PREVIEW_SIZE: str = "medium"
-LIVE_PREVIEW_METHODS: tuple[str, ...] = ("openfocus_a", "openfocus_b", "openfocus_c")
 
 _MAX_IO_WORKERS = 12
 _MAX_COMPUTE_WORKERS = 32
