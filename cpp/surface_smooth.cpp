@@ -15,6 +15,41 @@ inline int clamp_index(int v, int n) noexcept {
     return v < 0 ? 0 : (v >= n ? n - 1 : v);
 }
 
+struct GaussianKernel {
+    int ksize = 0;
+    std::vector<float> weights;
+};
+
+GaussianKernel make_gaussian_kernel(float sigma) {
+    GaussianKernel kernel;
+    // OpenCV createGaussianKernels: CV_32F ksize = cvRound(sigma*8 + 1) | 1.
+    long long ksize_ll = std::lrint(static_cast<double>(sigma) * 8.0 + 1.0);
+    if (ksize_ll < 1) {
+        ksize_ll = 1;
+    }
+    if (ksize_ll > 1000001LL) {
+        return kernel;
+    }
+    kernel.ksize = static_cast<int>(ksize_ll) | 1;
+    kernel.weights.resize(static_cast<size_t>(kernel.ksize));
+    std::vector<double> raw(static_cast<size_t>(kernel.ksize));
+    const double sd = static_cast<double>(sigma);
+    const double scale2 = -0.5 / (sd * sd);
+    double sum = 0.0;
+    for (int i = 0; i < kernel.ksize; ++i) {
+        const double x = static_cast<double>(i) - 0.5 * (kernel.ksize - 1);
+        const double t = std::exp(x * x * scale2);
+        raw[static_cast<size_t>(i)] = t;
+        sum += t;
+    }
+    const double inv = 1.0 / sum;
+    for (int i = 0; i < kernel.ksize; ++i) {
+        kernel.weights[static_cast<size_t>(i)] =
+            static_cast<float>(raw[static_cast<size_t>(i)] * inv);
+    }
+    return kernel;
+}
+
 }  // namespace
 
 int32_t of_surface_separable_gaussian_f32(const float* in, float* out, int32_t height,
@@ -28,34 +63,13 @@ int32_t of_surface_separable_gaussian_f32(const float* in, float* out, int32_t h
         return 0;
     }
 
-    // OpenCV createGaussianKernels: CV_32F ksize = cvRound(sigma*8 + 1) | 1.
-    long long ksize_ll = std::lrint(static_cast<double>(sigma) * 8.0 + 1.0);
-    if (ksize_ll < 1) {
-        ksize_ll = 1;
-    }
-    if (ksize_ll > 1000001LL) {
+    const GaussianKernel kernel = make_gaussian_kernel(sigma);
+    if (kernel.ksize == 0) {
         return -1;
     }
-    int ksize = static_cast<int>(ksize_ll) | 1;
+    const int ksize = kernel.ksize;
     const int radius = ksize / 2;
-
-    std::vector<float> weights(static_cast<size_t>(ksize));
-    {
-        std::vector<double> raw(static_cast<size_t>(ksize));
-        const double sd = static_cast<double>(sigma);
-        const double scale2 = -0.5 / (sd * sd);
-        double sum = 0.0;
-        for (int i = 0; i < ksize; ++i) {
-            const double x = static_cast<double>(i) - 0.5 * (ksize - 1);
-            const double t = std::exp(x * x * scale2);
-            raw[static_cast<size_t>(i)] = t;
-            sum += t;
-        }
-        const double inv = 1.0 / sum;
-        for (int i = 0; i < ksize; ++i) {
-            weights[static_cast<size_t>(i)] = static_cast<float>(raw[static_cast<size_t>(i)] * inv);
-        }
-    }
+    const auto& weights = kernel.weights;
 
     std::vector<float> tmp(total);
 
@@ -125,6 +139,109 @@ int32_t of_surface_separable_gaussian_f32(const float* in, float* out, int32_t h
             for (int x = 0; x < width; ++x) {
                 orow[x] = static_cast<float>(acc[x]);
             }
+        }
+    });
+    return 0;
+}
+
+int32_t of_surface_sparse_fill_invalid_sigma2(
+        const float* arr, const bool* valid, float* out, int32_t height, int32_t width,
+        int32_t max_invalid, int32_t num_threads) {
+    if (height <= 0 || width <= 0 || max_invalid < 0) {
+        return -1;
+    }
+    if (arr == nullptr || valid == nullptr || out == nullptr) {
+        return -1;
+    }
+    if (max_invalid == 0) {
+        return 1;
+    }
+    std::vector<int32_t> ys;
+    std::vector<int32_t> xs;
+    ys.reserve(static_cast<size_t>(std::min<int64_t>(
+        static_cast<int64_t>(height) * width, max_invalid)));
+    xs.reserve(ys.capacity());
+    for (int32_t y = 0; y < height; ++y) {
+        const size_t base = static_cast<size_t>(y) * static_cast<size_t>(width);
+        for (int32_t x = 0; x < width; ++x) {
+            if (!valid[base + static_cast<size_t>(x)]) {
+                if (ys.size() >= static_cast<size_t>(max_invalid)) {
+                    return 1;
+                }
+                ys.push_back(y);
+                xs.push_back(x);
+            }
+        }
+    }
+    parallel_bands(height, 64, num_threads, [&](int64_t y0, int64_t y1) {
+        for (int64_t y = y0; y < y1; ++y) {
+            const size_t base = static_cast<size_t>(y) * static_cast<size_t>(width);
+            for (int32_t x = 0; x < width; ++x) {
+                const size_t p = base + static_cast<size_t>(x);
+                out[p] = valid[p] ? arr[p] : 0.0f;
+            }
+        }
+    });
+    const int32_t count = static_cast<int32_t>(ys.size());
+    if (count == 0) {
+        return 0;
+    }
+    const GaussianKernel kernel = make_gaussian_kernel(2.0f);
+    if (kernel.ksize != 17) {
+        return -1;
+    }
+    constexpr int kRadius = 8;
+    constexpr float kMinDen = 1e-5f;
+    const auto& weights = kernel.weights;
+    auto blur_at = [&](int y, int x, bool use_values) -> float {
+        double tmp[17];
+        for (int r = 0; r < 17; ++r) {
+            const int yy = clamp_index(y + r - kRadius, height);
+            const size_t base = static_cast<size_t>(yy) * static_cast<size_t>(width);
+            double sum = 0.0;
+            for (int k = 0; k < 17; ++k) {
+                const int xx = clamp_index(x + k - kRadius, width);
+                const size_t p = base + static_cast<size_t>(xx);
+                if (valid[p]) {
+                    const float value = use_values ? arr[p] : 1.0f;
+                    sum += static_cast<double>(weights[static_cast<size_t>(k)]) *
+                           static_cast<double>(value);
+                }
+            }
+            tmp[r] = static_cast<double>(static_cast<float>(sum));
+        }
+        double sum = 0.0;
+        for (int k = 0; k < 17; ++k) {
+            sum += static_cast<double>(weights[static_cast<size_t>(k)]) * tmp[k];
+        }
+        return static_cast<float>(sum);
+    };
+    std::vector<float> values(static_cast<size_t>(count));
+    std::vector<uint8_t> ready(static_cast<size_t>(count), 1);
+    parallel_bands(count, 64, num_threads, [&](int64_t p0, int64_t p1) {
+        for (int64_t p = p0; p < p1; ++p) {
+            const int y = ys[static_cast<size_t>(p)];
+            const int x = xs[static_cast<size_t>(p)];
+            const float num_blur = blur_at(y, x, true);
+            const float den_blur = blur_at(y, x, false);
+            if (den_blur > kMinDen) {
+                values[static_cast<size_t>(p)] = num_blur / den_blur;
+            } else {
+                ready[static_cast<size_t>(p)] = 0;
+            }
+        }
+    });
+    for (int32_t p = 0; p < count; ++p) {
+        if (ready[static_cast<size_t>(p)] == 0) {
+            return 1;
+        }
+    }
+    parallel_bands(count, 64, num_threads, [&](int64_t p0, int64_t p1) {
+        for (int64_t p = p0; p < p1; ++p) {
+            const size_t idx = static_cast<size_t>(ys[static_cast<size_t>(p)]) *
+                               static_cast<size_t>(width) +
+                               static_cast<size_t>(xs[static_cast<size_t>(p)]);
+            out[idx] = values[static_cast<size_t>(p)];
         }
     });
     return 0;

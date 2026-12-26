@@ -15,6 +15,12 @@ namespace nb = nanobind;
 
 using ConstCpuArray = nb::ndarray<nb::ro, nb::device::cpu>;
 using AnyCpuArray = nb::ndarray<nb::device::cpu>;
+using ConstF32ContigArray2D =
+        nb::ndarray<const float, nb::ndim<2>, nb::c_contig, nb::device::cpu>;
+using ConstBoolContigArray2D =
+        nb::ndarray<const bool, nb::ndim<2>, nb::c_contig, nb::device::cpu>;
+using F32ContigArray2D =
+        nb::ndarray<float, nb::ndim<2>, nb::c_contig, nb::device::cpu>;
 
 template <typename NDArray>
 bool is_c_contiguous(const NDArray& arr) {
@@ -76,6 +82,28 @@ int32_t of_surface_separable_gaussian_f32_py(ConstCpuArray in, AnyCpuArray out, 
     return rc;
 }
 
+int32_t of_surface_sparse_fill_invalid_sigma2_py(
+        ConstF32ContigArray2D arr, ConstBoolContigArray2D valid,
+        F32ContigArray2D out, int max_invalid, int num_threads) {
+    const int64_t height = static_cast<int64_t>(arr.shape(0));
+    const int64_t width = static_cast<int64_t>(arr.shape(1));
+    if (valid.shape(0) != height || valid.shape(1) != width ||
+        out.shape(0) != height || out.shape(1) != width) {
+        throw std::invalid_argument("sparse invalid fill arrays must have the same shape");
+    }
+    const auto* arr_ptr = arr.data();
+    const auto* valid_ptr = valid.data();
+    auto* out_ptr = out.data();
+    const int32_t rc = [&]() {
+        nb::gil_scoped_release release;
+        return of_surface_sparse_fill_invalid_sigma2(
+            arr_ptr, valid_ptr, out_ptr, static_cast<int32_t>(height),
+            static_cast<int32_t>(width), max_invalid,
+            num_threads > 0 ? num_threads : 0);
+    }();
+    return rc;
+}
+
 int32_t of_surface_confidence_blend_py(ConstCpuArray z_despiked, ConstCpuArray z_filled,
                                        ConstCpuArray conf, AnyCpuArray out, double low_thresh,
                                        int num_threads) {
@@ -108,6 +136,10 @@ int32_t of_surface_confidence_blend_py(ConstCpuArray z_despiked, ConstCpuArray z
 void register_surface_smooth_kernels(nb::module_& m) {
     m.def("of_surface_separable_gaussian_f32", &of_surface_separable_gaussian_f32_py,
           nb::arg("in"), nb::arg("out"), nb::arg("sigma"), nb::arg("num_threads") = 0);
+    m.def("of_surface_sparse_fill_invalid_sigma2",
+          &of_surface_sparse_fill_invalid_sigma2_py,
+          nb::arg("arr"), nb::arg("valid"), nb::arg("out"),
+          nb::arg("max_invalid"), nb::arg("num_threads") = 0);
     m.def("of_surface_confidence_blend", &of_surface_confidence_blend_py, nb::arg("z_despiked"),
           nb::arg("z_filled"), nb::arg("conf"), nb::arg("out"), nb::arg("low_thresh"),
           nb::arg("num_threads") = 0);

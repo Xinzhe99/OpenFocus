@@ -463,6 +463,67 @@ def test_surface_gaussian_matches_fallback(monkeypatch, sigma):
     assert np.allclose(native, fallback, rtol=0.0, atol=1e-5)
 
 
+def test_surface_sparse_invalid_fill_matches_full_native(monkeypatch):
+    from core import _surface_smooth as surface
+    rng = _rng()
+    cases = []
+    # Sparse isolated holes, including image boundaries: native sparse fast path.
+    arr = rng.uniform(0.0, 1.0, (97, 131)).astype(np.float32)
+    mask = rng.random(arr.shape) < 0.002
+    mask[0, :] = True
+    mask[-1, -1] = True
+    mask[::29, -1] = True
+    arr[mask] = np.nan
+    cases.append((arr, ~mask))
+    # Dense border mask: skipped by the sparse-size guard and handled by the full loop.
+    arr = rng.uniform(0.0, 1.0, (97, 131)).astype(np.float32)
+    mask = np.zeros(arr.shape, dtype=bool)
+    mask[15:75, 20:110] = True
+    arr[mask] = np.nan
+    cases.append((arr, ~mask))
+    # Compact hole under the coordinate limit but not ready at sigma=2: native returns 1
+    # and the slow multi-scale path must produce the same result.
+    arr = rng.uniform(0.0, 1.0, (128, 128)).astype(np.float32)
+    mask = np.zeros(arr.shape, dtype=bool)
+    mask[53:75, 53:75] = True
+    arr[mask] = np.nan
+    cases.append((arr, ~mask))
+    original_kernel = surface._native_kernel
+
+    def without_sparse(name):
+        if name == "of_surface_sparse_fill_invalid_sigma2":
+            return None
+        return original_kernel(name)
+
+    for arr, valid in cases:
+        sparse = surface._fill_invalid_for_filter(arr.copy(), valid.copy())
+        with monkeypatch.context() as patch:
+            patch.setattr(surface, "_native_kernel", without_sparse)
+            full = surface._fill_invalid_for_filter(arr.copy(), valid.copy())
+        assert np.array_equal(sparse, full, equal_nan=True)
+
+
+def test_surface_sparse_invalid_fill_fallback_matches(monkeypatch):
+    from core import _surface_smooth as surface
+    rng = _rng()
+    arr = rng.uniform(0.0, 1.0, (83, 109)).astype(np.float32)
+    mask = rng.random(arr.shape) < 0.003
+    mask[0, :] = True
+    arr[mask] = np.nan
+    valid = ~mask
+    native = surface._fill_invalid_for_filter(arr.copy(), valid.copy())
+    _disable_native(monkeypatch)
+    fallback = surface._fill_invalid_for_filter(arr.copy(), valid.copy())
+    assert np.allclose(native, fallback, rtol=0.0, atol=1e-5)
+    reversed_input = arr[:, ::-1]
+    assert np.allclose(
+        native[:, ::-1],
+        surface._fill_invalid_for_filter(reversed_input, valid[:, ::-1]),
+        rtol=0.0,
+        atol=1e-5,
+    )
+
+
 # --- Stereo 3D: heightfield normals and eye warp --------------
 
 @pytest.mark.parametrize("relief", [0.4, 1.2])
