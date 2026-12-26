@@ -60,11 +60,13 @@ Name: "reviewnvidiaacceleration"; Description: "Review NVIDIA acceleration for A
 ; These directories belong to the installed application; keep user data intact.
 Type: filesandordirs; Name: "{app}\_internal"; Check: FileExists(ExpandConstant('{app}\OpenFocus.exe'))
 Type: filesandordirs; Name: "{app}\_openfocus_runtime_*"; Check: FileExists(ExpandConstant('{app}\OpenFocus.exe'))
+Type: filesandordirs; Name: "{app}\native-gui"; Check: FileExists(ExpandConstant('{app}\OpenFocus.exe'))
 
 [UninstallDelete]
 ; In-app updates replace these managed directories without rerunning Inno Setup.
 Type: filesandordirs; Name: "{app}\_internal"
 Type: filesandordirs; Name: "{app}\_openfocus_runtime_*"
+Type: filesandordirs; Name: "{app}\native-gui"
 
 [Files]
 Source: "dist\OpenFocus\*"; DestDir: "{app}"; Flags: recursesubdirs createallsubdirs ignoreversion
