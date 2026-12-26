@@ -127,7 +127,6 @@ void DepthMapDialog::refresh() {
     of_depth_info_t info{};
     const bool infoOk = of_session_get_depth_info(m_session, &info) == OF_STATUS_OK;
     if (!infoOk || info.available == 0 || info.width <= 0 || info.height <= 0) {
-        m_image = QImage();
         show_unavailable(m_preview, m_info, m_export,
             QString("Depth map unavailable — enable capture and render with OpenFocus B."));
         return;
@@ -136,7 +135,6 @@ void DepthMapDialog::refresh() {
     const quint64 pixels = static_cast<quint64>(info.width) * static_cast<quint64>(info.height);
     if (pixels == 0
             || pixels > static_cast<quint64>(std::numeric_limits<qsizetype>::max() / 4)) {
-        m_image = QImage();
         show_unavailable(m_preview, m_info, m_export, QString("Depth map dimensions are too large."));
         return;
     }
@@ -147,33 +145,35 @@ void DepthMapDialog::refresh() {
             reinterpret_cast<uint8_t*>(bgra.data()),
             stride,
             0) != OF_STATUS_OK) {
-        m_image = QImage();
         show_unavailable(m_preview, m_info, m_export,
             QString("Depth map preview failed: ") + last_error_text());
         return;
     }
 
-    QImage image(info.width, info.height, QImage::Format_RGBA8888);
-    if (image.isNull()) {
+    const double previewScale = std::min({1.0, 480.0 / info.width, 320.0 / info.height});
+    const int previewWidth = std::max(1, static_cast<int>(std::lround(info.width * previewScale)));
+    const int previewHeight = std::max(1, static_cast<int>(std::lround(info.height * previewScale)));
+    QImage preview(previewWidth, previewHeight, QImage::Format_RGBA8888);
+    if (preview.isNull()) {
         show_unavailable(m_preview, m_info, m_export, QString("Could not allocate depth preview."));
         return;
     }
-    for (int y = 0; y < info.height; ++y) {
-        const uchar* src = reinterpret_cast<const uchar*>(bgra.constData())
-            + static_cast<qsizetype>(y) * info.width * 4;
-        uchar* dst = image.scanLine(y);
-        for (int x = 0; x < info.width; ++x) {
+    for (int y = 0; y < previewHeight; ++y) {
+        const int sourceY = static_cast<int>((static_cast<int64_t>(y) * info.height) / previewHeight);
+        const uchar* srcRow = reinterpret_cast<const uchar*>(bgra.constData())
+            + static_cast<qsizetype>(sourceY) * info.width * 4;
+        uchar* dst = preview.scanLine(y);
+        for (int x = 0; x < previewWidth; ++x) {
+            const int sourceX = static_cast<int>((static_cast<int64_t>(x) * info.width) / previewWidth);
+            const uchar* src = srcRow + static_cast<qsizetype>(sourceX) * 4;
             dst[0] = src[2];
             dst[1] = src[1];
             dst[2] = src[0];
             dst[3] = src[3];
-            src += 4;
             dst += 4;
         }
     }
-    m_image = image;
-    m_preview->setPixmap(QPixmap::fromImage(
-        image.scaled(QSize(480, 320), Qt::KeepAspectRatio, Qt::SmoothTransformation)));
+    m_preview->setPixmap(QPixmap::fromImage(preview));
     m_info->setText(QString("Depth map %1×%2 · %3 frames · Turbo colorization")
         .arg(info.width).arg(info.height).arg(info.frame_count));
     m_export->setEnabled(true);
@@ -238,7 +238,7 @@ void DepthMapController::setCapture(bool enabled) {
         const QSignalBlocker blocker(m_captureAction);
         m_captureAction->setChecked(enabled);
     }
-    if (m_dialog != nullptr) {
+    if (m_dialog != nullptr && m_dialog->isVisible()) {
         m_dialog->refresh();
     }
 }
@@ -263,7 +263,7 @@ void DepthMapController::refresh() {
             m_captureAction->setChecked(capture != 0);
         }
     }
-    if (m_dialog != nullptr) {
+    if (m_dialog != nullptr && m_dialog->isVisible()) {
         m_dialog->refresh();
     }
 }
