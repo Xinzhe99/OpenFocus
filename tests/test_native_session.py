@@ -151,6 +151,18 @@ def _bind_session_c_api(lib_path: Path) -> ctypes.CDLL:
     ]
     lib.of_session_render_output_viewport_bgra.restype = ctypes.c_int
 
+    lib.of_session_render_source_viewport_bgra.argtypes = [
+        ctypes.c_void_p,
+        ctypes.c_int32,
+        ctypes.c_void_p,
+        ctypes.c_int32,
+        ctypes.c_int32,
+        ctypes.c_int64,
+        ctypes.POINTER(OfViewportSpec),
+        ctypes.c_int32,
+    ]
+    lib.of_session_render_source_viewport_bgra.restype = ctypes.c_int
+
     lib.of_session_render_wipe_viewport_bgra.argtypes = [
         ctypes.c_void_p,
         ctypes.c_int32,
@@ -547,6 +559,60 @@ def test_session_project_roundtrip_preserves_stack_and_options(
         session_api.of_session_destroy(sess)
 
 
+@pytest.mark.parametrize("dtype", [np.uint8, np.uint16])
+def test_session_source_viewport_preview_matches_python_canvas(
+    session_api: ctypes.CDLL,
+    tmp_path: Path,
+    dtype: Any,
+):
+    """Source preview renders before any render and matches Python canvas parity."""
+    frames = _make_synthetic_focus_stack(
+        num_frames=2, height=64, width=64, dtype=np.dtype(dtype))
+    frame_paths: list[Path] = []
+    for idx, frame in enumerate(frames):
+        p = tmp_path / f"src_{dtype.__name__}_{idx}.tif"
+        tifffile.imwrite(p, frame, photometric="rgb", compression=None)
+        frame_paths.append(p)
+    c_paths, _keep = _make_c_paths(frame_paths)
+
+    ref_idx = 1
+    py_pyramid = PyDisplayPyramid(frames[ref_idx], pixel_format="rgb", min_dim=64)
+    sess = session_api.of_session_create()
+    assert sess is not None
+    try:
+        assert session_api.of_session_set_stack_paths(sess, c_paths, len(frame_paths)) == OF_STATUS_OK
+        vw = vh = 64
+        c_buf = np.empty((vh, vw, 4), dtype=np.uint8)
+        py_buf = np.empty((vh, vw, 4), dtype=np.uint8)
+        vp = OfViewportSpec(
+            struct_size=ctypes.sizeof(OfViewportSpec),
+            interp=OF_INTERP_NEAREST,
+            src_x=0.0,
+            src_y=0.0,
+            zoom=1.0,
+            bg_color=OfBgraColor(24, 28, 32, 255),
+            reserved=0,
+        )
+        st = session_api.of_session_render_source_viewport_bgra(
+            sess, ref_idx, c_buf.ctypes.data, vw, vh, 0, ctypes.byref(vp), 2)
+        assert st == OF_STATUS_OK, session_api.of_last_error_message().decode("utf-8")
+        py_render_viewport_bgra(
+            py_pyramid, py_buf, src_x=0.0, src_y=0.0, zoom=1.0,
+            interp="nearest", bg_bgra=(24, 28, 32, 255))
+        tol = 0 if py_pyramid.is_native else 1
+        diff = np.abs(c_buf.astype(np.int16) - py_buf.astype(np.int16))
+        assert int(diff.max()) <= tol
+
+        assert session_api.of_session_render_source_viewport_bgra(
+            sess, len(frame_paths), c_buf.ctypes.data, vw, vh, 0, ctypes.byref(vp), 2
+        ) == OF_STATUS_INVALID_ARG
+        assert session_api.of_session_render_source_viewport_bgra(
+            sess, -1, c_buf.ctypes.data, vw, vh, 0, ctypes.byref(vp), 2
+        ) == OF_STATUS_INVALID_ARG
+    finally:
+        session_api.of_session_destroy(sess)
+
+
 @pytest.mark.parametrize("method", [OF_METHOD_A, OF_METHOD_B, OF_METHOD_C])
 @pytest.mark.parametrize("dtype", [np.uint8, np.uint16])
 def test_session_async_render_parity_vs_of_fuse_tiff_stack(
@@ -878,6 +944,8 @@ def test_session_error_handling_and_gpu_discovery_abi(
     assert session_api.of_session_get_render_state(None, ctypes.byref(rstate)) == OF_STATUS_INVALID_ARG
     assert session_api.of_session_wait_render(None, 0, ctypes.byref(rstate)) == OF_STATUS_INVALID_ARG
     assert session_api.of_session_export_output_tiff(None, b"out.tif") == OF_STATUS_INVALID_ARG
+    assert session_api.of_session_render_source_viewport_bgra(
+        None, 0, None, 1, 1, 0, None, 0) == OF_STATUS_INVALID_ARG
     assert session_api.of_session_save_project(None, b"out.ofproj") == OF_STATUS_INVALID_ARG
     assert session_api.of_session_load_project(None, b"in.ofproj") == OF_STATUS_INVALID_ARG
     assert session_api.of_session_get_options(None, ctypes.byref(opts)) == OF_STATUS_INVALID_ARG

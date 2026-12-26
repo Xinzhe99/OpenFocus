@@ -81,6 +81,7 @@ EXPECTED_EXPORTED_SYMBOLS = frozenset({
     "of_session_cancel_render",
     "of_session_wait_render",
     "of_session_render_output_viewport_bgra",
+    "of_session_render_source_viewport_bgra",
     "of_session_render_wipe_viewport_bgra",
     "of_session_export_output_tiff",
     "of_session_export_output_png",

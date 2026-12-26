@@ -113,13 +113,14 @@ public:
     }
     void setOutputDimensions(int width, int height) { m_outputW = width; m_outputH = height; }
     void setFrameCount(int count) { m_frameCount = count; }
+    void setSourcePreviewEnabled(bool on) { m_sourcePreview = on; update(); }
     void setWipeEnabled(bool on) { m_wipeEnabled = on; update(); }
     void setWipeFrame(int frame) { m_wipeFrame = frame; update(); }
     void setWipeSplit(double split) { m_wipeSplit = std::clamp(split, 0.0, 1.0); update(); }
     void setWipeOrientation(int orientation) { m_orientation = orientation; update(); }
 
     void fitToWindow() {
-        if (!m_hasOutput || m_outputW <= 0 || m_outputH <= 0) return;
+        if (!m_session || m_frameCount <= 0 || m_outputW <= 0 || m_outputH <= 0) return;
         const double zoom = std::min(width() / static_cast<double>(m_outputW),
                                      height() / static_cast<double>(m_outputH));
         if (!(zoom > 0.0) || !std::isfinite(zoom)) return;
@@ -129,33 +130,11 @@ public:
     }
 
     bool renderInto(int vw, int vh, QByteArray* out_rgba, quint32* out_checksum) {
-        if (!m_session || !m_hasOutput || m_outputW <= 0 || m_outputH <= 0 || vw <= 0 || vh <= 0) return false;
-        if (!ensureBuffer(static_cast<size_t>(vw) * static_cast<size_t>(vh) * 4u)) return false;
-        const double zoom = std::min(vw / static_cast<double>(m_outputW),
-                                     vh / static_cast<double>(m_outputH));
-        if (!(zoom > 0.0) || !std::isfinite(zoom)) return false;
-        m_zoom = std::clamp(zoom, 0.05, 64.0);
-        m_srcX = (m_outputW - vw / m_zoom) / 2.0;
-        m_srcY = (m_outputH - vh / m_zoom) / 2.0;
-        const of_viewport_spec_t vp = viewportSpec(vw, vh);
-        const of_wipe_spec_t wp = wipeSpec();
-        const int frame = std::clamp(m_wipeFrame, 0, std::max(0, m_frameCount - 1));
-        const of_status_t rc = m_wipeEnabled
-            ? of_session_render_wipe_viewport_bgra(m_session, frame, m_buffer.data(), vw, vh,
-                                                   static_cast<int64_t>(vw) * 4, &vp, &wp, 0)
-            : of_session_render_output_viewport_bgra(m_session, m_buffer.data(), vw, vh,
-                                                      static_cast<int64_t>(vw) * 4, &vp, 0);
-        if (rc != OF_STATUS_OK) return false;
-        convertToRgba(vw, vh);
-        *out_rgba = QByteArray(m_rgba.constData(), static_cast<qsizetype>(vw) * vh * 4);
-        uint32_t hash = 2166136261u;
-        const uint8_t* bytes = reinterpret_cast<const uint8_t*>(m_rgba.constData());
-        for (size_t i = 0, n = static_cast<size_t>(vw) * vh * 4; i < n; ++i) {
-            hash ^= bytes[i];
-            hash *= 16777619u;
-        }
-        *out_checksum = hash;
-        return true;
+        return renderIntoImpl(vw, vh, false, out_rgba, out_checksum);
+    }
+
+    bool renderSourceInto(int vw, int vh, QByteArray* out_rgba, quint32* out_checksum) {
+        return renderIntoImpl(vw, vh, true, out_rgba, out_checksum);
     }
 
 signals:
@@ -166,27 +145,14 @@ protected:
         QPainter painter(this);
         painter.fillRect(rect(), QColor(18, 20, 24));
         const int vw = width(), vh = height();
-        if (!m_session || !m_hasOutput || vw <= 0 || vh <= 0) {
-            paintMessage(painter, QString("Open a stack, then Render"));
+        if (!m_session || m_frameCount <= 0 || vw <= 0 || vh <= 0) {
+            paintMessage(painter, QString("Open a stack to preview"));
             return;
         }
-        if (!ensureBuffer(static_cast<size_t>(vw) * static_cast<size_t>(vh) * 4u)) {
-            paintMessage(painter, QString("Out of memory"));
+        if (!prepareFrame(vw, vh, false)) {
+            paintMessage(painter, QString("Preview failed — ") + QString::fromUtf8(of_last_error_message()));
             return;
         }
-        const of_viewport_spec_t vp = viewportSpec(vw, vh);
-        const of_wipe_spec_t wp = wipeSpec();
-        const int frame = std::clamp(m_wipeFrame, 0, std::max(0, m_frameCount - 1));
-        const of_status_t rc = m_wipeEnabled
-            ? of_session_render_wipe_viewport_bgra(m_session, frame, m_buffer.data(), vw, vh,
-                                                   static_cast<int64_t>(vw) * 4, &vp, &wp, 0)
-            : of_session_render_output_viewport_bgra(m_session, m_buffer.data(), vw, vh,
-                                                      static_cast<int64_t>(vw) * 4, &vp, 0);
-        if (rc != OF_STATUS_OK) {
-            paintMessage(painter, QString("Render failed — ") + QString::fromUtf8(of_last_error_message()));
-            return;
-        }
-        convertToRgba(vw, vh);
         const QImage image(reinterpret_cast<const uchar*>(m_rgba.constData()), vw, vh,
                            static_cast<qsizetype>(vw) * 4, QImage::Format_RGBA8888);
         if (image.isNull()) {
@@ -197,7 +163,7 @@ protected:
     }
 
     void wheelEvent(QWheelEvent* event) override {
-        if (!m_hasOutput) { event->ignore(); return; }
+        if (!m_session || m_frameCount <= 0) { event->ignore(); return; }
         const int delta = event->angleDelta().y();
         if (delta == 0) { event->ignore(); return; }
         const double old_zoom = m_zoom;
@@ -213,7 +179,7 @@ protected:
     }
 
     void mousePressEvent(QMouseEvent* event) override {
-        if (!m_hasOutput || event->button() != Qt::LeftButton) { event->ignore(); return; }
+        if (!m_session || m_frameCount <= 0 || event->button() != Qt::LeftButton) { event->ignore(); return; }
         m_dragging = true;
         m_dragAnchor = event->position();
         event->accept();
@@ -257,6 +223,50 @@ protected:
 public:
     void setTheme(bool dark) { m_darkTheme = dark; }
 private:
+    bool prepareFrame(int vw, int vh, bool forceSource) {
+        if (!m_session || m_frameCount <= 0 || vw <= 0 || vh <= 0) return false;
+        if (!ensureBuffer(static_cast<size_t>(vw) * static_cast<size_t>(vh) * 4u)) return false;
+        const of_viewport_spec_t vp = viewportSpec(vw, vh);
+        const int frame = std::clamp(m_wipeFrame, 0, std::max(0, m_frameCount - 1));
+        of_status_t rc = OF_STATUS_OK;
+        if (forceSource || m_sourcePreview || !m_hasOutput) {
+            rc = of_session_render_source_viewport_bgra(
+                m_session, frame, m_buffer.data(), vw, vh, static_cast<int64_t>(vw) * 4, &vp, 0);
+        } else if (m_wipeEnabled) {
+            const of_wipe_spec_t wp = wipeSpec();
+            rc = of_session_render_wipe_viewport_bgra(
+                m_session, frame, m_buffer.data(), vw, vh, static_cast<int64_t>(vw) * 4, &vp, &wp, 0);
+        } else {
+            rc = of_session_render_output_viewport_bgra(
+                m_session, m_buffer.data(), vw, vh, static_cast<int64_t>(vw) * 4, &vp, 0);
+        }
+        if (rc != OF_STATUS_OK) return false;
+        convertToRgba(vw, vh);
+        return true;
+    }
+
+    bool renderIntoImpl(int vw, int vh, bool forceSource, QByteArray* out_rgba, quint32* out_checksum) {
+        if (!m_session || m_frameCount <= 0 || m_outputW <= 0 || m_outputH <= 0
+                || vw <= 0 || vh <= 0) return false;
+        if (!forceSource && !m_sourcePreview && !m_hasOutput) return false;
+        const double zoom = std::min(vw / static_cast<double>(m_outputW),
+                                     vh / static_cast<double>(m_outputH));
+        if (!(zoom > 0.0) || !std::isfinite(zoom)) return false;
+        m_zoom = std::clamp(zoom, 0.05, 64.0);
+        m_srcX = (m_outputW - vw / m_zoom) / 2.0;
+        m_srcY = (m_outputH - vh / m_zoom) / 2.0;
+        if (!prepareFrame(vw, vh, forceSource)) return false;
+        *out_rgba = QByteArray(m_rgba.constData(), static_cast<qsizetype>(vw) * vh * 4);
+        uint32_t hash = 2166136261u;
+        const uint8_t* bytes = reinterpret_cast<const uint8_t*>(m_rgba.constData());
+        for (size_t i = 0, n = static_cast<size_t>(vw) * vh * 4; i < n; ++i) {
+            hash ^= bytes[i];
+            hash *= 16777619u;
+        }
+        *out_checksum = hash;
+        return true;
+    }
+
     void paintMessage(QPainter& painter, const QString& message) const {
         painter.setPen(QColor(125, 132, 145));
         painter.drawText(rect(), Qt::AlignCenter, message);
@@ -319,6 +329,7 @@ private:
     of_session_t* m_session = nullptr;
     bool m_hasOutput = false;
     bool m_wipeEnabled = false;
+    bool m_sourcePreview = false;
     int m_outputW = 0;
     int m_outputH = 0;
     int m_frameCount = 0;
@@ -381,6 +392,7 @@ public:
         }
         m_canvas->setFrameCount(count);
         m_canvas->setOutputReady(false);
+        if (count > 0) m_canvas->fitToWindow();
         m_canvas->setWipeEnabled(m_wipeBox->isChecked());
         m_canvas->setWipeFrame(0);
         m_wipeFrameSlider->setRange(0, std::max(0, count - 1));
@@ -706,6 +718,13 @@ public:
         }
         m_silent = true;
         if (!openPaths(paths)) { QCoreApplication::exit(2); return true; }
+        QByteArray sourceRgba;
+        quint32 sourceChecksum = 0;
+        if (!m_canvas->renderSourceInto(320, 200, &sourceRgba, &sourceChecksum)) {
+            std::fprintf(stderr, "smoke: source preview failed\n");
+            QCoreApplication::exit(2);
+            return true;
+        }
         if (!startRender()) { QCoreApplication::exit(2); return true; }
         of_session_render_state_t state{};
         if (of_session_wait_render(m_session.get(), -1, &state) != OF_STATUS_OK
@@ -733,8 +752,10 @@ public:
         if (!saveProjectTo(projectPath)) { QCoreApplication::exit(2); return true; }
         if (!loadProjectFrom(projectPath)) { QCoreApplication::exit(2); return true; }
         QFile::remove(projectPath);
-        std::printf("native-gui smoke ok frames=%d rgba=%u export=ok export_png=ok project=ok\n",
-                    static_cast<int>(state.total_frames), static_cast<unsigned>(checksum));
+        std::printf("native-gui smoke ok frames=%d source=%u rgba=%u export=ok export_png=ok project=ok\n",
+                    static_cast<int>(state.total_frames),
+                    static_cast<unsigned>(sourceChecksum),
+                    static_cast<unsigned>(checksum));
         QCoreApplication::exit(0);
         return true;
     }
@@ -804,6 +825,14 @@ private:
         column->addWidget(m_stackList, 1);
         connect(m_stackList, &QListWidget::currentRowChanged, this,
                 [this](int row) { stackSelectionChanged(row); });
+
+        QCheckBox* sourcePreview = new QCheckBox(side);
+        sourcePreview->setText("Show source frame");
+        sourcePreview->setToolTip("Preview the selected stack frame instead of the fused output.");
+        sourcePreview->setChecked(false);
+        connect(sourcePreview, &QCheckBox::toggled, this,
+                [this](bool on) { m_canvas->setSourcePreviewEnabled(on); });
+        column->addWidget(sourcePreview);
 
         QLabel* fusionHeader = new QLabel(side);
         fusionHeader->setText("Fusion");

@@ -1440,6 +1440,23 @@ void NativeSession::render_output_viewport_bgra(
         *pyr, out_bgra, vw, vh, out_stride_bytes, vp, num_threads);
 }
 
+void NativeSession::render_source_viewport_bgra(
+    size_t frame_index,
+    uint8_t* out_bgra,
+    int32_t vw,
+    int32_t vh,
+    int64_t out_stride_bytes,
+    const openfocus::canvas::ViewportSpec& vp,
+    int32_t num_threads
+) {
+    if (num_threads < 0) {
+        throw std::invalid_argument("num_threads must be >= 0");
+    }
+    auto pyr = get_or_build_ref_pyramid(frame_index, num_threads);
+    openfocus::canvas::render_viewport_bgra(
+        *pyr, out_bgra, vw, vh, out_stride_bytes, vp, num_threads);
+}
+
 void NativeSession::render_wipe_viewport_bgra(
     size_t frame_index,
     uint8_t* out_bgra,
