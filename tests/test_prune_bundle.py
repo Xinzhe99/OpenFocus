@@ -41,14 +41,16 @@ UNUSED_BINDINGS = ("QtQml", "QtQuick", "QtQuickWidgets", "QtSql", "QtOpenGL",
                    "QtOpenGLWidgets", "QtPdf", "QtPrintSupport", "QtMultimedia",
                    "QtMultimediaWidgets", "QtSensors", "QtPositioning")
 KEPT_BINDINGS = ("QtCore", "QtGui", "QtWidgets", "QtNetwork", "QtSvg", "QtTest")
-KEPT_QM = ("qtbase_en.qm", "qtbase_de.qm", "qtbase_fr.qm", "qtbase_es.qm",
-           "qtbase_it.qm", "qtbase_ja.qm", "qtbase_ko.qm", "qtbase_nl.qm",
-           "qtbase_pl.qm", "qtbase_ru.qm", "qtbase_zh_CN.qm", "qtbase_zh_TW.qm",
-           "qtbase_pt_BR.qm", "qt_de.qm", "qt_zh.qm", "qt_pt_PT.qm")
-PRUNED_QM = ("qtbase_sv.qm", "qtbase_tr.qm", "qtbase_ar.qm", "qtbase_ca.qm",
-             "qtbase_fi.qm", "qt_help_sv.qm", "qtwebsockets_sv.qm",
-             "qt_help_zh_TW.qm", "qtwebsockets_zh_CN.qm",
-             "qtdeclarative_en.qm", "qtmultimedia_zh_CN.qm")
+QT_TRANSLATIONS = (
+    "qtbase_en.qm", "qtbase_de.qm", "qtbase_fr.qm", "qtbase_es.qm",
+    "qtbase_it.qm", "qtbase_ja.qm", "qtbase_ko.qm", "qtbase_nl.qm",
+    "qtbase_pl.qm", "qtbase_ru.qm", "qtbase_zh_CN.qm", "qtbase_zh_TW.qm",
+    "qtbase_pt_BR.qm", "qt_de.qm", "qt_zh.qm", "qt_pt_PT.qm",
+    "qtbase_sv.qm", "qtbase_tr.qm", "qtbase_ar.qm", "qtbase_ca.qm",
+    "qtbase_fi.qm", "qt_help_sv.qm", "qtwebsockets_sv.qm",
+    "qt_help_zh_TW.qm", "qtwebsockets_zh_CN.qm",
+    "qtdeclarative_en.qm", "qtmultimedia_zh_CN.qm",
+)
 STRAY_FILES = ("libfoo.a", "foo.pdb", "bar.lib", "api.hpp", "mod.pyx",
                "mod.pxd", "mod.pyi", "src/impl.c", "src/impl.cpp")
 SHIPPED_RESOURCES = ("LICENSE", "NOTICE", "COPYING", "weights/stackmff_final.onnx",
@@ -177,7 +179,7 @@ def _build_bundle(tmp_path: Path, platform: str):
         _write(bindings / _binding(platform, "QtDBus"))
 
     translations = qt / "translations"
-    for name in KEPT_QM + PRUNED_QM:
+    for name in QT_TRANSLATIONS:
         _write(translations / name)
     if platform == "macos":
         legacy = payload / "Qt" / "translations"
@@ -250,18 +252,45 @@ def test_windows_only_removals(tmp_path):
 
 
 @pytest.mark.parametrize("platform", PLATFORMS)
-def test_translation_catalogs_keep_only_shipped_languages(tmp_path, platform):
+def test_qt_translation_catalogs_are_pruned_everywhere(tmp_path, platform):
     root, payload = _build_bundle(tmp_path, platform)
     prune(root, platform)
     translations = payload / "PyQt6" / "Qt6" / "translations"
-    for name in KEPT_QM:
-        assert (translations / name).exists(), name
-    for name in PRUNED_QM:
+    for name in QT_TRANSLATIONS:
         assert not (translations / name).exists(), name
+    assert not translations.exists()
     if platform == "macos":
-        legacy = payload / "Qt" / "translations"
-        assert (legacy / "qtbase_de.qm").exists()
-        assert not (legacy / "qtbase_sv.qm").exists()
+        assert not (payload / "Qt" / "translations").exists()
+
+
+def test_shared_native_gui_runtime_files_are_never_pruned(tmp_path):
+    root, payload = _build_bundle(tmp_path, "windows")
+    qt_bin = payload / "PyQt6" / "Qt6" / "bin"
+    shared = (
+        _write(qt_bin / "openfocus-gui.exe", "native gui"),
+        _write(qt_bin / "qt.conf", "[Paths]\nPrefix=..\n"),
+        _write(qt_bin / "native-gui-stage-manifest.json", "{}"),
+    )
+    tls = payload / "PyQt6" / "Qt6" / "plugins" / "tls"
+    networkinformation = (
+        payload / "PyQt6" / "Qt6" / "plugins" / "networkinformation"
+        / "qnetworklistmanager.dll"
+    )
+    _write(networkinformation)
+    style = payload / "PyQt6" / "Qt6" / "plugins" / "styles" / "qmodernwindowsstyle.dll"
+    _write(style)
+
+    prune(root, "windows")
+
+    for path in shared:
+        assert path.is_file(), path.name
+    assert (qt_bin / "Qt6Network.dll").is_file()
+    for name in ("qschannelbackend.dll", "qopensslbackend.dll", "qcertonlybackend.dll"):
+        assert (tls / name).is_file(), name
+    assert networkinformation.is_file()
+    assert style.is_file()
+    assert (payload / "PyQt6" / "Qt6" / "plugins" / "platforms" / "qwindows.dll").is_file()
+    assert (payload / "PyQt6" / "Qt6" / "plugins" / "imageformats" / "qjpeg.dll").is_file()
 
 
 @pytest.mark.parametrize("platform", PLATFORMS)
@@ -508,6 +537,25 @@ def test_prune_step_runs_immediately_after_every_pyinstaller_build():
                   if "verify_frozen_resources" in s.get("run", "")
                   or "frozen_cli_smoke" in s.get("run", "")]
         assert verify and pruned < min(verify), job
+
+
+def test_release_workflow_prunes_before_staging_and_smokes_shared_native_gui():
+    workflow = yaml.safe_load(WORKFLOW.read_text(encoding="utf-8"))
+    steps = workflow["jobs"]["build-windows"]["steps"]
+    by_name = {step.get("name"): index for index, step in enumerate(steps)}
+    prune_index = by_name["Prune unused runtime files"]
+    stage_index = by_name["Build and stage native Qt6 GUI"]
+    smoke_index = by_name["Smoke native Qt6 GUI"]
+    assert prune_index < stage_index < smoke_index
+    stage_run = steps[stage_index]["run"]
+    assert "--shared-runtime" in stage_run
+    assert "dist/OpenFocus/_openfocus_runtime_${{ needs.prepare.outputs.label }}" in stage_run
+    smoke = steps[smoke_index]
+    assert smoke.get("env", {}).get("QT_QPA_PLATFORM") == "windows"
+    assert (
+        'dist/OpenFocus/_openfocus_runtime_${{ needs.prepare.outputs.label }}'
+        '/PyQt6/Qt6/bin/openfocus-gui.exe" --smoke' in smoke["run"]
+    )
 
 
 def test_macos_dmg_uses_the_lzma_ulmo_format():
