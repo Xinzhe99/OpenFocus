@@ -77,7 +77,8 @@ BatchJob batch_job_snapshot(
     const of_tone_settings_t& tone,
     const AnnotationSettings& annotation,
     const ScaleBarSettings& scalebar,
-    const BrushSettings& brush) {
+    const BrushSettings& brush,
+    const QList<int>& excludedFrames) {
     BatchJob job;
     job.inputs = inputs;
     job.format = format;
@@ -92,6 +93,7 @@ BatchJob batch_job_snapshot(
     job.annotation = annotation;
     job.scalebar = scalebar;
     job.brush = brush;
+    job.excludedFrames = excludedFrames;
     return job;
 }
 
@@ -134,8 +136,15 @@ BatchJobState runBatchJob(
     if (job.inputs.isEmpty()) return fail(QString("Batch job has no input paths."));
     if (job.outputPath.trimmed().isEmpty()) return fail(QString("Batch job has no output path."));
 
+    QStringList originalPaths;
+    QString pathError;
+    if (!resolve_stack_frames(job.inputs, &originalPaths, &pathError)) return fail(pathError);
+    QStringList includedPaths;
+    if (!included_paths_for_exclusions(originalPaths, job.excludedFrames, &includedPaths, &pathError)) {
+        return fail(pathError);
+    }
     std::vector<QByteArray> storage;
-    const auto pointers = utf8_pointers(job.inputs, storage);
+    const auto pointers = utf8_pointers(includedPaths, storage);
     const of_status_t setRc = of_session_set_stack_paths(
         session, pointers.data(), static_cast<int32_t>(pointers.size()));
     if (setRc != OF_STATUS_OK) return fail(QString::fromUtf8(of_last_error_message()));

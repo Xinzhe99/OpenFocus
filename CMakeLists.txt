@@ -207,6 +207,8 @@ if(OPENFOCUS_BUILD_NATIVE_GUI)
     cpp/native_gui_annotation.hpp
     cpp/native_gui_brush.cpp
     cpp/native_gui_brush.hpp
+    cpp/native_gui_exclude.cpp
+    cpp/native_gui_exclude.hpp
     cpp/native_gui_batch.cpp
     cpp/native_gui_batch.hpp
     cpp/native_gui_canvas.cpp
