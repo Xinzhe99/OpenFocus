@@ -466,6 +466,55 @@ std::pair<std::vector<std::uint8_t>, std::vector<std::uint8_t>> packbits_encode_
     return {std::move(counts), std::move(packed)};
 }
 
+int32_t png_scanline_opaque(const ArrayView& buf, int64_t offset, int64_t row_bytes,
+                            int64_t row_idx, int64_t bpp, int64_t sample_bytes) {
+    if (buf.ndim != 1 || buf.itemsize != 1 || buf.is_float || buf.is_signed) {
+        throw std::invalid_argument("png_scanline_opaque expects a 1D uint8 buffer");
+    }
+    if (offset < 0 || row_bytes < 2 || row_idx < 0 || bpp < 1 || sample_bytes < 1
+            || sample_bytes > bpp || offset > buf.shape[0] - row_bytes
+            || ((row_bytes - 1) % bpp) != 0) {
+        throw std::invalid_argument("Invalid PNG scanline parameters");
+    }
+    const int64_t width = (row_bytes - 1) / bpp;
+    if (width <= 0) {
+        throw std::invalid_argument("PNG scanline width must be positive");
+    }
+    const std::uint8_t* row = static_cast<const std::uint8_t*>(buf.data) + offset;
+    const int filter = row[0];
+    if (filter > 4) {
+        return -1;
+    }
+    for (int64_t sample = 0; sample < sample_bytes; ++sample) {
+        const int64_t alpha_off = bpp - sample_bytes + sample;
+        const auto lane = [&](int64_t x) -> int {
+            return row[1 + x * bpp + alpha_off];
+        };
+        const auto all_equal = [&](int64_t start, int value) {
+            for (int64_t x = start; x < width; ++x) {
+                if (lane(x) != value) return false;
+            }
+            return true;
+        };
+        bool ok = false;
+        if (filter == 0 || (row_idx == 0 && filter == 2)) {
+            ok = all_equal(0, 255);
+        } else if (filter == 1 || (row_idx == 0 && filter == 4)) {
+            ok = lane(0) == 255 && all_equal(1, 0);
+        } else if (row_idx == 0) {
+            ok = lane(0) == 255 && all_equal(1, 128);
+        } else if (filter == 2 || filter == 4) {
+            ok = all_equal(0, 0);
+        } else {
+            ok = lane(0) == 128 && all_equal(1, 0);
+        }
+        if (!ok) {
+            return 0;
+        }
+    }
+    return 1;
+}
+
 int64_t packbits_decode(const ArrayView& src, const ArrayView& dst) {
     const std::uint8_t* sp = static_cast<const std::uint8_t*>(src.data);
     const int64_t n = src.shape[0];

@@ -161,6 +161,16 @@ def _png_preview(image, target, alpha, orientation, should_cancel):
 
 
 def _png_scanline_is_opaque(buf, offset, row_bytes, row_idx, bpp, alpha_offsets):
+    try:
+        from core._native import load_native
+        native = load_native()
+        fn = getattr(native, "of_io_png_scanline_opaque", None) if native is not None else None
+        if (fn is not None and alpha_offsets and bpp > 0 and offset + row_bytes <= len(buf)):
+            verdict = int(fn(np.frombuffer(buf, dtype=np.uint8), offset, row_bytes, row_idx,
+                             bpp, len(alpha_offsets)))
+            return None if verdict < 0 else bool(verdict)
+    except (ImportError, OSError, RuntimeError, AttributeError, TypeError, ValueError):
+        pass
     flt = buf[offset]
     if flt > 4:
         return None

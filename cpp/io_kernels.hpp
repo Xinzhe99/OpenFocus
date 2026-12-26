@@ -13,6 +13,9 @@ void tiff_postprocess_inplace(const ArrayView& arr, bool byteswap,
 
 int64_t packbits_decode(const ArrayView& src, const ArrayView& dst);
 
+int32_t png_scanline_opaque(const ArrayView& buf, int64_t offset, int64_t row_bytes,
+                            int64_t row_idx, int64_t bpp, int64_t sample_bytes);
+
 std::vector<std::uint8_t> packbits_encode(const ArrayView& src);
 
 std::pair<std::vector<std::uint8_t>, std::vector<std::uint8_t>> packbits_encode_rows(

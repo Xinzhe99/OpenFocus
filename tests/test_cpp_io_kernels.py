@@ -42,6 +42,46 @@ def test_tiff_postprocess_inplace_bit_exact(dtype, channels, byteswap, unpredict
     np.testing.assert_array_equal(actual, expected)
 
 
+@pytest.mark.parametrize("bpp,sample_bytes", [(2, 1), (4, 1), (4, 2), (6, 2)])
+@pytest.mark.parametrize("filter_type", [0, 1, 2, 3, 4, 5])
+@pytest.mark.parametrize("row_idx", [0, 1])
+def test_png_scanline_opaque_parity(monkeypatch, bpp, sample_bytes, filter_type, row_idx):
+    from core import _native
+    from core._source_frame_preview import _png_scanline_is_opaque
+
+    rng = np.random.default_rng(41 + bpp + sample_bytes + filter_type + row_idx)
+    width = 17
+    row_bytes = 1 + width * bpp
+    buf = bytearray(rng.integers(0, 256, size=row_bytes + 9, dtype=np.uint8).tobytes())
+    buf[9] = filter_type
+    alpha_offsets = tuple(bpp - sample_bytes + i for i in range(sample_bytes))
+    mod = _require_io_kernels()
+    actual = int(mod.of_io_png_scanline_opaque(
+        np.frombuffer(buf, dtype=np.uint8), 9, row_bytes, row_idx, bpp, sample_bytes))
+    monkeypatch.setattr(_native, "load_native", lambda: None)
+    expected = _png_scanline_is_opaque(buf, 9, row_bytes, row_idx, bpp, alpha_offsets)
+    assert actual == (-1 if expected is None else int(expected))
+    if filter_type <= 4:
+        # Build an all-opaque scanline for the filter's raw-byte convention.
+        opaque = bytearray(row_bytes + 4)
+        opaque[4] = filter_type
+        for x in range(width):
+            for c in range(bpp):
+                opaque[5 + x * bpp + c] = 0
+            for off in alpha_offsets:
+                if filter_type == 0 or (row_idx == 0 and filter_type == 2):
+                    opaque[5 + x * bpp + off] = 255
+                elif filter_type == 1 or (row_idx == 0 and filter_type == 4):
+                    opaque[5 + x * bpp + off] = 255 if x == 0 else 0
+                elif row_idx == 0 and filter_type == 3:
+                    opaque[5 + x * bpp + off] = 255 if x == 0 else 128
+                elif row_idx > 0 and filter_type == 3:
+                    opaque[5 + x * bpp + off] = 128 if x == 0 else 0
+        assert _png_scanline_is_opaque(opaque, 4, row_bytes, row_idx, bpp, alpha_offsets) is True
+        assert int(mod.of_io_png_scanline_opaque(
+            np.frombuffer(opaque, dtype=np.uint8), 4, row_bytes, row_idx, bpp, sample_bytes)) == 1
+
+
 def test_packbits_decode_roundtrip_and_edge_cases():
     mod = _require_io_kernels()
     rng = np.random.default_rng(19)
