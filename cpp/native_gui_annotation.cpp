@@ -958,7 +958,7 @@ void run_annotation_smoke_impl(
     };
 
     set_annotation_settings(parent, default_annotation_settings());
-    QStringList baselineBytes;
+    QList<QByteArray> baselineBytes;
     for (const QString& suffix : suffixes) {
         const QString path = basePath + QStringLiteral(".off.") + suffix;
         if (!exportFn(path)) {

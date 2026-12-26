@@ -169,6 +169,29 @@ const QHash<QString, QString>& translations() {
             "将当前实时预览保留为已应用的画笔笔触。");
         add("Native GUI does not support this retouch brush project configuration.",
             "原生 GUI 不支持此修饰画笔项目配置。");
+        add("Excluded Frames...", "排除帧...");
+        add("Toggle Current Frame Exclusion", "切换当前帧排除状态");
+        add("Excluded Frames", "排除帧");
+        add("Excluded", "已排除");
+        add("Check the source frames to exclude from fusion, rendering, previews, batch jobs, and exports. At least one frame must remain included.",
+            "勾选要从融合、渲染、预览、批处理和导出中排除的源帧。必须至少保留一帧。");
+        add("Choose source frames to exclude from fusion, previews, batch jobs, and exports.",
+            "选择要从融合、预览、批处理和导出中排除的源帧。");
+        add("Exclude or include the currently selected source frame while keeping at least one frame included.",
+            "排除或包含当前选中的源帧，同时至少保留一帧。");
+        add("Clear all exclusion checkmarks.", "清除所有排除勾选。");
+        add("Excluded frame index is out of range.", "排除帧索引超出范围。");
+        add("Excluded frames must be a JSON array of frame indices.",
+            "排除帧必须是帧索引的 JSON 数组。");
+        add("Excluded frame indices must be integers.", "排除帧索引必须是整数。");
+        add("At least one frame must remain included.", "必须至少保留一帧。");
+        add("The stack contains no frames.", "栈中没有帧。");
+        add("No TIFF frames were provided.", "未提供 TIFF 帧。");
+        add("The selected folder contains no TIFF frames.", "所选文件夹中没有 TIFF 帧。");
+        add("Stack path is empty.", "栈路径为空。");
+        add("Could not read stack directory: %1", "无法读取栈目录：%1");
+        add("Select a frame to toggle exclusion.", "请选择要切换排除状态的帧。");
+        add("Open a stack before editing excluded frames.", "请先打开栈，再编辑排除帧。");
         add("Could not write annotated output image.", "无法写入带叠加的输出图像。");
         add("Capture Depth Map (OpenFocus B)", "捕获深度图 (OpenFocus B)");
         add("Depth Map...", "深度图...");
@@ -279,9 +302,8 @@ const QHash<QString, QString>& translations() {
             "原生 GUI 尚不支持标签标注。");
         add("Native GUI does not yet support project label data.",
             "原生 GUI 尚不支持项目标签数据。");
-        add("Native GUI does not yet support excluded frames, correction, sharpening, "
-            "or sensor cleanup.",
-            "原生 GUI 尚不支持排除帧、校正、锐化或传感器清理。");
+        add("Native GUI does not yet support correction, sharpening, or sensor cleanup.",
+            "原生 GUI 尚不支持校正、锐化或传感器清理。");
         add("Native GUI does not yet support watermark projects.",
             "原生 GUI 尚不支持水印项目。");
         add("Invalid legacy OpenFocus kernel size.", "旧版 OpenFocus 核大小无效。");
@@ -492,6 +514,11 @@ const QList<DynamicRule>& dynamic_rules() {
         add("^Strokes: (\\d+)$", [](const QRegularExpressionMatch& m) {
             return QString::fromUtf8("笔触：%1").arg(m.captured(1));
         });
+        add("^Stack: (\\d+) frames \\((\\d+) excluded\\) — ready to render$",
+            [](const QRegularExpressionMatch& m) {
+                return QString::fromUtf8("栈：%1 帧（已排除 %2 帧）— 可以渲染")
+                    .arg(m.captured(1), m.captured(2));
+            });
         add("^Open at least two TIFF frames \\(found (\\d+)\\)\\.$",
             [](const QRegularExpressionMatch& m) {
                 return QString::fromUtf8("请至少打开两个 TIFF 帧（找到 %1 个）。").arg(m.captured(1));
