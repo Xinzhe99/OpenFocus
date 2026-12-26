@@ -220,6 +220,97 @@ int32_t of_mosaic_pyramid_accum_level_py(
     );
 }
 
+int32_t of_mosaic_masked_sample_py(
+    ConstCpuArray source,
+    std::optional<ConstCpuArray> mask_opt,
+    ConstCpuArray mx,
+    ConstCpuArray my,
+    ConstCpuArray valid,
+    AnyCpuArray colors,
+    AnyCpuArray opacity,
+    int num_threads
+) {
+    if (source.ndim() < 2 || source.ndim() > 3 || !is_c_contiguous(source)) {
+        throw std::invalid_argument("source must be a C-contiguous 2-D or 3-D array");
+    }
+    const auto source_dtype = source.dtype();
+    int32_t source_kind = -1;
+    if (source_dtype == nb::dtype<uint8_t>()) {
+        source_kind = 0;
+    } else if (source_dtype == nb::dtype<uint16_t>()) {
+        source_kind = 1;
+    } else {
+        throw std::invalid_argument("source must have uint8 or uint16 dtype");
+    }
+    const int64_t sh = static_cast<int64_t>(source.shape(0));
+    const int64_t sw = static_cast<int64_t>(source.shape(1));
+    int32_t channels = 1;
+    if (source.ndim() == 3) {
+        const int64_t ch = static_cast<int64_t>(source.shape(2));
+        if (ch != 1 && ch != 3 && ch != 4) {
+            throw std::invalid_argument("source channel count must be 1, 3, or 4");
+        }
+        channels = static_cast<int32_t>(ch);
+    }
+    if (sh <= 0 || sw <= 0) {
+        throw std::invalid_argument("source dimensions must be positive");
+    }
+
+    if (mx.ndim() != 2 || mx.dtype() != nb::dtype<double>() || !is_c_contiguous(mx) ||
+        my.ndim() != 2 || my.dtype() != nb::dtype<double>() || !is_c_contiguous(my)) {
+        throw std::invalid_argument("mx and my must be C-contiguous 2-D float64 arrays");
+    }
+    const int64_t h = static_cast<int64_t>(mx.shape(0));
+    const int64_t w = static_cast<int64_t>(mx.shape(1));
+    if (static_cast<int64_t>(my.shape(0)) != h || static_cast<int64_t>(my.shape(1)) != w) {
+        throw std::invalid_argument("mx and my shape mismatch");
+    }
+    if (valid.ndim() != 2 || valid.dtype() != nb::dtype<bool>() || !is_c_contiguous(valid) ||
+        static_cast<int64_t>(valid.shape(0)) != h || static_cast<int64_t>(valid.shape(1)) != w) {
+        throw std::invalid_argument("valid must be a C-contiguous 2-D bool array matching mx/my");
+    }
+    require_3d_bgr<float>(colors, h, w, "colors");
+    require_2d<float>(opacity, h, w, "opacity");
+
+    const void* mask_ptr = nullptr;
+    int32_t mask_kind = -1;
+    if (mask_opt.has_value()) {
+        const auto& mask = *mask_opt;
+        if (mask.ndim() != 2 || !is_c_contiguous(mask) ||
+            static_cast<int64_t>(mask.shape(0)) != sh ||
+            static_cast<int64_t>(mask.shape(1)) != sw) {
+            throw std::invalid_argument("mask must be a C-contiguous 2-D array matching source shape");
+        }
+        if (mask.dtype() == nb::dtype<bool>()) {
+            mask_kind = 0;
+        } else if (mask.dtype() == nb::dtype<uint8_t>()) {
+            mask_kind = 1;
+        } else if (mask.dtype() == nb::dtype<uint16_t>()) {
+            mask_kind = 2;
+        } else {
+            throw std::invalid_argument("mask must have bool, uint8, or uint16 dtype");
+        }
+        mask_ptr = mask.data();
+    }
+
+    const int32_t h32 = checked_dim(h, "masked sample height");
+    const int32_t w32 = checked_dim(w, "masked sample width");
+    const int32_t sh32 = checked_dim(sh, "source height");
+    const int32_t sw32 = checked_dim(sw, "source width");
+    const auto* mx_ptr = static_cast<const double*>(mx.data());
+    const auto* my_ptr = static_cast<const double*>(my.data());
+    const auto* valid_ptr = static_cast<const uint8_t*>(valid.data());
+    auto* colors_ptr = static_cast<float*>(colors.data());
+    auto* opacity_ptr = static_cast<float*>(opacity.data());
+
+    nb::gil_scoped_release release;
+    return of_mosaic_masked_sample(
+        source.data(), sh32, sw32, channels, source_kind, mask_ptr, mask_kind,
+        mx_ptr, my_ptr, valid_ptr, colors_ptr, opacity_ptr, h32, w32,
+        num_threads > 0 ? num_threads : 0
+    );
+}
+
 }  // namespace
 
 void register_mosaic_kernels(nb::module_& m) {
@@ -254,6 +345,18 @@ void register_mosaic_kernels(nb::module_& m) {
         nb::arg("weight"),
         nb::arg("num"),
         nb::arg("den"),
+        nb::arg("num_threads") = 0
+    );
+    m.def(
+        "of_mosaic_masked_sample",
+        &of_mosaic_masked_sample_py,
+        nb::arg("source"),
+        nb::arg("mask"),
+        nb::arg("mx"),
+        nb::arg("my"),
+        nb::arg("valid"),
+        nb::arg("colors"),
+        nb::arg("opacity"),
         nb::arg("num_threads") = 0
     );
 }

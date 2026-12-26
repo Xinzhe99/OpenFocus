@@ -612,8 +612,36 @@ def _maps(frames, matrices, cameras, projection, index, xx, yy, cancel):
         return mx, my, (mx >= 0) & (my >= 0) & (mx < sw) & (my < sh)
     return source_coordinates(xx, yy, cameras[index], projection, cancel=cancel)
 
+def _native_masked_sample_kernel():
+    try:
+        from core._native import load_native
+        module = load_native()
+        return None if module is None else getattr(module, 'of_mosaic_masked_sample', None)
+    except (ImportError, OSError, RuntimeError, AttributeError, ValueError, TypeError):
+        return None
+
+
 def _masked_sample(source, mask, mx, my, valid, cancel):
     sh, sw, maximum = *source.shape[:2], float(np.iinfo(source.dtype).max)
+    if isinstance(valid, np.ndarray) and valid.dtype == np.bool_ and valid.ndim == 2 \
+            and valid.flags.c_contiguous and isinstance(source, np.ndarray) \
+            and source.dtype in (np.uint8, np.uint16) and source.ndim in (2, 3) \
+            and (source.ndim == 2 or source.shape[2] in (1, 3, 4)) \
+            and source.shape[0] > 0 and source.shape[1] > 0 and source.flags.c_contiguous \
+            and isinstance(mx, np.ndarray) and isinstance(my, np.ndarray) \
+            and mx.dtype == np.float64 and my.dtype == np.float64 \
+            and mx.shape == my.shape == valid.shape and mx.ndim == 2 \
+            and mx.flags.c_contiguous and my.flags.c_contiguous \
+            and (mask is None or (isinstance(mask, np.ndarray)
+                                  and mask.dtype in (np.bool_, np.uint8, np.uint16)
+                                  and mask.shape == source.shape[:2] and mask.flags.c_contiguous)):
+        if (native := _native_masked_sample_kernel()) is not None:
+            _cancel(cancel)
+            colors = np.empty((*valid.shape, 3), np.float32)
+            opacity = np.empty(valid.shape, np.float32)
+            if native(source, mask, mx, my, valid, colors, opacity, 0) == 0:
+                _cancel(cancel)
+                return colors, opacity
     fx, fy = np.rint(np.where(valid, mx, 0) * 32) / 32, np.rint(np.where(valid, my, 0) * 32) / 32
     bx, by = np.floor(fx).astype(np.int64), np.floor(fy).astype(np.int64)
     fx, fy = fx - bx, fy - by

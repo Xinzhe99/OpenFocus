@@ -348,4 +348,169 @@ int32_t of_mosaic_pyramid_accum_level(
     return 0;
 }
 
+namespace {
+
+inline float masked_mask_factor(const void* mask, int64_t index, int32_t mask_kind) {
+    if (mask_kind < 0) {
+        return 1.0f;
+    }
+    if (mask_kind == 0) {
+        return static_cast<const uint8_t*>(mask)[index] != 0 ? 1.0f : 0.0f;
+    }
+    if (mask_kind == 1) {
+        return static_cast<float>(static_cast<const uint8_t*>(mask)[index]) / 255.0f;
+    }
+    return static_cast<float>(static_cast<const uint16_t*>(mask)[index]) / 65535.0f;
+}
+
+template <typename SampleT>
+inline void masked_read_sample(
+        const SampleT* source, int64_t index, int32_t channels, float sample_max,
+        float& r, float& g, float& b, float& alpha) {
+    if (channels == 1) {
+        const float value = static_cast<float>(source[index]);
+        r = value;
+        g = value;
+        b = value;
+        alpha = 1.0f;
+    } else if (channels == 3) {
+        const SampleT* pixel = source + index * 3;
+        r = static_cast<float>(pixel[0]);
+        g = static_cast<float>(pixel[1]);
+        b = static_cast<float>(pixel[2]);
+        alpha = 1.0f;
+    } else {
+        const SampleT* pixel = source + index * 4;
+        r = static_cast<float>(pixel[0]);
+        g = static_cast<float>(pixel[1]);
+        b = static_cast<float>(pixel[2]);
+        alpha = static_cast<float>(pixel[3]) / sample_max;
+    }
+}
+
+template <typename SampleT>
+void masked_sample_impl(
+        const SampleT* source,
+        int64_t source_height,
+        int64_t source_width,
+        int32_t channels,
+        const void* mask,
+        int32_t mask_kind,
+        const double* mx,
+        const double* my,
+        const uint8_t* valid,
+        float* colors,
+        float* opacity,
+        int64_t height,
+        int64_t width,
+        int num_threads) {
+    const float sample_max = static_cast<float>(sizeof(SampleT) == 2 ? 65535 : 255);
+    auto run_rows = [&](int64_t y0, int64_t y1) {
+        for (int64_t y = y0; y < y1; ++y) {
+            const int64_t row = y * width;
+            for (int64_t x = 0; x < width; ++x) {
+                const int64_t pixel = row + x;
+                const bool is_valid = valid[pixel] != 0;
+                const double px = is_valid ? mx[pixel] : 0.0;
+                const double py = is_valid ? my[pixel] : 0.0;
+                const double fx = std::nearbyint(px * 32.0) / 32.0;
+                const double fy = std::nearbyint(py * 32.0) / 32.0;
+                const int64_t bx = static_cast<int64_t>(std::floor(fx));
+                const int64_t by = static_cast<int64_t>(std::floor(fy));
+                const double frac_x = fx - static_cast<double>(bx);
+                const double frac_y = fy - static_cast<double>(by);
+                float c0 = 0.0f, c1 = 0.0f, c2 = 0.0f, total_alpha = 0.0f;
+                for (int dy = 0; dy < 2; ++dy) {
+                    const int64_t sy = std::min<int64_t>(std::max<int64_t>(by + dy, 0), source_height - 1);
+                    const double wy = dy ? frac_y : 1.0 - frac_y;
+                    for (int dx = 0; dx < 2; ++dx) {
+                        const int64_t sx = std::min<int64_t>(std::max<int64_t>(bx + dx, 0), source_width - 1);
+                        const double wx = dx ? frac_x : 1.0 - frac_x;
+                        const float weight = static_cast<float>(wx * wy * (is_valid ? 1.0 : 0.0));
+                        const int64_t source_index = sy * source_width + sx;
+                        float r = 0.0f, g = 0.0f, b = 0.0f, alpha = 1.0f;
+                        masked_read_sample(source, source_index, channels, sample_max, r, g, b, alpha);
+                        if (mask_kind >= 0) {
+                            alpha *= masked_mask_factor(mask, source_index, mask_kind);
+                        }
+                        alpha *= weight;
+                        c0 += r * alpha;
+                        c1 += g * alpha;
+                        c2 += b * alpha;
+                        total_alpha += alpha;
+                    }
+                }
+                if (total_alpha > 0.0f) {
+                    c0 /= total_alpha;
+                    c1 /= total_alpha;
+                    c2 /= total_alpha;
+                }
+                const int64_t out = pixel * 3;
+                colors[out + 0] = c0;
+                colors[out + 1] = c1;
+                colors[out + 2] = c2;
+                opacity[pixel] = total_alpha;
+            }
+        }
+    };
+    if (height * width >= kParallelMinPixels && height >= kParallelMinRows) {
+        parallel_bands(height, kBandRows, num_threads, run_rows);
+    } else {
+        run_rows(0, height);
+    }
+}
+
+}  // namespace
+
+int32_t of_mosaic_masked_sample(
+        const void* source,
+        int32_t source_height,
+        int32_t source_width,
+        int32_t channels,
+        int32_t source_kind,
+        const void* mask,
+        int32_t mask_kind,
+        const double* mx,
+        const double* my,
+        const uint8_t* valid,
+        float* colors,
+        float* opacity,
+        int32_t height,
+        int32_t width,
+        int32_t num_threads) {
+    if (height < 0 || width < 0 || source_height <= 0 || source_width <= 0) {
+        return -2;
+    }
+    if (channels != 1 && channels != 3 && channels != 4) {
+        return -2;
+    }
+    if (source_kind != 0 && source_kind != 1) {
+        return -2;
+    }
+    if (mask_kind < -1 || mask_kind > 2) {
+        return -2;
+    }
+    if (height == 0 || width == 0) {
+        return 0;
+    }
+    if (source == nullptr || mx == nullptr || my == nullptr || valid == nullptr
+            || colors == nullptr || opacity == nullptr || (mask_kind >= 0 && mask == nullptr)) {
+        return -1;
+    }
+    const int64_t sh = source_height;
+    const int64_t sw = source_width;
+    const int64_t h = height;
+    const int64_t w = width;
+    if (source_kind == 1) {
+        masked_sample_impl(
+            static_cast<const uint16_t*>(source), sh, sw, channels, mask, mask_kind,
+            mx, my, valid, colors, opacity, h, w, num_threads);
+    } else {
+        masked_sample_impl(
+            static_cast<const uint8_t*>(source), sh, sw, channels, mask, mask_kind,
+            mx, my, valid, colors, opacity, h, w, num_threads);
+    }
+    return 0;
+}
+
 }  // namespace openfocus
