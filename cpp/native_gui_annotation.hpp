@@ -46,7 +46,7 @@ void paint_annotation_overlay(
     QPainter& painter,
     const QRectF& targetRect,
     const AnnotationSettings& settings);
-QImage apply_annotation_overlay(const QImage& image, const AnnotationSettings& settings);
+QImage apply_annotation_overlay(QImage image, const AnnotationSettings& settings);
 bool write_annotated_image(
     const QImage& image,
     const QString& path,

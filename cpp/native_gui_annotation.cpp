@@ -44,9 +44,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <limits>
-#include <new>
 #include <utility>
-#include <vector>
 
 namespace openfocus::native_gui {
 
@@ -446,14 +444,16 @@ void paint_annotation_overlay(
     painter.restore();
 }
 
-QImage apply_annotation_overlay(const QImage& image, const AnnotationSettings& settings) {
+QImage apply_annotation_overlay(QImage image, const AnnotationSettings& settings) {
     if (image.isNull() || !annotation_active(settings)) return image;
-    QImage out = image.convertToFormat(QImage::Format_ARGB32);
-    out.detach();
-    QPainter painter(&out);
-    paint_annotation_overlay(painter, QRectF(out.rect()), settings);
+    if (image.format() != QImage::Format_ARGB32) {
+        image = image.convertToFormat(QImage::Format_ARGB32);
+    }
+    image.detach();
+    QPainter painter(&image);
+    paint_annotation_overlay(painter, QRectF(image.rect()), settings);
     painter.end();
-    return out;
+    return image;
 }
 
 bool write_annotated_image(
@@ -516,14 +516,9 @@ QImage session_output_image(
         if (error) *error = QStringLiteral("Output dimensions are not supported by the native GUI.");
         return {};
     }
-    std::vector<uint8_t> bgra;
-    try {
-        bgra.assign(static_cast<size_t>(w) * static_cast<size_t>(h) * 4u, 0u);
-    } catch (const std::bad_alloc&) {
+    QImage image(w, h, QImage::Format_ARGB32);
+    if (image.isNull()) {
         if (error) *error = QStringLiteral("Out of memory rendering the full-resolution output.");
-        return {};
-    } catch (...) {
-        if (error) *error = QStringLiteral("Could not allocate the full-resolution output buffer.");
         return {};
     }
     of_viewport_spec_t vp{};
@@ -534,12 +529,11 @@ QImage session_output_image(
     vp.zoom = 1.0;
     vp.bg_color = {0, 0, 0, 255};
     if (of_session_render_output_viewport_bgra(
-            session, bgra.data(), w, h, static_cast<int64_t>(w) * 4, &vp, 0) != OF_STATUS_OK) {
+            session, image.bits(), w, h, image.bytesPerLine(), &vp, 0) != OF_STATUS_OK) {
         if (error) *error = last_error_text();
         return {};
     }
-    const QImage view(bgra.data(), w, h, w * 4, QImage::Format_ARGB32);
-    return view.isNull() ? QImage() : view.copy();
+    return image;
 }
 
 class AnnotationDialog final : public QDialog {

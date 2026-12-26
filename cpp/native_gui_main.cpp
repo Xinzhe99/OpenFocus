@@ -810,7 +810,7 @@ public:
             return false;
         }
         if (annotation_is_active(this)) {
-            if (!write_annotated_image(apply_annotation_overlay(image, annotation_snapshot(this)), absolute, format, m_quality ? m_quality->value() : 90)) { error(QString("Export failed"), QString("Could not write annotated output image.")); return false; } set_localized_text(m_statusLabel, QString("Exported %1").arg(QFileInfo(absolute).fileName())); return true;
+            if (!write_annotated_image(apply_annotation_overlay(std::move(image), annotation_snapshot(this)), absolute, format, m_quality ? m_quality->value() : 90)) { error(QString("Export failed"), QString("Could not write annotated output image.")); return false; } set_localized_text(m_statusLabel, QString("Exported %1").arg(QFileInfo(absolute).fileName())); return true;
         }
         if (!QImageWriter::supportedImageFormats().contains(format.toUtf8())) {
             error(QString("Export failed"), QString("Image format is not supported in this build: %1").arg(format));
