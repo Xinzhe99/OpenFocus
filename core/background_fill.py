@@ -11,6 +11,7 @@ import cv2
 import numpy as np
 
 from core import frame_storage as _fs, resource_policy as _rp, source_frames as _sf
+from core._background_composite import composite_background_image as _composite_background_image_impl
 from utils.logging_setup import get_logger
 
 log = get_logger(__name__)
@@ -1181,27 +1182,8 @@ def _build_gray_stack(frames, H, W, near_end, known_far, disk_backed, gpu_focus,
 
 
 def _composite_background_image(fused, composite_onto, fz, bgf, alpha, sub, valid_bg, keep_front, shift, cancelled):
-    H, original = fused.shape[0], (fused if composite_onto is None else composite_onto)
-    image = np.empty_like(original)
-    for y in range(0, H, 128):
-        _check_cancel(cancelled)
-        rows = slice(y, y + 128)
-        base, opacity = (fz[rows] if original is fused else _u16(original[rows]).astype(np.float32)), alpha[rows][..., None]
-        comp = base * (1 - opacity) + bgf[rows] * opacity
-        if shift is not None:
-            correction = shift[rows] * ((~sub[rows] if valid_bg is None else (~sub[rows]) & valid_bg[rows])[..., None])
-            if keep_front is not None:
-                correction *= keep_front[rows][..., None]
-            comp += correction
-        unchanged = np.all(comp == base, axis=2)
-        if np.issubdtype(original.dtype, np.floating):
-            output = _from16f(comp, original[rows])
-        else:
-            out16 = np.clip(comp, 0, 65535).astype(np.uint16)
-            output = out16 if original.dtype == np.uint16 and original.shape[2:] == (3,) else _from16f(out16.astype(np.float32), original[rows])
-        output[unchanged] = original[rows][unchanged]
-        image[rows] = output
-    return image
+    return _composite_background_image_impl(fused, composite_onto, fz, bgf, alpha, sub, valid_bg, keep_front,
+                                            shift, cancelled, _check_cancel, _u16, _from16f)
 
 
 def _select_background_frame(G, sub_half, idx, away, near_end, known_far, N, preset, background_frame,
