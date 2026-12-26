@@ -103,6 +103,15 @@ def _native_estimate_indices():
         return None
 
 
+def _native_render_indices():
+    try:
+        from core._native import load_native
+        mod = load_native()
+        return None if mod is None else getattr(mod, "of_depth_render_indices", None)
+    except (ImportError, OSError, RuntimeError, AttributeError, ValueError, TypeError):
+        return None
+
+
 def estimate_indices(index, count, valid_mask=None, should_cancel=None):
     """Quantize normalized positions to 1-based uint16 indices; 0 is invalid."""
     if not (2 <= count <= 65535):
@@ -166,6 +175,8 @@ def render_indices(indices, frames, should_cancel=None):
         if frame.dtype == np.uint16:
             output_dtype = np.uint16
     result = np.zeros(first.shape, dtype=output_dtype)
+    native = _native_render_indices() if indices.size and first.size and all(isinstance(frame, np.ndarray) for frame in frames) else None
+    frame_list = list(frames) if native is not None else None
 
     def _promote(values):
         return values.astype(np.uint16) * 257 if output_dtype == np.uint16 and values.dtype == np.uint8 else values
@@ -173,6 +184,17 @@ def render_indices(indices, frames, should_cancel=None):
     for y in range(0, indices.shape[0], _ROWS):
         _cancel(should_cancel)
         selection = indices[y:y + _ROWS]
+        if native is not None:
+            try:
+                code = native(indices, frame_list, result, y, min(y + _ROWS, indices.shape[0]))
+            except (ImportError, OSError, RuntimeError, AttributeError, ValueError, TypeError):
+                native = None
+            else:
+                if code == 0:
+                    continue
+                if code == 1:
+                    raise ValueError("Source index exceeds the number of frames")
+                native = None
         counts = np.bincount(selection.ravel())
         if counts.size > len(frames) + 1:
             raise ValueError("Source index exceeds the number of frames")

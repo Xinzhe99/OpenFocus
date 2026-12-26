@@ -186,6 +186,36 @@ def test_depth_estimate_indices_matches_fallback(monkeypatch, count):
     assert np.array_equal(native, fallback)
 
 
+@pytest.mark.parametrize("dtype", [np.uint8, np.uint16])
+def test_depth_render_indices_matches_fallback(monkeypatch, dtype):
+    from core.depth_products import render_indices
+    rng = _rng()
+    peak = 256 if dtype == np.uint8 else 65536
+    frames = [rng.integers(0, peak, (37, 53, 3), dtype=dtype) for _ in range(5)]
+    indices = rng.integers(0, len(frames) + 1, (37, 53), dtype=np.uint16)
+    native = render_indices(indices, frames)
+    assert native.dtype == dtype
+    _disable_native(monkeypatch)
+    fallback = render_indices(indices, frames)
+    assert np.array_equal(native, fallback)
+
+
+def test_depth_render_indices_mixed_and_strided_match_fallback(monkeypatch):
+    from core.depth_products import render_indices
+    rng = _rng()
+    frames = [
+        rng.integers(0, 256, (33, 46, 4), dtype=np.uint8)[:, ::2],
+        *(rng.integers(0, 65536, (33, 23, 4), dtype=np.uint16) for _ in range(3)),
+    ]
+    indices = rng.integers(0, len(frames) + 1, (33, 46), dtype=np.uint16)[:, ::2]
+    assert not frames[0].flags.c_contiguous and not indices.flags.c_contiguous
+    native = render_indices(indices, frames)
+    assert native.dtype == np.uint16
+    _disable_native(monkeypatch)
+    fallback = render_indices(indices, frames)
+    assert np.array_equal(native, fallback)
+
+
 # --- Mosaic: seam DP and blend accumulation ----------------------------
 
 def test_mosaic_seam_path_matches_fallback(monkeypatch):
