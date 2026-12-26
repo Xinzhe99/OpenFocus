@@ -4,6 +4,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstring>
+#include <memory>
 #include <stdexcept>
 
 #pragma STDC FP_CONTRACT OFF
@@ -195,6 +196,33 @@ void convert_frame_to_u16(const ArrayView& frame, uint16_t* dst,
     });
 }
 
+inline void merge_level_row_u16(
+    uint16_t* arow, const uint16_t* irow, const uint16_t* drow,
+    int64_t width, int64_t channels,
+    int32_t base, int32_t step32, int32_t neg_step
+) {
+    for (int64_t x = 0; x < width; ++x) {
+        const int32_t delta = static_cast<int32_t>(drow[x]) - base;
+        if (delta >= 0) {
+            if (delta <= step32) {
+                for (int64_t c = 0; c < channels; ++c) {
+                    arow[x * channels + c] = irow[x * channels + c];
+                }
+            }
+        } else if (delta > neg_step) {
+            const int32_t w = 1024 - static_cast<int32_t>((static_cast<int64_t>(-delta) << 10) / step32);
+            if (w > 0) {
+                const int32_t iw = 1024 - w;
+                for (int64_t c = 0; c < channels; ++c) {
+                    const int32_t old_v = arow[x * channels + c];
+                    const int32_t new_v = irow[x * channels + c];
+                    arow[x * channels + c] = static_cast<uint16_t>((old_v * iw + new_v * w) >> 10);
+                }
+            }
+        }
+    }
+}
+
 void merge_level_band_u16(
     uint16_t* acc, const uint16_t* img, const uint16_t* depth,
     int64_t height, int64_t width, int64_t channels,
@@ -209,29 +237,8 @@ void merge_level_band_u16(
     const int32_t neg_step = -step32;
     parallel_bands(height, kRowBand, num_threads, [&](int64_t y0, int64_t y1) {
         for (int64_t y = y0; y < y1; ++y) {
-            const uint16_t* drow = depth + y * width;
-            const uint16_t* irow = img + y * width * channels;
-            uint16_t* arow = acc + y * width * channels;
-            for (int64_t x = 0; x < width; ++x) {
-                const int32_t delta = static_cast<int32_t>(drow[x]) - base;
-                if (delta >= 0) {
-                    if (delta <= step32) {
-                        for (int64_t c = 0; c < channels; ++c) {
-                            arow[x * channels + c] = irow[x * channels + c];
-                        }
-                    }
-                } else if (delta > neg_step) {
-                    const int32_t w = 1024 - static_cast<int32_t>((static_cast<int64_t>(-delta) << 10) / step);
-                    if (w > 0) {
-                        const int32_t iw = 1024 - w;
-                        for (int64_t c = 0; c < channels; ++c) {
-                            const int32_t old_v = arow[x * channels + c];
-                            const int32_t new_v = irow[x * channels + c];
-                            arow[x * channels + c] = static_cast<uint16_t>((old_v * iw + new_v * w) >> 10);
-                        }
-                    }
-                }
-            }
+            merge_level_row_u16(acc + y * width * channels, img + y * width * channels,
+                                depth + y * width, width, channels, base, step32, neg_step);
         }
     });
 }
@@ -288,7 +295,7 @@ void gauss_resample_u16(
     }
     const int64_t src_row_elems = sw * channels;
     const int64_t dst_row_elems = dw * channels;
-    tmp_vert.resize(static_cast<size_t>(dh * src_row_elems));
+    (void)tmp_vert;
     const int32_t vt = v_plan.max_taps;
     const int32_t ht = h_plan.max_taps;
     const int32_t* vi = v_plan.indices.data();
@@ -297,8 +304,9 @@ void gauss_resample_u16(
     const float* hw = h_plan.weights.data();
 
     parallel_bands(dh, kRowBand, num_threads, [&](int64_t y0, int64_t y1) {
+        std::unique_ptr<float[]> vtmp(new float[static_cast<size_t>((y1 - y0) * src_row_elems)]);
         for (int64_t y = y0; y < y1; ++y) {
-            float* vrow = tmp_vert.data() + y * src_row_elems;
+            float* vrow = vtmp.get() + (y - y0) * src_row_elems;
             const size_t vbase = static_cast<size_t>(y) * static_cast<size_t>(vt);
             for (int64_t i = 0; i < src_row_elems; ++i) {
                 float acc = 0.0f;
@@ -338,7 +346,7 @@ void gauss_resample_f32(
     }
     const int64_t src_row_elems = sw * channels;
     const int64_t dst_row_elems = dw * channels;
-    tmp_vert.resize(static_cast<size_t>(dh * src_row_elems));
+    (void)tmp_vert;
     const int32_t vt = v_plan.max_taps;
     const int32_t ht = h_plan.max_taps;
     const int32_t* vi = v_plan.indices.data();
@@ -347,8 +355,9 @@ void gauss_resample_f32(
     const float* hw = h_plan.weights.data();
 
     parallel_bands(dh, kRowBand, num_threads, [&](int64_t y0, int64_t y1) {
+        std::unique_ptr<float[]> vtmp(new float[static_cast<size_t>((y1 - y0) * src_row_elems)]);
         for (int64_t y = y0; y < y1; ++y) {
-            float* vrow = tmp_vert.data() + y * src_row_elems;
+            float* vrow = vtmp.get() + (y - y0) * src_row_elems;
             const size_t vbase = static_cast<size_t>(y) * static_cast<size_t>(vt);
             for (int64_t i = 0; i < src_row_elems; ++i) {
                 float acc = 0.0f;
@@ -389,7 +398,7 @@ void gauss_resample_u16_to_f32(
     }
     const int64_t src_row_elems = sw * channels;
     const int64_t dst_row_elems = dw * channels;
-    tmp_vert.resize(static_cast<size_t>(dh * src_row_elems));
+    (void)tmp_vert;
     const int32_t vt = v_plan.max_taps;
     const int32_t ht = h_plan.max_taps;
     const int32_t* vi = v_plan.indices.data();
@@ -398,8 +407,9 @@ void gauss_resample_u16_to_f32(
     const float* hw = h_plan.weights.data();
 
     parallel_bands(dh, kRowBand, num_threads, [&](int64_t y0, int64_t y1) {
+        std::unique_ptr<float[]> vtmp(new float[static_cast<size_t>((y1 - y0) * src_row_elems)]);
         for (int64_t y = y0; y < y1; ++y) {
-            float* vrow = tmp_vert.data() + y * src_row_elems;
+            float* vrow = vtmp.get() + (y - y0) * src_row_elems;
             const size_t vbase = static_cast<size_t>(y) * static_cast<size_t>(vt);
             for (int64_t i = 0; i < src_row_elems; ++i) {
                 float acc = 0.0f;
@@ -681,30 +691,72 @@ void OpenFocusBPyramidSession::merge_frame(const ArrayView& frame, int64_t frame
     for (size_t l = 0; l + 1 < nlev; ++l) {
         const auto [lh, lw] = dims_[l];
         const auto [nh, nw] = dims_[l + 1];
+        const int64_t row_e = lw * channels_;
+        const int64_t src_row_elems = nw * channels_;
         next_raw_.resize(static_cast<size_t>(nh * nw * channels_));
-        up_f32_.resize(static_cast<size_t>(lh * lw * channels_));
-        detail_buf_.resize(static_cast<size_t>(lh * lw * channels_));
         gauss_resample_u16(cur_raw_.data(), lh, lw, channels_, next_raw_.data(), nh, nw,
                            down_v_[l], down_h_[l], tmp_vert_, threads);
-        gauss_resample_u16_to_f32(next_raw_.data(), nh, nw, channels_, up_f32_.data(), lh, lw,
-                                up_v_[l], up_h_[l], tmp_vert_, threads);
+        const GaussAxisPlan& upv = up_v_[l];
+        const GaussAxisPlan& uph = up_h_[l];
+        const int32_t vt = upv.max_taps;
+        const int32_t ht = uph.max_taps;
+        const int32_t* vi = upv.indices.data();
+        const float* vw = upv.weights.data();
+        const int32_t* hi = uph.indices.data();
+        const float* hw = uph.weights.data();
+        const uint16_t* cur_ptr = cur_raw_.data();
+        const uint16_t* down_ptr = next_raw_.data();
+        const uint16_t* depth_ptr = depth_pyr_[l].data();
+        uint16_t* acc = merged_[l].data();
+        const int32_t base = static_cast<int32_t>(step_ * frame_index);
+        const int32_t step32 = static_cast<int32_t>(step_);
+        const int32_t neg_step = -step32;
         parallel_bands(lh, kRowBand, threads, [&](int64_t y0, int64_t y1) {
-            const int64_t row_e = lw * channels_;
-            const uint16_t* cur_ptr = cur_raw_.data();
-            const float* up_ptr = up_f32_.data();
-            for (int64_t y = y0; y < y1; ++y) {
-                const int64_t off = y * row_e;
-                for (int64_t i = 0; i < row_e; ++i) {
-                    const float ur = up_ptr[off + i] + 0.5f;
-                    const int32_t up_v = ur <= 0.0f ? 0 : (ur >= 65535.0f ? 65535 : static_cast<int32_t>(ur));
-                    const int32_t diff_i = (static_cast<int32_t>(cur_ptr[off + i]) - up_v) / 2 + 32768;
-                    detail_buf_[off + i] = static_cast<uint16_t>(
-                        diff_i < 0 ? 0 : (diff_i > 65535 ? 65535 : diff_i));
+            const int64_t rows = y1 - y0;
+            std::unique_ptr<float[]> vtmp(new float[static_cast<size_t>(rows * src_row_elems)]);
+            std::unique_ptr<uint16_t[]> detail(new uint16_t[static_cast<size_t>(rows * row_e)]);
+            for (int64_t yy = 0; yy < rows; ++yy) {
+                const int64_t y = y0 + yy;
+                float* vrow = vtmp.get() + yy * src_row_elems;
+                const size_t vbase = static_cast<size_t>(y) * static_cast<size_t>(vt);
+                for (int64_t i = 0; i < src_row_elems; ++i) {
+                    float acc_f = 0.0f;
+                    for (int32_t t = 0; t < vt; ++t) {
+                        const uint16_t* r = down_ptr + static_cast<int64_t>(vi[vbase + t]) * src_row_elems;
+                        acc_f += static_cast<float>(r[i]) * vw[vbase + t];
+                    }
+                    vrow[i] = acc_f;
+                }
+                const uint16_t* cur_row = cur_ptr + y * row_e;
+                uint16_t* drow = detail.get() + yy * row_e;
+                for (int64_t x = 0; x < lw; ++x) {
+                    const size_t hbase = static_cast<size_t>(x) * static_cast<size_t>(ht);
+                    for (int64_t c = 0; c < channels_; ++c) {
+                        float acc_f = 0.0f;
+                        for (int32_t t = 0; t < ht; ++t) {
+                            const int64_t xi = hi[hbase + t];
+                            acc_f += vrow[xi * channels_ + c] * hw[hbase + t];
+                        }
+                        const float ur = acc_f + 0.5f;
+                        const int32_t up_v = ur <= 0.0f ? 0 : (ur >= 65535.0f ? 65535 : static_cast<int32_t>(ur));
+                        const int64_t off = x * channels_ + c;
+                        const int32_t diff_i = (static_cast<int32_t>(cur_row[off]) - up_v) / 2 + 32768;
+                        drow[off] = static_cast<uint16_t>(
+                            diff_i < 0 ? 0 : (diff_i > 65535 ? 65535 : diff_i));
+                    }
+                }
+            }
+            uint16_t* acc_band = acc + y0 * row_e;
+            const uint16_t* depth_band = depth_ptr + y0 * lw;
+            if (frame_index == 0) {
+                std::memcpy(acc_band, detail.get(), static_cast<size_t>(rows * row_e) * sizeof(uint16_t));
+            } else {
+                for (int64_t yy = 0; yy < rows; ++yy) {
+                    merge_level_row_u16(acc_band + yy * row_e, detail.get() + yy * row_e,
+                                        depth_band + yy * lw, lw, channels_, base, step32, neg_step);
                 }
             }
         });
-        merge_level_band_u16(merged_[l].data(), detail_buf_.data(), depth_pyr_[l].data(),
-                             lh, lw, channels_, frame_index, step_, threads);
         cur_raw_.swap(next_raw_);
     }
     const size_t top = nlev - 1;
@@ -719,21 +771,55 @@ void OpenFocusBPyramidSession::finalize(const ArrayView& out, bool is_u8, int nu
     for (int l = static_cast<int>(nlev) - 2; l >= 0; --l) {
         const auto [lh, lw] = dims_[static_cast<size_t>(l)];
         const auto [nh, nw] = dims_[static_cast<size_t>(l + 1)];
-        up_raw_.resize(static_cast<size_t>(lh * lw * channels_));
-        gauss_resample_u16(merged_[static_cast<size_t>(l + 1)].data(), nh, nw, channels_,
-                           up_raw_.data(), lh, lw, up_v_[static_cast<size_t>(l)], up_h_[static_cast<size_t>(l)],
-                           tmp_vert_, threads);
+        const GaussAxisPlan& upv = up_v_[static_cast<size_t>(l)];
+        const GaussAxisPlan& uph = up_h_[static_cast<size_t>(l)];
+        const int32_t vt = upv.max_taps;
+        const int32_t ht = uph.max_taps;
+        const int32_t* vi = upv.indices.data();
+        const float* vw = upv.weights.data();
+        const int32_t* hi = uph.indices.data();
+        const float* hw = uph.weights.data();
+        const uint16_t* src = merged_[static_cast<size_t>(l + 1)].data();
         uint16_t* dst = merged_[static_cast<size_t>(l)].data();
-        const uint16_t* bg = up_raw_.data();
         const int64_t row_e = lw * channels_;
+        const int64_t src_row_elems = nw * channels_;
         parallel_bands(lh, kRowBand, threads, [&](int64_t y0, int64_t y1) {
-            for (int64_t y = y0; y < y1; ++y) {
-                const int64_t off = y * row_e;
+            const int64_t rows = y1 - y0;
+            std::unique_ptr<float[]> vtmp(new float[static_cast<size_t>(rows * src_row_elems)]);
+            std::unique_ptr<uint16_t[]> bg(new uint16_t[static_cast<size_t>(rows * row_e)]);
+            for (int64_t yy = 0; yy < rows; ++yy) {
+                const int64_t y = y0 + yy;
+                float* vrow = vtmp.get() + yy * src_row_elems;
+                const size_t vbase = static_cast<size_t>(y) * static_cast<size_t>(vt);
+                for (int64_t i = 0; i < src_row_elems; ++i) {
+                    float acc_f = 0.0f;
+                    for (int32_t t = 0; t < vt; ++t) {
+                        const uint16_t* r = src + static_cast<int64_t>(vi[vbase + t]) * src_row_elems;
+                        acc_f += static_cast<float>(r[i]) * vw[vbase + t];
+                    }
+                    vrow[i] = acc_f;
+                }
+                uint16_t* brow = bg.get() + yy * row_e;
+                for (int64_t x = 0; x < lw; ++x) {
+                    const size_t hbase = static_cast<size_t>(x) * static_cast<size_t>(ht);
+                    for (int64_t c = 0; c < channels_; ++c) {
+                        float acc_f = 0.0f;
+                        for (int32_t t = 0; t < ht; ++t) {
+                            const int64_t xi = hi[hbase + t];
+                            acc_f += vrow[xi * channels_ + c] * hw[hbase + t];
+                        }
+                        brow[x * channels_ + c] = f32_to_u16_round(acc_f);
+                    }
+                }
+            }
+            for (int64_t yy = 0; yy < rows; ++yy) {
+                uint16_t* drow = dst + (y0 + yy) * row_e;
+                const uint16_t* brow = bg.get() + yy * row_e;
                 for (int64_t i = 0; i < row_e; ++i) {
-                    int32_t v = (static_cast<int32_t>(dst[off + i]) - 32768) * 2 + static_cast<int32_t>(bg[off + i]);
+                    int32_t v = (static_cast<int32_t>(drow[i]) - 32768) * 2 + static_cast<int32_t>(brow[i]);
                     if (v < 0) v = 0;
                     else if (v > 65535) v = 65535;
-                    dst[off + i] = static_cast<uint16_t>(v);
+                    drow[i] = static_cast<uint16_t>(v);
                 }
             }
         });
