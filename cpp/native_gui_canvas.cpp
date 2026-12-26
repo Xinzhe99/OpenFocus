@@ -1,5 +1,7 @@
 #include "native_gui_canvas.hpp"
 
+#include "native_gui_i18n.hpp"
+
 #include <QColor>
 #include <QDragEnterEvent>
 #include <QDropEvent>
@@ -282,7 +284,7 @@ bool CanvasWidget::renderIntoImpl(int vw, int vh, bool forceSource, QByteArray* 
 
 void CanvasWidget::paintMessage(QPainter& painter, const QString& message) const {
     painter.setPen(QColor(125, 132, 145));
-    painter.drawText(rect(), Qt::AlignCenter, message);
+    painter.drawText(rect(), Qt::AlignCenter, openfocus::native_gui::translate_text(message));
 }
 
 int CanvasWidget::viewWidth() const { return m_cropActive ? m_crop.width() : m_outputW; }

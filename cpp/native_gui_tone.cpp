@@ -1,6 +1,7 @@
 #include "native_gui_tone.hpp"
 
 #include "native_gui_canvas.hpp"
+#include "native_gui_i18n.hpp"
 
 #include <QAction>
 #include <QCoreApplication>
@@ -267,7 +268,7 @@ private:
         const of_tone_settings_t identity = identity_tones();
         m_reset->setEnabled(!same_tone_settings(m_pending, identity) || !m_history.isEmpty());
         m_undo->setEnabled(!m_history.isEmpty());
-        m_status->setText(same_tone_settings(m_pending, identity)
+        set_localized_text(m_status, same_tone_settings(m_pending, identity)
             ? QString("Identity — original fused output")
             : QString("Preview active — non-destructive"));
     }
@@ -275,7 +276,7 @@ private:
     bool applyPending() {
         if (m_session == nullptr) return false;
         if (of_session_set_tone_settings(m_session, &m_pending) != OF_STATUS_OK) {
-            m_status->setText(QString("Tone preview failed: ") + last_error_text());
+            set_localized_text(m_status, QString("Tone preview failed: ") + last_error_text());
             return false;
         }
         repaint_canvas(parentWidget());

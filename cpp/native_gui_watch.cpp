@@ -1,5 +1,7 @@
 #include "native_gui_watch.hpp"
 
+#include "native_gui_i18n.hpp"
+
 #include <QCollator>
 #include <QDateTime>
 #include <QDir>
@@ -96,7 +98,8 @@ QStringList list_tiff_files(const QDir& dir, qint64 settleMs, qint64 nowMs) {
 }  // namespace
 
 QString choose_watch_folder(QWidget* parent, const QString& startDir) {
-    const QString dir = QFileDialog::getExistingDirectory(parent, QString("Watch Folder"),
+    const QString dir = QFileDialog::getExistingDirectory(parent,
+        translate_text(QString("Watch Folder")),
         startDir.isEmpty() ? QDir::homePath() : startDir);
     return dir.isEmpty() ? QString() : QDir(dir).absolutePath();
 }

@@ -1,0 +1,995 @@
+#include "native_gui_i18n.hpp"
+
+#include <QAbstractButton>
+#include <QAction>
+#include <QActionGroup>
+#include <QApplication>
+#include <QByteArray>
+#include <QComboBox>
+#include <QEvent>
+#include <QFile>
+#include <QGroupBox>
+#include <QHash>
+#include <QLabel>
+#include <QLineEdit>
+#include <QLocale>
+#include <QMenu>
+#include <QObject>
+#include <QPointer>
+#include <QRegularExpression>
+#include <QSettings>
+#include <QSignalBlocker>
+#include <QTimer>
+#include <QVariant>
+#include <QWidget>
+
+#include <cstdio>
+#include <cstdlib>
+#include <functional>
+#include <memory>
+#include <utility>
+#include <vector>
+
+namespace openfocus::native_gui {
+
+namespace {
+
+constexpr auto kLanguageKey = "native-gui/language";
+
+const QHash<QString, QString>& translations() {
+    static const QHash<QString, QString> map = [] {
+        QHash<QString, QString> m;
+        auto add = [&m](const char* english, const char* chinese) {
+            m.insert(QString::fromUtf8(english), QString::fromUtf8(chinese));
+        };
+
+        // Main window menus, actions, labels, buttons, and tooltips.
+        add("File", "文件");
+        add("Open Files...", "打开文件...");
+        add("Open Folder...", "打开文件夹...");
+        add("Save Project...", "保存项目...");
+        add("Open Project...", "打开项目...");
+        add("Recent Stacks", "最近栈");
+        add("Export Output Image...", "导出输出图像...");
+        add("Quit", "退出");
+        add("View", "视图");
+        add("Show Source Frame", "显示源帧");
+        add("Fit to Window", "适应窗口");
+        add("Zoom In", "放大");
+        add("Zoom Out", "缩小");
+        add("Select Crop ROI", "选择裁剪区域");
+        add("Clear Crop", "清除裁剪");
+        add("Language", "语言");
+        add("Toggle Theme", "切换主题");
+        add("Render", "渲染");
+        add("Start Render", "开始渲染");
+        add("Cancel Render", "取消渲染");
+        add("Toggle Wipe Compare", "切换擦除比较");
+        add("Reset Parameters", "重置参数");
+        add("Batch / Watch Queue...", "批处理 / 监视队列...");
+        add("Parameter Profiles...", "参数配置文件...");
+        add("Retouch Tones...", "修饰色调...");
+        add("Reset Retouch Tones", "重置修饰色调");
+        add("Capture Depth Map (OpenFocus B)", "捕获深度图 (OpenFocus B)");
+        add("Depth Map...", "深度图...");
+        add("Clear Recent Stacks", "清除最近栈");
+        add("System", "跟随系统");
+
+        add("Stack", "栈");
+        add("Fusion", "融合");
+        add("Method", "方法");
+        add("Radius", "半径");
+        add("Feather", "羽化");
+        add("Smoothing", "平滑");
+        add("Alignment", "对齐");
+        add("Exposure", "曝光");
+        add("Threads", "线程");
+        add("Export format", "导出格式");
+        add("Quality", "质量");
+        add("Cancel", "取消");
+        add("Export Image", "导出图像");
+        add("Wipe compare", "擦除比较");
+        add("Vertical", "垂直");
+        add("Horizontal", "水平");
+        add("None", "无");
+        add("Off", "关闭");
+        add("Scalar", "标量");
+        add("Reset", "重置");
+        add("Undo", "撤销");
+        add("Apply", "应用");
+        add("Delete", "删除");
+        add("Close", "关闭");
+        add("OK", "确定");
+        add("Clear", "清除");
+        add("Remove", "移除");
+        add("Show source frame", "显示源帧");
+        add("Watch Folder...", "监视文件夹...");
+        add("Watch for new stacks", "监视新栈");
+        add("Scan Now", "立即扫描");
+        add("Batch queue", "批处理队列");
+        add("Add Current Stack", "添加当前栈");
+        add("Add Folder...", "添加文件夹...");
+        add("Output Folder...", "输出文件夹...");
+        add("Same as Input", "与输入相同");
+        add("Run Batch", "运行批处理");
+        add("Cancel Batch", "取消批处理");
+        add("Watch folder: not set", "监视文件夹：未设置");
+        add("Watch off", "监视关闭");
+        add("Watching · 0 queued", "监视中 · 0 个已排队");
+        add("Output folder: next to each input", "输出文件夹：与每个输入相同目录");
+        add("Retouch Tones", "修饰色调");
+        add("Contrast", "对比度");
+        add("Highlights", "高光");
+        add("Shadows", "阴影");
+        add("Saturation", "饱和度");
+        add("Temperature", "色温");
+        add("Sharpen", "锐化");
+        add("Depth Map", "深度图");
+        add("Parameter Profiles", "参数配置文件");
+        add("Save Current...", "保存当前...");
+        add("Delete Parameter Profile", "删除参数配置");
+        add("Save Parameter Profile", "保存参数配置");
+        add("Profile name:", "配置名称：");
+        add("Watch Folder", "监视文件夹");
+        add("Open Stack", "打开栈");
+        add("Open Focus TIFF Stack", "打开 OpenFocus TIFF 栈");
+        add("Open Focus Folder", "打开 OpenFocus 文件夹");
+        add("Save OpenFocus Project", "保存 OpenFocus 项目");
+        add("Open OpenFocus Project", "打开 OpenFocus 项目");
+        add("Export Output Image", "导出输出图像");
+        add("Open Project", "打开项目");
+        add("Render failed", "渲染失败");
+        add("Export failed", "导出失败");
+        add("Export", "导出");
+        add("Batch Queue", "批处理队列");
+        add("Batch Output Folder", "批处理输出文件夹");
+        add("Add Stack Folder to Batch Queue", "添加栈文件夹到批处理队列");
+        add("Depth Map Export", "深度图导出");
+        add("Export Depth Map PNG", "导出深度图 PNG");
+        add("Delete profile", "删除配置");
+        add("Open at least two TIFF frames.", "请至少打开两个 TIFF 帧。");
+        add("Open at least two TIFF frames before adding a batch job.",
+            "添加批处理任务前请至少打开两个 TIFF 帧。");
+        add("Open a TIFF stack before saving a project.", "保存项目前请打开一个 TIFF 栈。");
+        add("Project contains no readable TIFF frames.", "项目不包含可读取的 TIFF 帧。");
+        add("Project contains no sources.", "项目不包含源文件。");
+        add("Project contains an empty source path.", "项目包含空的源文件路径。");
+        add("Unsupported OpenFocus project format version.", "不支持的 OpenFocus 项目格式版本。");
+        add("Not an OpenFocus project file.", "不是 OpenFocus 项目文件。");
+        add("Render a stack before exporting.", "导出前请先渲染栈。");
+        add("Could not render the full-resolution output image.", "无法渲染全分辨率输出图像。");
+        add("Wait for the active render to finish or cancel it before starting a batch.",
+            "开始批处理前请等待当前渲染完成或将其取消。");
+        add("Project tone settings are invalid.", "项目色调设置无效。");
+        add("Invalid project thread count.", "项目线程数无效。");
+        add("Project ROI data is malformed.", "项目 ROI 数据格式错误。");
+        add("Project ROI active flag is malformed.", "项目 ROI 启用标志格式错误。");
+        add("Project ROI selection is outside image bounds.", "项目 ROI 选择超出图像范围。");
+        add("Project ROI selection does not match the loaded image.", "项目 ROI 选择与已加载图像不匹配。");
+        add("Could not write parameter profiles to settings.", "无法将参数配置文件写入设置。");
+        add("Save Project", "保存项目");
+        add("Project frame order references an invalid source.", "项目帧顺序引用了无效的源文件。");
+        add("Native GUI does not yet support multi-page, snapshot, or transformed frames.",
+            "原生 GUI 尚不支持多页、快照或变换帧。");
+        add("Native GUI does not yet support scaled, transformed, or linear RAW projects.",
+            "原生 GUI 尚不支持缩放、变换或线性 RAW 项目。");
+        add("Native GUI does not yet support alignment-ROI projects.",
+            "原生 GUI 尚不支持对齐 ROI 项目。");
+        add("Native GUI does not yet support label annotations.",
+            "原生 GUI 尚不支持标签标注。");
+        add("Native GUI does not yet support project label data.",
+            "原生 GUI 尚不支持项目标签数据。");
+        add("Native GUI does not yet support excluded frames, correction, sharpening, "
+            "sensor cleanup, or scale bars.",
+            "原生 GUI 尚不支持排除帧、校正、锐化、传感器清理或比例尺。");
+        add("Native GUI does not yet support watermark projects.",
+            "原生 GUI 尚不支持水印项目。");
+        add("Invalid legacy OpenFocus kernel size.", "旧版 OpenFocus 核大小无效。");
+        add("Invalid legacy OpenFocus smoothing value.", "旧版 OpenFocus 平滑值无效。");
+        add("Project algorithm parameters are outside native GUI ranges.",
+            "项目算法参数超出原生 GUI 范围。");
+        add("RGB exposure matching requires exposure matching enabled.",
+            "RGB 曝光匹配需要先启用曝光匹配。");
+        add("Profile fusion method is out of range.", "配置融合方法超出范围。");
+        add("Profile radius is out of range.", "配置半径超出范围。");
+        add("Profile feather is out of range.", "配置羽化超出范围。");
+        add("Profile smoothing is out of range.", "配置平滑超出范围。");
+        add("Profile alignment is out of range.", "配置对齐超出范围。");
+        add("Profile exposure matching is out of range.", "配置曝光匹配超出范围。");
+        add("Profile thread count is out of range.", "配置线程数超出范围。");
+        add("Profile export format is out of range.", "配置导出格式超出范围。");
+        add("Profile encoder quality is out of range.", "配置编码质量超出范围。");
+        add("Profile name contains invalid characters.", "配置名称包含无效字符。");
+        add("Native session unavailable.", "原生会话不可用。");
+        add("Batch job has no input paths.", "批处理任务没有输入路径。");
+        add("Batch job has no output path.", "批处理任务没有输出路径。");
+        add("Output dimensions are not supported by the native GUI.",
+            "原生 GUI 不支持该输出尺寸。");
+        add("Unsupported batch export format.", "不支持的批处理导出格式。");
+        add("Render failed.", "渲染失败。");
+        add("Exporting", "导出中");
+        add("Out of memory rendering the full-resolution output.",
+            "渲染全分辨率输出时内存不足。");
+        add("Could not allocate the full-resolution output buffer.",
+            "无法分配全分辨率输出缓冲区。");
+        add("Could not create the native session.", "无法创建原生会话。");
+
+        add("Preview the selected stack frame instead of the fused output.",
+            "预览所选栈帧，而不是融合输出。");
+        add("Fusion method: A, B, or C.", "融合方法：A、B 或 C。");
+        add("Focus radius 1–50.", "焦点半径 1–50。");
+        add("Transition feather 0–10.", "过渡羽化 0–10。");
+        add("Smoothing 0–34.", "平滑 0–34。");
+        add("Alignment: off, ECC, or OpenFocus.", "对齐：关闭、ECC 或 OpenFocus。");
+        add("Exposure matching: off, scalar, or RGB gains.", "曝光匹配：关闭、标量或 RGB 增益。");
+        add("Worker threads: 0 = automatic.", "工作线程：0 表示自动。");
+        add("Export format: TIFF/PNG are lossless; JPEG/BMP/WebP are 8-bit.",
+            "导出格式：TIFF/PNG 无损；JPEG/BMP/WebP 为 8 位。");
+        add("Encoder quality for JPEG and WebP.", "JPEG 和 WebP 的编码质量。");
+        add("Fuse the stack (Ctrl+R).", "融合栈 (Ctrl+R)。");
+        add("Cancel the active render.", "取消当前渲染。");
+        add("Write the fused output as TIFF, PNG, JPEG, BMP, or WebP (Ctrl+E).",
+            "将融合输出写入 TIFF、PNG、JPEG、BMP 或 WebP (Ctrl+E)。");
+        add("Compare a source frame with the fused output (Ctrl+W).",
+            "将源帧与融合输出进行比较 (Ctrl+W)。");
+        add("Wipe split: left/right or top/bottom.", "擦除分割：左/右 或 上/下。");
+
+        add("Ready — open a TIFF stack", "就绪 — 请打开 TIFF 栈");
+        add("Rendering...", "渲染中...");
+        add("Cancelling...", "取消中...");
+        add("Cancelling batch...", "正在取消批处理...");
+        add("Parameters reset to defaults", "参数已重置为默认值");
+        add("Crop cleared", "裁剪已清除");
+        add("Crop selection ignored", "已忽略裁剪选择");
+        add("Watch scan: no new stacks", "监视扫描：没有新栈");
+        add("Wipe frame —", "擦除帧 —");
+        add("Identity — original fused output", "恒等 — 原始融合输出");
+        add("Preview active — non-destructive", "预览已启用 — 非破坏性");
+        add("Open a stack to preview", "请打开栈以预览");
+        add("Render failed — image is null", "渲染失败 — 图像为空");
+        add("No saved profiles", "暂无保存的配置");
+        add("1 saved profile", "1 个已保存配置");
+        add("No watch folder selected.", "未选择监视文件夹。");
+        add("Watch folder unavailable.", "监视文件夹不可用。");
+        add("Choose a watch folder first.", "请先选择监视文件夹。");
+        add("Unavailable", "不可用");
+
+        // Depth map dialog and actions.
+        add("Turbo-colorized OpenFocus B depth map.", "Turbo 着色的 OpenFocus B 深度图。");
+        add("Capture depth map on render (OpenFocus B)", "渲染时捕获深度图 (OpenFocus B)");
+        add("Retain OpenFocus B depth codes for the depth preview and PNG export. Off by default.",
+            "保留 OpenFocus B 深度编码用于深度预览和 PNG 导出。默认关闭。");
+        add("Export PNG...", "导出 PNG...");
+        add("Export the turbo-colorized depth map as an 8-bit PNG.",
+            "将 Turbo 着色深度图导出为 8 位 PNG。");
+        add("Depth map unavailable", "深度图不可用");
+        add("Depth map unavailable — enable capture and render with OpenFocus B.",
+            "深度图不可用 — 请启用捕获并使用 OpenFocus B 渲染。");
+        add("Depth map dimensions are too large.", "深度图尺寸过大。");
+        add("Could not allocate depth preview.", "无法分配深度图预览。");
+        add("Retain OpenFocus B depth codes on the next render (disabled by default).",
+            "在下一次渲染时保留 OpenFocus B 深度编码（默认禁用）。");
+        add("Preview and export the OpenFocus B depth map.", "预览并导出 OpenFocus B 深度图。");
+
+        // Retouch tones dialog and actions.
+        add("Exposure/brightness in EV (2^x), matching native adjust_tones.",
+            "曝光/亮度，单位为 EV (2^x)，与原生 adjust_tones 一致。");
+        add("Contrast in EV (2^x), matching native adjust_tones.",
+            "对比度，单位为 EV (2^x)，与原生 adjust_tones 一致。");
+        add("Highlight adjustment in [-1, 1].", "高光调整，范围 [-1, 1]。");
+        add("Shadow adjustment in [-1, 1].", "阴影调整，范围 [-1, 1]。");
+        add("Saturation adjustment in [-1, 1].", "饱和度调整，范围 [-1, 1]。");
+        add("Warm/cool color temperature in [-1, 1].", "冷暖色温，范围 [-1, 1]。");
+        add("Global unsharp strength percent (0-200), matching output sharpen.",
+            "全局锐化强度百分比 (0-200)，与输出锐化一致。");
+        add("Set all tone controls to identity and restore the original fused output.",
+            "将所有色调控件设为恒等并恢复原始融合输出。");
+        add("Undo the last tone preview change.", "撤销上一次色调预览更改。");
+        add("Discard this dialog's tone preview and restore the previous settings.",
+            "放弃此对话框的色调预览并恢复之前的设置。");
+        add("Keep the current live preview as the applied tone settings.",
+            "将当前实时预览保留为已应用的色调设置。");
+        add("Global brightness/exposure, contrast, saturation, highlights, shadows, temperature, "
+            "and sharpen controls with live non-destructive preview.",
+            "全局亮度/曝光、对比度、饱和度、高光、阴影、色温和锐化控件，支持实时非破坏性预览。");
+        add("Reset all retouch tones to identity and restore the original fused output.",
+            "将所有修饰色调重置为恒等并恢复原始融合输出。");
+
+        // Profile dialog and actions.
+        add("Save, apply, and delete named fusion and export parameter profiles.",
+            "保存、应用和删除命名的融合及导出参数配置文件。");
+        add("Save the current fusion, alignment, exposure, thread, export format, and quality "
+            "settings as a named profile.",
+            "将当前融合、对齐、曝光、线程、导出格式和质量设置保存为命名配置。");
+        add("Apply the selected profile to the current controls.",
+            "将所选配置应用到当前控件。");
+        add("Delete the selected profile.", "删除所选配置。");
+        add("Profile name must not be empty.", "配置名称不能为空。");
+        add("Profile name already exists.", "配置名称已存在。");
+        add("Profile not found.", "未找到配置。");
+
+        // Batch queue dialog and watch statuses.
+        add("Choose a folder to monitor for new TIFF stacks (flat TIFF files or stack subfolders).",
+            "选择要监视新 TIFF 栈的文件夹（平铺 TIFF 文件或栈子文件夹）。");
+        add("Automatically queue new stacks detected in the watch folder. Jobs are queued only; "
+            "press Run Batch to render.",
+            "自动将监视文件夹中检测到的新栈加入队列。任务仅排队；请按“运行批处理”进行渲染。");
+        add("Stop watching and clear the watch folder.", "停止监视并清除监视文件夹。");
+        add("Rescan the watch folder immediately and queue any new stacks.",
+            "立即重新扫描监视文件夹并将任何新栈加入队列。");
+        add("Queue the open stack with the current fusion parameters, format, quality, and crop ROI.",
+            "将当前打开的栈按当前融合参数、格式、质量和裁剪区域加入队列。");
+        add("Queue a folder of TIFF frames as one stack.", "将一个 TIFF 帧文件夹作为一个栈加入队列。");
+        add("Remove the selected queued job.", "移除所选的排队任务。");
+        add("Remove every queued batch job.", "移除所有排队的批处理任务。");
+        add("Choose the folder for jobs added from now on.", "选择此后添加任务的输出文件夹。");
+        add("Write each job next to its input stack.", "将每个任务输出到其输入栈旁边。");
+        add("Render and export every queued job sequentially.", "依次渲染并导出所有排队任务。");
+        add("Cancel the active batch job and skip remaining jobs.",
+            "取消当前批处理任务并跳过剩余任务。");
+        add("Queued", "已排队");
+        add("Rendering", "渲染中");
+        add("Done", "完成");
+        add("Failed", "失败");
+        add("Cancelled", "已取消");
+        add("Inputs:", "输入：");
+        add("Output:", "输出：");
+        return m;
+    }();
+    return map;
+}
+
+QString strip_mnemonic(const QString& text, bool* hasMnemonic, QChar* mnemonic) {
+    QString out;
+    out.reserve(text.size());
+    bool found = false;
+    QChar marker;
+    for (int i = 0; i < text.size(); ++i) {
+        const QChar ch = text.at(i);
+        if (ch == QChar('&') && i + 1 < text.size()) {
+            if (text.at(i + 1) == QChar('&')) {
+                out += QChar('&');
+                ++i;
+                continue;
+            }
+            marker = text.at(i + 1);
+            found = true;
+            ++i;
+            continue;
+        }
+        out += ch;
+    }
+    if (hasMnemonic) *hasMnemonic = found;
+    if (mnemonic) *mnemonic = marker;
+    return out;
+}
+
+QString apply_mnemonic(const QString& translated, bool hasMnemonic, QChar mnemonic) {
+    if (!hasMnemonic || mnemonic.isNull() || translated.contains(QChar('&'))) return translated;
+    const QString marker = QStringLiteral(" (&%1)").arg(mnemonic);
+    if (translated.endsWith(QStringLiteral("..."))) {
+        return translated.left(translated.size() - 3) + marker + QStringLiteral("...");
+    }
+    return translated + marker;
+}
+
+struct DynamicRule {
+    QRegularExpression pattern;
+    std::function<QString(const QRegularExpressionMatch&)> format;
+};
+
+const QList<DynamicRule>& dynamic_rules() {
+    static const QList<DynamicRule> rules = [] {
+        QList<DynamicRule> out;
+        auto add = [&out](const char* pattern,
+                          std::function<QString(const QRegularExpressionMatch&)> fn) {
+            out.append({QRegularExpression(QString::fromUtf8(pattern)), std::move(fn)});
+        };
+
+        add("^Folder (.+)$", [](const QRegularExpressionMatch& m) {
+            return QString::fromUtf8("文件夹 %1").arg(m.captured(1));
+        });
+        add("^Open at least two TIFF frames \\(found (\\d+)\\)\\.$",
+            [](const QRegularExpressionMatch& m) {
+                return QString::fromUtf8("请至少打开两个 TIFF 帧（找到 %1 个）。").arg(m.captured(1));
+            });
+        add("^Render ended unexpectedly \\(state (\\d+)\\)\\.$",
+            [](const QRegularExpressionMatch& m) {
+                return QString::fromUtf8("渲染意外结束（状态 %1）。").arg(m.captured(1));
+            });
+        add("^Crop ROI (\\d+)×(\\d+) at (\\d+),(\\d+) is outside output (\\d+)×(\\d+)\\.$",
+            [](const QRegularExpressionMatch& m) {
+                return QString::fromUtf8("裁剪区域 %1×%2 位于 %3,%4，超出输出 %5×%6。")
+                    .arg(m.captured(1), m.captured(2), m.captured(3),
+                         m.captured(4), m.captured(5), m.captured(6));
+            });
+        add("^OpenFocus smoothing must be between 1 and (\\d+) to save a "
+            "Python-compatible project\\.$",
+            [](const QRegularExpressionMatch& m) {
+                return QString::fromUtf8("OpenFocus 平滑值必须在 1 到 %1 之间才能保存为 "
+                                         "Python 兼容项目。").arg(m.captured(1));
+            });
+        add("^Project has no parameters for (.+)\\.$", [](const QRegularExpressionMatch& m) {
+            return QString::fromUtf8("项目没有 %1 的参数。").arg(m.captured(1));
+        });
+        add("^Profile name must be (\\d+) characters or fewer\\.$",
+            [](const QRegularExpressionMatch& m) {
+                return QString::fromUtf8("配置名称不得超过 %1 个字符。").arg(m.captured(1));
+            });
+        add("^A profile named \"(.*)\" already exists\\.$",
+            [](const QRegularExpressionMatch& m) {
+                return QString::fromUtf8("名为“%1”的配置已存在。").arg(m.captured(1));
+            });
+        add("^OpenFocus Native — (\\d+) frames · (.*)$",
+            [](const QRegularExpressionMatch& m) {
+                return QString::fromUtf8("OpenFocus 原生 — %1 帧 · %2")
+                    .arg(m.captured(1), m.captured(2));
+            });
+        add("^OpenFocus Native — (.*)$", [](const QRegularExpressionMatch& m) {
+            return QString::fromUtf8("OpenFocus 原生 — %1").arg(m.captured(1));
+        });
+        add("^Stack: (\\d+) frames — ready to render$", [](const QRegularExpressionMatch& m) {
+            return QString::fromUtf8("栈：%1 帧 — 可以渲染").arg(m.captured(1));
+        });
+        add("^Rendering (\\d+)/(\\d+) · (.*) · (\\d+) ms$", [](const QRegularExpressionMatch& m) {
+            return QString::fromUtf8("渲染中 %1/%2 · %3 · %4 ms")
+                .arg(m.captured(1), m.captured(2), m.captured(3), m.captured(4));
+        });
+        add("^Done — (\\d+) frames · (\\d+) ms$", [](const QRegularExpressionMatch& m) {
+            return QString::fromUtf8("完成 — %1 帧 · %2 ms").arg(m.captured(1), m.captured(2));
+        });
+        add("^Cancelled — (\\d+) ms$", [](const QRegularExpressionMatch& m) {
+            return QString::fromUtf8("已取消 — %1 ms").arg(m.captured(1));
+        });
+        add("^Failed — (\\d+) ms$", [](const QRegularExpressionMatch& m) {
+            return QString::fromUtf8("失败 — %1 ms").arg(m.captured(1));
+        });
+        add("^Crop ROI (\\d+)×(-?\\d+) at (-?\\d+),(-?\\d+)$", [](const QRegularExpressionMatch& m) {
+            return QString::fromUtf8("裁剪区域 %1×%2 位于 (%3,%4)")
+                .arg(m.captured(1), m.captured(2), m.captured(3), m.captured(4));
+        });
+        add("^Saved project (.+)$", [](const QRegularExpressionMatch& m) {
+            return QString::fromUtf8("已保存项目 %1").arg(m.captured(1));
+        });
+        add("^Loaded OpenFocus project (.+)$", [](const QRegularExpressionMatch& m) {
+            return QString::fromUtf8("已加载 OpenFocus 项目 %1").arg(m.captured(1));
+        });
+        add("^Loaded project (.+)$", [](const QRegularExpressionMatch& m) {
+            return QString::fromUtf8("已加载项目 %1").arg(m.captured(1));
+        });
+        add("^Exported (.+)$", [](const QRegularExpressionMatch& m) {
+            return QString::fromUtf8("已导出 %1").arg(m.captured(1));
+        });
+        add("^Batch — (\\d+) job\\(s\\) queued$", [](const QRegularExpressionMatch& m) {
+            return QString::fromUtf8("批处理 — 已排队 %1 个任务").arg(m.captured(1));
+        });
+        add("^Batch (\\d+)/(\\d+) · (.*) · (\\d+)/(\\d+) · (.*)$",
+            [](const QRegularExpressionMatch& m) {
+                return QString::fromUtf8("批处理 %1/%2 · %3 · %4/%5 · %6")
+                    .arg(m.captured(1), m.captured(2), m.captured(3),
+                         m.captured(4), m.captured(5), m.captured(6));
+            });
+        add("^Batch (\\d+)/(\\d+) · (.*)$", [](const QRegularExpressionMatch& m) {
+            return QString::fromUtf8("批处理 %1/%2 · %3")
+                .arg(m.captured(1), m.captured(2), m.captured(3));
+        });
+        add("^Batch cancelled — (\\d+) done, (\\d+) failed · (\\d+) ms$",
+            [](const QRegularExpressionMatch& m) {
+                return QString::fromUtf8("批处理已取消 — 完成 %1，失败 %2 · %3 ms")
+                    .arg(m.captured(1), m.captured(2), m.captured(3));
+            });
+        add("^Batch finished — (\\d+) done, (\\d+) failed · (\\d+) ms$",
+            [](const QRegularExpressionMatch& m) {
+                return QString::fromUtf8("批处理完成 — 完成 %1，失败 %2 · %3 ms")
+                    .arg(m.captured(1), m.captured(2), m.captured(3));
+            });
+        add("^Batch finished — (\\d+) job\\(s\\) exported · (\\d+) ms$",
+            [](const QRegularExpressionMatch& m) {
+                return QString::fromUtf8("批处理完成 — 已导出 %1 个任务 · %2 ms")
+                    .arg(m.captured(1), m.captured(2));
+            });
+        add("^Depth map (\\d+)×(\\d+) · (\\d+) frames · Turbo colorization$",
+            [](const QRegularExpressionMatch& m) {
+                return QString::fromUtf8("深度图 %1×%2 · %3 帧 · Turbo 着色")
+                    .arg(m.captured(1), m.captured(2), m.captured(3));
+            });
+        add("^Depth map exported: (.+)$", [](const QRegularExpressionMatch& m) {
+            return QString::fromUtf8("深度图已导出：%1").arg(m.captured(1));
+        });
+        add("^Watch folder: (.+)$", [](const QRegularExpressionMatch& m) {
+            return QString::fromUtf8("监视文件夹：%1").arg(m.captured(1));
+        });
+        add("^Output folder: (.+)$", [](const QRegularExpressionMatch& m) {
+            return QString::fromUtf8("输出文件夹：%1").arg(m.captured(1));
+        });
+        add("^Watch off · (\\d+) queued$", [](const QRegularExpressionMatch& m) {
+            return QString::fromUtf8("监视关闭 · %1 个已排队").arg(m.captured(1));
+        });
+        add("^Watching · (\\d+) queued$", [](const QRegularExpressionMatch& m) {
+            return QString::fromUtf8("监视中 · %1 个已排队").arg(m.captured(1));
+        });
+        add("^Watch error: (.+)$", [](const QRegularExpressionMatch& m) {
+            return QString::fromUtf8("监视错误：%1").arg(translate_text(m.captured(1)));
+        });
+        add("^Watch queued (\\d+) stack\\(s\\) — press Run Batch to render$",
+            [](const QRegularExpressionMatch& m) {
+                return QString::fromUtf8("监视已排队 %1 个栈 — 按“运行批处理”渲染").arg(m.captured(1));
+            });
+        add("^(\\d+) saved profiles$", [](const QRegularExpressionMatch& m) {
+            return QString::fromUtf8("%1 个已保存配置").arg(m.captured(1));
+        });
+        add("^Wipe frame (\\d+)/(\\d+)$", [](const QRegularExpressionMatch& m) {
+            return QString::fromUtf8("擦除帧 %1/%2").arg(m.captured(1), m.captured(2));
+        });
+        add("^Split (\\d+)%$", [](const QRegularExpressionMatch& m) {
+            return QString::fromUtf8("分割 %1%").arg(m.captured(1));
+        });
+        add("^Delete profile \"(.*)\"\\?$", [](const QRegularExpressionMatch& m) {
+            return QString::fromUtf8("删除配置“%1”？").arg(m.captured(1));
+        });
+        add("^Rendering (\\d+)/(\\d+) · (.+)$", [](const QRegularExpressionMatch& m) {
+            return QString::fromUtf8("渲染中 %1/%2 · %3")
+                .arg(m.captured(1), m.captured(2), m.captured(3));
+        });
+        add("^Rendering (\\d+)/(\\d+)$", [](const QRegularExpressionMatch& m) {
+            return QString::fromUtf8("渲染中 %1/%2").arg(m.captured(1), m.captured(2));
+        });
+        add("^(Queued|Rendering|Done|Failed|Cancelled) · (.+)$",
+            [](const QRegularExpressionMatch& m) {
+                return translate_text(m.captured(1)) + QStringLiteral(" · ") + m.captured(2);
+            });
+        add("^Inputs:\\n([\\s\\S]*)\\nOutput:\\n([\\s\\S]*)$",
+            [](const QRegularExpressionMatch& m) {
+                return QString::fromUtf8("输入：\n%1\n输出：\n%2")
+                    .arg(m.captured(1), m.captured(2));
+            });
+        add("^Method (.+) · radius (\\d+) · feather (\\d+(?:\\.\\d+)?) · smoothing "
+            "(\\d+(?:\\.\\d+)?) · align (.+) · exposure (.+) · threads (-?\\d+) · (.+) q(\\d+)$",
+            [](const QRegularExpressionMatch& m) {
+                return QString::fromUtf8("方法 %1 · 半径 %2 · 羽化 %3 · 平滑 %4 · 对齐 %5 · "
+                                         "曝光 %6 · 线程 %7 · %8 q%9")
+                    .arg(m.captured(1), m.captured(2), m.captured(3), m.captured(4),
+                         m.captured(5), m.captured(6), m.captured(7), m.captured(8),
+                         m.captured(9));
+            });
+        return out;
+    }();
+    return rules;
+}
+
+const QVector<QPair<QString, QString>>& prefix_translations() {
+    static const QVector<QPair<QString, QString>> prefixes = {
+        {QStringLiteral("Watch: "), QString::fromUtf8("监视：")},
+        {QStringLiteral("manual watch scan failed: "), QString::fromUtf8("手动监视扫描失败：")},
+        {QStringLiteral("Profile not found: "), QString::fromUtf8("未找到配置：")},
+        {QStringLiteral("Project source file is missing: "), QString::fromUtf8("项目源文件缺失：")},
+        {QStringLiteral("Unsupported image format: "), QString::fromUtf8("不支持的图像格式：")},
+        {QStringLiteral("Image format is not supported in this build: "),
+         QString::fromUtf8("此构建不支持该图像格式：")},
+        {QStringLiteral("Unsupported native GUI fusion method: "),
+         QString::fromUtf8("不支持的原生 GUI 融合方法：")},
+        {QStringLiteral("Unsupported native GUI alignment method: "),
+         QString::fromUtf8("不支持的原生 GUI 对齐方法：")},
+        {QStringLiteral("Could not create output directory: "),
+         QString::fromUtf8("无法创建输出目录：")},
+        {QStringLiteral("Depth map preview failed: "), QString::fromUtf8("深度图预览失败：")},
+        {QStringLiteral("Tone preview failed: "), QString::fromUtf8("色调预览失败：")},
+        {QStringLiteral("Preview failed — "), QString::fromUtf8("预览失败 — ")},
+        {QStringLiteral("Export failed: "), QString::fromUtf8("导出失败：")},
+        {QStringLiteral("Failed: "), QString::fromUtf8("失败：")},
+        {QStringLiteral("Error: "), QString::fromUtf8("错误：")},
+    };
+    return prefixes;
+}
+
+bool g_installed = false;
+bool g_resolved_chinese = false;
+UiLanguage g_selection = UiLanguage::System;
+QString g_settings_file;
+QPointer<QMenu> g_language_menu;
+QPointer<QAction> g_actions[3];
+QPointer<QObject> g_controller;
+
+UiLanguage language_from_name(const QString& name) {
+    const QString normalized = name.trimmed().toLower();
+    if (normalized == QStringLiteral("english")) return UiLanguage::English;
+    if (normalized == QStringLiteral("chinese") || normalized == QStringLiteral("zh") ||
+        normalized == QStringLiteral("简体中文")) {
+        return UiLanguage::Chinese;
+    }
+    return UiLanguage::System;
+}
+
+QString language_to_name(UiLanguage language) {
+    switch (language) {
+        case UiLanguage::English: return QStringLiteral("english");
+        case UiLanguage::Chinese: return QStringLiteral("chinese");
+        case UiLanguage::System: break;
+    }
+    return QStringLiteral("system");
+}
+
+std::unique_ptr<QSettings> make_settings(const QString& settingsFile) {
+    if (!settingsFile.isEmpty()) {
+        return std::make_unique<QSettings>(settingsFile, QSettings::IniFormat);
+    }
+    return std::make_unique<QSettings>();
+}
+
+UiLanguage read_language_setting(const QString& settingsFile) {
+    auto settings = make_settings(settingsFile);
+    return language_from_name(settings->value(QString::fromLatin1(kLanguageKey),
+                                              QStringLiteral("system")).toString());
+}
+
+void write_language_setting(const QString& settingsFile, UiLanguage language) {
+    auto settings = make_settings(settingsFile);
+    settings->setValue(QString::fromLatin1(kLanguageKey), language_to_name(language));
+    settings->sync();
+}
+
+bool resolve_chinese(UiLanguage selection, const QLocale& locale) {
+    if (selection == UiLanguage::English) return false;
+    if (selection == UiLanguage::Chinese) return true;
+    return locale.language() == QLocale::Chinese;
+}
+
+QString sync_property_key(const char* role, const char* suffix) {
+    return QStringLiteral("_of_i18n_%1_%2").arg(QLatin1String(role), QLatin1String(suffix));
+}
+
+template <typename Getter, typename Setter>
+void sync_text_property(QObject* object, const char* role, Getter getter, Setter setter) {
+    if (!object) return;
+    const QByteArray srcKey = sync_property_key(role, "src").toUtf8();
+    const QByteArray outKey = sync_property_key(role, "out").toUtf8();
+    const QString current = getter();
+    const QVariant srcValue = object->property(srcKey.constData());
+    const QVariant outValue = object->property(outKey.constData());
+    QString source = srcValue.toString();
+    const QString applied = outValue.toString();
+    if (!srcValue.isValid() || (current != applied && current != source)) {
+        source = current;
+    }
+    const QString translated = translate_text(source);
+    if (current != translated) setter(translated);
+    object->setProperty(srcKey.constData(), source);
+    object->setProperty(outKey.constData(), translated);
+}
+
+void translate_combo_items(QComboBox* combo) {
+    if (!combo) return;
+    QStringList current;
+    current.reserve(combo->count());
+    for (int i = 0; i < combo->count(); ++i) current << combo->itemText(i);
+    const QByteArray srcKey = sync_property_key("combo_items", "src").toUtf8();
+    const QByteArray outKey = sync_property_key("combo_items", "out").toUtf8();
+    const QVariant srcValue = combo->property(srcKey.constData());
+    const QVariant outValue = combo->property(outKey.constData());
+    QStringList source = srcValue.toStringList();
+    const QStringList applied = outValue.toStringList();
+    if (!srcValue.isValid() || (current != applied && current != source)) {
+        source = current;
+    }
+    QStringList translated;
+    translated.reserve(source.size());
+    for (const QString& item : source) translated << translate_text(item);
+    if (translated != current) {
+        const QSignalBlocker blocker(combo);
+        for (int i = 0; i < translated.size() && i < combo->count(); ++i) {
+            combo->setItemText(i, translated.at(i));
+        }
+    }
+    combo->setProperty(srcKey.constData(), source);
+    combo->setProperty(outKey.constData(), translated);
+}
+
+void translate_action(QAction* action) {
+    if (!action) return;
+    sync_text_property(action, "action_text", [action]() { return action->text(); },
+                       [action](const QString& text) { action->setText(text); });
+    sync_text_property(action, "action_tip", [action]() { return action->toolTip(); },
+                       [action](const QString& text) { action->setToolTip(text); });
+}
+
+void translate_widget(QWidget* widget) {
+    if (!widget) return;
+    sync_text_property(widget, "window_title", [widget]() { return widget->windowTitle(); },
+                       [widget](const QString& text) { widget->setWindowTitle(text); });
+    sync_text_property(widget, "tooltip", [widget]() { return widget->toolTip(); },
+                       [widget](const QString& text) { widget->setToolTip(text); });
+    if (auto* menu = qobject_cast<QMenu*>(widget)) {
+        translate_action(menu->menuAction());
+    }
+    if (auto* label = qobject_cast<QLabel*>(widget)) {
+        sync_text_property(label, "label_text", [label]() { return label->text(); },
+                           [label](const QString& text) { label->setText(text); });
+    }
+    if (auto* button = qobject_cast<QAbstractButton*>(widget)) {
+        sync_text_property(button, "button_text", [button]() { return button->text(); },
+                           [button](const QString& text) { button->setText(text); });
+    }
+    if (auto* group = qobject_cast<QGroupBox*>(widget)) {
+        sync_text_property(group, "group_title", [group]() { return group->title(); },
+                           [group](const QString& text) { group->setTitle(text); });
+    }
+    if (auto* combo = qobject_cast<QComboBox*>(widget)) {
+        translate_combo_items(combo);
+    }
+    if (auto* line = qobject_cast<QLineEdit*>(widget)) {
+        sync_text_property(line, "placeholder",
+                           [line]() { return line->placeholderText(); },
+                           [line](const QString& text) { line->setPlaceholderText(text); });
+    }
+}
+
+void translate_tree(QObject* root) {
+    if (!root) return;
+    QList<QObject*> objects;
+    objects << root;
+    objects.append(root->findChildren<QObject*>());
+    for (QObject* object : objects) {
+        if (auto* widget = qobject_cast<QWidget*>(object)) translate_widget(widget);
+        if (auto* action = qobject_cast<QAction*>(object)) translate_action(action);
+    }
+}
+
+class LanguageEventFilter final : public QObject {
+public:
+    explicit LanguageEventFilter(QObject* parent) : QObject(parent) {}
+
+    bool eventFilter(QObject* watched, QEvent* event) override {
+        if (event && event->type() == QEvent::Show) {
+            if (auto* widget = qobject_cast<QWidget*>(watched)) {
+                if (widget->isWindow()) translate_tree(widget);
+            }
+        }
+        return QObject::eventFilter(watched, event);
+    }
+};
+
+void apply_language_selection(UiLanguage selection, bool persist, const QString& settingsOverride) {
+    g_selection = selection;
+    g_resolved_chinese = resolve_chinese(selection, QLocale::system());
+    if (persist) {
+        write_language_setting(settingsOverride.isEmpty() ? g_settings_file : settingsOverride,
+                               selection);
+    }
+    for (int i = 0; i < 3; ++i) {
+        if (!g_actions[i]) continue;
+        const QSignalBlocker blocker(g_actions[i]);
+        g_actions[i]->setChecked(g_actions[i]->data().toInt() == static_cast<int>(selection));
+    }
+    retranslate_all();
+}
+
+void collect_ui_texts(QWidget* window, QStringList* out) {
+    if (!window || !out) return;
+    QList<QObject*> objects;
+    objects << window;
+    objects.append(window->findChildren<QObject*>());
+    auto add = [out](const QString& text) { out->append(text); };
+    for (QObject* object : objects) {
+        if (auto* widget = qobject_cast<QWidget*>(object)) {
+            add(widget->windowTitle());
+            add(widget->toolTip());
+            if (auto* label = qobject_cast<QLabel*>(widget)) add(label->text());
+            if (auto* button = qobject_cast<QAbstractButton*>(widget)) add(button->text());
+            if (auto* group = qobject_cast<QGroupBox*>(widget)) add(group->title());
+            if (auto* combo = qobject_cast<QComboBox*>(widget)) {
+                for (int i = 0; i < combo->count(); ++i) add(combo->itemText(i));
+            }
+            if (auto* line = qobject_cast<QLineEdit*>(widget)) add(line->placeholderText());
+        }
+        if (auto* action = qobject_cast<QAction*>(object)) {
+            add(action->text());
+            add(action->toolTip());
+        }
+    }
+}
+
+bool run_i18n_smoke(QWidget* window, const QString& tempSettingsFile, QString* error) {
+    auto fail = [error](const QString& message) {
+        if (error) *error = message;
+        return false;
+    };
+
+    const auto& table = translations();
+    if (table.size() < 80) return fail(QStringLiteral("translation table is unexpectedly small"));
+    for (auto it = table.cbegin(); it != table.cend(); ++it) {
+        if (it.key().isEmpty() || it.value().isEmpty()) {
+            return fail(QStringLiteral("translation table contains an empty key or value"));
+        }
+    }
+    if (resolve_chinese(UiLanguage::System, QLocale(QStringLiteral("zh_CN"))) != true ||
+        resolve_chinese(UiLanguage::System, QLocale(QStringLiteral("zh_TW"))) != true ||
+        resolve_chinese(UiLanguage::System, QLocale(QStringLiteral("en_US"))) != false ||
+        resolve_chinese(UiLanguage::System, QLocale(QStringLiteral("fr_FR"))) != false ||
+        resolve_chinese(UiLanguage::English, QLocale(QStringLiteral("zh_CN"))) != false ||
+        resolve_chinese(UiLanguage::Chinese, QLocale(QStringLiteral("en_US"))) != true) {
+        return fail(QStringLiteral("System language resolution is incorrect"));
+    }
+
+    if (!window || !g_installed) return fail(QStringLiteral("language controls were not installed"));
+    const QMenu* languageMenu = window->findChild<QMenu*>(QStringLiteral("nativeGuiLanguageMenu"));
+    if (!languageMenu || languageMenu->actions().size() < 3) {
+        return fail(QStringLiteral("View language submenu is missing or incomplete"));
+    }
+    if (!g_language_menu || g_language_menu->actions().size() < 3) {
+        return fail(QStringLiteral("language menu controller is not attached"));
+    }
+
+    QFile::remove(tempSettingsFile);
+    write_language_setting(tempSettingsFile, UiLanguage::Chinese);
+    if (read_language_setting(tempSettingsFile) != UiLanguage::Chinese) {
+        return fail(QStringLiteral("Chinese language setting did not persist"));
+    }
+    write_language_setting(tempSettingsFile, UiLanguage::English);
+    if (read_language_setting(tempSettingsFile) != UiLanguage::English) {
+        return fail(QStringLiteral("English language setting did not persist"));
+    }
+    write_language_setting(tempSettingsFile, UiLanguage::System);
+    if (read_language_setting(tempSettingsFile) != UiLanguage::System) {
+        return fail(QStringLiteral("System language setting did not persist"));
+    }
+    {
+        auto settings = make_settings(tempSettingsFile);
+        settings->setValue(QStringLiteral("native-gui/language"), QStringLiteral("not-a-language"));
+        settings->sync();
+        if (read_language_setting(tempSettingsFile) != UiLanguage::System) {
+            return fail(QStringLiteral("invalid language setting did not fall back to System"));
+        }
+    }
+    QFile::remove(tempSettingsFile);
+
+    const UiLanguage original = g_selection;
+    apply_language_selection(UiLanguage::English, false, QString());
+    QStringList englishTexts;
+    collect_ui_texts(window, &englishTexts);
+    const QString englishMenuTitle = g_language_menu ? g_language_menu->title() : QString();
+
+    apply_language_selection(UiLanguage::Chinese, false, QString());
+    QStringList chineseTexts;
+    collect_ui_texts(window, &chineseTexts);
+    if (englishTexts.size() != chineseTexts.size()) {
+        apply_language_selection(original, false, QString());
+        return fail(QStringLiteral("UI text inventory changed size after translation"));
+    }
+    int nonEmptyEnglish = 0;
+    int nonEmptyChinese = 0;
+    int changed = 0;
+    for (int i = 0; i < englishTexts.size(); ++i) {
+        if (!englishTexts.at(i).isEmpty()) ++nonEmptyEnglish;
+        if (!chineseTexts.at(i).isEmpty()) ++nonEmptyChinese;
+        if (!englishTexts.at(i).isEmpty() && chineseTexts.at(i).isEmpty()) {
+            apply_language_selection(original, false, QString());
+            return fail(QStringLiteral("a visible UI string became empty after translation"));
+        }
+        if (englishTexts.at(i) != chineseTexts.at(i)) ++changed;
+    }
+    if (nonEmptyEnglish <= 0 || nonEmptyEnglish != nonEmptyChinese || changed < 10) {
+        apply_language_selection(original, false, QString());
+        return fail(QStringLiteral("Chinese translation did not update enough visible UI strings"));
+    }
+    const QString chineseMenuTitle = g_language_menu ? g_language_menu->title() : QString();
+    if (chineseMenuTitle.isEmpty() || chineseMenuTitle == englishMenuTitle) {
+        apply_language_selection(original, false, QString());
+        return fail(QStringLiteral("language menu title did not retranslate"));
+    }
+    if (translate_text(QStringLiteral("__untranslated_fallback_sentinel__")) !=
+        QStringLiteral("__untranslated_fallback_sentinel__")) {
+        apply_language_selection(original, false, QString());
+        return fail(QStringLiteral("English fallback for missing translations is broken"));
+    }
+
+    apply_language_selection(original, false, QString());
+    QFile::remove(tempSettingsFile);
+    return true;
+}
+
+}  // namespace
+
+QString translate_text(const QString& english) {
+    if (english.isEmpty() || !g_resolved_chinese) return english;
+    bool hasMnemonic = false;
+    QChar mnemonic;
+    const QString key = strip_mnemonic(english, &hasMnemonic, &mnemonic);
+    const auto& table = translations();
+    const auto found = table.constFind(key);
+    if (found != table.constEnd()) {
+        return apply_mnemonic(found.value(), hasMnemonic, mnemonic);
+    }
+    for (const auto& prefix : prefix_translations()) {
+        if (key.startsWith(prefix.first)) {
+            const QString rest = key.mid(prefix.first.size());
+            if (rest.isEmpty()) return english;
+            return apply_mnemonic(prefix.second + translate_text(rest), hasMnemonic, mnemonic);
+        }
+    }
+    for (const auto& rule : dynamic_rules()) {
+        const QRegularExpressionMatch match = rule.pattern.match(english);
+        if (match.hasMatch()) {
+            const QString result = rule.format(match);
+            if (!result.isEmpty()) return apply_mnemonic(result, hasMnemonic, mnemonic);
+        }
+    }
+    return english;
+}
+
+void set_localized_text(QLabel* label, const QString& english) {
+    if (!label) return;
+    const QString translated = translate_text(english);
+    const QByteArray srcKey = sync_property_key("label_text", "src").toUtf8();
+    const QByteArray outKey = sync_property_key("label_text", "out").toUtf8();
+    label->setProperty(srcKey.constData(), english);
+    label->setProperty(outKey.constData(), translated);
+    if (label->text() != translated) label->setText(translated);
+}
+
+void retranslate_all() {
+    const QWidgetList tops = QApplication::topLevelWidgets();
+    for (QWidget* top : tops) {
+        translate_tree(top);
+        QList<QWidget*> widgets;
+        widgets << top;
+        widgets.append(top->findChildren<QWidget*>());
+        for (QWidget* widget : widgets) {
+            if (widget) widget->update();
+        }
+    }
+}
+
+void install_language_controls(QWidget* parent, QMenu* viewMenu, const QString& settingsFile) {
+    if (!parent || !viewMenu || g_installed) return;
+    g_installed = true;
+    g_settings_file = settingsFile;
+    g_selection = read_language_setting(settingsFile);
+    g_resolved_chinese = resolve_chinese(g_selection, QLocale::system());
+
+    QMenu* languageMenu = viewMenu->addMenu(QStringLiteral("Language"));
+    languageMenu->setObjectName(QStringLiteral("nativeGuiLanguageMenu"));
+    g_language_menu = languageMenu;
+    auto* group = new QActionGroup(languageMenu);
+    group->setExclusive(true);
+    const struct {
+        UiLanguage language;
+        const char* label;
+    } items[] = {
+        {UiLanguage::System, "System"},
+        {UiLanguage::English, "English"},
+        {UiLanguage::Chinese, "简体中文"},
+    };
+    for (int i = 0; i < 3; ++i) {
+        QAction* action = languageMenu->addAction(QString::fromUtf8(items[i].label));
+        action->setCheckable(true);
+        action->setActionGroup(group);
+        action->setData(static_cast<int>(items[i].language));
+        action->setChecked(items[i].language == g_selection);
+        const UiLanguage selection = items[i].language;
+        QObject::connect(action, &QAction::triggered, languageMenu, [selection](bool) {
+            apply_language_selection(selection, true, QString());
+        });
+        g_actions[i] = action;
+    }
+    auto* filter = new LanguageEventFilter(parent);
+    qApp->installEventFilter(filter);
+    g_controller = filter;
+    translate_tree(parent);
+    QTimer::singleShot(0, parent, [parent]() {
+        if (parent) translate_tree(parent);
+    });
+}
+
+void run_i18n_smoke_or_exit(QWidget* window, const QString& tempSettingsFile) {
+    QString error;
+    const bool ok = run_i18n_smoke(window, tempSettingsFile, &error);
+    QFile::remove(tempSettingsFile);
+    if (!ok) {
+        std::fprintf(stderr, "native-gui i18n smoke failed: %s\n",
+                     error.toUtf8().constData());
+        std::fflush(stderr);
+        std::exit(2);
+    }
+}
+
+}  // namespace openfocus::native_gui

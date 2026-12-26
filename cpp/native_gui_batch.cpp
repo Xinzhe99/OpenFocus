@@ -486,8 +486,8 @@ void BatchQueueDialog::refresh(const QList<BatchJob>& jobs) {
     const int selected = m_list->currentRow();
     m_list->clear();
     for (const BatchJob& job : jobs) {
-        auto* item = new QListWidgetItem(batchJobText(job), m_list);
-        item->setToolTip(batchJobTooltip(job));
+        auto* item = new QListWidgetItem(translate_text(batchJobText(job)), m_list);
+        item->setToolTip(translate_text(batchJobTooltip(job)));
     }
     if (selected >= 0 && selected < m_list->count()) m_list->setCurrentRow(selected);
     if (m_list->count() > 0 && m_list->currentRow() < 0) m_list->setCurrentRow(0);
@@ -497,19 +497,19 @@ void BatchQueueDialog::updateItem(int index, const QList<BatchJob>& jobs) {
     if (index < 0 || index >= jobs.size() || index >= m_list->count()) return;
     const BatchJob& job = jobs.at(index);
     QListWidgetItem* item = m_list->item(index);
-    item->setText(batchJobText(job));
-    item->setToolTip(batchJobTooltip(job));
+    item->setText(translate_text(batchJobText(job)));
+    item->setToolTip(translate_text(batchJobTooltip(job)));
 }
 
 void BatchQueueDialog::setWatchState(const QString& folder, bool enabled, const QString& status) {
-    m_watchFolderLabel->setText(folder.isEmpty()
+    set_localized_text(m_watchFolderLabel, folder.isEmpty()
         ? QString("Watch folder: not set")
         : m_watchFolderLabel->fontMetrics().elidedText(
             QString("Watch folder: %1").arg(QDir::toNativeSeparators(folder)),
             Qt::ElideMiddle, 320));
     m_watchFolderLabel->setToolTip(folder);
-    m_watchStatusLabel->setText(status);
-    m_watchStatusLabel->setToolTip(status);
+    set_localized_text(m_watchStatusLabel, status);
+    m_watchStatusLabel->setToolTip(translate_text(status));
     {
         const QSignalBlocker blocker(m_watchCheck);
         m_watchCheck->setChecked(enabled);
@@ -522,7 +522,7 @@ void BatchQueueDialog::setWatchState(const QString& folder, bool enabled, const 
 void BatchQueueDialog::updateState(
     bool active, bool hasStack, const QList<BatchJob>& jobs, const QString& outputDir) {
     m_active = active;
-    m_outputLabel->setText(outputDir.isEmpty()
+    set_localized_text(m_outputLabel, outputDir.isEmpty()
         ? QString("Output folder: next to each input")
         : QString("Output folder: %1").arg(outputDir));
     m_addStackButton->setEnabled(!active && hasStack);
