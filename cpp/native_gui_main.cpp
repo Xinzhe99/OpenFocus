@@ -65,6 +65,8 @@
 #include <QJsonObject>
 #include <QJsonArray>
 #include <QSaveFile>
+#include <QSettings>
+#include <QCloseEvent>
 
 #include <algorithm>
 #include <cmath>
@@ -354,6 +356,7 @@ public:
                         + QString(" · C ABI ") + QString::fromUtf8(of_c_api_version())
                         + QString(" · ") + QString::fromUtf8(of_simd_isa_name()));
         setupUi();
+        loadSettings();
         applyTheme();
         m_timer = new QTimer(this);
         m_timer->setInterval(50);
@@ -374,6 +377,10 @@ public:
         }
         const int count = of_session_frame_count(m_session.get());
         m_frameCount = count;
+        if (count > 0) {
+            const QFileInfo first(paths.first());
+            m_lastOpenDir = first.isDir() ? QDir(paths.first()).absolutePath() : first.absolutePath();
+        }
         m_stackList->clear();
         int index = 0;
         for (const QString& path : paths) {
@@ -521,18 +528,20 @@ public:
             error(QString("Save Project"), QString("Open a TIFF stack before saving a project."));
             return;
         }
-        QString path = QFileDialog::getSaveFileName(this, QString("Save OpenFocus Project"), QDir::homePath(),
-                                                   QString("OpenFocus project (*.ofproj);;All files (*)"));
+        QString path = QFileDialog::getSaveFileName(this, QString("Save OpenFocus Project"),
+            m_lastOpenDir.isEmpty() ? QDir::homePath() : m_lastOpenDir,
+            QString("OpenFocus project (*.ofproj);;All files (*)"));
         if (path.isEmpty()) return;
         if (QFileInfo(path).suffix().isEmpty()) path += ".ofproj";
-        saveProjectTo(path);
+        if (saveProjectTo(path)) m_lastOpenDir = QFileInfo(path).absolutePath();
     }
 
     void openProject() {
-        const QString path = QFileDialog::getOpenFileName(this, QString("Open OpenFocus Project"), QDir::homePath(),
-                                                         QString("OpenFocus project (*.ofproj);;All files (*)"));
+        const QString path = QFileDialog::getOpenFileName(this, QString("Open OpenFocus Project"),
+            m_lastOpenDir.isEmpty() ? QDir::homePath() : m_lastOpenDir,
+            QString("OpenFocus project (*.ofproj);;All files (*)"));
         if (path.isEmpty()) return;
-        loadProjectFrom(path);
+        if (loadProjectFrom(path)) m_lastOpenDir = QFileInfo(path).absolutePath();
     }
 
     bool saveProjectTo(const QString& path) {
@@ -613,12 +622,13 @@ public:
         }
         const bool png = m_format && m_format->currentIndex() == 1;
         QString path = QFileDialog::getSaveFileName(this,
-            png ? QString("Export Output PNG") : QString("Export Output TIFF"), QDir::homePath(),
+            png ? QString("Export Output PNG") : QString("Export Output TIFF"),
+            m_lastSaveDir.isEmpty() ? QDir::homePath() : m_lastSaveDir,
             png ? QString("PNG image (*.png);;All files (*)")
                 : QString("TIFF image (*.tif *.tiff);;All files (*)"));
         if (path.isEmpty()) return;
         if (QFileInfo(path).suffix().isEmpty()) path += png ? ".png" : ".tif";
-        exportTo(path);
+        if (exportTo(path)) m_lastSaveDir = QFileInfo(path).absolutePath();
     }
 
     bool exportTo(const QString& path) {
@@ -640,13 +650,15 @@ public:
 
     void openFiles() {
         const QStringList paths = QFileDialog::getOpenFileNames(this, QString("Open Focus TIFF Stack"),
-            QDir::homePath(), QString("TIFF image (*.tif *.tiff);;All files (*)"));
+            m_lastOpenDir.isEmpty() ? QDir::homePath() : m_lastOpenDir,
+            QString("TIFF image (*.tif *.tiff);;All files (*)"));
         if (paths.isEmpty()) return;
         openPaths(paths);
     }
 
     void openFolder() {
-        const QString dir = QFileDialog::getExistingDirectory(this, QString("Open Focus Folder"), QDir::homePath());
+        const QString dir = QFileDialog::getExistingDirectory(this, QString("Open Focus Folder"),
+            m_lastOpenDir.isEmpty() ? QDir::homePath() : m_lastOpenDir);
         if (dir.isEmpty()) return;
         QStringList paths;
         paths << dir;
@@ -718,6 +730,21 @@ public:
         }
         m_silent = true;
         if (!openPaths(paths)) { QCoreApplication::exit(2); return true; }
+        const bool settingsCheck = qEnvironmentVariableIsSet("OPENFOCUS_NATIVE_GUI_SETTINGS");
+        if (settingsCheck) {
+            const int originalRadius = m_radius->value();
+            const int probeRadius = originalRadius == 12 ? 13 : 12;
+            m_radius->setValue(probeRadius);
+            saveSettings();
+            m_radius->setValue(originalRadius);
+            loadSettings();
+            if (m_radius->value() != probeRadius) {
+                std::fprintf(stderr, "smoke: settings roundtrip failed\n");
+                QCoreApplication::exit(2);
+                return true;
+            }
+            m_radius->setValue(originalRadius);
+        }
         QByteArray sourceRgba;
         quint32 sourceChecksum = 0;
         if (!m_canvas->renderSourceInto(320, 200, &sourceRgba, &sourceChecksum)) {
@@ -752,10 +779,11 @@ public:
         if (!saveProjectTo(projectPath)) { QCoreApplication::exit(2); return true; }
         if (!loadProjectFrom(projectPath)) { QCoreApplication::exit(2); return true; }
         QFile::remove(projectPath);
-        std::printf("native-gui smoke ok frames=%d source=%u rgba=%u export=ok export_png=ok project=ok\n",
+        std::printf("native-gui smoke ok frames=%d source=%u rgba=%u export=ok export_png=ok project=ok%s\n",
                     static_cast<int>(state.total_frames),
                     static_cast<unsigned>(sourceChecksum),
-                    static_cast<unsigned>(checksum));
+                    static_cast<unsigned>(checksum),
+                    settingsCheck ? " settings=ok" : "");
         QCoreApplication::exit(0);
         return true;
     }
@@ -803,8 +831,62 @@ public:
         return true;
     }
 
+protected:
+    void closeEvent(QCloseEvent* event) override {
+        saveSettings();
+        QMainWindow::closeEvent(event);
+    }
+
 private:
+    void loadSettings() {
+        QSettings settings;
+        const QString theme = settings.value(QString("ui/theme"), QString("dark")).toString();
+        if (theme == QString("dark")) {
+            m_darkTheme = true;
+        } else if (theme == QString("system")) {
+            m_darkTheme = palette().color(QPalette::Window).lightness() < 128;
+        } else {
+            m_darkTheme = false;
+        }
+        m_method->setCurrentIndex(std::clamp(
+            settings.value(QString("native-gui/method"), 1).toInt(), 0, m_method->count() - 1));
+        m_radius->setValue(settings.value(QString("native-gui/radius"), 8).toInt());
+        m_feather->setValue(settings.value(QString("native-gui/feather"), 3).toInt());
+        m_smoothing->setValue(settings.value(QString("native-gui/smoothing"), 4.0).toDouble());
+        m_align->setCurrentIndex(std::clamp(
+            settings.value(QString("native-gui/align"), 0).toInt(), 0, m_align->count() - 1));
+        m_exposure->setCurrentIndex(std::clamp(
+            settings.value(QString("native-gui/exposure"), 0).toInt(), 0, m_exposure->count() - 1));
+        m_threads->setValue(settings.value(QString("native-gui/threads"), 0).toInt());
+        m_format->setCurrentIndex(std::clamp(
+            settings.value(QString("native-gui/format"), 0).toInt(), 0, m_format->count() - 1));
+        m_lastOpenDir = settings.value(QString("ui/last_stack_folder"), QString()).toString();
+        if (m_lastOpenDir.isEmpty()) m_lastOpenDir = QDir::homePath();
+        m_lastSaveDir = settings.value(QString("ui/last_image_save_dir"), QString()).toString();
+        if (m_lastSaveDir.isEmpty()) m_lastSaveDir = QDir::homePath();
+        const QByteArray geometry = settings.value(QString("native-gui/geometry")).toByteArray();
+        if (!geometry.isEmpty()) restoreGeometry(geometry);
+    }
+
+    void saveSettings() const {
+        QSettings settings;
+        settings.setValue(QString("ui/theme"), m_darkTheme ? QString("dark") : QString("light"));
+        settings.setValue(QString("native-gui/geometry"), saveGeometry());
+        settings.setValue(QString("native-gui/method"), m_method->currentIndex());
+        settings.setValue(QString("native-gui/radius"), m_radius->value());
+        settings.setValue(QString("native-gui/feather"), m_feather->value());
+        settings.setValue(QString("native-gui/smoothing"), m_smoothing->value());
+        settings.setValue(QString("native-gui/align"), m_align->currentIndex());
+        settings.setValue(QString("native-gui/exposure"), m_exposure->currentIndex());
+        settings.setValue(QString("native-gui/threads"), m_threads->value());
+        settings.setValue(QString("native-gui/format"), m_format->currentIndex());
+        settings.setValue(QString("ui/last_stack_folder"), m_lastOpenDir);
+        settings.setValue(QString("ui/last_image_save_dir"), m_lastSaveDir);
+        settings.sync();
+    }
+
     void setupUi() {
+        resize(1120, 760);
         QWidget* central = new QWidget(this);
         QHBoxLayout* root = new QHBoxLayout(central);
         root->setContentsMargins(0, 0, 0, 0);
@@ -1010,7 +1092,6 @@ private:
 
     void toggleTheme() {
         m_darkTheme = !m_darkTheme;
-        m_canvas->setTheme(m_darkTheme);
         applyTheme();
     }
 
@@ -1045,13 +1126,15 @@ private:
         }
         pal.setColor(QPalette::Link, QColor(47, 128, 237));
         setPalette(pal);
+        if (m_canvas) m_canvas->setTheme(m_darkTheme);
         setStyleSheet(m_darkTheme
             ? QString("QPushButton#primary { background:#2f80ed; color:#ffffff; border:none; border-radius:4px; padding:6px 12px; } QPushButton#primary:disabled { background:#3a4250; color:#9aa3b2; }")
             : QString("QPushButton#primary { background:#2f80ed; color:#ffffff; border:none; border-radius:4px; padding:6px 12px; } QPushButton#primary:disabled { background:#d7e3f4; color:#7d8a9a; }"));
-        resize(1120, 760);
     }
 
     SessionPtr m_session;
+    QString m_lastOpenDir;
+    QString m_lastSaveDir;
     QTimer* m_timer = nullptr;
     QListWidget* m_stackList = nullptr;
     QComboBox* m_method = nullptr;
@@ -1086,6 +1169,14 @@ private:
 
 int main(int argc, char** argv) {
     QApplication app(argc, argv);
+    QCoreApplication::setOrganizationName(QString("OpenFocus"));
+    QCoreApplication::setApplicationName(QString("OpenFocus"));
+    if (qEnvironmentVariableIsSet("OPENFOCUS_NATIVE_GUI_SETTINGS")) {
+        const QString dir = qEnvironmentVariable("OPENFOCUS_NATIVE_GUI_SETTINGS");
+        QDir().mkpath(dir);
+        QSettings::setDefaultFormat(QSettings::IniFormat);
+        QSettings::setPath(QSettings::IniFormat, QSettings::UserScope, dir);
+    }
     MainWindow window;
     const QStringList args = QCoreApplication::arguments();
     if (window.runSmoke(args) || window.runShot(args)) return 0;
