@@ -274,6 +274,31 @@ def test_packbits_rle_roundtrip():
         assert decoded == raw
 
 
+def test_layered_psd_plane_prefetch_matches_sequential():
+    from core import psd_export
+
+    rng = np.random.default_rng(20261227)
+    height, width = 600, 37
+    composite = rng.integers(0, 256, (height, width, 3), dtype=np.uint8)
+    layers = [rng.integers(0, 256, (height, width, 3), dtype=np.uint8) for _ in range(2)]
+    comp_rgb, comp_alpha = psd_export._to_color_uint8(composite, rgb=True)
+    outputs = []
+    for prefetch in (False, True):
+        metas = [
+            psd_export._StreamingLayerMeta(
+                name=f"L{i}", height=height, width=width, offset_x=0, offset_y=0,
+                visible=True, opacity=255, channel_ids=(0, 1, 2), has_user_mask=False,
+                provide_planes=lambda layer=layer: psd_export._rgb_planes(layer),
+            )
+            for i, layer in enumerate(layers)
+        ]
+        buf = io.BytesIO()
+        psd_export._write_psd_stream(buf, comp_rgb, comp_alpha, metas, prefetch_planes=prefetch)
+        outputs.append(buf.getvalue())
+    assert outputs[0] == outputs[1]
+    assert outputs[0].startswith(PSD_SIGNATURE)
+
+
 def test_layered_psd_export_structure_masks_and_pillow_readback(tmp_path):
     h, w = 40, 48
     frame0 = np.full((h, w, 3), (20, 40, 210), dtype=np.uint8)   # red-ish in BGR

@@ -12,6 +12,9 @@
 #include <cstring>
 #include <stdexcept>
 #include <utility>
+#if defined(_MSC_VER)
+#include <intrin.h>
+#endif
 
 #pragma STDC FP_CONTRACT OFF
 
@@ -361,11 +364,63 @@ void tiff_postprocess_inplace(const ArrayView& arr,
 
 namespace {
 
-void packbits_encode_into(const std::uint8_t* sp, int64_t n, std::vector<std::uint8_t>& out) {
+inline int lowest_bit(std::uint64_t value) {
+#if defined(_MSC_VER)
+    unsigned long index = 0;
+    _BitScanForward64(&index, value);
+    return static_cast<int>(index);
+#else
+    return __builtin_ctzll(value);
+#endif
+}
+
+inline std::uint64_t zero_byte_high_bits(std::uint64_t value) {
+    constexpr std::uint64_t kLow = 0x7F7F7F7F7F7F7F7FULL;
+    constexpr std::uint64_t kHigh = 0x8080808080808080ULL;
+    return ~(((value & kLow) + kLow) | value) & kHigh;
+}
+
+int64_t next_packbits_run(const std::uint8_t* sp, int64_t n, int64_t pos) {
+    while (pos + 8 <= n) {
+        std::uint64_t value = 0;
+        std::memcpy(&value, sp + pos, sizeof(value));
+        const std::uint64_t x = value ^ (value >> 8);
+        const std::uint64_t zero_high = zero_byte_high_bits(x);
+        const std::uint64_t triple_high = zero_high & (zero_high >> 8) & 0x0000FFFFFFFFFFFFULL;
+        if (triple_high != 0) {
+            return pos + lowest_bit(triple_high) / 8;
+        }
+        pos += 6;
+    }
+    for (; pos + 2 < n; ++pos) {
+        if (sp[pos] == sp[pos + 1] && sp[pos + 1] == sp[pos + 2]) {
+            return pos;
+        }
+    }
+    return n;
+}
+
+int64_t extend_packbits_run(const std::uint8_t* sp, int64_t n, int64_t pos, std::uint8_t value) {
+    const std::uint64_t repeated = 0x0101010101010101ULL * static_cast<std::uint64_t>(value);
+    while (pos + 8 <= n) {
+        std::uint64_t current = 0;
+        std::memcpy(&current, sp + pos, sizeof(current));
+        if (current != repeated) {
+            return pos + lowest_bit(current ^ repeated) / 8;
+        }
+        pos += 8;
+    }
+    while (pos < n && sp[pos] == value) {
+        ++pos;
+    }
+    return pos;
+}
+
+void packbits_encode_into_scalar(const std::uint8_t* sp, int64_t n, std::vector<std::uint8_t>& out) {
     if (n <= 0) {
         return;
     }
-    out.reserve(out.size() + static_cast<size_t>(n + n / 128 + 2));
+    out.reserve(out.size() + static_cast<size_t>(n + n / 64 + 2));
     if (n == 1) {
         out.push_back(0u);
         out.push_back(sp[0]);
@@ -414,6 +469,68 @@ void packbits_encode_into(const std::uint8_t* sp, int64_t n, std::vector<std::ui
     }
 }
 
+void packbits_encode_into(const std::uint8_t* sp, int64_t n, std::vector<std::uint8_t>& out) {
+    if (n <= 0) {
+        return;
+    }
+    if (n >= 64) {
+        int equal_pairs = 0;
+        for (int i = 0; i < 63; ++i) {
+            equal_pairs += sp[i] == sp[i + 1] ? 1 : 0;
+        }
+        if (equal_pairs >= 8) {
+            packbits_encode_into_scalar(sp, n, out);
+            return;
+        }
+    }
+    out.reserve(out.size() + static_cast<size_t>(n + n / 64 + 2));
+    if (n == 1) {
+        out.push_back(0u);
+        out.push_back(sp[0]);
+        return;
+    }
+    auto emit_literals = [&](int64_t start, int64_t stop) {
+        for (int64_t pos = start; pos < stop; pos += 128) {
+            const int64_t chunk = std::min<int64_t>(128, stop - pos);
+            out.push_back(static_cast<std::uint8_t>(chunk - 1));
+            out.insert(out.end(), sp + pos, sp + pos + chunk);
+        }
+    };
+    auto emit_run = [&](std::uint8_t value, int64_t count) -> bool {
+        const int64_t full = count / 128;
+        const int64_t rem = count % 128;
+        for (int64_t i = 0; i < full; ++i) {
+            out.push_back(129u);
+            out.push_back(value);
+        }
+        if (rem >= 3) {
+            out.push_back(static_cast<std::uint8_t>((257 - rem) & 0xFF));
+            out.push_back(value);
+            return true;
+        }
+        return rem == 0;
+    };
+    int64_t literal_start = 0;
+    int64_t search = 0;
+    while (search < n) {
+        const int64_t pos = next_packbits_run(sp, n, search);
+        if (pos >= n) {
+            break;
+        }
+        const int64_t run_end = extend_packbits_run(sp, n, pos + 3, sp[pos]);
+        const int64_t run_len = run_end - pos;
+        if (pos > literal_start) {
+            emit_literals(literal_start, pos);
+        }
+        const bool consumed = emit_run(sp[pos], run_len);
+        literal_start = consumed ? run_end : run_end - (run_len % 128);
+        search = run_end;
+    }
+    if (literal_start < n) {
+        emit_literals(literal_start, n);
+    }
+}
+
 }  // namespace
 
 std::vector<std::uint8_t> packbits_encode(const ArrayView& src) {
@@ -452,13 +569,12 @@ std::pair<std::vector<std::uint8_t>, std::vector<std::uint8_t>> packbits_encode_
     }
     counts.reserve(static_cast<size_t>(height) * static_cast<size_t>(count_bytes));
     packed.reserve(static_cast<size_t>(height) * static_cast<size_t>(width + width / 128 + 2));
-    std::vector<std::uint8_t> row_out;
     std::vector<std::uint8_t> row_in;
     if (element_step != 1) {
         row_in.resize(static_cast<size_t>(width));
     }
     for (int64_t y = 0; y < height; ++y) {
-        row_out.clear();
+        const std::size_t row_start = packed.size();
         const std::uint8_t* row = base + y * row_stride;
         if (element_step != 1) {
             for (int64_t x = 0; x < width; ++x) {
@@ -466,8 +582,8 @@ std::pair<std::vector<std::uint8_t>, std::vector<std::uint8_t>> packbits_encode_
             }
             row = row_in.data();
         }
-        packbits_encode_into(row, width, row_out);
-        const uint64_t encoded_len = row_out.size();
+        packbits_encode_into(row, width, packed);
+        const uint64_t encoded_len = packed.size() - row_start;
         if (count_bytes == 2 && encoded_len > 0xFFFFu) {
             throw std::overflow_error("PackBits row encoded length exceeds uint16 count");
         }
@@ -477,7 +593,6 @@ std::pair<std::vector<std::uint8_t>, std::vector<std::uint8_t>> packbits_encode_
         for (int shift = count_bytes - 1; shift >= 0; --shift) {
             counts.push_back(static_cast<std::uint8_t>((encoded_len >> (8 * shift)) & 0xFFu));
         }
-        packed.insert(packed.end(), row_out.begin(), row_out.end());
     }
     return {std::move(counts), std::move(packed)};
 }
