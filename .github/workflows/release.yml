@@ -218,7 +218,7 @@ jobs:
 
       - name: Build and stage native Qt6 GUI
         run: |
-          python tools/build_native_gui.py --qt-prefix .tmp/qt6/6.8.3/msvc2022_64 --stage-dir dist/OpenFocus/native-gui
+          python tools/build_native_gui.py --qt-prefix .tmp/qt6/6.8.3/msvc2022_64 --shared-runtime "dist/OpenFocus/_openfocus_runtime_${{ needs.prepare.outputs.label }}"
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
       - name: Smoke native Qt6 GUI
@@ -227,9 +227,9 @@ jobs:
           QT_QPA_PLATFORM: windows
         run: |
           $smoke = Join-Path $env:RUNNER_TEMP "openfocus-native-gui-smoke"
-          python -c "import sys; from pathlib import Path; import numpy as np, tifffile; d=Path(sys.argv[1]); d.mkdir(parents=True, exist_ok=True); img=np.zeros((32,32,3), dtype=np.uint8); tifffile.imwrite(d/'a.tif', img, photometric='rgb', compression=None); tifffile.imwrite(d/'b.tif', img, photometric='rgb', compression=None)" "$smoke"
+          python -c "import sys; from pathlib import Path; import numpy as np, tifffile; d=Path(sys.argv[1]); d.mkdir(parents=True, exist_ok=True); rng=np.random.default_rng(5); [tifffile.imwrite(d/f'f{i}.tif', rng.integers(30, 200, (320,240,3), dtype=np.uint8), photometric='rgb', compression=None) for i in range(3)]" "$smoke"
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          & "dist/OpenFocus/native-gui/openfocus-gui.exe" --smoke (Join-Path $smoke "a.tif") (Join-Path $smoke "b.tif")
+          & "dist/OpenFocus/_openfocus_runtime_${{ needs.prepare.outputs.label }}/PyQt6/Qt6/bin/openfocus-gui.exe" --smoke (Join-Path $smoke "f0.tif") (Join-Path $smoke "f1.tif") (Join-Path $smoke "f2.tif")
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
       - name: Verify packaged CLI and desktop control
