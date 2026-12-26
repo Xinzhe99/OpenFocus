@@ -304,7 +304,7 @@ void replace_file_atomic(const std::filesystem::path& src, const std::filesystem
                      MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH)) {
         const DWORD err = GetLastError();
         throw std::runtime_error(
-            "Failed to finalize TIFF output '" + dst_label + "' (Win32 error "
+            "Failed to finalize output '" + dst_label + "' (Win32 error "
             + std::to_string(static_cast<unsigned long>(err)) + ")");
     }
 #else
@@ -312,7 +312,7 @@ void replace_file_atomic(const std::filesystem::path& src, const std::filesystem
     std::filesystem::rename(src, dst, ec);
     if (ec) {
         throw std::runtime_error(
-            "Failed to finalize TIFF output '" + dst_label + "': " + ec.message());
+            "Failed to finalize output '" + dst_label + "': " + ec.message());
     }
 #endif
 }
@@ -900,6 +900,41 @@ void write_rgb_png_atomic(
             out.flush();
             if (!out) {
                 throw std::runtime_error("Failed flushing PNG output: '" + output_path + "'");
+            }
+        }
+        replace_file_atomic(tmp_path, target_path, output_path);
+    } catch (...) {
+        std::error_code rm_ec;
+        std::filesystem::remove(tmp_path, rm_ec);
+        throw;
+    }
+}
+
+void write_text_atomic(const std::string& output_path, const std::string& utf8_text) {
+    if (output_path.empty()) {
+        throw std::runtime_error("Output path must be non-empty");
+    }
+    const std::filesystem::path target_path = std::filesystem::u8path(output_path);
+    const std::filesystem::path parent = target_path.parent_path();
+    if (!parent.empty()) {
+        std::error_code ec;
+        if (!std::filesystem::exists(parent, ec) || !std::filesystem::is_directory(parent, ec)) {
+            throw std::runtime_error("Output directory does not exist: '" + parent.u8string() + "'");
+        }
+    }
+    const std::filesystem::path tmp_path = make_temp_sibling_path(target_path);
+    try {
+        {
+            std::ofstream out(tmp_path, std::ios::binary | std::ios::trunc);
+            if (!out) {
+                throw std::runtime_error("Cannot create temporary project file: '" + tmp_path.u8string() + "'");
+            }
+            if (!utf8_text.empty()) {
+                out.write(utf8_text.data(), static_cast<std::streamsize>(utf8_text.size()));
+            }
+            out.flush();
+            if (!out) {
+                throw std::runtime_error("Failed flushing project output: '" + output_path + "'");
             }
         }
         replace_file_atomic(tmp_path, target_path, output_path);

@@ -170,6 +170,15 @@ def _bind_session_c_api(lib_path: Path) -> ctypes.CDLL:
     lib.of_session_export_output_png.argtypes = [ctypes.c_void_p, ctypes.c_char_p]
     lib.of_session_export_output_png.restype = ctypes.c_int
 
+    lib.of_session_save_project.argtypes = [ctypes.c_void_p, ctypes.c_char_p]
+    lib.of_session_save_project.restype = ctypes.c_int
+
+    lib.of_session_load_project.argtypes = [ctypes.c_void_p, ctypes.c_char_p]
+    lib.of_session_load_project.restype = ctypes.c_int
+
+    lib.of_session_get_options.argtypes = [ctypes.c_void_p, ctypes.POINTER(OfFuseOptions)]
+    lib.of_session_get_options.restype = ctypes.c_int
+
     lib.of_gpu_opencl_available.argtypes = []
     lib.of_gpu_opencl_available.restype = ctypes.c_int
 
@@ -453,6 +462,88 @@ def test_session_directory_natural_sort_and_clear(session_api: ctypes.CDLL, tmp_
         assert session_api.of_session_get_render_state(sess, ctypes.byref(rstate)) == OF_STATUS_OK
         assert rstate.state == OF_SESSION_STATE_IDLE
     finally:
+        session_api.of_session_destroy(sess)
+
+
+def test_session_project_roundtrip_preserves_stack_and_options(
+    session_api: ctypes.CDLL,
+    tmp_path: Path,
+):
+    """Save/load roundtrips stack metadata + render options; invalid projects stay isolated."""
+    frames = _make_synthetic_focus_stack(
+        num_frames=2, height=32, width=32, dtype=np.dtype(np.uint8))
+    frame_paths: list[Path] = []
+    for idx, frame in enumerate(frames):
+        p = tmp_path / f"proj_{idx}.tif"
+        tifffile.imwrite(p, frame, photometric="rgb", compression=None)
+        frame_paths.append(p)
+    c_paths, _keep = _make_c_paths(frame_paths)
+
+    opts = OfFuseOptions()
+    assert session_api.of_fuse_options_init_defaults(ctypes.byref(opts)) == OF_STATUS_OK
+    opts.method = OF_METHOD_B
+    opts.radius = 12
+    opts.feather = 2
+    opts.smoothing = 5.5
+    opts.num_threads = 2
+    opts.flags = OF_FUSE_FLAG_MATCH_EXPOSURE
+    opts.align_mode = OF_ALIGN_ECC
+
+    sess = session_api.of_session_create()
+    assert sess is not None
+    loaded = None
+    project = tmp_path / "session.ofproj"
+    try:
+        assert session_api.of_session_set_stack_paths(
+            sess, c_paths, len(frame_paths)) == OF_STATUS_OK
+        defaults = OfFuseOptions()
+        assert session_api.of_session_get_options(sess, ctypes.byref(defaults)) == OF_STATUS_OK
+        assert defaults.struct_size == ctypes.sizeof(OfFuseOptions)
+        assert defaults.method == OF_METHOD_B
+        assert defaults.radius == 8
+        assert defaults.align_mode == OF_ALIGN_NONE
+
+        assert session_api.of_session_start_render(sess, ctypes.byref(opts)) == OF_STATUS_OK
+        rstate = OfSessionRenderState()
+        assert session_api.of_session_wait_render(sess, -1, ctypes.byref(rstate)) == OF_STATUS_OK
+        assert rstate.state == OF_SESSION_STATE_COMPLETED
+        assert session_api.of_session_save_project(sess, os.fsencode(str(project))) == OF_STATUS_OK
+        assert project.is_file()
+
+        loaded = session_api.of_session_create()
+        assert loaded is not None
+        assert session_api.of_session_load_project(loaded, os.fsencode(str(project))) == OF_STATUS_OK
+        assert session_api.of_session_frame_count(loaded) == len(frame_paths)
+        info = OfTiffInfo()
+        assert session_api.of_session_frame_info(loaded, 0, ctypes.byref(info)) == OF_STATUS_OK
+        assert (info.width, info.height, info.bits_per_sample, info.channels) == (32, 32, 8, 3)
+
+        restored = OfFuseOptions()
+        assert session_api.of_session_get_options(loaded, ctypes.byref(restored)) == OF_STATUS_OK
+        assert restored.struct_size == ctypes.sizeof(OfFuseOptions)
+        assert restored.method == opts.method
+        assert restored.radius == opts.radius
+        assert restored.feather == opts.feather
+        assert restored.smoothing == opts.smoothing
+        assert restored.num_threads == opts.num_threads
+        assert restored.flags == opts.flags
+        assert restored.align_mode == opts.align_mode
+        assert restored.reserved_v11 == 0
+
+        assert session_api.of_session_start_render(loaded, ctypes.byref(restored)) == OF_STATUS_OK
+        assert session_api.of_session_wait_render(loaded, -1, ctypes.byref(rstate)) == OF_STATUS_OK
+        assert rstate.state == OF_SESSION_STATE_COMPLETED
+
+        corrupt = tmp_path / "corrupt.ofproj"
+        corrupt.write_text("NOT A PROJECT\n", encoding="utf-8")
+        assert session_api.of_session_load_project(loaded, os.fsencode(str(corrupt))) == OF_STATUS_IO_ERROR
+        assert session_api.of_session_frame_count(loaded) == len(frame_paths)
+        assert session_api.of_session_get_options(loaded, ctypes.byref(restored)) == OF_STATUS_OK
+        assert restored.radius == opts.radius
+        assert session_api.of_session_load_project(
+            loaded, os.fsencode(str(tmp_path / "missing.ofproj"))) == OF_STATUS_IO_ERROR
+    finally:
+        session_api.of_session_destroy(loaded)
         session_api.of_session_destroy(sess)
 
 
@@ -780,12 +871,16 @@ def test_session_error_handling_and_gpu_discovery_abi(
 
     info = OfTiffInfo()
     rstate = OfSessionRenderState()
+    opts = OfFuseOptions()
     assert session_api.of_session_set_stack_paths(None, None, 0) == OF_STATUS_INVALID_ARG
     assert session_api.of_session_frame_info(None, 0, ctypes.byref(info)) == OF_STATUS_INVALID_ARG
     assert session_api.of_session_start_render(None, None) == OF_STATUS_INVALID_ARG
     assert session_api.of_session_get_render_state(None, ctypes.byref(rstate)) == OF_STATUS_INVALID_ARG
     assert session_api.of_session_wait_render(None, 0, ctypes.byref(rstate)) == OF_STATUS_INVALID_ARG
     assert session_api.of_session_export_output_tiff(None, b"out.tif") == OF_STATUS_INVALID_ARG
+    assert session_api.of_session_save_project(None, b"out.ofproj") == OF_STATUS_INVALID_ARG
+    assert session_api.of_session_load_project(None, b"in.ofproj") == OF_STATUS_INVALID_ARG
+    assert session_api.of_session_get_options(None, ctypes.byref(opts)) == OF_STATUS_INVALID_ARG
 
     sess = session_api.of_session_create()
     assert sess is not None
@@ -795,6 +890,9 @@ def test_session_error_handling_and_gpu_discovery_abi(
         assert session_api.of_session_frame_info(sess, 0, ctypes.byref(info)) == OF_STATUS_INVALID_ARG
         assert session_api.of_session_set_stack_paths(sess, None, 2) == OF_STATUS_INVALID_ARG
         assert session_api.of_session_set_stack_paths(sess, None, -1) == OF_STATUS_INVALID_ARG
+        assert session_api.of_session_save_project(sess, None) == OF_STATUS_INVALID_ARG
+        assert session_api.of_session_load_project(sess, None) == OF_STATUS_INVALID_ARG
+        assert session_api.of_session_get_options(sess, None) == OF_STATUS_INVALID_ARG
 
         # Corrupt / unsupported TIFFs rejected cleanly without mutating session
         corrupt = tmp_path / "bad.tif"
@@ -840,4 +938,4 @@ def test_session_error_handling_and_gpu_discovery_abi(
                     exported.add(sym_name)
                 assert not sym_name.startswith("_Z"), f"leaked C++ symbol: {line}"
         assert exported == EXPECTED_EXPORTED_SYMBOLS
-        assert len(exported) == 39
+        assert len(exported) == len(EXPECTED_EXPORTED_SYMBOLS)
