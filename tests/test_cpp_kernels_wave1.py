@@ -595,6 +595,83 @@ def test_exposure_matched_strip_matches_fallback(monkeypatch, dtype, shape):
         assert np.array_equal(native[..., 3], strip[..., 3])
 
 
+@pytest.mark.parametrize("shape", [(17, 23), (17, 23, 1), (17, 23, 2), (17, 23, 3), (17, 23, 4)])
+@pytest.mark.parametrize("gain", [0.37, 1.37, 2.9])
+def test_exposure_matched_strip_float32_matches_fallback(monkeypatch, shape, gain):
+    from core import _source_frame_exposure
+    rng = _rng(shape[-1] * 17 + int(gain * 10))
+    strip = rng.uniform(-40.0, 420.0, shape).astype(np.float32)
+    if len(shape) == 3 and shape[-1] == 4:
+        strip[..., 3] = rng.uniform(-10.0, 300.0, shape[:2]).astype(np.float32)
+    native = _source_frame_exposure._matched_strip(strip, gain)
+    destination = np.empty_like(strip)
+    native_out = _source_frame_exposure._matched_strip(strip, gain, out=destination)
+    assert native_out is destination and np.array_equal(native_out, native)
+    _disable_native(monkeypatch)
+    fallback = _source_frame_exposure._matched_strip(strip, gain)
+    assert np.array_equal(native, fallback)
+    if len(shape) == 3 and shape[-1] == 4:
+        assert np.array_equal(native[..., 3], strip[..., 3])
+
+
+@pytest.mark.parametrize("dtype,shape", [
+    (np.uint16, (260, 37, 3)), (np.uint8, (130, 7, 4)), (np.float32, (260, 37, 3)),
+])
+def test_exposure_matched_gain_bands_match_fallback(monkeypatch, dtype, shape):
+    from core import _source_frame_exposure
+    rng = _rng(91 + shape[1])
+    if dtype == np.float32:
+        image = rng.uniform(-10.0, 300.0, shape).astype(dtype)
+    else:
+        image = rng.integers(0, np.iinfo(dtype).max + 1, shape, dtype=dtype)
+    if shape[-1] == 4:
+        image[..., 3] = rng.integers(0, np.iinfo(dtype).max + 1, shape[:2], dtype=dtype)
+    assert not _source_frame_exposure._uses_exposure_table(shape, dtype)
+    job = _source_frame_exposure._ExposureGain(1.23, 50.0, None, False)
+    native = job._apply(image, None)
+    _disable_native(monkeypatch)
+    fallback = job._apply(image, None)
+    assert np.array_equal(native, fallback)
+    if shape[-1] == 4:
+        assert np.array_equal(native[..., 3], image[..., 3])
+
+
+def test_exposure_matched_strip_layouts_and_cancel_bands(monkeypatch):
+    from core import _source_frame_exposure, source_frames
+    from core.registration import RegistrationCancelled
+    rng = _rng(1234)
+    base = rng.integers(0, 65536, (37, 53, 3), dtype=np.uint16)
+    destination = np.empty_like(base)
+    assert _source_frame_exposure._matched_strip(base, 1.23, out=destination) is destination
+    with monkeypatch.context() as patch:
+        _disable_native(patch)
+        assert np.array_equal(destination, _source_frame_exposure._matched_strip(base, 1.23))
+
+    strided = base[:, ::-1]
+    native = _source_frame_exposure._matched_strip(strided, 1.23)
+    with monkeypatch.context() as patch:
+        _disable_native(patch)
+        fallback = _source_frame_exposure._matched_strip(strided, 1.23)
+    assert np.array_equal(native, fallback)
+
+    padded = np.empty((37, 53, 6), dtype=np.uint16)
+    view = padded[:, :, :3]
+    _source_frame_exposure._matched_strip(base, 1.23, out=view)
+    np.testing.assert_array_equal(view, destination)
+
+    checks = []
+
+    def cancelled():
+        checks.append(None)
+        return len(checks) > 1
+
+    job = _source_frame_exposure._ExposureGain(1.23, 50.0, cancelled, False)
+    image = np.zeros((260, 37, 3), dtype=np.uint16)
+    with pytest.raises(RegistrationCancelled):
+        job._apply(image, cancelled)
+    assert len(checks) > 1
+
+
 @pytest.mark.parametrize("dtype", [np.uint8, np.uint16, np.float32])
 @pytest.mark.parametrize("gain", [(0.41, 0.93, 1.07), 0.62])
 def test_exposure_normalize_frame_matches_fallback(monkeypatch, dtype, gain):

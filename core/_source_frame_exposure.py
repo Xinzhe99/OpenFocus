@@ -123,10 +123,27 @@ def _matched_strip(strip, gain, *, out=None):
         native = load_native()
     except (ImportError, OSError, RuntimeError, AttributeError, ValueError, TypeError):
         pass
+    direct = (out is not None and out.shape == strip.shape and out.dtype == strip.dtype
+              and out.flags.c_contiguous)
+    if (native is not None and hasattr(native, "of_exposure_matched_rows")
+            and strip.flags.c_contiguous and strip.ndim in (2, 3) and strip.size > 0
+            and (out is None or direct)):
+        tuple_gain = isinstance(gain, tuple)
+        gains = gain if tuple_gain else (gain, gain, gain)
+        if (strip.dtype in (np.uint8, np.uint16) and strip.shape[0] <= 128
+                and (strip.ndim == 2 or strip.shape[2] in (1, 3, 4))
+                and len(gains) == 3 and all(math.isfinite(float(g)) for g in gains)):
+            adjusted = out if direct else np.empty(strip.shape, dtype=strip.dtype)
+            native.of_exposure_matched_rows(strip, adjusted, 0, int(strip.shape[0]), *map(float, gains))
+            return adjusted
+        if (strip.dtype == np.float32 and not tuple_gain and gain != 1.0
+                and math.isfinite(float(gain))):
+            adjusted = out if direct else np.empty(strip.shape, dtype=strip.dtype)
+            g = float(gain)
+            native.of_exposure_matched_rows(strip, adjusted, 0, int(strip.shape[0]), g, g, g)
+            return adjusted
     if native is not None and hasattr(native, "of_exposure_normalize_gain") and strip.flags.c_contiguous and strip.dtype in (np.uint8, np.uint16):
         gains = gain if isinstance(gain, tuple) else (gain, gain, gain)
-        direct = (out is not None and out.shape == strip.shape and out.dtype == strip.dtype
-                  and out.flags.c_contiguous)
         adjusted = out if direct else np.empty(strip.shape, dtype=strip.dtype)
         is_16 = strip.dtype == np.uint16
         native.of_exposure_normalize_gain(

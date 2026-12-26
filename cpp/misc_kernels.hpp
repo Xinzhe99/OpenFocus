@@ -68,6 +68,11 @@ void apply_lut_exchange_red_blue_rows(const ArrayView& image, const ArrayView& l
                                       int64_t start, int64_t stop);
 void apply_lut_bgra_rows(const ArrayView& src, const ArrayView& lut, const ArrayView& dst,
                          int64_t start, int64_t stop);
+// Matched exposure strips: uint8/uint16 apply the normalized 0..255 exposure
+// gain order with channel LUTs and nearest-even rounding; float32 applies a
+// scalar gain and clamps to 0..255 while preserving a fourth alpha channel.
+void exposure_matched_rows(const ArrayView& src, const ArrayView& dst,
+                           int64_t start, int64_t stop, float g0, float g1, float g2);
 void u16_bgr_rev_to_display_u8(const ArrayView& src, const ArrayView& dst,
                                int64_t start, int64_t stop);
 
