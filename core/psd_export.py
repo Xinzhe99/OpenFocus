@@ -70,6 +70,7 @@ PSD_RESOURCE_ICC_PROFILE = 0x040F
 PSD_RESOURCE_EXIF = 1058
 PSD_RESOURCE_XMP = 1060
 _PSD_V1_MAX_U32, _DEFAULT_MASK_MAX_EDGE, _RLE_STRIP_ROWS = 0xFFFFFFFF, 1600, 256
+_PSD_PREFETCH_MAX_PLANE_BYTES = 32 * 1024 * 1024
 CHANNEL_USER_MASK, CHANNEL_ALPHA, CHANNEL_RED, CHANNEL_GREEN, CHANNEL_BLUE = -2, -1, 0, 1, 2
 LAYER_FLAG_VISIBLE, LAYER_FLAG_HIDDEN = 0x00, 0x02
 _MAX_RLE_WORKERS = max(1, min(8, os.cpu_count() or 4))
@@ -196,9 +197,9 @@ def _encode_rle_strip(strip: np.ndarray, cancelled=None, *, count_dtype: str = "
         chunks.append(encoded)
     return counts.tobytes(), b"".join(chunks)
 
-def _encode_rle_plane(plane: np.ndarray, *, executor: Optional[ThreadPoolExecutor] = None,
-                      cancelled=None, count_dtype: str = ">u2") -> Tuple[bytes, Tuple[bytes, ...]]:
-    """Encode one plane as RLE counts plus the ordered packed strips (never joined into one blob)."""
+def _submit_rle_plane(plane: np.ndarray, executor: Optional[ThreadPoolExecutor], cancelled,
+                      count_dtype: str):
+    """Start encoding one plane; return ready (counts, strips) or strip futures."""
     arr = (plane if isinstance(plane, np.ndarray) and plane.dtype == np.uint8 and plane.ndim == 2
            and _native_packbits_encode_rows() is not None
            else np.ascontiguousarray(plane, dtype=np.uint8))
@@ -207,13 +208,24 @@ def _encode_rle_plane(plane: np.ndarray, *, executor: Optional[ThreadPoolExecuto
     if executor is None or height < _RLE_STRIP_ROWS * 2:
         counts, packed = _encode_rle_strip(arr, cancelled=cancelled, count_dtype=count_dtype)
         return counts, (packed,)
-    futures = [executor.submit(_encode_rle_strip, arr[y:y + _RLE_STRIP_ROWS], cancelled, count_dtype=count_dtype)
-               for y in range(0, height, _RLE_STRIP_ROWS)]
+    return [executor.submit(_encode_rle_strip, arr[y:y + _RLE_STRIP_ROWS], cancelled, count_dtype=count_dtype)
+            for y in range(0, height, _RLE_STRIP_ROWS)]
+
+
+def _collect_rle_plane(pending, cancelled=None) -> Tuple[bytes, Tuple[bytes, ...]]:
+    if isinstance(pending, tuple):
+        return pending
     parts = []
-    for fut in futures:
+    for fut in pending:
         _check_cancelled(cancelled)
         parts.append(fut.result())
     return b"".join(c for c, _ in parts), tuple(p for _, p in parts)
+
+
+def _encode_rle_plane(plane: np.ndarray, *, executor: Optional[ThreadPoolExecutor] = None,
+                      cancelled=None, count_dtype: str = ">u2") -> Tuple[bytes, Tuple[bytes, ...]]:
+    """Encode one plane as RLE counts plus the ordered packed strips (never joined into one blob)."""
+    return _collect_rle_plane(_submit_rle_plane(plane, executor, cancelled, count_dtype), cancelled)
 
 def _to_color_uint8(image: np.ndarray, *, rgb: bool) -> Tuple[np.ndarray, Optional[np.ndarray]]:
     disp = to_display_uint8(np.asarray(image))
@@ -568,6 +580,7 @@ def _write_psd_stream(
     layer_metas: Sequence[_StreamingLayerMeta], *, icc_profile: bytes = b"", exif: bytes = b"",
     cancelled=None, progress: Optional[ProgressCallback] = None,
     progress_offset: int = 0, progress_total: Optional[int] = None, large_format: bool = False,
+    prefetch_planes: bool = True,
 ) -> None:
     _check_cancelled(cancelled)
     height, width = comp_rgb.shape[:2]
@@ -620,9 +633,18 @@ def _write_psd_stream(
                 raise ValueError(f"Layer {meta.name!r} plane count mismatch: "
                                  f"expected {len(meta.channel_ids)}, got {len(planes)}")
             layer_ch_lens: list[int] = []
-            for plane in planes:
+            pending = None
+            for plane_idx, plane in enumerate(planes):
                 _check_cancelled(cancelled)
-                counts, strips = _encode_rle_plane(plane, executor=executor, cancelled=cancelled, count_dtype=count_dtype)
+                if pending is None:
+                    pending = _submit_rle_plane(plane, executor, cancelled, count_dtype)
+                next_pending = None
+                if prefetch_planes and plane_idx + 1 < len(planes):
+                    next_plane = planes[plane_idx + 1]
+                    if (getattr(next_plane, "nbytes", 0) <= _PSD_PREFETCH_MAX_PLANE_BYTES
+                            and next_plane.shape[0] >= _RLE_STRIP_ROWS * 2):
+                        next_pending = _submit_rle_plane(next_plane, executor, cancelled, count_dtype)
+                counts, strips = _collect_rle_plane(pending, cancelled)
                 ch_len = 2 + len(counts) + sum(map(len, strips))
                 if not large_format and ch_len > _PSD_V1_MAX_U32:
                     raise ValueError("Layered PSD v1 exceeds 4 GiB limit; please save with the .psb extension")
@@ -632,6 +654,7 @@ def _write_psd_stream(
                     stream.write(strip)
                 layer_ch_lens.append(ch_len)
                 del counts, strips
+                pending = next_pending
             encoded_lengths.append(layer_ch_lens)
             del planes
         layer_info_len, _ = _finish_section(stream, layer_info_start, large_format)
@@ -652,13 +675,23 @@ def _write_psd_stream(
         comp_counts_pos = stream.tell()
         stream.write(b"\x00" * (len(comp_planes) * height * count_bytes_per_row))
         all_comp_counts = bytearray()
-        for plane in comp_planes:
+        pending = None
+        for plane_idx, plane in enumerate(comp_planes):
             _check_cancelled(cancelled)
-            counts, strips = _encode_rle_plane(plane, executor=executor, cancelled=cancelled, count_dtype=count_dtype)
+            if pending is None:
+                pending = _submit_rle_plane(plane, executor, cancelled, count_dtype)
+            next_pending = None
+            if prefetch_planes and plane_idx + 1 < len(comp_planes):
+                next_plane = comp_planes[plane_idx + 1]
+                if (getattr(next_plane, "nbytes", 0) <= _PSD_PREFETCH_MAX_PLANE_BYTES
+                        and next_plane.shape[0] >= _RLE_STRIP_ROWS * 2):
+                    next_pending = _submit_rle_plane(next_plane, executor, cancelled, count_dtype)
+            counts, strips = _collect_rle_plane(pending, cancelled)
             all_comp_counts.extend(counts)
             for strip in strips:
                 stream.write(strip)
             del counts, strips
+            pending = next_pending
         comp_end = stream.tell()
         stream.seek(comp_counts_pos)
         stream.write(all_comp_counts)
