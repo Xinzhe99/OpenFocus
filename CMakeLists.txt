@@ -215,6 +215,8 @@ if(OPENFOCUS_BUILD_NATIVE_GUI)
     cpp/native_gui_i18n.hpp
     cpp/native_gui_profiles.cpp
     cpp/native_gui_profiles.hpp
+    cpp/native_gui_scalebar.cpp
+    cpp/native_gui_scalebar.hpp
     cpp/native_gui_tone.cpp
     cpp/native_gui_tone.hpp
     cpp/native_gui_theme.cpp

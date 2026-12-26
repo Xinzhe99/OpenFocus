@@ -107,6 +107,35 @@ const QHash<QString, QString>& translations() {
             "将当前实时预览保留为已应用的水印叠加。");
         add("Native GUI does not support this watermark project configuration.",
             "原生 GUI 不支持此水印项目配置。");
+        add("Scale Bar...", "比例尺...");
+        add("Reset Scale Bar", "重置比例尺");
+        add("Scale Bar", "比例尺");
+        add("Enable scale bar", "启用比例尺");
+        add("Calibration (µm/px)", "校准（µm/px）");
+        add("Font size (px)", "字体大小 (px)");
+        add("Bold", "粗体");
+        add("Auto", "自动");
+        add("Identity — no scale bar overlay", "恒等 — 无比例尺叠加");
+        add("Preview active — scale bar applies to exports", "预览已启用 — 比例尺将应用于导出");
+        add("Enter a positive calibration to enable the scale bar.",
+            "请输入正的校准值以启用比例尺。");
+        add("Manual calibration in micrometres per pixel; a positive value is required to draw the bar.",
+            "以微米/像素为单位的手动校准；需为正值才能绘制比例尺。");
+        add("Font size in output pixels; 0 selects an automatic size.",
+            "输出像素中的字体大小；0 表示自动选择大小。");
+        add("Add a calibrated scale bar overlay to exported output with live preview.",
+            "为导出输出添加校准比例尺叠加，并支持实时预览。");
+        add("Disable the scale bar and restore unannotated output.",
+            "禁用比例尺并恢复未叠加的输出。");
+        add("Set the scale bar to disabled defaults and restore unannotated exports.",
+            "将比例尺重置为禁用默认值并恢复未叠加的导出。");
+        add("Undo the last scale bar edit.", "撤销上一次比例尺编辑。");
+        add("Discard this dialog's scale bar preview and restore the applied overlay.",
+            "放弃此对话框的比例尺预览并恢复已应用的叠加。");
+        add("Keep the current live preview as the applied scale bar overlay.",
+            "将当前实时预览保留为已应用的比例尺叠加。");
+        add("Native GUI does not support this scale-bar project configuration.",
+            "原生 GUI 不支持此比例尺项目配置。");
         add("Could not write annotated output image.", "无法写入带叠加的输出图像。");
         add("Capture Depth Map (OpenFocus B)", "捕获深度图 (OpenFocus B)");
         add("Depth Map...", "深度图...");
@@ -218,8 +247,8 @@ const QHash<QString, QString>& translations() {
         add("Native GUI does not yet support project label data.",
             "原生 GUI 尚不支持项目标签数据。");
         add("Native GUI does not yet support excluded frames, correction, sharpening, "
-            "sensor cleanup, or scale bars.",
-            "原生 GUI 尚不支持排除帧、校正、锐化、传感器清理或比例尺。");
+            "or sensor cleanup.",
+            "原生 GUI 尚不支持排除帧、校正、锐化或传感器清理。");
         add("Native GUI does not yet support watermark projects.",
             "原生 GUI 尚不支持水印项目。");
         add("Invalid legacy OpenFocus kernel size.", "旧版 OpenFocus 核大小无效。");
