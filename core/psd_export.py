@@ -45,6 +45,22 @@ def _native_packbits_encode_rows():
     native = _native_module()
     return getattr(native, "of_io_packbits_encode_rows", None) if native is not None else None
 
+
+def _native_psd_score():
+    try:
+        native = _native_module()
+    except (ImportError, OSError, RuntimeError, AttributeError, ValueError, TypeError):
+        return None
+    return getattr(native, "of_io_psd_score_rows", None) if native is not None else None
+
+
+def _native_psd_update():
+    try:
+        native = _native_module()
+    except (ImportError, OSError, RuntimeError, AttributeError, ValueError, TypeError):
+        return None
+    return getattr(native, "of_io_psd_winner_update", None) if native is not None else None
+
 PSD_SIGNATURE = b"8BPS"
 PSD_VERSION, PSB_VERSION = 1, 2
 PSD_MAX_DIMENSION, PSB_MAX_DIMENSION = 30000, 300000
@@ -218,11 +234,20 @@ def _valid_mask_from_pixels(frame_arr: np.ndarray, *, cancelled=None) -> Optiona
 def _frame_work_score(work_res_bgr, crop, valid, ox, oy, x1, y1, cw, ch):
     src_bgr, _ = _to_color_uint8(crop, rgb=False)
     work_src = cv2.resize(src_bgr, (cw, ch), interpolation=cv2.INTER_AREA) if src_bgr.shape[:2] != (ch, cw) else src_bgr
-    diff_u8 = cv2.absdiff(work_src, work_res_bgr)
-    score = (diff_u8[..., 0].astype(np.float32) + diff_u8[..., 1] + diff_u8[..., 2]) * np.float32(1.0 / 3.0)
-    lap = np.abs(cv2.Laplacian(cv2.cvtColor(work_src, cv2.COLOR_BGR2GRAY), cv2.CV_32F, ksize=3))
-    np.minimum(lap, np.float32(64.0), out=lap)
-    score -= np.float32(0.05) * lap
+    lap = cv2.Laplacian(cv2.cvtColor(work_src, cv2.COLOR_BGR2GRAY), cv2.CV_32F, ksize=3)
+    if (native_score := _native_psd_score()) is not None:
+        score = np.empty((ch, cw), dtype=np.float32)
+        native_score(work_src, work_res_bgr, lap, score)
+    else:
+        diff_u8 = cv2.absdiff(work_src, work_res_bgr)
+        score = diff_u8[..., 0].astype(np.float32)
+        score += diff_u8[..., 1]
+        score += diff_u8[..., 2]
+        score *= np.float32(1.0 / 3.0)
+        np.abs(lap, out=lap)
+        np.minimum(lap, np.float32(64.0), out=lap)
+        lap *= np.float32(0.05)
+        score -= lap
     if valid is not None:
         v_crop = np.asarray(valid[:y1 - oy, :x1 - ox], dtype=np.uint8)
         v_small = (cv2.resize(v_crop, (cw, ch), interpolation=cv2.INTER_NEAREST) if v_crop.shape != (ch, cw) else v_crop) > 0
@@ -297,9 +322,13 @@ def _compute_winner_map(
             score = _frame_work_score(work_res_bgr[wy0:wy1, wx0:wx1], crop, valid, ox, oy, x1, y1, cw, ch)
             del crop, valid
             region_best = best_score[wy0:wy1, wx0:wx1]
-            better = score < region_best
-            region_best[better] = score[better]
-            work_winner[wy0:wy1, wx0:wx1][better] = i
+            region_winner = work_winner[wy0:wy1, wx0:wx1]
+            if (native_update := _native_psd_update()) is not None:
+                native_update(score, region_best, region_winner, i)
+            else:
+                better = score < region_best
+                region_best[better] = score[better]
+                region_winner[better] = i
         else:
             del frame
         _emit_progress(progress, i + 1, total_p, "masks", f"{i + 1}/{n_frames}")

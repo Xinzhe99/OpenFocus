@@ -44,6 +44,9 @@ ArrayView make_view(const NDArray& arr) {
         view.itemsize = 1;
     } else if (dt == nb::dtype<uint16_t>()) {
         view.itemsize = 2;
+    } else if (dt == nb::dtype<int16_t>()) {
+        view.itemsize = 2;
+        view.is_signed = true;
     } else if (dt == nb::dtype<int32_t>()) {
         view.itemsize = 4;
         view.is_signed = true;
@@ -118,6 +121,25 @@ int64_t of_io_packbits_decode_py(ConstU8ContigArray src, U8ContigArray dst) {
     return io::packbits_decode(src_view, dst_view);
 }
 
+void of_io_psd_score_rows_py(ConstAnyCpuArray src, ConstAnyCpuArray reference,
+                             ConstAnyCpuArray lap, AnyCpuArray out) {
+    const ArrayView sv = make_view(src);
+    const ArrayView rv = make_view(reference);
+    const ArrayView lv = make_view(lap);
+    const ArrayView ov = make_view(out);
+    nb::gil_scoped_release release;
+    io::psd_score_rows(sv, rv, lv, ov);
+}
+
+void of_io_psd_winner_update_py(ConstAnyCpuArray score, AnyCpuArray best, AnyCpuArray winner,
+                                int64_t frame_index) {
+    const ArrayView sv = make_view(score);
+    const ArrayView bv = make_view(best);
+    const ArrayView wv = make_view(winner);
+    nb::gil_scoped_release release;
+    io::psd_winner_update(sv, bv, wv, frame_index);
+}
+
 void of_io_bayer_luma_half_py(
         nb::ndarray<const std::uint16_t, nb::ndim<2>, nb::device::cpu> vis,
         int rr, int rc, int g0r, int g0c, int g1r, int g1c, int br, int bc,
@@ -180,6 +202,10 @@ void register_io_kernels(nb::module_& m) {
     m.def("of_io_png_scanline_opaque", &of_io_png_scanline_opaque_py,
           nb::arg("buf"), nb::arg("offset"), nb::arg("row_bytes"),
           nb::arg("row_idx"), nb::arg("bpp"), nb::arg("sample_bytes"));
+    m.def("of_io_psd_score_rows", &of_io_psd_score_rows_py,
+          nb::arg("src"), nb::arg("reference"), nb::arg("lap"), nb::arg("out"));
+    m.def("of_io_psd_winner_update", &of_io_psd_winner_update_py,
+          nb::arg("score"), nb::arg("best"), nb::arg("winner"), nb::arg("frame_index"));
     m.def("of_io_bayer_luma_half", &of_io_bayer_luma_half_py,
           nb::arg("vis"), nb::arg("rr"), nb::arg("rc"),
           nb::arg("g0r"), nb::arg("g0c"), nb::arg("g1r"), nb::arg("g1c"),

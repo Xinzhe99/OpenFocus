@@ -659,6 +659,130 @@ void bayer_bgr_half(
     }
 }
 
+namespace {
+
+inline float psd_score_value(const std::uint8_t* sp, const std::uint8_t* rp,
+                             int64_t sc, int64_t rc, float lap_value) {
+    const int d0 = std::abs(static_cast<int>(sp[0]) - static_cast<int>(rp[0]));
+    const int d1 = std::abs(static_cast<int>(sp[sc]) - static_cast<int>(rp[rc]));
+    const int d2 = std::abs(static_cast<int>(sp[2 * sc]) - static_cast<int>(rp[2 * rc]));
+    float score = static_cast<float>(d0);
+    score += static_cast<float>(d1);
+    score += static_cast<float>(d2);
+    score *= static_cast<float>(1.0 / 3.0);
+    float lap = std::fabs(lap_value);
+    lap = lap > 64.0f ? 64.0f : lap;
+    score -= static_cast<float>(0.05) * lap;
+    return score;
+}
+
+}  // namespace
+
+void psd_score_rows(const ArrayView& src, const ArrayView& reference,
+                    const ArrayView& lap, const ArrayView& out) {
+    if (src.ndim != 3 || reference.ndim != 3 || src.shape[2] != 3 || reference.shape[2] != 3
+            || src.itemsize != 1 || reference.itemsize != 1 || src.is_float || reference.is_float
+            || src.is_signed || reference.is_signed || lap.ndim != 2 || out.ndim != 2
+            || lap.itemsize != 4 || out.itemsize != 4 || !lap.is_float || !out.is_float
+            || src.shape[0] != reference.shape[0] || src.shape[1] != reference.shape[1]
+            || src.shape[0] != lap.shape[0] || src.shape[1] != lap.shape[1]
+            || lap.shape[0] != out.shape[0] || lap.shape[1] != out.shape[1]) {
+        throw std::invalid_argument("psd_score_rows expects matching BGR u8 and float32 planes");
+    }
+    const int64_t height = src.shape[0];
+    const int64_t width = src.shape[1];
+    if (height == 0 || width == 0) {
+        return;
+    }
+    const auto* sbase = static_cast<const std::uint8_t*>(src.data);
+    const auto* rbase = static_cast<const std::uint8_t*>(reference.data);
+    const auto* lbase = static_cast<const float*>(lap.data);
+    auto* obase = static_cast<float*>(out.data);
+    const bool packed_src = src.stride[1] == 3 && src.stride[2] == 1;
+    const bool packed_ref = reference.stride[1] == 3 && reference.stride[2] == 1;
+    const bool packed_lap = lap.stride[1] == 1;
+    const bool packed_out = out.stride[1] == 1;
+    if (packed_src && packed_ref && packed_lap && packed_out) {
+        for (int64_t y = 0; y < height; ++y) {
+            const std::uint8_t* sr = sbase + y * src.stride[0];
+            const std::uint8_t* rr = rbase + y * reference.stride[0];
+            const float* lr = lbase + y * lap.stride[0];
+            float* orow = obase + y * out.stride[0];
+            for (int64_t x = 0; x < width; ++x) {
+                const int64_t off = x * 3;
+                const float lapv = lr[x];
+                float score = static_cast<float>(std::abs(static_cast<int>(sr[off]) - static_cast<int>(rr[off])));
+                score += static_cast<float>(std::abs(static_cast<int>(sr[off + 1]) - static_cast<int>(rr[off + 1])));
+                score += static_cast<float>(std::abs(static_cast<int>(sr[off + 2]) - static_cast<int>(rr[off + 2])));
+                score *= static_cast<float>(1.0 / 3.0);
+                float l = std::fabs(lapv);
+                l = l > 64.0f ? 64.0f : l;
+                score -= static_cast<float>(0.05) * l;
+                orow[x] = score;
+            }
+        }
+        return;
+    }
+    for (int64_t y = 0; y < height; ++y) {
+        const std::uint8_t* sr = sbase + y * src.stride[0];
+        const std::uint8_t* rr = rbase + y * reference.stride[0];
+        const float* lr = lbase + y * lap.stride[0];
+        float* orow = obase + y * out.stride[0];
+        for (int64_t x = 0; x < width; ++x) {
+            orow[x * out.stride[1]] = psd_score_value(
+                sr + x * src.stride[1], rr + x * reference.stride[1],
+                src.stride[2], reference.stride[2], lr[x * lap.stride[1]]);
+        }
+    }
+}
+
+namespace {
+
+template <typename WinnerT>
+void psd_winner_update_typed(const ArrayView& score, const ArrayView& best,
+                             const ArrayView& winner, int64_t frame_index) {
+    const int64_t height = score.shape[0];
+    const int64_t width = score.shape[1];
+    const auto* sbase = static_cast<const float*>(score.data);
+    auto* bbase = static_cast<float*>(best.data);
+    auto* wbase = static_cast<WinnerT*>(winner.data);
+    for (int64_t y = 0; y < height; ++y) {
+        const float* sr = sbase + y * score.stride[0];
+        float* br = bbase + y * best.stride[0];
+        WinnerT* wr = wbase + y * winner.stride[0];
+        for (int64_t x = 0; x < width; ++x) {
+            const float value = sr[x * score.stride[1]];
+            const int64_t boff = x * best.stride[1];
+            const float current = br[boff];
+            if (value < current) {
+                br[boff] = value;
+                wr[x * winner.stride[1]] = static_cast<WinnerT>(frame_index);
+            }
+        }
+    }
+}
+
+}  // namespace
+
+void psd_winner_update(const ArrayView& score, const ArrayView& best,
+                       const ArrayView& winner, int64_t frame_index) {
+    if (score.ndim != 2 || best.ndim != 2 || winner.ndim != 2
+            || score.shape[0] != best.shape[0] || score.shape[1] != best.shape[1]
+            || score.shape[0] != winner.shape[0] || score.shape[1] != winner.shape[1]
+            || score.itemsize != 4 || best.itemsize != 4 || !score.is_float || !best.is_float
+            || !winner.is_signed || (winner.itemsize != 2 && winner.itemsize != 4)) {
+        throw std::invalid_argument("psd_winner_update expects matching float32 score/best and int16/int32 winner planes");
+    }
+    if (score.shape[0] == 0 || score.shape[1] == 0) {
+        return;
+    }
+    if (winner.itemsize == 2) {
+        psd_winner_update_typed<int16_t>(score, best, winner, frame_index);
+    } else {
+        psd_winner_update_typed<int32_t>(score, best, winner, frame_index);
+    }
+}
+
 void xtrans_luma_half(
         const ArrayView& vis, const ArrayView& colors_6x6,
         double blk_r, double blk_g, double blk_b,
