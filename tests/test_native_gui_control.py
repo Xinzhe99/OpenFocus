@@ -59,14 +59,31 @@ def test_native_gui_control_handshake_status_and_errors(tmp_path: Path):
     env["OPENFOCUS_CONTROL_FILE"] = str(discovery)
     env["OPENFOCUS_DATA_DIR"] = str(tmp_path / "data")
     env["OPENFOCUS_NATIVE_GUI_SETTINGS"] = str(tmp_path / "settings")
-    env.setdefault("QT_QPA_PLATFORM", "offscreen")
-    # pytest's shared Qt fixture prepends PyQt's Qt runtime to PATH; prefer the
-    # runtime matching QT_PLUGIN_PATH (and therefore the native build) instead.
-    plugin_path = env.get("QT_PLUGIN_PATH", "")
-    if plugin_path:
-        qt_bin = Path(plugin_path).parent / "bin"
-        if qt_bin.is_dir():
-            env["PATH"] = str(qt_bin) + os.pathsep + env.get("PATH", "")
+    platforms = executable.parent / "platforms"
+    if (executable.parent / "Qt6Core.dll").is_file() and platforms.is_dir():
+        # Use the Qt runtime matching the native build instead of a PyQt6
+        # runtime that pytest may have put on PATH.
+        env["PATH"] = str(executable.parent) + os.pathsep + env.get("PATH", "")
+        runtime_dir = executable.parent
+        if not (runtime_dir / "Qt6Network.dll").is_file():
+            core = (runtime_dir / "Qt6Core.dll").read_bytes()
+            for candidate in sorted((Path(__file__).resolve().parents[1] / ".tmp" / "qt6").glob("*/*/bin")):
+                if ((candidate / "Qt6Network.dll").is_file()
+                        and (candidate / "Qt6Core.dll").is_file()
+                        and (candidate / "Qt6Core.dll").read_bytes() == core):
+                    runtime_dir = candidate
+                    break
+            env["PATH"] = str(runtime_dir) + os.pathsep + env["PATH"]
+        env["QT_PLUGIN_PATH"] = str(executable.parent)
+        env["QT_QPA_PLATFORM_PLUGIN_PATH"] = str(platforms)
+        env["QT_QPA_PLATFORM"] = "offscreen" if (platforms / "qoffscreen.dll").is_file() else "windows"
+    else:
+        env.setdefault("QT_QPA_PLATFORM", "offscreen")
+        plugin_path = env.get("QT_PLUGIN_PATH", "")
+        if plugin_path:
+            qt_bin = Path(plugin_path).parent / "bin"
+            if qt_bin.is_dir():
+                env["PATH"] = str(qt_bin) + os.pathsep + env.get("PATH", "")
     process = subprocess.Popen(
         [str(executable), "--control", "--socket", socket_name, str(stack)],
         env=env, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE,
