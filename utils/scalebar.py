@@ -63,6 +63,9 @@ def _calibration_from_tags(desc, xres, resunit) -> Optional[float]:
                     return hit
             except ValueError:
                 pass
+    from core._microscope_tiff import extract_microscope_calibration_um_from_desc
+    if (hit := extract_microscope_calibration_um_from_desc(str(desc or ""))) is not None:
+        return hit
     if not xres or xres <= 0:
         return None
     if "ImageJ=" in desc:
@@ -94,14 +97,24 @@ def _read_dng_calibration_tags(path: str):
 def detect_px_size_um(path: str) -> Optional[float]:
     """Read µm/px from a TIFF or TIFF-based DNG's microscopy metadata."""
     ext = os.path.splitext(path)[1].lower()
-    if ext not in (".tif", ".tiff", ".dng"):
+    if ext not in (".tif", ".tiff", ".tf2", ".tf8", ".btf", ".lsm", ".dng"):
         return None
+    tags = None
     try:
         tags = _read_dng_calibration_tags(path) if ext == ".dng" else _read_tiff_calibration_tags(path)
     except Exception:
         _logger.debug("Scalebar calibration tags unreadable", exc_info=True)
+    if tags is not None:
+        if (hit := _calibration_from_tags(*tags)) is not None:
+            return hit
+    try:
+        import tifffile
+        from core._microscope_tiff import extract_microscope_calibration_um_from_tiff
+        with tifffile.TiffFile(path) as tif:
+            return extract_microscope_calibration_um_from_tiff(tif)
+    except Exception:
+        _logger.debug("Scalebar microscope calibration unreadable", exc_info=True)
         return None
-    return _calibration_from_tags(*tags)
 
 
 def _next_shorter_nice(value: float) -> float:

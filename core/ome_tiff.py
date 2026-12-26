@@ -13,7 +13,7 @@ import tifffile
 from core.filename_template import sanitize_filename_component
 
 OME_SIDECAR_SUFFIX = '.ome.json'
-OME_TIFF_SUFFIXES = frozenset({'.tif', '.tiff', '.tf2', '.tf8', '.btf'})
+OME_TIFF_SUFFIXES = frozenset({'.tif', '.tiff', '.tf2', '.tf8', '.btf', '.lsm'})
 _OME_ANNOTATION_NAMESPACE = 'https://openfocus.app/ome-tiff/group/v1'
 _TIFF_SEGMENT_BUFFER = 4 << 20
 _CM_PER_UNIT = {'m': 100.0, 'cm': 1.0, 'mm': 0.1, 'µm': 1e-4, 'μm': 1e-4,
@@ -137,7 +137,10 @@ def is_ome_tiff(path):
         return False
     try:
         with tifffile.TiffFile(path) as tif:
-            return bool(tif.ome_metadata)
+            if tif.ome_metadata:
+                return True
+            from core._microscope_tiff import is_multidim_microscope_tiff
+            return is_multidim_microscope_tiff(tif, path)
     except (OSError, ValueError):
         return False
 
@@ -201,6 +204,10 @@ def inspect_ome_tiff(path, should_cancel=None):
     with tifffile.TiffFile(path) as tif:
         _check_cancel(should_cancel)
         if not tif.ome_metadata:
+            from core._microscope_tiff import inspect_microscope_tiff
+            detected = inspect_microscope_tiff(tif, path, should_cancel)
+            if detected:
+                return detected
             raise ValueError('The TIFF file does not contain OME metadata')
         root = ElementTree.fromstring(tif.ome_metadata)
         ns = root.tag[:root.tag.rfind('}') + 1]
@@ -220,13 +227,18 @@ def inspect_ome_tiff(path, should_cancel=None):
             if min(sizes.values()) < 1:
                 raise ValueError('OME dimensions must be positive')
             channel_elements = pixels.findall(f'{ns}Channel')
-            samples = int(channel_elements[0].get('SamplesPerPixel', 1)) if channel_elements else 1
-            if (samples not in (1, 3) or sizes['C'] % samples or
-                    any(int(ch.get('SamplesPerPixel', 1)) != samples for ch in channel_elements)):
-                raise ValueError('OME planes must contain either one grayscale or three RGB samples')
-            sizes['C'] //= samples
-            if len(channel_elements) != sizes['C']:
-                raise ValueError('OME channel metadata does not match the channel count')
+            if not channel_elements:
+                samples = 1
+                channel_names = ('',) * sizes['C']
+            else:
+                samples = int(channel_elements[0].get('SamplesPerPixel', 1))
+                if (samples not in (1, 3) or sizes['C'] % samples or
+                        any(int(ch.get('SamplesPerPixel', 1)) != samples for ch in channel_elements)):
+                    raise ValueError('OME planes must contain either one grayscale or three RGB samples')
+                sizes['C'] //= samples
+                if len(channel_elements) != sizes['C']:
+                    raise ValueError('OME channel metadata does not match the channel count')
+                channel_names = tuple(ch.get('Name', '') for ch in channel_elements)
             dtype = {'uint8': np.dtype('uint8'), 'uint16': np.dtype('uint16')}.get(pixels.get('Type'))
             if dtype is None:
                 raise ValueError(f"Unsupported OME pixel type: {pixels.get('Type')}")
@@ -253,7 +265,7 @@ def inspect_ome_tiff(path, should_cancel=None):
                                   and all(idx == page for idx, page in enumerate(mapping)))))
             series.append(OmeSeries(
                 path, index, image.get('Name', ''), sizes['X'], sizes['Y'], sizes['T'],
-                tuple(ch.get('Name', '') for ch in channel_elements), sizes['Z'],
+                channel_names, sizes['Z'],
                 samples, dtype, mapping, strides, physical, image.findtext(f'{ns}AcquisitionDate', ''),
                 _quantity(pixels, 'TimeIncrement', 's'), plane_times, regular_stack))
         if not series:
@@ -282,10 +294,14 @@ def load_ome_group(tif, group, scale_factor, should_cancel=None, *, z_slice=None
     for z, index in z_pairs:
         _check_cancel(should_cancel)
         page = tif.pages[index]
+        multi_channel = (series.samples == 1 and page.samplesperpixel > 1 and
+                         page.samplesperpixel == len(series.channels))
+        allowed_photo = (0, 1) if series.samples == 1 else (2,)
         if (is_tiff_auxiliary_page(page, primary, page_index=index) or page.imagedepth != 1 or page.dtype != series.dtype or
-                page.samplesperpixel != series.samples or
+                (page.samplesperpixel != series.samples and not multi_channel) or
                 (page.imagewidth, page.imagelength) != (series.width, series.height) or
-                int(page.photometric) not in ((0, 1) if series.samples == 1 else (2,))):
+                (int(page.photometric) not in allowed_photo and
+                 not (multi_channel and int(page.photometric) in (0, 1, 2)))):
             raise ValueError(f'TIFF page {index + 1} does not match its OME plane metadata')
         if any(o + s > tif.filehandle.size for o, s in zip(page.dataoffsets, page.databytecounts)):
             raise ValueError(f'TIFF page {index + 1} is truncated')
@@ -294,7 +310,10 @@ def load_ome_group(tif, group, scale_factor, should_cancel=None, *, z_slice=None
         if current_orientation not in range(1, 9) or (orientation is not None and current_orientation != orientation):
             raise ValueError('TIFF plane orientations differ within the OME Z group')
         orientation = current_orientation
-        layout = _stored_tiff_layout(page)
+        bits = page.bitspersample if isinstance(page.bitspersample, (int, np.integer)) else 0
+        invert_max = ((1 << int(bits)) - 1 if series.dtype == np.uint16 and int(bits) in (10, 12, 14)
+                      else np.iinfo(series.dtype).max)
+        layout = None if multi_channel else _stored_tiff_layout(page)
         if layout is not None:
             require_memory(page.nbytes * 2)
         else:
@@ -309,13 +328,33 @@ def load_ome_group(tif, group, scale_factor, should_cancel=None, *, z_slice=None
                 image = page.asarray(maxworkers=1, buffersize=_TIFF_SEGMENT_BUFFER)
             except (KeyError, ImportError) as exc:
                 raise ValueError(f'TIFF page {index + 1} requires an unavailable TIFF codec: {exc}') from exc
-            if series.samples == 3:
+            if multi_channel:
+                channel = group.channel_index
+                if int(page.planarconfig) == 2:
+                    if image.ndim == 3 and image.shape[0] == page.samplesperpixel:
+                        image = np.ascontiguousarray(image[channel])
+                    else:
+                        raise ValueError(f'TIFF page {index + 1} has an unexpected multi-channel layout')
+                elif (image.ndim == 3 and image.shape[:2] == (series.height, series.width) and
+                      image.shape[2] == page.samplesperpixel):
+                    image = np.ascontiguousarray(image[:, :, channel])
+                elif (image.ndim == 3 and image.shape[0] == page.samplesperpixel and
+                      image.shape[1:] == (series.height, series.width)):
+                    image = np.ascontiguousarray(image[channel])
+                else:
+                    raise ValueError(f'TIFF page {index + 1} has an unexpected multi-channel layout')
+                if int(page.photometric) == 0:
+                    np.subtract(invert_max, image, out=image)
+            elif series.samples == 3:
                 if int(page.planarconfig) == 2:
                     image = np.moveaxis(image, 0, -1)
                 image = cv2.cvtColor(image, cv2.COLOR_RGB2BGR)
             elif int(page.photometric) == 0:
-                np.subtract(np.iinfo(series.dtype).max, image, out=image)
+                np.subtract(invert_max, image, out=image)
             image = _orient_tiff_pixels(page, image)
+        if series.dtype == np.uint16 and page.dtype == np.uint16 and int(bits) in (10, 12, 14):
+            scaled = image.astype(np.float32) * (65535.0 / ((1 << int(bits)) - 1))
+            image = np.rint(scaled).clip(0, 65535).astype(np.uint16)
         _check_cancel(should_cancel)
         image = _downscale_page(image, scale_factor)
         frames.append((series.source, store_frame(image), None, f'{group_name}_Z{z + 1:03d}.tif', b''))
