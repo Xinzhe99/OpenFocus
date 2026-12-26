@@ -1933,7 +1933,16 @@ int main(int argc, char** argv) {
     QCoreApplication::setApplicationName(QString("OpenFocus"));
     MainWindow window(settings_file());
     const QStringList args = QCoreApplication::arguments();
-    if (window.runSmoke(args) || window.runShot(args)) return 0;
+    const bool runSmoke = args.contains(QString("--smoke"));
+    const bool runShot = args.contains(QString("--shot"));
+    if (runSmoke || runShot) {
+        QTimer::singleShot(0, &window, [&window, args, runSmoke, runShot]() {
+            if (runSmoke && window.runSmoke(args)) return;
+            if (runShot && window.runShot(args)) return;
+            QCoreApplication::exit(2);
+        });
+        return app.exec();
+    }
     QStringList inputs;
     for (int i = 1; i < args.size(); ++i) {
         if (!args.at(i).startsWith(QString("-"))) inputs.append(args.at(i));
