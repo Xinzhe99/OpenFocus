@@ -683,10 +683,19 @@ def _detail_energy_half(gray_u8: np.ndarray) -> np.ndarray:
     hh, hw = max(1, h // 2), max(1, w // 2)
     y0, x0 = np.arange(hh) * 2, np.arange(hw) * 2
     y1, x1 = np.minimum(y0 + 1, h - 1), np.minimum(x0 + 1, w - 1)
-    g = gray_u8.astype(np.float32)
-    samples = (g[y0[:, None], x0[None, :]], g[y0[:, None], x1[None, :]], g[y1[:, None], x0[None, :]], g[y1[:, None], x1[None, :]])
-    mean = sum(samples) * np.float32(0.25)
-    energy = sum(np.abs(v - mean) / (np.maximum(v, mean) + np.float32(25.5)) for v in samples) * np.float32(0.25)
+    try:
+        from core._native import load_native
+        native = getattr(load_native(), "of_lp_detail_energy_half", None) if type(gray_u8) is np.ndarray and gray_u8.size and gray_u8.dtype == np.uint8 and gray_u8.dtype.isnative else None
+        energy = np.empty((hh, hw), dtype=np.float32) if native is not None else None
+        if native is not None:
+            native(gray_u8, energy)
+    except (ImportError, OSError, RuntimeError, AttributeError, ValueError, TypeError):
+        energy = None
+    if energy is None:
+        g = gray_u8.astype(np.float32)
+        samples = (g[y0[:, None], x0[None, :]], g[y0[:, None], x1[None, :]], g[y1[:, None], x0[None, :]], g[y1[:, None], x1[None, :]])
+        mean = sum(samples) * np.float32(0.25)
+        energy = sum(np.abs(v - mean) / (np.maximum(v, mean) + np.float32(25.5)) for v in samples) * np.float32(0.25)
     return np.clip(cv2.blur(energy, (5, 5), borderType=cv2.BORDER_REFLECT_101) * np.float32(65535.0), 0.0, 65535.0).astype(np.uint16)
 
 

@@ -39,4 +39,9 @@ void gather_normalized_detail_band(const LpView& fine, const LpView& coarse, con
 // so the native path mirrors the NumPy float32 operation order exactly.
 void weber_response(const LpView& gray, const LpView& expected, const LpView& out);
 
+// Half-resolution 2x2 Weber detail energy from uint8 gray:
+// mean of the four samples, mean of |v - mean| / (max(v, mean) + 25.5),
+// both float32 in the reference reduction order. The 5x5 blur stays in Python.
+void detail_energy_half(const LpView& gray, const LpView& out);
+
 }  // namespace openfocus::lp

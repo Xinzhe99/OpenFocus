@@ -133,6 +133,68 @@ void weber_response_typed(const LpView& gray, const LpView& expected, const LpVi
 
 }  // namespace
 
+// --------------------------------------------------------------------------
+// of_lp_detail_energy_half: 2x2 Weber detail energy on a half-resolution grid.
+// The addition order matches Python's left-to-right sum() of the four float32
+// samples, so the float32 energy plane is bit-identical before cv2.blur.
+// --------------------------------------------------------------------------
+
+namespace {
+
+inline float detail_energy_term(float value, float mean) {
+    return std::fabs(value - mean) / (std::max(value, mean) + 25.5f);
+}
+
+template <typename Gray, typename Out>
+void detail_energy_half_typed(const LpView& gray, const LpView& out) {
+    const int64_t h = gray.shape[0], w = gray.shape[1];
+    const int64_t out_h = std::max<int64_t>(1, h / 2), out_w = std::max<int64_t>(1, w / 2);
+    const Gray* gbase = static_cast<const Gray*>(gray.data);
+    Out* obase = static_cast<Out*>(out.data);
+    const int64_t gs0 = gray.stride[0], gs1 = gray.stride[1];
+    const int64_t os0 = out.stride[0], os1 = out.stride[1];
+    for (int64_t oy = 0; oy < out_h; ++oy) {
+        const int64_t y0 = std::min(2 * oy, h - 1);
+        const int64_t y1 = std::min(y0 + 1, h - 1);
+        const Gray* r0 = gbase + y0 * gs0;
+        const Gray* r1 = gbase + y1 * gs0;
+        Out* orow = obase + oy * os0;
+        for (int64_t ox = 0; ox < out_w; ++ox) {
+            const int64_t x0 = std::min(2 * ox, w - 1);
+            const int64_t x1 = std::min(x0 + 1, w - 1);
+            const float s0 = static_cast<float>(r0[x0 * gs1]);
+            const float s1 = static_cast<float>(r0[x1 * gs1]);
+            const float s2 = static_cast<float>(r1[x0 * gs1]);
+            const float s3 = static_cast<float>(r1[x1 * gs1]);
+            const float mean = (((s0 + s1) + s2) + s3) * 0.25f;
+            const float t0 = detail_energy_term(s0, mean);
+            const float t1 = detail_energy_term(s1, mean);
+            const float t2 = detail_energy_term(s2, mean);
+            const float t3 = detail_energy_term(s3, mean);
+            orow[ox * os1] = static_cast<Out>((((t0 + t1) + t2) + t3) * 0.25f);
+        }
+    }
+}
+
+}  // namespace
+
+void detail_energy_half(const LpView& gray, const LpView& out) {
+    require_ndim(gray, 2, "gray");
+    require_ndim(out, 2, "out");
+    if (kind_of(gray) != kU8 || kind_of(out) != kF32) {
+        throw std::invalid_argument("detail_energy_half requires uint8 gray and float32 out");
+    }
+    const int64_t h = gray.shape[0], w = gray.shape[1];
+    if (h <= 0 || w <= 0) {
+        throw std::invalid_argument("detail_energy_half requires a non-empty gray plane");
+    }
+    const int64_t out_h = std::max<int64_t>(1, h / 2), out_w = std::max<int64_t>(1, w / 2);
+    if (out.shape[0] != out_h || out.shape[1] != out_w) {
+        throw std::invalid_argument("detail_energy_half output shape must be half-resolution");
+    }
+    detail_energy_half_typed<std::uint8_t, float>(gray, out);
+}
+
 void weber_response(const LpView& gray, const LpView& expected, const LpView& out) {
     require_ndim(gray, 2, "gray");
     require_ndim(expected, 2, "expected");
