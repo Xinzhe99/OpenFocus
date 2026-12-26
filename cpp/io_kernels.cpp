@@ -420,6 +420,7 @@ std::pair<std::vector<std::uint8_t>, std::vector<std::uint8_t>> packbits_encode_
     const int64_t height = src.shape[0];
     const int64_t width = src.shape[1];
     const int64_t row_stride = src.stride[0];
+    const int64_t element_step = src.stride[1];
     const std::uint8_t* base = static_cast<const std::uint8_t*>(src.data);
     std::vector<std::uint8_t> counts;
     std::vector<std::uint8_t> packed;
@@ -430,15 +431,26 @@ std::pair<std::vector<std::uint8_t>, std::vector<std::uint8_t>> packbits_encode_
         counts.assign(static_cast<size_t>(height) * static_cast<size_t>(count_bytes), 0u);
         return {std::move(counts), std::move(packed)};
     }
-    if (src.stride[1] != 1) {
-        throw std::invalid_argument("packbits_encode_rows requires contiguous rows");
+    if (element_step == 0) {
+        throw std::invalid_argument("packbits_encode_rows requires non-zero element stride");
     }
     counts.reserve(static_cast<size_t>(height) * static_cast<size_t>(count_bytes));
     packed.reserve(static_cast<size_t>(height) * static_cast<size_t>(width + width / 128 + 2));
     std::vector<std::uint8_t> row_out;
+    std::vector<std::uint8_t> row_in;
+    if (element_step != 1) {
+        row_in.resize(static_cast<size_t>(width));
+    }
     for (int64_t y = 0; y < height; ++y) {
         row_out.clear();
-        packbits_encode_into(base + y * row_stride, width, row_out);
+        const std::uint8_t* row = base + y * row_stride;
+        if (element_step != 1) {
+            for (int64_t x = 0; x < width; ++x) {
+                row_in[static_cast<size_t>(x)] = row[x * element_step];
+            }
+            row = row_in.data();
+        }
+        packbits_encode_into(row, width, row_out);
         const uint64_t encoded_len = row_out.size();
         if (count_bytes == 2 && encoded_len > 0xFFFFu) {
             throw std::overflow_error("PackBits row encoded length exceeds uint16 count");

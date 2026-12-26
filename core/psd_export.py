@@ -159,7 +159,8 @@ def packbits_decode(data: bytes | bytearray | memoryview, expected_length: Optio
     return bytes(out[:expected_length] if expected_length is not None else out)
 
 def _encode_rle_strip(strip: np.ndarray, cancelled=None, *, count_dtype: str = ">u2") -> Tuple[bytes, bytes]:
-    arr = np.ascontiguousarray(strip, dtype=np.uint8)
+    arr = (strip if isinstance(strip, np.ndarray) and strip.dtype == np.uint8 and strip.ndim == 2
+           else np.ascontiguousarray(strip, dtype=np.uint8))
     h = arr.shape[0]
     if h == 0:
         return np.empty(0, dtype=count_dtype).tobytes(), b""
@@ -182,7 +183,9 @@ def _encode_rle_strip(strip: np.ndarray, cancelled=None, *, count_dtype: str = "
 def _encode_rle_plane(plane: np.ndarray, *, executor: Optional[ThreadPoolExecutor] = None,
                       cancelled=None, count_dtype: str = ">u2") -> Tuple[bytes, Tuple[bytes, ...]]:
     """Encode one plane as RLE counts plus the ordered packed strips (never joined into one blob)."""
-    arr = np.ascontiguousarray(plane, dtype=np.uint8)
+    arr = (plane if isinstance(plane, np.ndarray) and plane.dtype == np.uint8 and plane.ndim == 2
+           and _native_packbits_encode_rows() is not None
+           else np.ascontiguousarray(plane, dtype=np.uint8))
     if (height := arr.shape[0]) == 0:
         return b"", ()
     if executor is None or height < _RLE_STRIP_ROWS * 2:
