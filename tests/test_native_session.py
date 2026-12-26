@@ -1,4 +1,4 @@
-"""End-to-end tests for C++17 NativeSession, C11 ABI v1.3.0 (of_session_* & of_gpu_*)."""
+"""End-to-end tests for C++17 NativeSession, C11 ABI v1.4.0 (of_session_* & of_gpu_*)."""
 from __future__ import annotations
 
 import ctypes
@@ -76,6 +76,17 @@ class OfSessionRenderState(ctypes.Structure):
         ("stage", ctypes.c_char * 32),
         ("last_error", ctypes.c_char * 256),
         ("elapsed_ms", ctypes.c_double),
+    ]
+
+
+class OfDepthInfo(ctypes.Structure):
+    _fields_ = [
+        ("struct_size", ctypes.c_uint32),
+        ("available", ctypes.c_int32),
+        ("width", ctypes.c_int32),
+        ("height", ctypes.c_int32),
+        ("frame_count", ctypes.c_int32),
+        ("reserved", ctypes.c_uint32),
     ]
 
 
@@ -201,6 +212,28 @@ def _bind_session_c_api(lib_path: Path) -> ctypes.CDLL:
     lib.of_session_get_options.argtypes = [ctypes.c_void_p, ctypes.POINTER(OfFuseOptions)]
     lib.of_session_get_options.restype = ctypes.c_int
 
+    lib.of_session_set_depth_capture.argtypes = [ctypes.c_void_p, ctypes.c_int32]
+    lib.of_session_set_depth_capture.restype = ctypes.c_int
+
+    lib.of_session_get_depth_capture.argtypes = [ctypes.c_void_p, ctypes.POINTER(ctypes.c_int32)]
+    lib.of_session_get_depth_capture.restype = ctypes.c_int
+
+    lib.of_session_get_depth_info.argtypes = [ctypes.c_void_p, ctypes.POINTER(OfDepthInfo)]
+    lib.of_session_get_depth_info.restype = ctypes.c_int
+
+    lib.of_session_copy_depth_normalized.argtypes = [
+        ctypes.c_void_p, ctypes.POINTER(ctypes.c_float), ctypes.c_int64
+    ]
+    lib.of_session_copy_depth_normalized.restype = ctypes.c_int
+
+    lib.of_session_render_depth_bgra.argtypes = [
+        ctypes.c_void_p, ctypes.c_void_p, ctypes.c_int64, ctypes.c_int32
+    ]
+    lib.of_session_render_depth_bgra.restype = ctypes.c_int
+
+    lib.of_session_export_depth_png.argtypes = [ctypes.c_void_p, ctypes.c_char_p]
+    lib.of_session_export_depth_png.restype = ctypes.c_int
+
     lib.of_gpu_opencl_available.argtypes = []
     lib.of_gpu_opencl_available.restype = ctypes.c_int
 
@@ -280,7 +313,7 @@ int main(int argc, char** argv) {
         fprintf(stderr, "usage: c11_session_consumer <stack_dir> <out.tif>\n");
         return 2;
     }
-    if (strcmp(of_c_api_version(), "1.3.0") != 0) {
+    if (strcmp(of_c_api_version(), "1.4.0") != 0) {
         fprintf(stderr, "unexpected api version: %s\n", of_c_api_version());
         return 3;
     }
@@ -1045,3 +1078,97 @@ def test_session_error_handling_and_gpu_discovery_abi(
                 assert not sym_name.startswith("_Z"), f"leaked C++ symbol: {line}"
         assert exported == EXPECTED_EXPORTED_SYMBOLS
         assert len(exported) == len(EXPECTED_EXPORTED_SYMBOLS)
+
+
+def test_session_depth_capture_preview_and_export(session_api: ctypes.CDLL, tmp_path: Path):
+    """Optional OpenFocus B depth capture exposes normalized, Turbo BGRA, and PNG depth."""
+    frames = _make_synthetic_focus_stack(num_frames=4, height=64, width=80, dtype=np.dtype(np.uint8))
+    paths: list[Path] = []
+    for idx, frame in enumerate(frames):
+        path = tmp_path / f"depth_{idx}.tif"
+        tifffile.imwrite(path, frame, photometric="rgb", compression=None)
+        paths.append(path)
+    c_paths, _keep = _make_c_paths(paths)
+
+    opts = OfFuseOptions()
+    assert session_api.of_fuse_options_init_defaults(ctypes.byref(opts)) == OF_STATUS_OK
+    opts.method = OF_METHOD_B
+    sess = session_api.of_session_create()
+    assert sess is not None
+    try:
+        assert session_api.of_session_set_stack_paths(sess, c_paths, len(paths)) == OF_STATUS_OK
+        enabled = ctypes.c_int32(-1)
+        assert session_api.of_session_get_depth_capture(sess, ctypes.byref(enabled)) == OF_STATUS_OK
+        assert enabled.value == 0
+
+        rstate = OfSessionRenderState()
+        assert session_api.of_session_start_render(sess, ctypes.byref(opts)) == OF_STATUS_OK
+        assert session_api.of_session_wait_render(sess, -1, ctypes.byref(rstate)) == OF_STATUS_OK
+        assert rstate.state == OF_SESSION_STATE_COMPLETED
+        info = OfDepthInfo()
+        assert session_api.of_session_get_depth_info(sess, ctypes.byref(info)) == OF_STATUS_OK
+        assert info.struct_size == ctypes.sizeof(OfDepthInfo)
+        assert info.available == 0 and info.width == 0 and info.height == 0
+        normal_png = tmp_path / "normal_depth.png"
+        assert session_api.of_session_export_depth_png(sess, os.fsencode(str(normal_png))) == OF_STATUS_UNSUPPORTED
+        assert not normal_png.exists()
+
+        assert session_api.of_session_set_depth_capture(sess, 1) == OF_STATUS_OK
+        assert session_api.of_session_get_depth_capture(sess, ctypes.byref(enabled)) == OF_STATUS_OK
+        assert enabled.value == 1
+        assert session_api.of_session_start_render(sess, ctypes.byref(opts)) == OF_STATUS_OK
+        assert session_api.of_session_wait_render(sess, -1, ctypes.byref(rstate)) == OF_STATUS_OK
+        assert rstate.state == OF_SESSION_STATE_COMPLETED
+        info = OfDepthInfo()
+        assert session_api.of_session_get_depth_info(sess, ctypes.byref(info)) == OF_STATUS_OK
+        assert info.struct_size == ctypes.sizeof(OfDepthInfo)
+        assert (info.available, info.width, info.height, info.frame_count) == (1, 80, 64, 4)
+
+        normalized = np.empty((64, 80), dtype=np.float32)
+        assert session_api.of_session_copy_depth_normalized(
+            sess,
+            normalized.ctypes.data_as(ctypes.POINTER(ctypes.c_float)),
+            normalized.size,
+        ) == OF_STATUS_OK
+        assert np.isfinite(normalized).all()
+        assert float(normalized.min()) >= 0.0 and float(normalized.max()) <= 1.0
+
+        from utils.colormap import get_lut
+        lut = get_lut("turbo")
+        idx = np.clip(normalized * np.float32(255.0), 0.0, 255.0).astype(np.uint8)
+        expected_bgr = lut[idx]
+        preview = np.empty((64, 80, 4), dtype=np.uint8)
+        assert session_api.of_session_render_depth_bgra(
+            sess, preview.ctypes.data, preview.strides[0], 0
+        ) == OF_STATUS_OK
+        assert np.array_equal(preview[..., :3], expected_bgr)
+        assert np.all(preview[..., 3] == 255)
+        depth_png = tmp_path / "depth.png"
+        assert session_api.of_session_export_depth_png(sess, os.fsencode(str(depth_png))) == OF_STATUS_OK
+        from PIL import Image
+        with Image.open(depth_png) as image:
+            decoded = np.asarray(image.convert("RGB"))
+        assert np.array_equal(decoded, expected_bgr[..., ::-1])
+
+        assert session_api.of_session_set_depth_capture(sess, 0) == OF_STATUS_OK
+        assert session_api.of_session_get_depth_info(sess, ctypes.byref(info)) == OF_STATUS_OK
+        assert info.available == 0
+        assert session_api.of_session_export_depth_png(sess, os.fsencode(str(depth_png))) == OF_STATUS_UNSUPPORTED
+
+        assert session_api.of_session_set_depth_capture(sess, 1) == OF_STATUS_OK
+        opts.method = OF_METHOD_A
+        assert session_api.of_session_start_render(sess, ctypes.byref(opts)) == OF_STATUS_OK
+        assert session_api.of_session_wait_render(sess, -1, ctypes.byref(rstate)) == OF_STATUS_OK
+        assert rstate.state == OF_SESSION_STATE_COMPLETED
+        assert session_api.of_session_get_depth_info(sess, ctypes.byref(info)) == OF_STATUS_OK
+        assert info.available == 0
+        assert session_api.of_session_export_depth_png(sess, os.fsencode(str(depth_png))) == OF_STATUS_UNSUPPORTED
+        assert session_api.of_session_copy_depth_normalized(
+            sess, normalized.ctypes.data_as(ctypes.POINTER(ctypes.c_float)), normalized.size
+        ) == OF_STATUS_UNSUPPORTED
+        assert session_api.of_session_render_depth_bgra(
+            sess, preview.ctypes.data, preview.strides[0], 0
+        ) == OF_STATUS_UNSUPPORTED
+        assert session_api.of_last_error_message()
+    finally:
+        session_api.of_session_destroy(sess)

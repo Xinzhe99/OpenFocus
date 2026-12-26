@@ -89,6 +89,8 @@ struct OutputBuffer {
 
 // Runs pure-C++17 alignment (none/ecc/openfocus) + exposure matching + OpenFocus A/B/C
 // streaming ring fusion over already-inspected TIFF specs.
+// When all three depth output pointers are non-null, OpenFocus B additionally returns
+// its full-resolution focus codes, code scale, and frame count; A/C leave them empty.
 OutputBuffer fuse_tiff_stack_specs(
     const std::vector<openfocus::TiffFrameSpec>& specs,
     uint32_t width,
@@ -96,7 +98,10 @@ OutputBuffer fuse_tiff_stack_specs(
     uint16_t bits_per_sample,
     const FuseOptions& opts,
     const std::function<bool()>& is_cancelled = {},
-    const std::function<void(int, int, const char*)>& on_progress = {}
+    const std::function<void(int, int, const char*)>& on_progress = {},
+    std::vector<uint16_t>* depth_codes = nullptr,
+    uint16_t* depth_scale = nullptr,
+    uint32_t* depth_frame_count = nullptr
 );
 
 enum class RenderState : int32_t {
@@ -114,6 +119,13 @@ struct RenderSnapshot {
     std::string stage;
     std::string last_error;
     double elapsed_ms = 0.0;
+};
+
+struct DepthInfo {
+    bool available = false;
+    uint32_t width = 0;
+    uint32_t height = 0;
+    uint32_t frame_count = 0;
 };
 
 // Thread-safe stateful native session engine managing:
@@ -202,6 +214,25 @@ public:
     void export_output_region_png(
         const std::string& output_path, int32_t x, int32_t y, int32_t width, int32_t height) const;
 
+    // Depth map capture is disabled by default and applies to subsequent renders.
+    // Only OpenFocus B produces depth; disabling capture releases any retained depth.
+    void set_depth_capture(bool enabled);
+    bool depth_capture() const;
+
+    // Returns availability and dimensions of the completed OpenFocus B depth map.
+    DepthInfo depth_info() const;
+
+    // Copies row-major normalized focus positions in [0, 1] as float32 (width * height values).
+    void copy_depth_normalized(float* out_values, int64_t count) const;
+
+    // Renders the full-resolution turbo-colorized depth map into caller-owned BGRA32.
+    // out_stride_bytes == 0 uses tightly packed (width * 4).
+    void render_depth_bgra(
+        uint8_t* out_bgra, int64_t out_stride_bytes, int32_t num_threads = 0) const;
+
+    // Atomically exports the full-resolution turbo-colorized depth map as 8-bit RGB PNG.
+    void export_depth_png(const std::string& output_path) const;
+
     // Atomically saves the loaded stack paths and current render options to a project file.
     void save_project(const std::string& output_path) const;
 
@@ -223,12 +254,23 @@ private:
         size_t bytes = 0;
     };
 
+    struct DepthMap {
+        uint32_t width = 0;
+        uint32_t height = 0;
+        uint32_t frame_count = 0;
+        uint16_t scale = 0;
+        std::vector<uint16_t> codes;
+    };
+
+    std::shared_ptr<const DepthMap> require_depth_map() const;
+
     void run_render_worker(
         std::vector<openfocus::TiffFrameSpec> specs,
         uint32_t width,
         uint32_t height,
         uint16_t bps,
-        FuseOptions opts
+        FuseOptions opts,
+        bool capture_depth
     ) noexcept;
 
     void export_output_region(
@@ -274,6 +316,8 @@ private:
 
     uint64_t output_generation_ = 0;
     std::shared_ptr<const OutputBuffer> output_buffer_;
+    std::shared_ptr<const DepthMap> depth_map_;
+    bool depth_capture_ = false;
 
     mutable std::mutex pyramid_mutex_;
     uint64_t pyramid_generation_ = 0;

@@ -44,6 +44,7 @@ add_library(
   cpp/native_exposure.cpp
   cpp/native_openfocus_align.cpp
   cpp/native_session.cpp
+  cpp/native_session_depth.cpp
   cpp/native_tiff_io.cpp
   cpp/openfocus_ab.cpp
   cpp/openfocus_b_depth.cpp
@@ -189,7 +190,7 @@ if(OPENFOCUS_BUILD_C_API_SHARED)
     C_VISIBILITY_PRESET hidden
     CXX_VISIBILITY_PRESET hidden
     VISIBILITY_INLINES_HIDDEN ON
-    VERSION 1.3.0
+    VERSION 1.4.0
     SOVERSION 1
   )
   add_custom_target(openfocus_c_shared DEPENDS openfocus_c)
@@ -205,6 +206,8 @@ if(OPENFOCUS_BUILD_NATIVE_GUI)
     cpp/native_gui_batch.hpp
     cpp/native_gui_canvas.cpp
     cpp/native_gui_canvas.hpp
+    cpp/native_gui_depth.cpp
+    cpp/native_gui_depth.hpp
     cpp/native_gui_profiles.cpp
     cpp/native_gui_profiles.hpp
     cpp/native_gui_support.hpp

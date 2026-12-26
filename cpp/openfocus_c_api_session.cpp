@@ -481,6 +481,149 @@ OF_API of_status_t of_session_get_options(
     }
 }
 
+OF_API of_status_t of_session_set_depth_capture(
+    of_session_t* session,
+    int32_t enabled
+) {
+    clear_last_error();
+    if (session == nullptr) {
+        set_last_error("of_session_set_depth_capture: session must not be NULL");
+        return OF_STATUS_INVALID_ARG;
+    }
+    try {
+        session->impl.set_depth_capture(enabled != 0);
+        return OF_STATUS_OK;
+    } catch (...) {
+        return translate_current_exception(/*runtime_is_io=*/false);
+    }
+}
+
+OF_API of_status_t of_session_get_depth_capture(
+    const of_session_t* session,
+    int32_t* out_enabled
+) {
+    clear_last_error();
+    if (session == nullptr) {
+        set_last_error("of_session_get_depth_capture: session must not be NULL");
+        return OF_STATUS_INVALID_ARG;
+    }
+    if (out_enabled == nullptr) {
+        set_last_error("of_session_get_depth_capture: out_enabled must not be NULL");
+        return OF_STATUS_INVALID_ARG;
+    }
+    try {
+        *out_enabled = session->impl.depth_capture() ? 1 : 0;
+        return OF_STATUS_OK;
+    } catch (...) {
+        return translate_current_exception(/*runtime_is_io=*/false);
+    }
+}
+
+OF_API of_status_t of_session_get_depth_info(
+    const of_session_t* session,
+    of_depth_info_t* out_info
+) {
+    clear_last_error();
+    if (session == nullptr) {
+        set_last_error("of_session_get_depth_info: session must not be NULL");
+        return OF_STATUS_INVALID_ARG;
+    }
+    if (out_info == nullptr) {
+        set_last_error("of_session_get_depth_info: out_info must not be NULL");
+        return OF_STATUS_INVALID_ARG;
+    }
+    try {
+        const openfocus::session::DepthInfo info = session->impl.depth_info();
+        std::memset(out_info, 0, sizeof(of_depth_info_t));
+        out_info->struct_size = static_cast<uint32_t>(sizeof(of_depth_info_t));
+        out_info->available = info.available ? 1 : 0;
+        out_info->width = static_cast<int32_t>(info.width);
+        out_info->height = static_cast<int32_t>(info.height);
+        out_info->frame_count = static_cast<int32_t>(info.frame_count);
+        return OF_STATUS_OK;
+    } catch (...) {
+        return translate_current_exception(/*runtime_is_io=*/false);
+    }
+}
+
+OF_API of_status_t of_session_copy_depth_normalized(
+    const of_session_t* session,
+    float* out_values,
+    int64_t count
+) {
+    clear_last_error();
+    if (session == nullptr) {
+        set_last_error("of_session_copy_depth_normalized: session must not be NULL");
+        return OF_STATUS_INVALID_ARG;
+    }
+    if (out_values == nullptr) {
+        set_last_error("of_session_copy_depth_normalized: out_values must not be NULL");
+        return OF_STATUS_INVALID_ARG;
+    }
+    if (count < 0) {
+        set_last_error("of_session_copy_depth_normalized: count must be >= 0");
+        return OF_STATUS_INVALID_ARG;
+    }
+    try {
+        session->impl.copy_depth_normalized(out_values, count);
+        return OF_STATUS_OK;
+    } catch (...) {
+        return translate_current_exception(/*runtime_is_io=*/false);
+    }
+}
+
+OF_API of_status_t of_session_render_depth_bgra(
+    const of_session_t* session,
+    uint8_t* out_bgra,
+    int64_t out_stride_bytes,
+    int32_t num_threads
+) {
+    clear_last_error();
+    if (session == nullptr) {
+        set_last_error("of_session_render_depth_bgra: session must not be NULL");
+        return OF_STATUS_INVALID_ARG;
+    }
+    if (out_bgra == nullptr) {
+        set_last_error("of_session_render_depth_bgra: out_bgra must not be NULL");
+        return OF_STATUS_INVALID_ARG;
+    }
+    if (out_stride_bytes < 0) {
+        set_last_error("of_session_render_depth_bgra: out_stride_bytes must be >= 0");
+        return OF_STATUS_INVALID_ARG;
+    }
+    if (num_threads < 0) {
+        set_last_error("of_session_render_depth_bgra: num_threads must be >= 0");
+        return OF_STATUS_INVALID_ARG;
+    }
+    try {
+        session->impl.render_depth_bgra(out_bgra, out_stride_bytes, num_threads);
+        return OF_STATUS_OK;
+    } catch (...) {
+        return translate_current_exception(/*runtime_is_io=*/false);
+    }
+}
+
+OF_API of_status_t of_session_export_depth_png(
+    const of_session_t* session,
+    const char* output_path
+) {
+    clear_last_error();
+    if (session == nullptr) {
+        set_last_error("of_session_export_depth_png: session must not be NULL");
+        return OF_STATUS_INVALID_ARG;
+    }
+    if (output_path == nullptr || output_path[0] == '\0') {
+        set_last_error("of_session_export_depth_png: output_path must be a non-empty string");
+        return OF_STATUS_INVALID_ARG;
+    }
+    try {
+        session->impl.export_depth_png(std::string(output_path));
+        return OF_STATUS_OK;
+    } catch (...) {
+        return translate_current_exception(/*runtime_is_io=*/true);
+    }
+}
+
 OF_API int of_gpu_opencl_available(void) {
     try {
         return openfocus::of_gpu_opencl_available() ? 1 : 0;

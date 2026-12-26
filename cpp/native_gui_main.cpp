@@ -73,6 +73,7 @@
 
 #include "native_gui_batch.hpp"
 #include "native_gui_canvas.hpp"
+#include "native_gui_depth.hpp"
 #include "native_gui_profiles.hpp"
 #include "native_gui_support.hpp"
 #include "native_gui_watch.hpp"
@@ -317,7 +318,7 @@ public:
             m_progress->setValue(std::max(1, state.total_frames));
             m_outputReady = true;
             m_canvas->setOutputReady(true);
-            m_canvas->fitToWindow();
+            m_canvas->fitToWindow(); refresh_depth_map(this);
             m_startButton->setEnabled(m_frameCount >= 2);
             m_cancelButton->setEnabled(false);
             m_exportButton->setEnabled(true);
@@ -1384,6 +1385,7 @@ public:
             QCoreApplication::exit(2);
             return true;
         }
+        if (!run_depth_smoke_or_exit(m_session.get(), QFileInfo(paths.at(0)).absoluteFilePath() + QString(".gui-smoke-depth.png"))) return true;
         QString profileError;
         const bool profilesOk = run_profiles_smoke(ProfileControls{m_method, m_radius, m_feather,
             m_smoothing, m_align, m_exposure, m_threads, m_format, m_quality},
@@ -1392,7 +1394,7 @@ public:
             std::fprintf(stderr, "smoke: settings profiles failed%s%s\n", profileError.isEmpty() ? "" : ": ", qPrintable(profileError));
             QCoreApplication::exit(2); return true;
         }
-        std::printf("native-gui smoke ok frames=%d source=%u rgba=%u export=ok export_png=ok export_qt=ok project=ok crop=ok reset=ok batch=ok watch=ok profiles=ok%s\n",
+        std::printf("native-gui smoke ok frames=%d source=%u rgba=%u export=ok export_png=ok export_qt=ok project=ok crop=ok reset=ok batch=ok watch=ok depth=ok profiles=ok%s\n",
                     static_cast<int>(state.total_frames),
                     static_cast<unsigned>(sourceChecksum),
                     static_cast<unsigned>(checksum),
@@ -1793,7 +1795,7 @@ private:
         m_clearCropAction->setEnabled(false);
         connect(m_clearCropAction, &QAction::triggered, this, [this]() { clearCrop(); });
         viewMenu->addAction(m_clearCropAction);
-        viewMenu->addSeparator();
+        viewMenu->addSeparator(); install_depth_map_controls(m_session.get(), this, viewMenu);
         QAction* themeAction = new QAction(QString("Toggle &Theme"), this);
         connect(themeAction, &QAction::triggered, this, [this]() { toggleTheme(); });
         viewMenu->addAction(themeAction);
