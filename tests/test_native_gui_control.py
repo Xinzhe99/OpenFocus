@@ -6,6 +6,7 @@ import os
 from pathlib import Path
 import subprocess
 import sys
+import tempfile
 import time
 import uuid
 
@@ -110,6 +111,7 @@ def test_native_gui_control_handshake_status_and_errors(tmp_path: Path):
         assert "ping" in info["control"]["commands"]
         assert "stack.load" in info["control"]["commands"]
         assert "render.result" in info["control"]["commands"]
+        assert {"output.display", "output.delete", "batch.cancel"} <= set(info["control"]["commands"])
         assert "dialog.open" not in info["control"]["commands"]
 
         state = require_ok(request("app.state", timeout=5, discovery=payload))
@@ -298,6 +300,7 @@ def test_native_gui_control_workflow_roundtrip(tmp_path: Path):
         assert state["state"] in ("cancelled", "done"), state
         assert call("render.cancel") == {"cancelling": False}
 
+        assert call("batch.cancel") == {"cancelling": False}
         outputs = call("output.list")
         assert outputs["count"] >= 1 and outputs["selected"] >= 0
         selected = call("output.select", index=0)
@@ -309,9 +312,41 @@ def test_native_gui_control_workflow_roundtrip(tmp_path: Path):
         with pytest.raises(ControlError) as bad_index:
             call("output.select", index=99)
         assert bad_index.value.code == "not_found"
+        with pytest.raises(ControlError) as bad_display:
+            call("output.display", index=99)
+        assert bad_display.value.code == "not_found"
         with pytest.raises(ControlError) as bad_export:
             call("output.export", index=99, path=str(tmp_path / "nope.png"))
         assert bad_export.value.code == "not_found"
+
+        assert call("render.start")["started"] is True
+        deadline = time.monotonic() + 20
+        while time.monotonic() < deadline:
+            state = call("render.state")
+            if state["state"] in ("done", "cancelled", "error") and not state["busy"]:
+                break
+            time.sleep(0.02)
+        assert state["state"] == "done", state
+        outputs = call("output.list")
+        assert outputs["count"] >= 2
+        assert call("output.display", index=1) == {"displayed": True}
+        assert call("app.state")["outputs"]["selected"] == 1
+        assert call("output.display", index=0) == {"displayed": True}
+        assert call("app.state")["outputs"]["selected"] == 0
+        last_index = outputs["count"] - 1
+        assert call("output.select", index=last_index)["selected"] == last_index
+        deleted = call("output.delete", index=last_index)
+        assert deleted == {"deleted": True, "index": last_index}
+        after_delete = call("output.list")
+        assert after_delete["count"] == outputs["count"] - 1
+        assert after_delete["selected"] == last_index - 1
+        while call("output.list")["count"] > 1:
+            current_count = call("output.list")["count"]
+            assert call("output.delete", index=current_count - 1)["deleted"] is True
+        with pytest.raises(ControlError) as last_delete:
+            call("output.delete", index=0, force=True)
+        assert last_delete.value.code == "invalid_argument"
+        assert "last stored output" in last_delete.value.message.lower()
 
         project = tmp_path / "session.ofproj"
         saved = call("project.save", path=str(project))
@@ -680,6 +715,118 @@ def test_native_gui_single_instance_forwards_files_and_env_bypass(tmp_path: Path
 
 
 @pytest.mark.skipif(sys.platform != "win32", reason="native control integration is currently validated on Windows")
+def test_native_gui_shell_import_direct_forward_and_rejections(tmp_path: Path):
+    executable = _native_executable()
+    frames_dir = tmp_path / "frames"
+    frames_dir.mkdir()
+    frame_paths: list[Path] = []
+    for index in range(3):
+        frame = np.full((32, 40, 3), 70 + index * 55, dtype=np.uint8)
+        frame[:16, :, 1] = 150
+        path = frames_dir / f"f{index:02d}.png"
+        Image.fromarray(frame).save(path)
+        frame_paths.append(path)
+
+    def make_request(payload) -> Path:
+        text = payload if isinstance(payload, str) else json.dumps(payload)
+        stream = tempfile.NamedTemporaryFile(
+            mode="w", encoding="utf-8", prefix="openfocus-shell-", suffix=".json", delete=False)
+        try:
+            stream.write(text)
+            return Path(stream.name)
+        finally:
+            stream.close()
+
+    discovery = tmp_path / "control-shell.json"
+    socket_name = f"OpenFocus-control-shell-{os.getpid()}-{uuid.uuid4().hex[:8]}"
+    env = _single_instance_env(executable, tmp_path, discovery)
+    first_request = make_request([str(path) for path in frame_paths])
+    first = subprocess.Popen(
+        [str(executable), "--control", "--socket", socket_name,
+         "--shell-import", str(first_request)],
+        env=env, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE,
+    )
+    temporary_requests: list[Path] = []
+    try:
+        payload = _wait_for_discovery(discovery, socket_name, first)
+        call = lambda cmd, **args: require_ok(request(cmd, args or None, timeout=10, discovery=payload))
+        deadline = time.monotonic() + 10
+        state = call("app.state")
+        while time.monotonic() < deadline:
+            state = call("app.state")
+            if state["stack"]["count"] == 3:
+                break
+            time.sleep(0.05)
+        assert state["stack"]["count"] == 3
+        assert state["stack"]["names"] == [path.name for path in frame_paths]
+        assert not first_request.exists()
+
+        forwarded_request = make_request([str(path) for path in reversed(frame_paths)])
+        temporary_requests.append(forwarded_request)
+        forwarded = subprocess.run(
+            [str(executable), "--shell-import", str(forwarded_request)],
+            env=env, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE,
+            timeout=20, check=False,
+        )
+        assert forwarded.returncode == 0, forwarded.stderr.decode("utf-8", "replace")
+        assert not forwarded_request.exists()
+        reversed_names = [path.name for path in reversed(frame_paths)]
+        deadline = time.monotonic() + 10
+        while time.monotonic() < deadline:
+            state = call("app.state")
+            if state["stack"]["names"] == reversed_names:
+                break
+            time.sleep(0.05)
+        assert state["stack"]["names"] == reversed_names
+
+        invalid_payloads = [
+            "{not json",
+            "[]",
+            "[\"" + ("x" * (1024 * 1024 + 32)) + "\"]",
+        ]
+        for invalid_payload in invalid_payloads:
+            invalid = make_request(invalid_payload)
+            temporary_requests.append(invalid)
+            rejected = subprocess.run(
+                [str(executable), "--shell-import", str(invalid)],
+                env=env, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE,
+                timeout=20, check=False,
+            )
+            assert rejected.returncode != 0
+            assert b"shell-import" in rejected.stderr
+            assert not invalid.exists()
+            assert call("app.state")["stack"]["names"] == reversed_names
+
+        outside = tmp_path / "outside-shell.json"
+        outside.write_text(json.dumps([str(frame_paths[0])]), encoding="utf-8")
+        rejected_outer = subprocess.run(
+            [str(executable), "--shell-import", str(outside)],
+            env=env, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE,
+            timeout=20, check=False,
+        )
+        assert rejected_outer.returncode != 0
+        assert outside.exists()
+        assert call("app.state")["stack"]["names"] == reversed_names
+
+        assert call("app.quit", force=True)["quitting"] is True
+        assert first.wait(timeout=10) == 0
+    finally:
+        for path in [first_request, *temporary_requests]:
+            try:
+                path.unlink(missing_ok=True)
+            except OSError:
+                pass
+        if first.poll() is None:
+            first.terminate()
+            try:
+                first.wait(timeout=5)
+            except subprocess.TimeoutExpired:
+                first.kill()
+                first.wait(timeout=5)
+        if first.stderr:
+            first.stderr.close()
+
+
 def test_native_gui_template_smoke_json_is_python_compatible(tmp_path: Path):
     from utils.project_file import load_template
 

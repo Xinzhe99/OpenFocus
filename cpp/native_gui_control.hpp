@@ -84,8 +84,12 @@ struct ControlHost {
     std::function<bool(bool preview, ControlErrorInfo* error)> renderStart;
     std::function<bool(bool* cancelling, ControlErrorInfo* error)> renderCancel;
     std::function<bool(int index, ControlErrorInfo* error)> outputSelect;
+    std::function<bool(int index, ControlErrorInfo* error)> outputDisplay;
     std::function<bool(int index, const QString& path, QString* writtenPath,
                        ControlErrorInfo* error)> outputExport;
+    std::function<bool(int index, bool force, bool* protectedOut,
+                       ControlErrorInfo* error)> outputDelete;
+    std::function<bool(bool* cancelling, ControlErrorInfo* error)> batchCancel;
     std::function<bool(const QString& path, QString* savedPath, ControlErrorInfo* error)> projectSave;
     std::function<bool(const QString& path, bool force, ControlErrorInfo* error)> projectOpen;
 };

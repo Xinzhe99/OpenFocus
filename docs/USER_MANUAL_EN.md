@@ -442,7 +442,11 @@ loading scale, the selected files form a new stack in natural filename order.
 
 The Windows installer can add **Import into OpenFocus** to File Explorer. Select
 a folder or multiple image files and choose the command; on Windows 11 it may
-appear under **Show more options**. Imports append to an existing stack.
+appear under **Show more options**. Imports append to an existing stack. The native
+GUI accepts the Explorer `--shell-import <request.json>` handoff through a
+bounded request file in the user's temp directory, forwards decoded paths to the
+running primary, removes the consumed request, and rejects malformed, empty,
+oversized, symlinked, or non-temp request files with a nonzero exit.
 
 ### Opening Video Files
 

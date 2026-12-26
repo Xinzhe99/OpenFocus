@@ -102,8 +102,9 @@ The native server supports the handshake/status commands `ping`, `app.info`,
 plus `app.quit` (`{force}`; closes the window after the reply) and the
 write/workflow subset `stack.load`, `stack.clear`, `stack.include`,
 `method.set`, `method.parameters`, `align.set`, `option.set`, `render.start`,
-`render.cancel`, `render.result`, `output.select`, `output.export`,
-`project.save`, and `project.open`. `app.info.control.commands` lists only
+`render.cancel`, `render.result`, `output.select`, `output.display`,
+`output.export`, `output.delete`, `project.save`, `project.open`, and
+`batch.cancel`. `app.info.control.commands` lists only
 those supported commands. Native status values map the loaded stack, excluded
 frames, selected method/alignment, session render progress/state, retained
 fused outputs, and batch activity; `output.list` reports the bounded native
@@ -144,18 +145,33 @@ parameters. `option.set` supports the native render options `base_correct`,
 warnings, or storage estimate), `render.cancel` reports `cancelling:false`
 when idle, and `render.result` merges completed metadata with the selected
 output record. `output.select` changes the current stored output;
+`output.display` selects and displays an output and returns `{displayed:true}`;
 `output.export` writes the selected or indexed output through the normal
-native writer. `project.save`/`project.open` use the native project writer and
-loader; native dirty tracking covers control-driven method/alignment/option/
-include changes, and `project.open` refuses those dirty projects with
-`confirm_required` unless `force:true`. Video, scaled, appended, or linear-RAW
-loads, alignment parameters, dialog/ui automation, `output.display`, and
-`output.delete` remain unsupported or rejected. Option/view/context/dialog
-sub-objects are otherwise empty or null, and commands outside the protocol
-return `not_found`.
+native writer. `output.delete` removes the indexed stored output with fallback
+selection (`min(index, count-2)` after removal) and returns
+`{deleted:true,index}`; native outputs have no protected/exported flag, so
+`force` is accepted as a parity no-op, and deleting the last stored output is
+rejected with `invalid_argument` (`confirm_required` is reserved for the
+Python retouch/compare protection subset). `batch.cancel` returns
+`{cancelling:true}` only when a batch worker is running and
+`{cancelling:false}` when idle. `project.save`/`project.open` use the native
+project writer and loader; native dirty tracking covers control-driven
+method/alignment/option/include changes, and `project.open` refuses those dirty
+projects with `confirm_required` unless `force:true`. Video, scaled, appended,
+or linear-RAW loads, alignment parameters, and dialog/ui automation remain
+unsupported or rejected. Option/view/context/dialog sub-objects are otherwise
+empty or null, and commands outside the protocol return `not_found`.
 `openfocus gui --native-gui --control` and `--socket NAME` wait for discovery
 and a successful `ping` before printing `{ready, backend: "native", socket,
-pid, version, discovery}`.
+pid, version, discovery}`. Native Explorer activation via
+`--shell-import <request.json>` bypasses generic client argument forwarding:
+the request must be a regular non-symlink `openfocus-shell-*.json` file in the
+user's temp directory containing a bounded (1 MiB, 256-path) JSON array of
+non-empty path strings. The consumed request is removed, decoded paths are
+forwarded to the live primary (or opened directly when no primary exists or
+control/instance bypass is active), and malformed, empty, oversized, symlinked,
+or out-of-temp requests exit nonzero with a diagnostic without changing the
+primary stack.
 
 ## 4. Framing
 
@@ -497,7 +513,7 @@ multi-page TIFF, updates, help, …).
 | Command | Args | Result |
 |---|---|---|
 | `batch.state` | — | `{busy, results, error}` |
-| `batch.cancel` | — | `{cancelling:true}` |
+| `batch.cancel` | — | `{cancelling:true}` while running, `{cancelling:false}` when idle |
 
 Start a batch by opening the dialog (`dialog.open --name batch`), filling it
 through `ui.set`, and clicking Start (or `dialog.accept`); both paths run the

@@ -682,6 +682,48 @@ ControlCommandResult handle_control_command(const QString& command, const QJsonO
         }
         return success(QJsonObject{{QStringLiteral("selected"), index}, {QStringLiteral("label"), label}});
     }
+    if (command == QStringLiteral("output.display")) {
+        bool present = false;
+        int index = 0;
+        if (!ok_integer_arg(args, QStringLiteral("index"), true, 0, 0, &present, &index, &error)) {
+            return failure(QStringLiteral("invalid_argument"), error);
+        }
+        const int count = snap.outputs.empty() ? (snap.outputReady ? 1 : 0)
+                                               : static_cast<int>(snap.outputs.size());
+        if (index < 0 || index >= count) {
+            return failure(QStringLiteral("not_found"), QStringLiteral("No output at index %1").arg(index));
+        }
+        if (!host.outputDisplay || !host.outputDisplay(index, &hostError)) return host_failure(hostError);
+        return success(QJsonObject{{QStringLiteral("displayed"), true}});
+    }
+    if (command == QStringLiteral("output.delete")) {
+        bool present = false;
+        int index = 0;
+        if (!ok_integer_arg(args, QStringLiteral("index"), true, 0, 0, &present, &index, &error)) {
+            return failure(QStringLiteral("invalid_argument"), error);
+        }
+        bool force = false;
+        if (!ok_bool_value(args, QStringLiteral("force"), false, false, &force, &error)) {
+            return failure(QStringLiteral("invalid_argument"), error);
+        }
+        const int count = snap.outputs.empty() ? (snap.outputReady ? 1 : 0)
+                                               : static_cast<int>(snap.outputs.size());
+        if (index < 0 || index >= count) {
+            return failure(QStringLiteral("not_found"), QStringLiteral("No output at index %1").arg(index));
+        }
+        bool protectedOut = false;
+        if (!host.outputDelete || !host.outputDelete(index, force, &protectedOut, &hostError)) {
+            if (protectedOut) {
+                return failure(QStringLiteral("confirm_required"),
+                               hostError.message.isEmpty()
+                                   ? QStringLiteral("The output is protected")
+                                   : hostError.message,
+                               QStringLiteral("Export it first, or retry with force=true to discard it."));
+            }
+            return host_failure(hostError);
+        }
+        return success(QJsonObject{{QStringLiteral("deleted"), true}, {QStringLiteral("index"), index}});
+    }
     if (command == QStringLiteral("output.export")) {
         QString path;
         if (!ok_string_value(args.value(QStringLiteral("path")), true, &path, &error,
@@ -703,6 +745,11 @@ ControlCommandResult handle_control_command(const QString& command, const QJsonO
         return success(QJsonObject{{QStringLiteral("path"), writtenPath},
                                    {QStringLiteral("written"), true},
                                    {QStringLiteral("index"), index}});
+    }
+    if (command == QStringLiteral("batch.cancel")) {
+        bool cancelling = false;
+        if (host.batchCancel && !host.batchCancel(&cancelling, &hostError)) return host_failure(hostError);
+        return success(QJsonObject{{QStringLiteral("cancelling"), cancelling}});
     }
     if (command == QStringLiteral("project.save")) {
         QString path;

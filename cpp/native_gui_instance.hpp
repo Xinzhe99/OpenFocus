@@ -16,6 +16,24 @@ bool single_instance_disabled(const QStringList& args);
 bool single_instance_control_mode(const QStringList& args);
 QStringList single_instance_forward_paths(const QStringList& args);
 
+struct ShellImportLaunch {
+    bool isShellImport = false;
+    bool handled = false;
+    QStringList paths;
+    QString error;
+};
+
+// Windows Explorer out-of-process drop target launches the GUI with
+// `--shell-import <request.json>`. Reads a bounded JSON array of paths only
+// from a regular non-symlink file named openfocus-shell-*.json in the user's
+// temp directory, removes the consumed request file, and forwards the decoded
+// paths to a live primary unless single-instance is disabled or control mode
+// directly starts this process as the primary.
+ShellImportLaunch process_shell_import_launch(
+    const QStringList& args, bool instanceDisabled, bool controlMode);
+bool load_shell_import_request(const QString& requestPath, QStringList* paths, QString* error);
+void cleanup_shell_import_request(const QString& requestPath);
+
 class SingleInstance final : public QObject {
 public:
     explicit SingleInstance(QObject* parent = nullptr);

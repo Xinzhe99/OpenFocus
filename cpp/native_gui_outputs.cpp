@@ -609,10 +609,18 @@ bool OutputController::selectOutputAt(int index) {
     return true;
 }
 
-bool OutputController::removeSelected() {
-    if (m_outputs.size() <= 1) return false;
-    const int index = selectedIndexInternal();
-    if (index < 0) return false;
+bool OutputController::removeOutputAt(int index, bool force, bool* protectedOut, QString* error) {
+    (void)force;
+    if (protectedOut) *protectedOut = false;
+    if (error) error->clear();
+    if (index < 0 || index >= static_cast<int>(m_outputs.size())) {
+        if (error) *error = QStringLiteral("No output at index %1").arg(index);
+        return false;
+    }
+    if (m_outputs.size() <= 1) {
+        if (error) *error = QStringLiteral("Cannot delete the last stored output.");
+        return false;
+    }
     const int removedId = m_outputs[static_cast<size_t>(index)].id;
     m_outputs.erase(m_outputs.begin() + index);
     if (removedId == m_liveId) m_liveId = -1;
@@ -627,6 +635,10 @@ bool OutputController::removeSelected() {
     refreshDialog();
     if (m_callbacks.setStatus) m_callbacks.setStatus(QStringLiteral("Output removed"));
     return true;
+}
+
+bool OutputController::removeSelected() {
+    return removeOutputAt(selectedIndexInternal(), false, nullptr, nullptr);
 }
 
 bool OutputController::renameSelected(const QString& label) {
