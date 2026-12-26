@@ -903,3 +903,64 @@ def test_contrast_dialog_uses_translated_filter_identity(tmp_path, monkeypatch, 
         manager.export_contrast_map_dialog()
         saved = cv2.imread(str(tmp_path / (filter_key + suffix)), cv2.IMREAD_UNCHANGED)
         assert saved is not None and saved.dtype == dtype and saved.ndim == dimensions
+
+
+def _depth_winner_reference(result_shape, n_frames, depth, depth_reversed, offsets):
+    res_h, res_w = result_shape[:2]
+    frame_offsets = list(offsets) if offsets is not None else [(0, 0)] * n_frames
+    ox, oy = frame_offsets[0] if depth.shape != (res_h, res_w) else (0, 0)
+    win_dtype = np.int16 if n_frames <= 32767 else np.int32
+    winner = np.full((res_h, res_w), -1, dtype=win_dtype)
+    dh, dw = min(depth.shape[0], max(0, res_h - oy)), min(depth.shape[1], max(0, res_w - ox))
+    for y in range(0, dh, 512):
+        y_end = min(dh, y + 512)
+        strip = depth[y:y_end, :dw]
+        finite, out_strip = np.isfinite(strip), winner[oy + y:oy + y_end, ox:ox + dw]
+        if n_frames == 1:
+            out_strip[finite] = 0
+        elif np.any(finite):
+            vals = np.clip(strip[finite].astype(np.float64), 0.0, 1.0)
+            out_strip[finite] = np.floor(
+                (1.0 - vals if depth_reversed else vals) * (n_frames - 1) + 0.5
+            ).astype(win_dtype)
+    return winner
+
+
+def test_psd_depth_winner_map_matches_reference_and_cancels():
+    from core.psd_export import _compute_winner_map
+
+    rng = np.random.default_rng(2028)
+    base = rng.uniform(-0.25, 1.25, (520, 33)).astype(np.float32)
+    sparse = base.copy()
+    sparse[::7, ::5] = np.nan
+    sparse[3::11, 4::13] = np.inf
+    sparse[5::17, 6::19] = -np.inf
+    all_nan = np.full((520, 33), np.nan, dtype=np.float32)
+    all_inf = np.full((520, 33), np.inf, dtype=np.float32)
+    for depth in (base, sparse, all_nan, all_inf):
+        for n_frames in (1, 2, 6, 17):
+            for reversed_depth in (False, True):
+                actual = _compute_winner_map(
+                    np.zeros((520, 33, 3), dtype=np.uint8), n_frames,
+                    depth_index=depth, depth_reversed=reversed_depth)
+                expected = _depth_winner_reference((520, 33, 3), n_frames, depth, reversed_depth, None)
+                np.testing.assert_array_equal(actual, expected)
+
+    small = rng.uniform(-0.5, 1.5, (90, 110)).astype(np.float32)
+    offsets = [(7, 9)]
+    actual = _compute_winner_map(np.zeros((120, 150, 3), dtype=np.uint8), 5,
+                                 depth_index=small, depth_reversed=True, offsets=offsets)
+    expected = _depth_winner_reference((120, 150, 3), 5, small, True, offsets)
+    np.testing.assert_array_equal(actual, expected)
+
+    calls = []
+
+    def cancelled():
+        calls.append(None)
+        return len(calls) > 1
+
+    with pytest.raises(ValueError, match="cancelled"):
+        _compute_winner_map(np.zeros((1100, 37, 3), dtype=np.uint8), 2,
+                            depth_index=np.zeros((1100, 37), dtype=np.float32),
+                            cancelled=cancelled)
+    assert len(calls) > 1

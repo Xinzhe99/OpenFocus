@@ -286,9 +286,19 @@ def _compute_winner_map(
                 finite, out_strip = np.isfinite(strip), winner_map[oy + y:oy + y_end, ox:ox + dw]
                 if n_frames == 1:
                     out_strip[finite] = 0
-                elif np.any(finite):
-                    vals = np.clip(strip[finite].astype(np.float64), 0.0, 1.0)
-                    out_strip[finite] = np.floor((1.0 - vals if depth_reversed else vals) * (n_frames - 1) + 0.5).astype(win_dtype)
+                elif finite.any():
+                    if finite.all():
+                        vals = strip.astype(np.float64)
+                        np.clip(vals, 0.0, 1.0, out=vals)
+                        if depth_reversed:
+                            np.subtract(1.0, vals, out=vals)
+                        vals *= n_frames - 1
+                        vals += 0.5
+                        np.floor(vals, out=vals)
+                        np.copyto(out_strip, vals, casting='unsafe')
+                    else:
+                        vals = np.clip(strip[finite].astype(np.float64), 0.0, 1.0)
+                        out_strip[finite] = np.floor((1.0 - vals if depth_reversed else vals) * (n_frames - 1) + 0.5).astype(win_dtype)
         return winner_map
     if frame_loader is None:
         raise ValueError("frame_loader is required when neither depth_index nor source_indices is provided")
