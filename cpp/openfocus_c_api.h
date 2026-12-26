@@ -589,6 +589,23 @@ OF_API of_status_t of_session_render_output_viewport_bgra(
 );
 
 /*
+ * Renders one loaded source frame viewport directly into caller-owned out_bgra
+ * (BGRA32, 4 bytes/pixel), using the session's bounded DisplayPyramid cache.
+ * Usable before any render completes; after a completed render, alignment and
+ * exposure transforms are applied when available. frame_index must be in range.
+ */
+OF_API of_status_t of_session_render_source_viewport_bgra(
+    of_session_t* session,
+    int32_t frame_index,
+    uint8_t* out_bgra,
+    int32_t vw,
+    int32_t vh,
+    int64_t out_stride_bytes,
+    const of_viewport_spec_t* vp,
+    int32_t num_threads
+);
+
+/*
  * Single-pass wipe comparison rendering reference source frame `frame_index`
  * (side A: left/top) against the completed output (side B: right/bottom)
  * directly into caller-owned out_bgra using the session's bounded DisplayPyramid cache.

@@ -167,6 +167,18 @@ public:
         int32_t num_threads = 0
     );
 
+    // Renders one loaded source frame into caller-owned BGRA32 buffer; usable before
+    // any render completes and reuses the bounded DisplayPyramid cache.
+    void render_source_viewport_bgra(
+        size_t frame_index,
+        uint8_t* out_bgra,
+        int32_t vw,
+        int32_t vh,
+        int64_t out_stride_bytes,
+        const openfocus::canvas::ViewportSpec& vp,
+        int32_t num_threads = 0
+    );
+
     // Renders single-pass wipe comparison of reference source frame `frame_index`
     // (side A: left/top) against completed output (side B: right/bottom).
     void render_wipe_viewport_bgra(

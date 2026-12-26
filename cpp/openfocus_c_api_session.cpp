@@ -254,6 +254,40 @@ OF_API of_status_t of_session_render_output_viewport_bgra(
     }
 }
 
+OF_API of_status_t of_session_render_source_viewport_bgra(
+    of_session_t* session,
+    int32_t frame_index,
+    uint8_t* out_bgra,
+    int32_t vw,
+    int32_t vh,
+    int64_t out_stride_bytes,
+    const of_viewport_spec_t* vp,
+    int32_t num_threads
+) {
+    clear_last_error();
+    if (session == nullptr) {
+        set_last_error("of_session_render_source_viewport_bgra: session must not be NULL");
+        return OF_STATUS_INVALID_ARG;
+    }
+    if (frame_index < 0) {
+        set_last_error("of_session_render_source_viewport_bgra: frame_index must be >= 0");
+        return OF_STATUS_INVALID_ARG;
+    }
+    if (num_threads < 0) {
+        set_last_error("of_session_render_source_viewport_bgra: num_threads must be >= 0");
+        return OF_STATUS_INVALID_ARG;
+    }
+    try {
+        const openfocus::canvas::ViewportSpec cpp_vp = parse_c_viewport_spec(vp);
+        session->impl.render_source_viewport_bgra(
+            static_cast<size_t>(frame_index),
+            out_bgra, vw, vh, out_stride_bytes, cpp_vp, num_threads);
+        return OF_STATUS_OK;
+    } catch (...) {
+        return translate_current_exception(/*runtime_is_io=*/true);
+    }
+}
+
 OF_API of_status_t of_session_render_wipe_viewport_bgra(
     of_session_t* session,
     int32_t frame_index,
