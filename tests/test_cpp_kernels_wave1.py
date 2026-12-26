@@ -418,6 +418,38 @@ def test_exposure_normalize_frame_matches_fallback(monkeypatch, dtype, gain):
         assert np.array_equal(native, fallback)
 
 
+# --- Live preview: Weber response ---------------------------------------------
+
+@pytest.mark.parametrize("dtype", [np.uint8, np.uint16])
+def test_live_preview_weber_response_matches_fallback(monkeypatch, dtype):
+    from core._live_preview_helpers import weber_laplacian_response
+    rng = _rng()
+    peak = 256 if dtype == np.uint8 else 65536
+    gray = rng.integers(0, peak, (37, 53), dtype=dtype)
+    expected = rng.integers(0, peak, (37, 53), dtype=dtype)
+    native = weber_laplacian_response(gray, expected)
+    assert native.dtype == np.uint8
+    _disable_native(monkeypatch)
+    fallback = weber_laplacian_response(gray, expected)
+    assert np.array_equal(native, fallback)
+
+
+def test_live_preview_weber_response_ties_and_strided_match_fallback(monkeypatch):
+    from core._live_preview_helpers import weber_laplacian_response
+    rng = _rng()
+    # Every uint8 pair covers exact half-way rounding ties across denominators.
+    gray = np.repeat(np.arange(256, dtype=np.uint8)[None, :], 256, axis=0)
+    expected = np.repeat(np.arange(256, dtype=np.uint8)[:, None], 256, axis=1)
+    native = weber_laplacian_response(gray, expected)
+    g16 = rng.integers(0, 65536, (41, 58), dtype=np.uint16)[:, ::-2]
+    e16 = rng.integers(0, 65536, (41, 58), dtype=np.uint16)[::-1, ::-2]
+    assert not g16.flags.c_contiguous and not e16.flags.c_contiguous
+    native16 = weber_laplacian_response(g16, e16)
+    _disable_native(monkeypatch)
+    assert np.array_equal(native, weber_laplacian_response(gray, expected))
+    assert np.array_equal(native16, weber_laplacian_response(g16, e16))
+
+
 # --- Edge cases: invalid args and non-contiguous fallback --------------------
 
 def test_direct_kernel_invalid_arguments_raise():

@@ -269,8 +269,28 @@ def prepare_slot_cost(item: Any, target_edge: int) -> int:
     return estimate_decode_slot_bytes(item)
 
 
+def _native_weber_response():
+    try:
+        from core._native import load_native
+        mod = load_native()
+        return None if mod is None else getattr(mod, "of_lp_weber_response", None)
+    except (ImportError, OSError, RuntimeError, AttributeError, ValueError, TypeError):
+        return None
+
+
 def weber_laplacian_response(gray: np.ndarray, expected: np.ndarray) -> np.ndarray:
     """Weber-normalized Laplacian detail |g - exp| / (max(g, exp) + 12), stored as uint8 x255."""
+    if (type(gray) is np.ndarray and type(expected) is np.ndarray
+            and gray.ndim == 2 and expected.ndim == 2 and gray.shape == expected.shape
+            and gray.size and gray.dtype == expected.dtype and gray.dtype.isnative
+            and gray.dtype in (np.uint8, np.uint16)
+            and (native := _native_weber_response()) is not None):
+        out = np.empty(gray.shape, dtype=np.uint8)
+        try:
+            native(gray, expected, out)
+            return out
+        except (ImportError, OSError, RuntimeError, AttributeError, ValueError, TypeError):
+            pass
     g, e = gray.astype(np.float32), expected.astype(np.float32)
     return np.clip(np.rint(np.abs(g - e) / (np.maximum(g, e) + np.float32(12.0)) * np.float32(255.0)),
                    0.0, 255.0).astype(np.uint8)

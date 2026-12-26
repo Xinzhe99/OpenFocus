@@ -10,6 +10,8 @@
 
 #include "live_preview_kernels.hpp"
 
+#include <algorithm>
+#include <cmath>
 #include <cstdint>
 #include <stdexcept>
 #include <string>
@@ -91,7 +93,67 @@ void update_max_typed(const LpView& cur, const LpView& best, const LpView& win, 
     }
 }
 
+// --------------------------------------------------------------------------
+// of_lp_weber_response: |g - e| / (max(g, e) + 12) * 255 in float32, stored
+// as uint8. Integer inputs keep every intermediate finite and within
+// [0, 255), so the explicit round-half-to-even below matches np.rint without
+// a libm call in the hot loop.
+// --------------------------------------------------------------------------
+
+inline std::uint8_t round_half_even_u8(float q) {
+    const int whole = static_cast<int>(q);
+    const float frac = q - static_cast<float>(whole);
+    const int rounded = whole + ((frac > 0.5f || (frac == 0.5f && (whole & 1))) ? 1 : 0);
+    return static_cast<std::uint8_t>(rounded < 0 ? 0 : (rounded > 255 ? 255 : rounded));
+}
+
+template <typename T>
+void weber_response_typed(const LpView& gray, const LpView& expected, const LpView& out) {
+    const int64_t h = gray.shape[0], w = gray.shape[1];
+    const bool packed = gray.stride[1] == 1 && expected.stride[1] == 1 && out.stride[1] == 1;
+    const T* gbase = static_cast<const T*>(gray.data);
+    const T* ebase = static_cast<const T*>(expected.data);
+    std::uint8_t* obase = static_cast<std::uint8_t*>(out.data);
+    const int64_t gs0 = gray.stride[0], es0 = expected.stride[0], os0 = out.stride[0];
+    const int64_t gs1 = packed ? 1 : gray.stride[1];
+    const int64_t es1 = packed ? 1 : expected.stride[1];
+    const int64_t os1 = packed ? 1 : out.stride[1];
+    for (int64_t y = 0; y < h; ++y) {
+        const T* grow = gbase + y * gs0;
+        const T* erow = ebase + y * es0;
+        std::uint8_t* orow = obase + y * os0;
+        for (int64_t x = 0; x < w; ++x) {
+            const float g = static_cast<float>(grow[x * gs1]);
+            const float e = static_cast<float>(erow[x * es1]);
+            const float q = std::fabs(g - e) / (std::max(g, e) + 12.0f) * 255.0f;
+            orow[x * os1] = round_half_even_u8(q);
+        }
+    }
+}
+
 }  // namespace
+
+void weber_response(const LpView& gray, const LpView& expected, const LpView& out) {
+    require_ndim(gray, 2, "gray");
+    require_ndim(expected, 2, "expected");
+    require_ndim(out, 2, "out");
+    if (gray.shape[0] != expected.shape[0] || gray.shape[1] != expected.shape[1]
+            || gray.shape[0] != out.shape[0] || gray.shape[1] != out.shape[1]) {
+        throw std::invalid_argument("weber_response requires matching 2-D shapes");
+    }
+    const LpKind kg = kind_of(gray), ke = kind_of(expected), ko = kind_of(out);
+    if ((kg != kU8 && kg != kU16) || ke != kg || ko != kU8) {
+        throw std::invalid_argument("weber_response requires matching uint8/uint16 inputs and uint8 output");
+    }
+    if (gray.shape[0] <= 0 || gray.shape[1] <= 0) {
+        return;
+    }
+    if (kg == kU8) {
+        weber_response_typed<std::uint8_t>(gray, expected, out);
+    } else {
+        weber_response_typed<std::uint16_t>(gray, expected, out);
+    }
+}
 
 void update_max(const LpView& cur, const LpView& best, const LpView& win, int64_t idx) {
     require_ndim(cur, 2, "cur");

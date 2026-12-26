@@ -34,4 +34,9 @@ void gather_normalized_detail_band(const LpView& fine, const LpView& coarse, con
                                    const LpView& y0, const LpView& y1, const LpView& fy,
                                    const LpView& out, int64_t rs, int64_t re);
 
+// Weber-normalized Laplacian detail |g - e| / (max(g, e) + 12) * 255,
+// rounded half-to-even and clipped to uint8. Integer inputs are always finite,
+// so the native path mirrors the NumPy float32 operation order exactly.
+void weber_response(const LpView& gray, const LpView& expected, const LpView& out);
+
 }  // namespace openfocus::lp
