@@ -77,8 +77,9 @@ if __name__ == "__main__":
         _ensure_utf8_stdio()
         build_parser(selected_language(sys.argv[1:])).print_help()
         sys.exit(0)
-    import multiprocessing
-    multiprocessing.freeze_support()
+    if getattr(sys, "frozen", False):
+        import multiprocessing
+        multiprocessing.freeze_support()
     if sys.platform == "win32" and "--shell-server" in sys.argv[1:]:
         from core.windows_shell import run_drop_target
         try:

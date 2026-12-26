@@ -30,7 +30,7 @@ def _parse_substack(spec: Optional[str]) -> Optional[Tuple[int, int]]:
 
 
 def build_preview_parser(*, json_errors: bool = False) -> argparse.ArgumentParser:
-    from core.live_preview import LIVE_PREVIEW_METHODS, PREVIEW_SIZES
+    from core._live_preview_constants import LIVE_PREVIEW_METHODS, PREVIEW_SIZES
 
     parser = JsonAwareArgumentParser(
         "en", command_name="preview", json_errors=json_errors,

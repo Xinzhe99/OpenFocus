@@ -7,7 +7,6 @@ from typing import Any, Iterable, Sequence
 from constants import ALIGN_DEFAULT, LANGUAGE_PACK_ORDER, TILE_BLOCK_SIZE, TILE_OVERLAP, RESOURCE_PREFERENCE_DEFAULT
 from core.algorithms import FUSION_DEFAULT, STACK_CROP_ALIGNMENTS, fusion_algorithms, registration_algorithms
 from core.cli_i18n import CliArgumentParser, LANGUAGE_OPTION, text
-from core._cli.runtime import EXIT_USAGE, emit_json_error
 from utils.output_sharpen import DEFAULT_SHARPEN_STRENGTH, MAX_SHARPEN_STRENGTH, validate_sharpen_strength
 
 
@@ -34,6 +33,7 @@ class JsonAwareArgumentParser(CliArgumentParser):
 
     def error(self, message: str):
         if self._json_errors:
+            from core._cli.runtime import EXIT_USAGE, emit_json_error
             emit_json_error(message, exit_code=EXIT_USAGE, command=self._command_name)
             self.exit(EXIT_USAGE)
         super().error(message)
