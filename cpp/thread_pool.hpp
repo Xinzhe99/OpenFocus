@@ -17,6 +17,9 @@ struct CancelRequested : public std::runtime_error {
     CancelRequested() : std::runtime_error("OpenFocus native operation cancelled") {}
 };
 
+inline constexpr int kMaxAutoPoolThreads = 32;
+inline constexpr int kMaxPoolThreads = 64;
+
 inline int clamp_threads(int num_threads, int64_t num_tasks) {
     if (num_tasks <= 1) {
         return 1;
@@ -25,9 +28,9 @@ inline int clamp_threads(int num_threads, int64_t num_tasks) {
     if (hw <= 0) {
         hw = 4;
     }
-    int requested = num_threads <= 0 ? hw : num_threads;
+    int requested = num_threads <= 0 ? std::min(hw, kMaxAutoPoolThreads) : num_threads;
     int capped = static_cast<int>(std::max<int64_t>(1, std::min<int64_t>(requested, num_tasks)));
-    return capped;
+    return std::min(capped, kMaxPoolThreads);
 }
 
 namespace detail {

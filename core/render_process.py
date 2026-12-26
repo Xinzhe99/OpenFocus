@@ -311,8 +311,10 @@ def _send_child_error(relay, exc):
 
 
 def _init_child_process():
+    from utils.runtime_limits import configure_native_thread_env
     from utils.diagnostics import install_exception_hooks
     from utils.logging_setup import setup_logging
+    configure_native_thread_env()
     setup_logging()
     install_exception_hooks()
 

@@ -660,6 +660,11 @@ def _dev_attr(device, attr, default, cast):
         return default
 
 
+def _device_max_alloc_bytes(device):
+    """Largest single allocation the OpenCL device accepts, or 0 when unknown."""
+    return max(0, _dev_attr(device, 'max_mem_alloc_size', 0, int))
+
+
 def _device_rank(device, index):
     unified = _dev_attr(device, 'host_unified_memory', False, bool)
     return (0 if unified else 1, _dev_attr(device, 'global_mem_size', 0, int),
@@ -710,7 +715,8 @@ def _device_impl(cl):
                 continue
             if memory is not None:
                 free, total = memory
-                snapshot = resource_policy.ResourceSnapshot(free_vram=free, total_vram=total)
+                max_alloc = _device_max_alloc_bytes(device)
+                snapshot = resource_policy.ResourceSnapshot(free_vram=min(free, max_alloc) if max_alloc else free, total_vram=min(total, max_alloc) if max_alloc else total)
                 if resource_policy.vram_budget(snapshot) > _WORKSPACE_RESERVE_BYTES:
                     return device
     return ranked[0][1]
@@ -1092,8 +1098,9 @@ class _OpenClBufferPool:
                 free = int(reading[0])
         if free is None and self._device is not None:
             free = int(getattr(self._device, 'global_mem_size', 0) or 0)
-        self._cap = (_POOL_MAX_BYTES if free is None
-                     else max(0, min(_POOL_MAX_BYTES, int(free * _POOL_VRAM_FRACTION))))
+        cap = _POOL_MAX_BYTES if free is None else max(0, min(_POOL_MAX_BYTES, int(free * _POOL_VRAM_FRACTION)))
+        max_alloc = _device_max_alloc_bytes(self._device) if self._device is not None else 0
+        self._cap = min(cap, max_alloc) if max_alloc > 0 else cap
         return self._cap
 
     def acquire(self, context, flags, size=0, hostbuf=None):
@@ -1355,6 +1362,7 @@ def _validate_and_normalize_dtype(raw, height, width, label):
 def _admit_workspace(device, snapshot, host_budget, staging, need, largest, label):
     from core import resource_policy
     limit, unified_memory = int(device.global_mem_size) // 2, device.host_unified_memory
+    max_alloc = _device_max_alloc_bytes(device)
     if unified_memory:
         limit = min(limit, host_budget - staging)
     else:
@@ -1362,7 +1370,8 @@ def _admit_workspace(device, snapshot, host_budget, staging, need, largest, labe
         if memory is None:
             raise GpuError(f'{label} free memory is unknown')
         limit = min(limit, resource_policy.vram_budget(replace(snapshot, free_vram=memory[0], total_vram=memory[1])))
-    if need > limit or largest > int(device.max_mem_alloc_size):
+    limit = min(limit, max_alloc) if (unified_memory and max_alloc > 0) else limit
+    if need > limit or (max_alloc > 0 and largest > max_alloc):
         raise GpuError(f'{label} workspace exceeds the device budget')
     return limit, unified_memory
 

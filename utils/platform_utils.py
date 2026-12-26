@@ -132,10 +132,15 @@ def _windows_physical_cores() -> int:
     buffer = ctypes.create_string_buffer(length.value)
     if not func(0, ctypes.byref(buffer), ctypes.byref(length)):
         return 0
-    return _windows_core_records(bytes(buffer[:length.value]), *_windows_affinity())
+    raw = bytes(buffer[:length.value])
+    groups = _windows_process_group_affinities()
+    if groups is None or len(groups) > 1:
+        allowed = groups if groups is not None else _windows_active_group_ids()
+        return _windows_core_records(raw, allowed_groups=allowed)
+    return _windows_core_records(raw, *_windows_affinity())
 
 
-def _windows_core_records(raw, affinity_mask=0, affinity_group=0):
+def _windows_core_records(raw, affinity_mask=0, affinity_group=0, *, allowed_groups=None):
     """Decode processor-core records, intersecting the process affinity mask."""
     cores, offset = 0, 0
     pointer_size = struct.calcsize("P")
@@ -145,7 +150,19 @@ def _windows_core_records(raw, affinity_mask=0, affinity_group=0):
         if size < 8 or offset + size > len(raw):
             return 0
         if relationship == 0:
-            if not affinity_mask:
+            if allowed_groups is not None:
+                if size >= 32:
+                    groups = struct.unpack_from("<H", raw, offset + 30)[0]
+                    for index in range(groups):
+                        start = offset + 32 + index * stride
+                        if start + stride > offset + size:
+                            return 0
+                        mask = int.from_bytes(raw[start:start + pointer_size], "little")
+                        group = struct.unpack_from("<H", raw, start + pointer_size)[0]
+                        if group in allowed_groups and mask:
+                            cores += 1
+                            break
+            elif not affinity_mask:
                 cores += 1
             elif size >= 32:
                 groups = struct.unpack_from("<H", raw, offset + 30)[0]
@@ -371,6 +388,64 @@ def _linux_cpu_quota():
     return min(limits) if limits else 0
 
 
+def _windows_process_group_affinities():
+    """Return this process's single processor-group set, or None when multi-group/unknown."""
+    import ctypes
+    from ctypes import wintypes
+
+    try:
+        kernel = ctypes.WinDLL("kernel32", use_last_error=True)
+        kernel.GetCurrentProcess.restype = wintypes.HANDLE
+        kernel.GetProcessGroupAffinity.argtypes = [
+            wintypes.HANDLE, ctypes.POINTER(wintypes.USHORT), ctypes.POINTER(wintypes.USHORT)]
+        kernel.GetProcessGroupAffinity.restype = wintypes.BOOL
+        handle = kernel.GetCurrentProcess()
+        count = wintypes.USHORT(0)
+        if not kernel.GetProcessGroupAffinity(handle, ctypes.byref(count), None):
+            if ctypes.get_last_error() != 122 or count.value <= 0:
+                return None
+        if count.value != 1:
+            return None
+        groups = (wintypes.USHORT * count.value)()
+        actual = wintypes.USHORT(count.value)
+        if not kernel.GetProcessGroupAffinity(handle, ctypes.byref(actual), groups):
+            return None
+        return {int(groups[i]) for i in range(int(actual.value))}
+    except (OSError, AttributeError):
+        return None
+
+
+def _windows_active_group_ids():
+    import ctypes
+    from ctypes import wintypes
+
+    try:
+        kernel = ctypes.WinDLL("kernel32", use_last_error=True)
+        func = kernel.GetActiveProcessorGroupCount
+        func.argtypes = []
+        func.restype = wintypes.WORD
+        count = int(func())
+        if count > 0:
+            return set(range(count))
+    except (OSError, AttributeError):
+        pass
+    return {0}
+
+
+def _windows_active_processor_count():
+    import ctypes
+    from ctypes import wintypes
+
+    try:
+        kernel = ctypes.WinDLL("kernel32", use_last_error=True)
+        func = kernel.GetActiveProcessorCount
+        func.argtypes = [wintypes.WORD]
+        func.restype = wintypes.DWORD
+        return int(func(0xFFFF))
+    except (OSError, AttributeError):
+        return 0
+
+
 def _windows_affinity():
     import ctypes
     from ctypes import wintypes
@@ -399,7 +474,14 @@ def _affinity_cpu_count():
         return len(os.sched_getaffinity(0))
     except (AttributeError, OSError):
         pass
-    return _windows_affinity()[0].bit_count() if is_windows() else 0
+    if is_windows():
+        groups = _windows_process_group_affinities()
+        if groups is None or len(groups) > 1:
+            active = _windows_active_processor_count()
+            if active > 0:
+                return active
+        return _windows_affinity()[0].bit_count()
+    return 0
 
 
 def cpu_limits():

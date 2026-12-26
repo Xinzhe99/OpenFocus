@@ -19,6 +19,7 @@ from utils.platform_utils import cpu_limits
 
 _DEFAULT_FRAME_RAM_BUDGET_BYTES = FRAME_RAM_BUDGET_BYTES
 BUDGET_RATIO = 0.45
+MAX_AUTO_CPU_CAPACITY = 32
 RESERVE_BYTES = 1024 ** 3
 RESERVE_RATIO = 0.15
 RESERVE_CAP_BYTES = 1536 * 1024 * 1024  # available_ram already nets out running processes; 1.5 GiB cap avoids over-rejecting 16 GB+ machines with 3-4 GB free (<=10 GiB machines and the 1 GiB floor unchanged)
@@ -384,7 +385,8 @@ def vram_budget(snapshot: ResourceSnapshot) -> int:
 
 def cpu_capacity(snapshot: ResourceSnapshot, preference: str) -> int:
     """Usable capacity, retaining at least one spare core in balanced mode."""
-    cores = min(max(1, snapshot.physical_cores), max(1, snapshot.logical_cpus))
+    cores = min(max(1, snapshot.physical_cores), max(1, snapshot.logical_cpus),
+                MAX_AUTO_CPU_CAPACITY)
     if snapshot.cpu_limit > 0:
         cores = min(cores, max(1, math.floor(snapshot.cpu_limit)))
     cap = cores if preference == PREFERENCE_MAXIMUM else (max(1, math.floor(cores * 0.5)) if preference == PREFERENCE_RESPONSIVE else max(1, min(cores - 1, math.floor(cores * 0.8))))
