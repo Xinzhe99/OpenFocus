@@ -21,6 +21,7 @@
 #include <QMenu>
 #include <QPushButton>
 #include <QStringList>
+#include <QTimer>
 #include <QVBoxLayout>
 #include <QWidget>
 
@@ -181,15 +182,23 @@ public:
         applyButton->setObjectName(QString("primary"));
         applyButton->setToolTip(QString("Keep the current live preview as the applied tone settings."));
         connect(applyButton, &QPushButton::clicked, this, [this]() {
+            stopPreviewTimer();
+            if (m_previewPending && !applyPending()) return;
             m_baseline = m_pending;
             m_history.clear();
             accept();
         });
         buttons->addWidget(applyButton);
         layout->addLayout(buttons);
+        m_previewTimer = new QTimer(this);
+        m_previewTimer->setSingleShot(true);
+        m_previewTimer->setInterval(60);
+        connect(m_previewTimer, &QTimer::timeout, this, [this]() { applyPending(); });
     }
 
     void syncFromSession() {
+        stopPreviewTimer();
+        m_previewPending = false;
         of_tone_settings_t current = identity_tones();
         if (m_session != nullptr) {
             if (of_session_get_tone_settings(m_session, &current) != OF_STATUS_OK) {
@@ -206,6 +215,8 @@ public:
     }
 
     void reject() override {
+        stopPreviewTimer();
+        m_previewPending = false;
         if (m_session != nullptr) {
             of_session_set_tone_settings(m_session, &m_baseline);
         }
@@ -273,7 +284,12 @@ private:
             : QString("Preview active — non-destructive"));
     }
 
+    void stopPreviewTimer() {
+        if (m_previewTimer != nullptr) m_previewTimer->stop();
+    }
+
     bool applyPending() {
+        m_previewPending = false;
         if (m_session == nullptr) return false;
         if (of_session_set_tone_settings(m_session, &m_pending) != OF_STATUS_OK) {
             set_localized_text(m_status, QString("Tone preview failed: ") + last_error_text());
@@ -294,7 +310,8 @@ private:
         if (same_tone_settings(next, m_pending)) return;
         pushHistory(m_pending);
         m_pending = next;
-        applyPending();
+        m_previewPending = true;
+        if (m_previewTimer != nullptr) m_previewTimer->start();
         updateButtons();
     }
 
@@ -307,6 +324,8 @@ private:
             updateButtons();
             return;
         }
+        stopPreviewTimer();
+        m_previewPending = false;
         pushHistory(m_pending);
         m_pending = identity;
         m_syncing = true;
@@ -318,6 +337,8 @@ private:
 
     void undoLast() {
         if (m_history.isEmpty()) return;
+        stopPreviewTimer();
+        m_previewPending = false;
         m_pending = m_history.takeLast();
         m_syncing = true;
         setControls(m_pending);
@@ -338,9 +359,11 @@ private:
     QPushButton* m_reset = nullptr;
     QPushButton* m_undo = nullptr;
     QList<of_tone_settings_t> m_history;
+    QTimer* m_previewTimer = nullptr;
     of_tone_settings_t m_pending{};
     of_tone_settings_t m_baseline{};
     bool m_syncing = false;
+    bool m_previewPending = false;
 };
 
 ToneController::ToneController(of_session_t* session, QWidget* parent)
