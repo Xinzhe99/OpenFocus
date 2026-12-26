@@ -1,5 +1,7 @@
 #include "native_gui_depth.hpp"
 
+#include "native_gui_i18n.hpp"
+
 #include <QAction>
 #include <QByteArray>
 #include <QCheckBox>
@@ -40,10 +42,10 @@ void show_unavailable(QLabel* preview, QLabel* info, QPushButton* exportButton,
                       const QString& message) {
     if (preview != nullptr) {
         preview->setPixmap(QPixmap());
-        preview->setText(message);
+        set_localized_text(preview, message);
     }
     if (info != nullptr) {
-        info->setText(message);
+        set_localized_text(info, message);
     }
     if (exportButton != nullptr) {
         exportButton->setEnabled(false);
@@ -174,7 +176,7 @@ void DepthMapDialog::refresh() {
         }
     }
     m_preview->setPixmap(QPixmap::fromImage(preview));
-    m_info->setText(QString("Depth map %1×%2 · %3 frames · Turbo colorization")
+    set_localized_text(m_info, QString("Depth map %1×%2 · %3 frames · Turbo colorization")
         .arg(info.width).arg(info.height).arg(info.frame_count));
     m_export->setEnabled(true);
 }
@@ -189,7 +191,7 @@ void DepthMapDialog::exportPng() {
     }
     QString path = QFileDialog::getSaveFileName(
         this,
-        QString("Export Depth Map PNG"),
+        translate_text(QString("Export Depth Map PNG")),
         QDir(QDir::homePath()).filePath(QString("depth.png")),
         QString("PNG Image (*.png)"));
     if (path.isEmpty()) {
@@ -200,10 +202,10 @@ void DepthMapDialog::exportPng() {
     }
     const QByteArray utf8 = path.toUtf8();
     if (of_session_export_depth_png(m_session, utf8.constData()) != OF_STATUS_OK) {
-        QMessageBox::warning(this, QString("Depth Map Export"), last_error_text());
+        QMessageBox::warning(this, translate_text(QString("Depth Map Export")), last_error_text());
         return;
     }
-    m_info->setText(QString("Depth map exported: %1").arg(QFileInfo(path).fileName()));
+    set_localized_text(m_info, QString("Depth map exported: %1").arg(QFileInfo(path).fileName()));
 }
 
 DepthMapController::DepthMapController(of_session_t* session, QWidget* parent)

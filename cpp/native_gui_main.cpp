@@ -181,7 +181,7 @@ public:
         m_startButton->setEnabled(count >= 2);
         m_cancelButton->setEnabled(false);
         m_exportButton->setEnabled(false);
-        m_statusLabel->setText(count > 0
+        set_localized_text(m_statusLabel, count > 0
             ? QString("Stack: %1 frames — ready to render").arg(count)
             : QString("Ready — open a TIFF stack"));
         setWindowTitle(QString("OpenFocus Native — %1 frames · ").arg(count)
@@ -216,7 +216,7 @@ public:
         if (m_cropAction) m_cropAction->setChecked(false);
         if (m_clearCropAction) m_clearCropAction->setEnabled(m_cropActive);
         if (m_statusLabel) {
-            m_statusLabel->setText(m_cropActive
+            set_localized_text(m_statusLabel, m_cropActive
                 ? QString("Crop ROI %1×%2 at %3,%4").arg(width).arg(height).arg(x).arg(y)
                 : QString("Crop cleared"));
         }
@@ -232,7 +232,7 @@ public:
         m_cropX = m_cropY = m_cropW = m_cropH = 0;
         if (m_cropAction) m_cropAction->setChecked(false);
         if (m_clearCropAction) m_clearCropAction->setEnabled(false);
-        if (m_statusLabel) m_statusLabel->setText(QString("Crop cleared"));
+        if (m_statusLabel) set_localized_text(m_statusLabel, QString("Crop cleared"));
     }
 
     bool captureFuseOptions(of_fuse_options_t* opts) const {
@@ -270,7 +270,7 @@ public:
         m_exportButton->setEnabled(false);
         m_progress->setRange(0, std::max(1, m_frameCount));
         m_progress->setValue(0);
-        m_statusLabel->setText("Rendering...");
+        set_localized_text(m_statusLabel, "Rendering...");
         m_timer->start();
         return true;
     }
@@ -279,7 +279,7 @@ public:
         if (!m_session) return;
         of_session_cancel_render(m_session.get());
         m_cancelButton->setEnabled(false);
-        m_statusLabel->setText("Cancelling...");
+        set_localized_text(m_statusLabel, "Cancelling...");
     }
 
     void resetParameters() {
@@ -293,7 +293,7 @@ public:
         m_format->setCurrentIndex(0);
         m_quality->setValue(90);
         clearCrop();
-        m_statusLabel->setText("Parameters reset to defaults");
+        set_localized_text(m_statusLabel, "Parameters reset to defaults");
     }
 
     void pollState() {
@@ -302,13 +302,13 @@ public:
         if (of_session_get_render_state(m_session.get(), &state) != OF_STATUS_OK) return;
         switch (state.state) {
         case OF_SESSION_STATE_IDLE:
-            if (m_frameCount == 0) m_statusLabel->setText("Ready — open a TIFF stack");
+            if (m_frameCount == 0) set_localized_text(m_statusLabel, "Ready — open a TIFF stack");
             break;
         case OF_SESSION_STATE_RUNNING: {
             const int total = std::max(1, state.total_frames);
             m_progress->setRange(0, total);
             m_progress->setValue(std::clamp(state.current_frame, 0, total));
-            m_statusLabel->setText(QString("Rendering %1/%2 · %3 · %4 ms")
+            set_localized_text(m_statusLabel, QString("Rendering %1/%2 · %3 · %4 ms")
                 .arg(state.current_frame).arg(state.total_frames)
                 .arg(QString::fromUtf8(state.stage)).arg(state.elapsed_ms, 0, 'f', 0));
             break;
@@ -323,7 +323,7 @@ public:
             m_startButton->setEnabled(m_frameCount >= 2);
             m_cancelButton->setEnabled(false);
             m_exportButton->setEnabled(true);
-            m_statusLabel->setText(QString("Done — %1 frames · %2 ms")
+            set_localized_text(m_statusLabel, QString("Done — %1 frames · %2 ms")
                 .arg(state.total_frames).arg(state.elapsed_ms, 0, 'f', 0));
             m_timer->stop();
             break;
@@ -333,7 +333,7 @@ public:
             m_progress->setValue(0);
             m_startButton->setEnabled(m_frameCount >= 2);
             m_cancelButton->setEnabled(false);
-            m_statusLabel->setText(QString("Cancelled — %1 ms").arg(state.elapsed_ms, 0, 'f', 0));
+            set_localized_text(m_statusLabel, QString("Cancelled — %1 ms").arg(state.elapsed_ms, 0, 'f', 0));
             m_timer->stop();
             break;
         case OF_SESSION_STATE_FAILED:
@@ -342,7 +342,7 @@ public:
             m_progress->setValue(0);
             m_startButton->setEnabled(m_frameCount >= 2);
             m_cancelButton->setEnabled(false);
-            m_statusLabel->setText(QString("Failed — %1 ms").arg(state.elapsed_ms, 0, 'f', 0));
+            set_localized_text(m_statusLabel, QString("Failed — %1 ms").arg(state.elapsed_ms, 0, 'f', 0));
             error(QString("Render failed"), QString::fromUtf8(state.last_error));
             m_timer->stop();
             break;
@@ -356,7 +356,7 @@ public:
             error(QString("Save Project"), QString("Open a TIFF stack before saving a project."));
             return;
         }
-        QString path = QFileDialog::getSaveFileName(this, QString("Save OpenFocus Project"),
+        QString path = QFileDialog::getSaveFileName(this, translate_text(QString("Save OpenFocus Project")),
             m_lastOpenDir.isEmpty() ? QDir::homePath() : m_lastOpenDir,
             QString("OpenFocus project (*.ofproj);;All files (*)"));
         if (path.isEmpty()) return;
@@ -365,7 +365,7 @@ public:
     }
 
     void openProject() {
-        const QString path = QFileDialog::getOpenFileName(this, QString("Open OpenFocus Project"),
+        const QString path = QFileDialog::getOpenFileName(this, translate_text(QString("Open OpenFocus Project")),
             m_lastOpenDir.isEmpty() ? QDir::homePath() : m_lastOpenDir,
             QString("OpenFocus project (*.ofproj);;All files (*)"));
         if (path.isEmpty()) return;
@@ -460,7 +460,7 @@ public:
             error(QString("Save Project"), file.errorString());
             return false;
         }
-        m_statusLabel->setText(QString("Saved project %1").arg(QFileInfo(path).fileName()));
+        set_localized_text(m_statusLabel, QString("Saved project %1").arg(QFileInfo(path).fileName()));
         return true;
     }
 
@@ -484,7 +484,7 @@ public:
         m_exposure->setCurrentIndex(fusion.value(QString("exposure")).toInt());
         m_threads->setValue(fusion.value(QString("threads")).toInt());
         m_format->setCurrentIndex(fusion.value(QString("format")).toInt());
-        m_statusLabel->setText(QString("Loaded project %1").arg(QFileInfo(path).fileName()));
+        set_localized_text(m_statusLabel, QString("Loaded project %1").arg(QFileInfo(path).fileName()));
         return true;
     }
 
@@ -723,7 +723,7 @@ public:
         m_align->setCurrentIndex(alignIndex);
         m_exposure->setCurrentIndex(exposureIndex);
         m_threads->setValue(std::clamp(threads, m_threads->minimum(), m_threads->maximum()));
-        m_statusLabel->setText(QString("Loaded OpenFocus project %1").arg(QFileInfo(path).fileName()));
+        set_localized_text(m_statusLabel, QString("Loaded OpenFocus project %1").arg(QFileInfo(path).fileName()));
         return true;
     }
 
@@ -765,7 +765,7 @@ public:
             default: break;
         }
         QString path = QFileDialog::getSaveFileName(this,
-            QString("Export Output Image"),
+            translate_text(QString("Export Output Image")),
             m_lastSaveDir.isEmpty() ? QDir::homePath() : m_lastSaveDir,
             QString("All images (*.tif *.tiff *.png *.jpg *.jpeg *.bmp *.webp);;"
                     "TIFF image (*.tif *.tiff);;PNG image (*.png);;JPEG image (*.jpg *.jpeg);;"
@@ -799,7 +799,7 @@ public:
                 error(QString("Export failed"), QString::fromUtf8(of_last_error_message()));
                 return false;
             }
-            m_statusLabel->setText(QString("Exported %1").arg(QFileInfo(absolute).fileName()));
+            set_localized_text(m_statusLabel, QString("Exported %1").arg(QFileInfo(absolute).fileName()));
             return true;
         }
         QString format;
@@ -833,7 +833,7 @@ public:
             error(QString("Export failed"), file.errorString());
             return false;
         }
-        m_statusLabel->setText(QString("Exported %1").arg(QFileInfo(absolute).fileName()));
+        set_localized_text(m_statusLabel, QString("Exported %1").arg(QFileInfo(absolute).fileName()));
         return true;
     }
 
@@ -888,7 +888,7 @@ public:
     void addBatchFolder() {
         if (m_batchActive) return;
         const QString dir = QFileDialog::getExistingDirectory(this,
-            QString("Add Stack Folder to Batch Queue"),
+            translate_text(QString("Add Stack Folder to Batch Queue")),
             m_lastOpenDir.isEmpty() ? QDir::homePath() : m_lastOpenDir);
         if (dir.isEmpty()) return;
         const QString absolute = QDir(dir).absolutePath();
@@ -905,7 +905,7 @@ public:
 
     void chooseBatchOutputDir() {
         if (m_batchActive) return;
-        const QString dir = QFileDialog::getExistingDirectory(this, QString("Batch Output Folder"),
+        const QString dir = QFileDialog::getExistingDirectory(this, translate_text(QString("Batch Output Folder")),
             m_batchOutputDir.isEmpty()
                 ? (m_lastSaveDir.isEmpty() ? QDir::homePath() : m_lastSaveDir)
                 : m_batchOutputDir);
@@ -1005,7 +1005,7 @@ public:
                 });
         m_batchRunner->start();
         updateBatchUi();
-        m_statusLabel->setText(QString("Batch — %1 job(s) queued").arg(m_batchJobs.size()));
+        set_localized_text(m_statusLabel, QString("Batch — %1 job(s) queued").arg(m_batchJobs.size()));
         return true;
     }
 
@@ -1013,7 +1013,7 @@ public:
         if (!m_batchActive || !m_batchRunner) return;
         m_batchRunner->requestCancel();
         if (m_batchDialog) m_batchDialog->setCancelEnabled(false);
-        if (m_statusLabel) m_statusLabel->setText("Cancelling batch...");
+        if (m_statusLabel) set_localized_text(m_statusLabel, "Cancelling batch...");
     }
 
     void onBatchJobStarted(int index) {
@@ -1025,7 +1025,7 @@ public:
         job.message.clear();
         updateBatchItem(index);
         if (m_statusLabel) {
-            m_statusLabel->setText(QString("Batch %1/%2 · %3")
+            set_localized_text(m_statusLabel, QString("Batch %1/%2 · %3")
                 .arg(index + 1).arg(m_batchJobs.size()).arg(job.label));
         }
     }
@@ -1042,7 +1042,7 @@ public:
             m_progress->setValue(std::clamp(current, 0, span));
         }
         if (m_statusLabel) {
-            m_statusLabel->setText(QString("Batch %1/%2 · %3 · %4/%5 · %6")
+            set_localized_text(m_statusLabel, QString("Batch %1/%2 · %3 · %4/%5 · %6")
                 .arg(index + 1).arg(m_batchJobs.size()).arg(job.label)
                 .arg(current).arg(total).arg(stage));
         }
@@ -1082,7 +1082,7 @@ public:
             summary = QString("Batch finished — %1 job(s) exported").arg(completedCount);
         }
         summary += QString(" · %1 ms").arg(totalMs, 0, 'f', 0);
-        if (m_statusLabel) m_statusLabel->setText(summary);
+        if (m_statusLabel) set_localized_text(m_statusLabel, summary);
         if (m_startButton) m_startButton->setEnabled(m_frameCount >= 2);
         if (m_cancelButton) m_cancelButton->setEnabled(false);
         if (m_exportButton) m_exportButton->setEnabled(m_outputReady);
@@ -1104,7 +1104,7 @@ public:
     }
 
     void openFiles() {
-        const QStringList paths = QFileDialog::getOpenFileNames(this, QString("Open Focus TIFF Stack"),
+        const QStringList paths = QFileDialog::getOpenFileNames(this, translate_text(QString("Open Focus TIFF Stack")),
             m_lastOpenDir.isEmpty() ? QDir::homePath() : m_lastOpenDir,
             QString("TIFF image (*.tif *.tiff);;All files (*)"));
         if (paths.isEmpty()) return;
@@ -1112,7 +1112,7 @@ public:
     }
 
     void openFolder() {
-        const QString dir = QFileDialog::getExistingDirectory(this, QString("Open Focus Folder"),
+        const QString dir = QFileDialog::getExistingDirectory(this, translate_text(QString("Open Focus Folder")),
             m_lastOpenDir.isEmpty() ? QDir::homePath() : m_lastOpenDir);
         if (dir.isEmpty()) return;
         QStringList paths;
@@ -1165,10 +1165,10 @@ public:
 
     void updateWipeLabels() {
         const int frame = m_frameCount > 0 ? std::clamp(m_wipeFrame, 0, m_frameCount - 1) + 1 : 0;
-        m_frameLabel->setText(m_frameCount > 0
+        set_localized_text(m_frameLabel, m_frameCount > 0
             ? QString("Wipe frame %1/%2").arg(frame).arg(m_frameCount)
             : QString("Wipe frame —"));
-        m_splitLabel->setText(QString("Split %1%").arg(m_wipeSplitValue));
+        set_localized_text(m_splitLabel, QString("Split %1%").arg(m_wipeSplitValue));
     }
 
     void error(const QString& title, const QString& message) {
@@ -1176,7 +1176,7 @@ public:
             std::fprintf(stderr, "%s: %s\n", title.toUtf8().constData(), message.toUtf8().constData());
             return;
         }
-        QMessageBox::warning(this, title, message);
+        QMessageBox::warning(this, translate_text(title), translate_text(message));
     }
 
     void close() { QWidget::close(); }
@@ -1390,7 +1390,8 @@ public:
         if (!run_depth_smoke_or_exit(m_session.get(), QFileInfo(paths.at(0)).absoluteFilePath() + QString(".gui-smoke-depth.png"))) return true;
         if (!run_profiles_smoke_or_exit(ProfileControls{m_method, m_radius, m_feather, m_smoothing, m_align, m_exposure, m_threads, m_format, m_quality}, QFileInfo(paths.at(0)).absoluteFilePath() + ".gui-smoke-profiles.ini")) return true;
         if (!run_tone_smoke_or_exit(m_session.get(), QFileInfo(paths.at(0)).absoluteFilePath() + QString(".gui-smoke-tone.png"))) return true;
-        std::printf("native-gui smoke ok frames=%d source=%u rgba=%u export=ok export_png=ok export_qt=ok project=ok crop=ok reset=ok batch=ok watch=ok depth=ok profiles=ok tone=ok%s\n",
+        run_i18n_smoke_or_exit(this, QFileInfo(paths.at(0)).absoluteFilePath() + QString(".gui-smoke-i18n.ini"));
+        std::printf("native-gui smoke ok frames=%d source=%u rgba=%u export=ok export_png=ok export_qt=ok project=ok crop=ok reset=ok batch=ok watch=ok depth=ok profiles=ok tone=ok i18n=ok%s\n",
                     static_cast<int>(state.total_frames),
                     static_cast<unsigned>(sourceChecksum),
                     static_cast<unsigned>(checksum),
@@ -1478,7 +1479,7 @@ private:
         }
         if (!m_recentStacks.isEmpty()) {
             m_recentMenu->addSeparator();
-            QAction* clear = m_recentMenu->addAction(QString("Clear Recent Stacks"));
+            QAction* clear = m_recentMenu->addAction(translate_text(QString("Clear Recent Stacks")));
             connect(clear, &QAction::triggered, this, [this]() {
                 m_recentStacks.clear();
                 rebuildRecentMenu();
@@ -1737,7 +1738,7 @@ private:
             const int x2 = std::clamp(qRound(rect.right()), 0, ow);
             const int y2 = std::clamp(qRound(rect.bottom()), 0, oh);
             if (x2 <= x1 || y2 <= y1 || !applyCropRect(x1, y1, x2 - x1, y2 - y1)) {
-                m_statusLabel->setText(QString("Crop selection ignored"));
+                set_localized_text(m_statusLabel, QString("Crop selection ignored"));
             }
         });
         root->addWidget(side);
@@ -1793,7 +1794,7 @@ private:
         m_clearCropAction->setEnabled(false);
         connect(m_clearCropAction, &QAction::triggered, this, [this]() { clearCrop(); });
         viewMenu->addAction(m_clearCropAction);
-        viewMenu->addSeparator(); install_depth_map_controls(m_session.get(), this, viewMenu);
+        viewMenu->addSeparator(); install_depth_map_controls(m_session.get(), this, viewMenu); install_language_controls(this, viewMenu, m_settingsFile);
         QAction* themeAction = new QAction(QString("Toggle &Theme"), this);
         connect(themeAction, &QAction::triggered, this, [this]() { toggleTheme(); });
         viewMenu->addAction(themeAction);
@@ -1839,7 +1840,7 @@ private:
         connect(wipeKeys, &QShortcut::activated, this, [this]() { toggleWipe(); });
 
         m_statusLabel = new QLabel(this);
-        m_statusLabel->setText("Ready — open a TIFF stack");
+        set_localized_text(m_statusLabel, "Ready — open a TIFF stack");
         m_statusLabel->setStyleSheet("color:#8b93a5;");
         statusBar()->addWidget(m_statusLabel, 1);
         m_progress = new QProgressBar(this);
@@ -1876,10 +1877,10 @@ private:
         connect(m_watchController, &WatchFolderController::scanCompleted, this,
                 [this](int enqueued, int, const QString& message, bool manual) {
                     if (!m_statusLabel) return;
-                    if (!message.isEmpty()) m_statusLabel->setText(QString("Watch: ") + message);
-                    else if (enqueued > 0) m_statusLabel->setText(
+                    if (!message.isEmpty()) set_localized_text(m_statusLabel, QString("Watch: ") + message);
+                    else if (enqueued > 0) set_localized_text(m_statusLabel,
                         QString("Watch queued %1 stack(s) — press Run Batch to render").arg(enqueued));
-                    else if (manual) m_statusLabel->setText("Watch scan: no new stacks");
+                    else if (manual) set_localized_text(m_statusLabel, "Watch scan: no new stacks");
                 });
         updateBatchUi();
     }

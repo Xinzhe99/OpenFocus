@@ -308,7 +308,7 @@ void ProfileController::refreshDialog() {
     m_list->clear();
     for (const Entry& entry : m_entries) {
         auto* item = new QListWidgetItem(entry.name, m_list);
-        item->setToolTip(profile_tooltip(entry.values));
+        item->setToolTip(translate_text(profile_tooltip(entry.values)));
     }
     for (int i = 0; i < m_list->count(); ++i) {
         if (QString::compare(m_list->item(i)->text(), selected, Qt::CaseInsensitive) == 0) {
@@ -317,7 +317,7 @@ void ProfileController::refreshDialog() {
         }
     }
     if (m_countLabel) {
-        m_countLabel->setText(m_entries.isEmpty()
+        set_localized_text(m_countLabel, m_entries.isEmpty()
             ? QString("No saved profiles")
             : (m_entries.size() == 1 ? QString("1 saved profile")
                                      : QString("%1 saved profiles").arg(m_entries.size())));
@@ -339,12 +339,13 @@ QString ProfileController::selectedName() const {
 void ProfileController::promptSaveProfile() {
     if (!m_dialog) return;
     bool ok = false;
-    const QString input = QInputDialog::getText(m_dialog, QString("Save Parameter Profile"),
-        QString("Profile name:"), QLineEdit::Normal, QString(), &ok);
+    const QString input = QInputDialog::getText(m_dialog,
+        translate_text(QString("Save Parameter Profile")),
+        translate_text(QString("Profile name:")), QLineEdit::Normal, QString(), &ok);
     if (!ok) return;
     QString error;
     if (!saveProfile(input, &error)) {
-        QMessageBox::warning(m_dialog, QString("Parameter Profiles"), error);
+        QMessageBox::warning(m_dialog, translate_text(QString("Parameter Profiles")), translate_text(error));
         return;
     }
     const QString saved = input.trimmed();
@@ -361,20 +362,20 @@ void ProfileController::applySelectedProfile() {
     if (name.isEmpty()) return;
     QString error;
     if (!applyProfile(name, &error)) {
-        QMessageBox::warning(m_dialog, QString("Parameter Profiles"), error);
+        QMessageBox::warning(m_dialog, translate_text(QString("Parameter Profiles")), translate_text(error));
     }
 }
 
 void ProfileController::deleteSelectedProfile() {
     const QString name = selectedName();
     if (name.isEmpty() || !m_dialog) return;
-    if (QMessageBox::question(m_dialog, QString("Delete Parameter Profile"),
-            QString("Delete profile \"%1\"?").arg(name)) != QMessageBox::Yes) {
+    if (QMessageBox::question(m_dialog, translate_text(QString("Delete Parameter Profile")),
+            translate_text(QString("Delete profile \"%1\"?").arg(name))) != QMessageBox::Yes) {
         return;
     }
     QString error;
     if (!deleteProfile(name, &error)) {
-        QMessageBox::warning(m_dialog, QString("Parameter Profiles"), error);
+        QMessageBox::warning(m_dialog, translate_text(QString("Parameter Profiles")), translate_text(error));
     }
 }
 
