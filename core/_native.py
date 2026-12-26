@@ -63,6 +63,7 @@ _MISC_KERNEL_NAMES = frozenset((
     "of_apply_lut_exchange_red_blue_rows",
     "of_apply_lut_bgra_rows",
     "of_u16_bgr_rev_to_display_u8",
+    "of_float_to_display_u8",
 ))
 
 

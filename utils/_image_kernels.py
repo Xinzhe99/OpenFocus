@@ -193,6 +193,20 @@ u16_to_display_u8_2d = _u16_to_display_u8_rows
 u16_to_display_u8_3d = _u16_to_display_u8_rows
 
 
+def float_to_display_u8(img, out) -> bool:
+    if (img.ndim not in (2, 3) or img.dtype.kind != "f" or not img.dtype.isnative
+            or img.dtype.itemsize not in (4, 8) or not img.flags.c_contiguous):
+        return False
+    native = _native.misc_kernel('of_float_to_display_u8')
+    if native is None:
+        return False
+    try:
+        native(img, out, worker_count(img.size, img.shape[0], 128, 8))
+    except (_KERNEL_ERRORS + (ValueError, TypeError)):
+        return False
+    return True
+
+
 def u16_bgr_rev_to_display_u8(rgb_src, bgr_dst, start, stop):
     if rgb_src.dtype.itemsize == 2 and bgr_dst.dtype.itemsize == 1 and rgb_src.ndim == 3:
         native = _native.misc_kernel('of_u16_bgr_rev_to_display_u8')
