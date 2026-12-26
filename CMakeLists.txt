@@ -216,6 +216,14 @@ if(OPENFOCUS_BUILD_NATIVE_GUI)
     PRIVATE
     "OPENFOCUS_NATIVE_VERSION=\"${OPENFOCUS_NATIVE_VERSION}\""
   )
+  if(WIN32)
+    set(_openfocus_gui_rc "${CMAKE_CURRENT_BINARY_DIR}/openfocus_gui.rc")
+    file(GENERATE
+      OUTPUT "${_openfocus_gui_rc}"
+      CONTENT "IDI_ICON1 ICON \"${CMAKE_CURRENT_SOURCE_DIR}/assets/OpenFocus.ico\"\n"
+    )
+    target_sources(openfocus-gui PRIVATE "${_openfocus_gui_rc}")
+  endif()
 endif()
 
 if(MSVC)
