@@ -21,6 +21,14 @@ int32_t elem_kind(const nb::dlpack::dtype& dt) {
     throw std::invalid_argument("expected uint8, uint16, or float32");
 }
 
+int32_t normalize_elem_kind(const nb::dlpack::dtype& dt) {
+    if (dt == nb::dtype<uint8_t>()) return 0;
+    if (dt == nb::dtype<uint16_t>()) return 1;
+    if (dt == nb::dtype<float>()) return 2;
+    if (dt == nb::dtype<double>()) return 3;
+    throw std::invalid_argument("expected uint8, uint16, float32, or float64");
+}
+
 int32_t dim32(int64_t n) {
     if (n < 0 || n > std::numeric_limits<int32_t>::max()) {
         throw std::invalid_argument("dimension out of int32 range");
@@ -75,6 +83,40 @@ nb::object stack_review_diff_py(ConstArray a, ConstArray b, double max_diff_tol)
     if (status < 0) throw std::invalid_argument("invalid arguments to of_stack_review_diff");
     if (status == 1) return nb::none();
     return nb::float_(sum);
+}
+
+int32_t normalize_f32_rows_py(
+    ConstArray src, Array dst, int32_t row_start, int32_t row_stop,
+    float pre_scale, int num_threads) {
+    if ((src.ndim() != 2 && src.ndim() != 3) || dst.ndim() != src.ndim()
+            || dst.dtype() != nb::dtype<float>()) {
+        throw std::invalid_argument("src/dst must be matching 2D/3D arrays with C-contiguous float32 dst");
+    }
+    for (size_t i = 0; i < src.ndim(); ++i) {
+        if (src.shape(i) != dst.shape(i)) throw std::invalid_argument("src/dst shapes differ");
+    }
+    const int32_t h = dim32(src.shape(0));
+    const int32_t w = dim32(src.shape(1));
+    const int32_t ch = src.ndim() == 3 ? dim32(src.shape(2)) : 1;
+    if (ch <= 0) throw std::invalid_argument("channels must be positive");
+    const int32_t kind = normalize_elem_kind(src.dtype());
+    if (row_stop < 0) row_stop = h;
+    if (row_start < 0 || row_start > row_stop || row_stop > h) {
+        throw std::invalid_argument("row range must be within the source height");
+    }
+    if (h == 0 || w == 0 || row_start == row_stop) return 0;
+    if (!is_c_contiguous(dst)) {
+        throw std::invalid_argument("src/dst must be matching 2D/3D arrays with C-contiguous float32 dst");
+    }
+    const int64_t sy = static_cast<int64_t>(src.stride(0));
+    const int64_t sx = static_cast<int64_t>(src.stride(1));
+    const int64_t sc = src.ndim() == 3 ? static_cast<int64_t>(src.stride(2)) : 1;
+    const void* sp = src.data();
+    void* dp = dst.data();
+    nb::gil_scoped_release release;
+    return openfocus::of_normalize_f32_rows(
+        sp, sy, sx, sc, dp, h, w, ch, kind, pre_scale, row_start, row_stop,
+        num_threads > 0 ? num_threads : 0);
 }
 
 int32_t exposure_normalize_gain_py(
@@ -143,6 +185,10 @@ void register_stack_ops_kernels(nb::module_& m) {
           nb::arg("g0") = 1.0f, nb::arg("g1") = 1.0f, nb::arg("g2") = 1.0f,
           nb::arg("pre_scale") = 1.0f, nb::arg("clamp_max") = 255.0f,
           nb::arg("post_scale") = 1.0f, nb::arg("round_int") = true, nb::arg("num_threads") = 0);
+    m.def("of_normalize_f32_rows", &normalize_f32_rows_py,
+          nb::arg("src"), nb::arg("dst"), nb::arg("row_start") = 0,
+          nb::arg("row_stop") = -1, nb::arg("pre_scale") = 1.0f,
+          nb::arg("num_threads") = 0);
     m.def("of_retouch_apply_dab_gain", &retouch_apply_dab_gain_py,
           nb::arg("dst"), nb::arg("src"), nb::arg("blend"),
           nb::arg("dst_ch"), nb::arg("src_ch"),

@@ -250,10 +250,65 @@ def _resolve_model_weights(model_path, default_weights):
     return weights_path(os.path.basename(default_weights)) if (not model_path or model_path == default_weights) else model_path
 
 
+def _native_normalize_f32():
+    try:
+        from core._native import load_native
+        native = load_native()
+        return None if native is None else getattr(native, "of_normalize_f32_rows", None)
+    except (ImportError, OSError, RuntimeError, AttributeError, ValueError, TypeError):
+        return None
+
+
+def _normalize_float_image(frame, should_cancel=None, out=None):
+    if (not isinstance(frame, np.ndarray) or frame.ndim not in (2, 3)
+            or frame.dtype not in (np.uint8, np.uint16, np.float64)
+            or (frame.ndim == 3 and frame.shape[2] <= 0)):
+        return None
+    native = _native_normalize_f32()
+    if native is None:
+        return None
+    if out is None:
+        out = np.empty(frame.shape, dtype=np.float32)
+    if out.dtype != np.float32 or out.shape != frame.shape or not out.flags.c_contiguous:
+        return None
+    scale = 255.0 / 65535.0 if frame.dtype == np.uint16 else 1.0
+    height = frame.shape[0]
+    try:
+        if should_cancel is None:
+            if native(frame, out, 0, height, scale, 0) != 0:
+                return None
+        else:
+            for y in range(0, height, 128):
+                _check_cancel(should_cancel)
+                if native(frame, out, y, min(y + 128, height), scale, 1) != 0:
+                    return None
+    except (ImportError, OSError, RuntimeError, AttributeError, ValueError, TypeError):
+        return None
+    return out
+
+
+def _normalize_fuse_input(images):
+    if not any(frame.dtype == np.uint16 for frame in images):
+        return images, False
+    out = []
+    for frame in images:
+        if frame.dtype == np.uint16:
+            normalized = _normalize_float_image(frame)
+            out.append(normalized if normalized is not None else frame.astype(np.float32) * (255.0 / 65535.0))
+        elif frame.dtype == np.float32:
+            out.append(frame)
+        else:
+            normalized = _normalize_float_image(frame)
+            out.append(normalized if normalized is not None else frame.astype(np.float32))
+    return out, True
+
+
 def _normalize_float_frame(frame, should_cancel):
     if frame.dtype == np.float32:
         return frame, False
     out = create_frame(frame.shape, np.float32)
+    if _normalize_float_image(frame, should_cancel, out=out) is not None:
+        return out, True
     for y in range(0, frame.shape[0], 128):
         _check_cancel(should_cancel)
         strip = frame[y:y + 128].astype(np.float32)

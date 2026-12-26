@@ -1424,14 +1424,8 @@ def imwrite_auto(
 
 def normalize_fuse_input(images):
     """Scale uint16 stacks down to float32 in the 0-255 range the back-ends use."""
-    if not any(f.dtype == np.uint16 for f in images):
-        return images, False
-    out = [
-        f.astype(np.float32) * (255.0 / 65535.0) if f.dtype == np.uint16
-        else (f if f.dtype == np.float32 else f.astype(np.float32))
-        for f in images
-    ]
-    return out, True
+    from core._fusion_helpers import _normalize_fuse_input
+    return _normalize_fuse_input(images)
 
 
 def prepare_fusion_input(images, should_cancel=None):
