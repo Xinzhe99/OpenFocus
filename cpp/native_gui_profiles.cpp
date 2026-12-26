@@ -4,6 +4,7 @@
 
 #include <QAction>
 #include <QComboBox>
+#include <QCoreApplication>
 #include <QDialog>
 #include <QDoubleSpinBox>
 #include <QFile>
@@ -24,6 +25,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstdio>
 #include <limits>
 #include <memory>
 
@@ -644,6 +646,17 @@ bool run_profiles_smoke(const ProfileControls& controls, const QString& settings
 
     cleanup();
     return true;
+}
+
+bool run_profiles_smoke_or_exit(const ProfileControls& controls, const QString& settingsFile) {
+    QString error;
+    if (run_profiles_smoke(controls, settingsFile, &error)) {
+        return true;
+    }
+    std::fprintf(stderr, "smoke: settings profiles failed%s%s\n",
+                 error.isEmpty() ? "" : ": ", qPrintable(error));
+    QCoreApplication::exit(2);
+    return false;
 }
 
 }  // namespace openfocus::native_gui

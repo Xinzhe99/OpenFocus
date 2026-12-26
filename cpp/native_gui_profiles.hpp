@@ -102,4 +102,8 @@ private:
 // the live controls, deletes it, and restores original control values.
 bool run_profiles_smoke(const ProfileControls& controls, const QString& settingsFile, QString* error);
 
+// Smoke entry for the GUI main loop: prints the error and exits with status 2
+// when the profiles/settings check fails.
+bool run_profiles_smoke_or_exit(const ProfileControls& controls, const QString& settingsFile);
+
 }  // namespace openfocus::native_gui

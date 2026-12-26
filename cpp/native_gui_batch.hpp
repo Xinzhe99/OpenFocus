@@ -40,6 +40,7 @@ struct BatchJob {
     int cropW = 0;
     int cropH = 0;
     of_fuse_options_t fuse{};
+    of_tone_settings_t tone{};
     BatchJobState status = BatchJobState::Queued;
     QString message;
     double elapsedMs = 0.0;
@@ -66,7 +67,8 @@ BatchJob batch_job_snapshot(
     int cropY,
     int cropW,
     int cropH,
-    const of_fuse_options_t& fuse);
+    const of_fuse_options_t& fuse,
+    const of_tone_settings_t& tone = of_tone_settings_t{});
 
 QString batch_input_summary(const QStringList& inputs);
 
