@@ -1,4 +1,5 @@
 #include "native_gui_control.hpp"
+#include "native_gui_control_commands.hpp"
 
 #include <QCoreApplication>
 #include <QDateTime>
@@ -54,8 +55,13 @@ const QStringList kCommands = {
 };
 const QStringList kSupported = {
     QStringLiteral("ping"), QStringLiteral("app.info"), QStringLiteral("app.state"),
-    QStringLiteral("app.quit"), QStringLiteral("stack.frames"), QStringLiteral("render.state"),
-    QStringLiteral("output.list"), QStringLiteral("batch.state"),
+    QStringLiteral("app.quit"), QStringLiteral("stack.load"), QStringLiteral("stack.frames"),
+    QStringLiteral("stack.clear"), QStringLiteral("stack.include"), QStringLiteral("method.set"),
+    QStringLiteral("method.parameters"), QStringLiteral("align.set"), QStringLiteral("option.set"),
+    QStringLiteral("render.start"), QStringLiteral("render.cancel"), QStringLiteral("render.state"),
+    QStringLiteral("render.result"), QStringLiteral("output.list"), QStringLiteral("output.select"),
+    QStringLiteral("output.export"), QStringLiteral("project.save"), QStringLiteral("project.open"),
+    QStringLiteral("batch.state"),
 };
 
 QString expand_home(QString path) {
@@ -265,13 +271,13 @@ QJsonObject stack_info(const ControlSnapshot& snap) {
 }
 
 QJsonObject load_info(const ControlSnapshot& snap) {
-    const int count = static_cast<int>(snap.stackPaths.size());
     return QJsonObject{
-        {QStringLiteral("id"), count > 0 ? 1 : 0},
+        {QStringLiteral("id"), snap.loadId},
         {QStringLiteral("active"), false},
-        {QStringLiteral("finished"), true},
-        {QStringLiteral("error"), QJsonValue::Null},
-        {QStringLiteral("baseline_count"), count},
+        {QStringLiteral("finished"), snap.loadFinished},
+        {QStringLiteral("error"), snap.loadError.isEmpty() ? QJsonValue(QJsonValue::Null)
+                                                           : QJsonValue(snap.loadError)},
+        {QStringLiteral("baseline_count"), snap.loadBaseline},
     };
 }
 
@@ -305,10 +311,16 @@ QJsonObject render_state(const ControlSnapshot& snap) {
     if (name == QStringLiteral("done") || snap.outputReady) {
         of_tiff_info_t info{};
         const bool hasInfo = first_frame_info(snap, &info);
+        const QJsonValue dtype = dtype_value(info, hasInfo);
         result = QJsonObject{
             {QStringLiteral("width"), snap.outputWidth},
             {QStringLiteral("height"), snap.outputHeight},
             {QStringLiteral("bits_per_sample"), hasInfo ? info.bits_per_sample : 0},
+            {QStringLiteral("shape"),
+             hasInfo ? QJsonValue(QJsonArray{static_cast<qint64>(snap.outputHeight),
+                                             static_cast<qint64>(snap.outputWidth), 3})
+                     : QJsonValue(QJsonValue::Null)},
+            {QStringLiteral("dtype"), dtype},
             {QStringLiteral("elapsed_ms"), state.elapsed_ms},
         };
     }
@@ -385,23 +397,35 @@ QJsonObject batch_state(const ControlSnapshot& snap) {
 QJsonObject app_state(const ControlSnapshot& snap) {
     const QJsonObject stack = stack_info(snap);
     const int outputs = output_count(snap);
+    const QString method = method_id(snap.methodIndex);
+    int selected = snap.selectedOutput;
+    if (selected < 0 || selected >= outputs) selected = outputs > 0 ? 0 : -1;
     return QJsonObject{
         {QStringLiteral("stack"), stack},
         {QStringLiteral("method"),
-         QJsonObject{{QStringLiteral("id"), method_id(snap.methodIndex)},
+         QJsonObject{{QStringLiteral("id"), method},
                      {QStringLiteral("label"), method_label(snap.methodIndex)},
                      {QStringLiteral("unavailable_reason"), QJsonValue::Null},
-                     {QStringLiteral("parameters"), QJsonObject{}}}},
+                     {QStringLiteral("parameters"),
+                      control_method_parameters(snap, method).value(QStringLiteral("parameters"))}}},
         {QStringLiteral("alignment"),
          QJsonObject{{QStringLiteral("id"), align_id(snap.alignIndex)},
                      {QStringLiteral("parameters"), QJsonObject{}}}},
-        {QStringLiteral("options"), QJsonObject{{QStringLiteral("preview"), false}}},
+        {QStringLiteral("options"),
+         QJsonObject{{QStringLiteral("base_correct"), snap.baseCorrect},
+                     {QStringLiteral("exposure_match"), snap.exposureMatch},
+                     {QStringLiteral("reverse_order"), snap.reverseOrder},
+                     {QStringLiteral("sharpen_output"), snap.sharpenOutput},
+                     {QStringLiteral("sharpen_strength"), snap.sharpenStrength},
+                     {QStringLiteral("preview"), snap.previewDefault},
+                     {QStringLiteral("thread_count"), snap.threadCount}}},
         {QStringLiteral("render"), render_state(snap)},
         {QStringLiteral("outputs"),
          QJsonObject{{QStringLiteral("count"), outputs},
-                     {QStringLiteral("selected"), outputs > 0 ? 0 : -1}}},
+                     {QStringLiteral("selected"), selected}}},
         {QStringLiteral("dialogs"), QJsonArray{}},
         {QStringLiteral("view"), QJsonObject{}},
+        {QStringLiteral("context"), QJsonObject{}},
         {QStringLiteral("batch"), batch_state(snap)},
     };
 }
@@ -409,10 +433,21 @@ QJsonObject app_state(const ControlSnapshot& snap) {
 QJsonObject app_info(const QString& socketName) {
     QJsonArray methods;
     for (int i = 0; i < 3; ++i) {
+        const QString id = method_id(i);
         methods.append(QJsonObject{
-            {QStringLiteral("id"), method_id(i)},
+            {QStringLiteral("id"), id},
             {QStringLiteral("label"), method_label(i)},
+            {QStringLiteral("category"), QStringLiteral("openfocus")},
+            {QStringLiteral("experimental"), false},
+            {QStringLiteral("legacy"), false},
+            {QStringLiteral("neural"), false},
+            {QStringLiteral("order_sensitive"), true},
+            {QStringLiteral("depth_map"), i == 1},
+            {QStringLiteral("weights"), QString()},
+            {QStringLiteral("parameters"),
+             control_method_parameters(ControlSnapshot{}, id).value(QStringLiteral("specs"))},
             {QStringLiteral("available"), true},
+            {QStringLiteral("unavailable_reason"), QJsonValue::Null},
         });
     }
     QJsonArray registrations;
@@ -470,6 +505,7 @@ struct ControlServer::Impl {
     QLocalServer* server = nullptr;
     QHash<QLocalSocket*, QByteArray> buffers;
     QList<QLocalSocket*> connections;
+    ControlHost host;
 
     ~Impl() {
         if (server) QObject::disconnect(server, nullptr, nullptr, nullptr);
@@ -643,6 +679,20 @@ struct ControlServer::Impl {
             result = output_list(snapshot());
         } else if (command == QStringLiteral("batch.state")) {
             result = batch_state(snapshot());
+        } else if (host.snapshot && (command == QStringLiteral("stack.load")
+                || command == QStringLiteral("stack.clear") || command == QStringLiteral("stack.include")
+                || command == QStringLiteral("method.set") || command == QStringLiteral("method.parameters")
+                || command == QStringLiteral("align.set") || command == QStringLiteral("option.set")
+                || command == QStringLiteral("render.start") || command == QStringLiteral("render.cancel")
+                || command == QStringLiteral("render.result") || command == QStringLiteral("output.select")
+                || command == QStringLiteral("output.export") || command == QStringLiteral("project.save")
+                || command == QStringLiteral("project.open"))) {
+            const ControlCommandResult commandResult = handle_control_command(command, args, host);
+            if (!commandResult.ok) {
+                return error_response(id, commandResult.errorCode, commandResult.errorMessage,
+                                      commandResult.errorHint);
+            }
+            result = commandResult.result;
         } else if (command == QStringLiteral("app.quit")) {
             const QJsonValue forceValue = args.value(QStringLiteral("force"));
             if (!forceValue.isUndefined() && !forceValue.isBool()) {
@@ -673,10 +723,12 @@ QString ControlServer::socketName() const { return m_impl ? m_impl->socketName :
 
 std::unique_ptr<ControlServer> ControlServer::start(QObject* window, const QString& requestedName,
                                                      std::function<ControlSnapshot()> snapshot,
-                                                     QString* error) {
+                                                     QString* error, ControlHost host) {
     auto impl = std::make_unique<Impl>();
     impl->window = window;
     impl->snapshot = std::move(snapshot);
+    impl->host = std::move(host);
+    impl->host.snapshot = impl->snapshot;
     impl->discoveryPath = discovery_path();
     const qint64 pid = QCoreApplication::applicationPid();
     impl->socketName = requestedName.isEmpty()

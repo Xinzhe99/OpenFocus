@@ -75,6 +75,7 @@
 #include "native_gui_batch.hpp"
 #include "native_gui_canvas.hpp"
 #include "native_gui_control.hpp"
+#include "native_gui_control_commands.hpp"
 #include "native_gui_outputs.hpp"
 #include "native_gui_depth.hpp"
 #include "native_gui_profiles.hpp"
@@ -121,7 +122,11 @@ public:
     }
 
     bool openPaths(const QStringList& paths, const QList<int>& requestedExcluded = QList<int>(), bool recordRecent = true) {
-        if (paths.isEmpty() || !m_session) return false;
+        if (paths.isEmpty()) {
+            if (m_session) of_session_set_stack_paths(m_session.get(), nullptr, 0);
+            m_stackPaths.clear(); m_excludedFrames.clear(); m_frameCount = 0; m_stackList->clear(); m_canvas->setFrameCount(0); m_canvas->setOutputReady(false); m_outputReady = false; if (m_outputs) m_outputs->clear(); clearCrop(); m_startButton->setEnabled(false); m_cancelButton->setEnabled(false); m_exportButton->setEnabled(false); m_projectPath.clear(); m_projectDirty = false; m_loadError.clear(); m_loadFinished = true; set_localized_text(m_statusLabel, QString("Ready — open a TIFF stack")); updateWipeLabels(); updateBatchUi(); return true;
+        }
+        if (!m_session) return false;
         QStringList originalPaths;
         QString resolveError;
         if (!resolve_stack_frames(paths, &originalPaths, &resolveError)) { error(QString("Open Stack"), resolveError); return false; }
@@ -206,14 +211,38 @@ public:
 
     bool applyStackExclusions(const QList<int>& excluded) { return openPaths(m_stackPaths, excluded, false); }
 
-    ControlSnapshot controlSnapshot() const {
+    ControlSnapshot controlSnapshot() {
+        if (m_session && !m_batchActive) { of_session_render_state_t st{}; if (of_session_get_render_state(m_session.get(), &st) == OF_STATUS_OK && st.state == OF_SESSION_STATE_COMPLETED && m_reportedState != st.state) pollState(); }
         ControlSnapshot s;
         s.session = m_session.get(); s.stackPaths = m_stackPaths; s.excludedFrames = m_excludedFrames;
         s.frameCount = m_frameCount; s.renderId = m_renderId; s.outputReady = m_outputReady; s.batchActive = m_batchActive;
         s.outputWidth = m_canvas ? m_canvas->outputWidth() : 0; s.outputHeight = m_canvas ? m_canvas->outputHeight() : 0;
         s.methodIndex = m_method ? m_method->currentIndex() : 1; s.alignIndex = m_align ? m_align->currentIndex() : 0;
+        s.radius = m_radius ? m_radius->value() : 8; s.feather = m_feather ? m_feather->value() : 3; s.smoothing = m_smoothing ? m_smoothing->value() : 4.0;
+        s.exposureMatch = m_exposure && m_exposure->currentIndex() != 0; s.exposureRgb = m_exposure && m_exposure->currentIndex() == 2; s.threadCount = m_threads ? m_threads->value() : 0; s.previewDefault = m_previewDefault;
+        s.baseCorrect = m_renderSettings && m_renderSettings->baseFrameCorrect && m_renderSettings->baseFrameCorrect->isChecked(); s.reverseOrder = m_renderSettings && m_renderSettings->reverseOrder && m_renderSettings->reverseOrder->isChecked();
+        s.sharpenOutput = m_renderSettings && m_renderSettings->sharpenOutput && m_renderSettings->sharpenOutput->isChecked(); s.sharpenStrength = m_renderSettings && m_renderSettings->sharpenStrength ? m_renderSettings->sharpenStrength->value() : 100;
+        s.projectPath = m_projectPath; s.projectDirty = m_projectDirty; s.loadId = m_loadId; s.loadBaseline = m_loadBaseline; s.loadFinished = m_loadFinished; s.loadError = m_loadError;
+        of_session_render_state_t rs{}; if (m_session && of_session_get_render_state(m_session.get(), &rs) == OF_STATUS_OK) s.renderBusy = rs.state == OF_SESSION_STATE_RUNNING;
         if (m_outputs) m_outputs->fillControlSnapshot(&s);
         return s;
+    }
+
+    ControlHost controlHost() {
+        ControlHost h;
+        h.stackLoad = [this](const QStringList& paths) { const QStringList oldPaths = m_stackPaths; const QList<int> oldExcluded = m_excludedFrames; const int oldCount = static_cast<int>(m_stackPaths.size()), oldFrameCount = m_frameCount; ++m_loadId; m_loadBaseline = oldCount; const bool prev = m_silent; m_silent = true; m_lastControlError.clear(); const bool ok = openPaths(paths); m_silent = prev; m_loadFinished = true; m_loadError = ok ? QString() : (m_lastControlError.isEmpty() ? QStringLiteral("Could not load stack") : m_lastControlError); if (ok) { m_projectPath.clear(); m_projectDirty = false; } else { m_stackPaths = oldPaths; m_excludedFrames = oldExcluded; m_frameCount = oldFrameCount; } };
+        h.stackClear = [this]() { openPaths(QStringList()); ++m_loadId; m_loadBaseline = 0; m_loadFinished = true; m_loadError.clear(); };
+        h.stackInclude = [this](const QList<int>& excluded, ControlErrorInfo* e) { const bool prev = m_silent; m_silent = true; m_lastControlError.clear(); const bool ok = applyStackExclusions(excluded); m_silent = prev; if (!ok) { e->message = m_lastControlError.isEmpty() ? QStringLiteral("Could not update included frames") : m_lastControlError; return false; } m_projectDirty = true; return true; };
+        h.methodSet = [this](const QString& id, const QJsonObject& p, ControlErrorInfo* e) { QString err; const bool ok = control_apply_method(m_method, m_radius, m_feather, m_smoothing, id, p, &err); if (!ok) e->message = err; else m_projectDirty = true; return ok; };
+        h.alignSet = [this](const QString& id, const QJsonObject& p, ControlErrorInfo* e) { QString err; const bool ok = control_apply_align(m_align, id, p, &err); if (!ok) e->message = err; else m_projectDirty = true; return ok; };
+        h.optionSet = [this](const QString& n, const QJsonValue& v, QJsonValue* out, ControlErrorInfo* e) { QString err; const bool ok = control_apply_option(m_exposure, m_threads, m_renderSettings, &m_previewDefault, n, v, out, &err); if (!ok) e->message = err; else m_projectDirty = true; return ok; };
+        h.renderStart = [this](bool preview, ControlErrorInfo* e) { if (preview) { e->code = QStringLiteral("invalid_argument"); e->message = QStringLiteral("Preview renders are not supported by the native GUI."); return false; } if (m_batchActive) { e->code = QStringLiteral("busy"); e->message = QStringLiteral("A batch is running"); return false; } of_session_render_state_t s{}; if (m_session) of_session_get_render_state(m_session.get(), &s); if (s.state == OF_SESSION_STATE_RUNNING) { e->code = QStringLiteral("busy"); e->message = QStringLiteral("A render is already running"); e->hint = QStringLiteral("Wait for render.state to leave 'rendering' or call render.cancel."); return false; } if (!m_session || m_frameCount < 2) { e->message = QStringLiteral("At least two usable frames are required"); e->hint = QStringLiteral("Load a stack or include more frames first."); return false; } if (!startRender()) { e->message = m_lastControlError.isEmpty() ? QStringLiteral("Render did not start") : m_lastControlError; return false; } return true; };
+        h.renderCancel = [this](bool* cancelling, ControlErrorInfo*) { of_session_render_state_t s{}; const bool running = m_session && of_session_get_render_state(m_session.get(), &s) == OF_STATUS_OK && s.state == OF_SESSION_STATE_RUNNING; if (running) cancelRender(); if (cancelling) *cancelling = running; return true; };
+        h.outputSelect = [this](int index, ControlErrorInfo* e) { if (m_outputs && m_outputs->selectOutputAt(index)) return true; e->code = QStringLiteral("not_found"); e->message = QStringLiteral("No output at index %1").arg(index); return false; };
+        h.outputExport = [this](int index, const QString& path, QString* written, ControlErrorInfo* e) { if (!m_outputs) { e->message = QStringLiteral("No output available"); return false; } QString err; const bool ok = m_outputs->exportAt(index, path, m_format ? m_format->currentIndex() : 0, m_quality ? m_quality->value() : 90, m_cropActive, m_cropX, m_cropY, m_cropW, m_cropH, &err); if (!ok) { e->message = err.isEmpty() ? QStringLiteral("Export failed") : err; return false; } if (written) *written = QFileInfo(path).absoluteFilePath(); return true; };
+        h.projectSave = [this](const QString& path, QString* savedPath, ControlErrorInfo* e) { const bool prev = m_silent; m_silent = true; m_lastControlError.clear(); const bool ok = saveProjectTo(path); m_silent = prev; if (!ok) { e->message = m_lastControlError.isEmpty() ? QStringLiteral("Project was not saved") : m_lastControlError; return false; } m_projectPath = path; m_projectDirty = false; if (savedPath) *savedPath = path; return true; };
+        h.projectOpen = [this](const QString& path, bool, ControlErrorInfo* e) { const bool prev = m_silent; m_silent = true; m_lastControlError.clear(); const bool ok = loadProjectFrom(path); m_silent = prev; if (!ok) { e->message = m_lastControlError.isEmpty() ? QStringLiteral("Project is invalid") : m_lastControlError; return false; } m_projectPath = path; m_projectDirty = false; ++m_loadId; m_loadBaseline = static_cast<int>(m_stackPaths.size()); m_loadFinished = true; m_loadError.clear(); return true; };
+        return h;
     }
 
     bool applyCropRect(int x, int y, int width, int height) {
@@ -484,7 +513,7 @@ public:
             error(QString("Save Project"), file.errorString());
             return false;
         }
-        set_localized_text(m_statusLabel, QString("Saved project %1").arg(QFileInfo(path).fileName()));
+        set_localized_text(m_statusLabel, QString("Saved project %1").arg(QFileInfo(path).fileName())); m_projectPath = QFileInfo(path).absoluteFilePath(); m_projectDirty = false;
         return true;
     }
 
@@ -747,7 +776,7 @@ public:
         m_align->setCurrentIndex(alignIndex);
         m_exposure->setCurrentIndex(exposureIndex);
         m_threads->setValue(std::clamp(threads, m_threads->minimum(), m_threads->maximum()));
-        set_localized_text(m_statusLabel, QString("Loaded OpenFocus project %1").arg(QFileInfo(path).fileName()));
+        set_localized_text(m_statusLabel, QString("Loaded OpenFocus project %1").arg(QFileInfo(path).fileName())); m_projectPath = QFileInfo(path).absoluteFilePath(); m_projectDirty = false;
         return true;
     }
 
@@ -1146,10 +1175,7 @@ public:
     }
 
     void error(const QString& title, const QString& message) {
-        if (m_silent) {
-            std::fprintf(stderr, "%s: %s\n", title.toUtf8().constData(), message.toUtf8().constData());
-            return;
-        }
+        if (m_silent) { m_lastControlError = message; std::fprintf(stderr, "%s: %s\n", title.toUtf8().constData(), message.toUtf8().constData()); return; }
         QMessageBox::warning(this, translate_text(title), translate_text(message));
     }
 
@@ -1919,6 +1945,9 @@ private:
     WatchFolderController* m_watchController = nullptr;
     ProfileController* m_profiles = nullptr;
     OutputController* m_outputs = nullptr;
+    QString m_projectPath, m_lastControlError, m_loadError;
+    bool m_projectDirty = false, m_previewDefault = false, m_loadFinished = true;
+    int m_loadId = 0, m_loadBaseline = 0;
     QString m_batchOutputDir;
     bool m_batchActive = false;
 };
@@ -1950,7 +1979,7 @@ int main(int argc, char** argv) {
         else if (!a.startsWith(QString("-"))) inputs.append(a);
     }
     std::unique_ptr<ControlServer> controlServer;
-    if (control) { QString controlError; controlServer = ControlServer::start(&window, controlSocket, [&window]() { return window.controlSnapshot(); }, &controlError); if (!controlServer) { qCritical().noquote() << "control:" << controlError; return 2; } }
+    if (control) { QString controlError; controlServer = ControlServer::start(&window, controlSocket, [&window]() { return window.controlSnapshot(); }, &controlError, window.controlHost()); if (!controlServer) { qCritical().noquote() << "control:" << controlError; return 2; } }
     window.show();
     if (!inputs.isEmpty()) {
         QCoreApplication::processEvents();

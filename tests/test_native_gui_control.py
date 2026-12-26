@@ -106,7 +106,9 @@ def test_native_gui_control_handshake_status_and_errors(tmp_path: Path):
         assert info["control"]["schema"] == SCHEMA
         assert info["control"]["socket"] == socket_name
         assert "ping" in info["control"]["commands"]
-        assert "stack.load" not in info["control"]["commands"]
+        assert "stack.load" in info["control"]["commands"]
+        assert "render.result" in info["control"]["commands"]
+        assert "dialog.open" not in info["control"]["commands"]
 
         state = require_ok(request("app.state", timeout=5, discovery=payload))
         assert state["stack"]["count"] == 2
@@ -132,7 +134,7 @@ def test_native_gui_control_handshake_status_and_errors(tmp_path: Path):
         assert unauthorized.value.code == "unauthorized"
 
         with pytest.raises(ControlError) as unsupported:
-            require_ok(request("stack.load", {"folder": str(tmp_path)}, timeout=5, discovery=payload))
+            require_ok(request("dialog.open", {"name": "settings"}, timeout=5, discovery=payload))
         assert unsupported.value.code == "unsupported"
         assert "Supported commands" in (unsupported.value.hint or "")
 
@@ -147,6 +149,207 @@ def test_native_gui_control_handshake_status_and_errors(tmp_path: Path):
         while discovery.exists() and time.monotonic() < deadline:
             time.sleep(0.05)
         assert not discovery.exists()
+    finally:
+        if process.poll() is None:
+            process.terminate()
+            try:
+                process.wait(timeout=5)
+            except subprocess.TimeoutExpired:
+                process.kill()
+                process.wait(timeout=5)
+        if process.stderr:
+            process.stderr.close()
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="native control integration is currently validated on Windows")
+def test_native_gui_control_workflow_roundtrip(tmp_path: Path):
+    executable = _native_executable()
+    stack = tmp_path / "stack"
+    stack.mkdir()
+    frame_paths: list[Path] = []
+    for index in range(3):
+        frame = np.full((768, 768, 3), 100 + index * 40, dtype=np.uint16)
+        frame[:384, :, 1] = 150
+        frame[384:, :, 2] = 180
+        frame[:, 128 + index * 128:256 + index * 128, 0] = 210
+        path = stack / f"f{index:02d}.tif"
+        tifffile.imwrite(path, frame, photometric="rgb")
+        frame_paths.append(path)
+    discovery = tmp_path / "control.json"
+    socket_name = f"OpenFocus-control-workflow-{os.getpid()}-{uuid.uuid4().hex[:8]}"
+    env = os.environ.copy()
+    env["OPENFOCUS_CONTROL_FILE"] = str(discovery)
+    env["OPENFOCUS_DATA_DIR"] = str(tmp_path / "data")
+    env["OPENFOCUS_NATIVE_GUI_SETTINGS"] = str(tmp_path / "settings")
+    platforms = executable.parent / "platforms"
+    if (executable.parent / "Qt6Core.dll").is_file() and platforms.is_dir():
+        env["PATH"] = str(executable.parent) + os.pathsep + env.get("PATH", "")
+        runtime_dir = executable.parent
+        if not (runtime_dir / "Qt6Network.dll").is_file():
+            core = (runtime_dir / "Qt6Core.dll").read_bytes()
+            for candidate in sorted((Path(__file__).resolve().parents[1] / ".tmp" / "qt6").glob("*/*/bin")):
+                if ((candidate / "Qt6Network.dll").is_file()
+                        and (candidate / "Qt6Core.dll").is_file()
+                        and (candidate / "Qt6Core.dll").read_bytes() == core):
+                    runtime_dir = candidate
+                    break
+            env["PATH"] = str(runtime_dir) + os.pathsep + env.get("PATH", "")
+        env["QT_PLUGIN_PATH"] = str(executable.parent)
+        env["QT_QPA_PLATFORM_PLUGIN_PATH"] = str(platforms)
+        env["QT_QPA_PLATFORM"] = "offscreen" if (platforms / "qoffscreen.dll").is_file() else "windows"
+    else:
+        env.setdefault("QT_QPA_PLATFORM", "offscreen")
+        plugin_path = env.get("QT_PLUGIN_PATH", "")
+        if plugin_path:
+            qt_bin = Path(plugin_path).parent / "bin"
+            if qt_bin.is_dir():
+                env["PATH"] = str(qt_bin) + os.pathsep + env.get("PATH", "")
+    process = subprocess.Popen(
+        [str(executable), "--control", "--socket", socket_name],
+        env=env, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE,
+    )
+    try:
+        payload = _wait_for_discovery(discovery, socket_name, process)
+        call = lambda cmd, **args: require_ok(request(cmd, args or None, timeout=10, discovery=payload))
+        started = call("stack.load", files=[str(p) for p in frame_paths])
+        assert started["loading"] is True
+        assert started["source"] == [str(p) for p in frame_paths]
+        frames = call("stack.frames")
+        assert frames["count"] == 3 and frames["included"] == [0, 1, 2]
+        assert frames["dtype"] == "uint16" and frames["shape"] == [768, 768, 3]
+        assert frames["load"]["finished"] is True and frames["load"]["id"] == started["load_id"]
+
+        params = call("method.parameters", id="openfocus_b")
+        assert set(params["parameters"]) == {"radius", "smoothing", "feather"}
+        assert params["depth"] is True
+        method = call("method.set", id="openfocus_a", parameters={"radius": 6, "smoothing": 1.5})
+        assert method["id"] == "openfocus_a" and method["parameters"] == {"radius": 6, "smoothing": 1.5}
+        with pytest.raises(ControlError) as bad_method:
+            call("method.set", id="openfocus_a", parameters={"radius": 0})
+        assert bad_method.value.code == "invalid_argument"
+        assert call("method.parameters")["parameters"] == {"radius": 6, "smoothing": 1.5}
+        assert call("align.set", id="openfocus") == {"id": "openfocus", "parameters": {}}
+        with pytest.raises(ControlError) as bad_align:
+            call("align.set", id="openfocus", parameters={"unknown": 1})
+        assert bad_align.value.code == "invalid_argument"
+
+        for name, value in (("base_correct", True), ("reverse_order", True),
+                            ("sharpen_output", True), ("sharpen_strength", 123),
+                            ("exposure_match", True), ("thread_count", 1)):
+            assert call("option.set", name=name, value=value)["value"] == value
+        state = call("app.state")
+        assert state["method"]["id"] == "openfocus_a"
+        assert state["alignment"]["id"] == "openfocus"
+        assert state["options"]["reverse_order"] is True
+        assert state["options"]["sharpen_output"] is True
+        assert state["options"]["sharpen_strength"] == 123
+        assert state["options"]["exposure_match"] is True
+        assert state["options"]["thread_count"] == 1
+        with pytest.raises(ControlError) as bad_option:
+            call("option.set", name="sharpen_strength", value=201)
+        assert bad_option.value.code == "invalid_argument"
+        with pytest.raises(ControlError) as bad_bool:
+            call("option.set", name="reverse_order", value=1)
+        assert bad_bool.value.code == "invalid_argument"
+        assert call("app.state")["options"]["sharpen_strength"] == 123
+
+        started_render = call("render.start")
+        assert started_render["started"] is True and started_render["method"] == "openfocus_a"
+        assert started_render["alignment"] == "openfocus" and started_render["preview"] is False
+        busy_seen = False
+        deadline = time.monotonic() + 10
+        while time.monotonic() < deadline:
+            state = call("render.state")
+            if state["state"] == "done" and not state["busy"]:
+                break
+            if state["busy"]:
+                try:
+                    call("render.start")
+                except ControlError as exc:
+                    if exc.code == "busy":
+                        busy_seen = True
+                        break
+                    raise
+            time.sleep(0.01)
+        assert busy_seen, "second render.start while rendering should report busy"
+        deadline = time.monotonic() + 20
+        while time.monotonic() < deadline:
+            state = call("render.state")
+            if state["state"] in ("done", "cancelled", "error") and not state["busy"]:
+                break
+            time.sleep(0.02)
+        assert state["state"] == "done", state
+        result = call("render.result")
+        assert result["dtype"] == "uint16" and result["shape"] == [768, 768, 3]
+        assert result["output"]["index"] == 0 and result["output"]["label"]
+
+        started_cancel = call("render.start")
+        assert started_cancel["started"] is True
+        cancel = call("render.cancel")
+        assert cancel["cancelling"] is True, cancel
+        deadline = time.monotonic() + 20
+        while time.monotonic() < deadline:
+            state = call("render.state")
+            if state["state"] in ("done", "cancelled", "error") and not state["busy"]:
+                break
+            time.sleep(0.02)
+        assert state["state"] in ("cancelled", "done"), state
+        assert call("render.cancel") == {"cancelling": False}
+
+        outputs = call("output.list")
+        assert outputs["count"] >= 1 and outputs["selected"] >= 0
+        selected = call("output.select", index=0)
+        assert selected["selected"] == 0 and selected["label"] == outputs["records"][0]["label"]
+        exported_path = tmp_path / "export.png"
+        exported = call("output.export", index=0, path=str(exported_path))
+        assert exported["written"] is True and exported["index"] == 0
+        assert Path(exported["path"]).is_file()
+        with pytest.raises(ControlError) as bad_index:
+            call("output.select", index=99)
+        assert bad_index.value.code == "not_found"
+        with pytest.raises(ControlError) as bad_export:
+            call("output.export", index=99, path=str(tmp_path / "nope.png"))
+        assert bad_export.value.code == "not_found"
+
+        project = tmp_path / "session.ofproj"
+        saved = call("project.save", path=str(project))
+        assert saved["saved"] is True and Path(saved["path"]).is_file()
+        call("option.set", name="reverse_order", value=False)
+        with pytest.raises(ControlError) as dirty:
+            call("project.open", path=str(project))
+        assert dirty.value.code == "confirm_required"
+        opened = call("project.open", path=str(project), force=True)
+        assert opened["loading"] is True and opened["discarded_unsaved"] is True
+        assert call("stack.frames")["count"] == 3
+        assert call("app.state")["options"]["reverse_order"] is True
+        assert call("project.save")["path"] == str(project)
+
+        included = call("stack.include", indices=[1], include=False)
+        assert included["included"] == [0, 2] and included["count"] == 3
+        with pytest.raises(ControlError) as bad_include:
+            call("stack.include", indices=[1, 99], include=False)
+        assert bad_include.value.code == "invalid_argument"
+        assert call("stack.frames")["included"] == [0, 2]
+        assert call("stack.include", indices=[1], include=True)["included"] == [0, 1, 2]
+        assert call("stack.clear") == {"cleared": True}
+        frames = call("stack.frames")
+        assert frames["count"] == 0 and frames["names"] == [] and frames["included"] == []
+        with pytest.raises(ControlError) as no_frames:
+            call("render.start")
+        assert no_frames.value.code == "invalid_argument"
+        missing = call("stack.load", folder=str(tmp_path / "missing"))
+        assert missing["loading"] is True
+        frames = call("stack.frames")
+        assert frames["load"]["finished"] is True and frames["load"]["error"]
+        assert frames["count"] == 0
+        folder_started = call("stack.load", folder=str(stack))
+        assert folder_started["loading"] is True
+        assert call("stack.frames")["count"] == 3
+        with pytest.raises(ControlError) as bad_preview:
+            call("render.start", preview=True)
+        assert bad_preview.value.code == "invalid_argument"
+        assert call("app.quit", force=True)["quitting"] is True
+        assert process.wait(timeout=10) == 0
     finally:
         if process.poll() is None:
             process.terminate()

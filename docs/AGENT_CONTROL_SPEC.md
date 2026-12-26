@@ -89,18 +89,42 @@ opt-in: pass `--control` (default socket `OpenFocus-control-<pid>`) or
 server. `OPENFOCUS_CONTROL_FILE` and `OPENFOCUS_DATA_DIR` isolate discovery
 files; the discovery file is removed on clean quit.
 
-The native server currently supports the read-only status and handshake
-commands `ping`, `app.info`, `app.state`, `stack.frames`, `render.state`,
-`output.list`, and `batch.state`, plus `app.quit` (`{force}`; closes the
-window after the reply). `app.info.control.commands` lists only those
-supported commands. Native status values map the loaded stack, excluded
+The native server supports the handshake/status commands `ping`, `app.info`,
+`app.state`, `stack.frames`, `render.state`, `output.list`, and `batch.state`,
+plus `app.quit` (`{force}`; closes the window after the reply) and the
+write/workflow subset `stack.load`, `stack.clear`, `stack.include`,
+`method.set`, `method.parameters`, `align.set`, `option.set`, `render.start`,
+`render.cancel`, `render.result`, `output.select`, `output.export`,
+`project.save`, and `project.open`. `app.info.control.commands` lists only
+those supported commands. Native status values map the loaded stack, excluded
 frames, selected method/alignment, session render progress/state, retained
 fused outputs, and batch activity; `output.list` reports the bounded native
 output store and its selected index (each record includes an `id` and the
-stored snapshot shape/dtype). Option/view/context/dialog sub-objects are
-empty or null because the native frontend does not expose them yet.
-Other documented commands return a structured `unsupported` error with a
-`Supported commands` hint; commands outside the protocol return `not_found`.
+stored snapshot shape/dtype).
+
+Native `stack.load` accepts `folder` or explicit `files` with `scale:1`,
+`append:false`, and `linear_raw:false`; loading runs synchronously on the GUI
+thread, increments `load_id`, and reports `finished:true` in `stack.frames`
+with `load.error` on a failed path decode while retaining the previous stack.
+`stack.include` validates every index before mutation. `method.set` and
+`method.parameters` cover native OpenFocus A/B/C (`radius`, `smoothing`,
+`feather`); `align.set` covers `none`/`ecc`/`openfocus` without alignment
+parameters. `option.set` supports the native render options `base_correct`,
+`exposure_match`, `reverse_order`, `sharpen_output`, `sharpen_strength`,
+`preview`, and `thread_count`; other option names remain invalid arguments.
+`render.start` starts a full native render (no preview, ROI, confirmation
+warnings, or storage estimate), `render.cancel` reports `cancelling:false`
+when idle, and `render.result` merges completed metadata with the selected
+output record. `output.select` changes the current stored output;
+`output.export` writes the selected or indexed output through the normal
+native writer. `project.save`/`project.open` use the native project writer and
+loader; native dirty tracking covers control-driven method/alignment/option/
+include changes, and `project.open` refuses those dirty projects with
+`confirm_required` unless `force:true`. Video, scaled, appended, or linear-RAW
+loads, alignment parameters, dialog/ui automation, `output.display`, and
+`output.delete` remain unsupported or rejected. Option/view/context/dialog
+sub-objects are otherwise empty or null, and commands outside the protocol
+return `not_found`.
 `openfocus gui --native-gui --control` and `--socket NAME` wait for discovery
 and a successful `ping` before printing `{ready, backend: "native", socket,
 pid, version, discovery}`.
