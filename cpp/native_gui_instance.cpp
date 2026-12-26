@@ -4,6 +4,7 @@
 #include <QCryptographicHash>
 #include <QDir>
 #include <QElapsedTimer>
+#include <QFile>
 #include <QFileInfo>
 #include <QJsonArray>
 #include <QJsonDocument>
@@ -24,6 +25,8 @@ namespace {
 
 constexpr int kMaxMessageBytes = 64 * 1024;
 constexpr int kMaxPaths = 256;
+constexpr qint64 kMaxShellRequestBytes = 1024 * 1024;
+constexpr int kMaxShellPathChars = 32767;
 
 QString expand_home(QString path) {
     if (path == QStringLiteral("~")) return QDir::homePath();
@@ -76,6 +79,38 @@ QString lock_path() {
         + QStringLiteral(".lock"));
 }
 
+bool shell_request_path_valid(const QString& requestPath, QString* normalized, QString* error) {
+    if (normalized) normalized->clear();
+    if (error) error->clear();
+    if (requestPath.trimmed().isEmpty()) {
+        if (error) *error = QStringLiteral("Shell import request path is empty.");
+        return false;
+    }
+    const QFileInfo info(QDir::cleanPath(QFileInfo(requestPath).absoluteFilePath()));
+    const QString name = info.fileName();
+    if (!name.startsWith(QStringLiteral("openfocus-shell-")) || !name.endsWith(QStringLiteral(".json"))) {
+        if (error) *error = QStringLiteral("Shell import request file name must match openfocus-shell-*.json.");
+        return false;
+    }
+    const QString tempDir = QDir::cleanPath(QDir(QDir::tempPath()).absolutePath());
+    const QString parentDir = QDir::cleanPath(info.absolutePath());
+#ifdef Q_OS_WIN
+    const bool sameTemp = parentDir.compare(tempDir, Qt::CaseInsensitive) == 0;
+#else
+    const bool sameTemp = parentDir == tempDir;
+#endif
+    if (!sameTemp) {
+        if (error) *error = QStringLiteral("Shell import request must be in the user temp directory.");
+        return false;
+    }
+    if (!info.exists() || info.isSymLink() || !info.isFile()) {
+        if (error) *error = QStringLiteral("Shell import request must be a regular non-symlink file.");
+        return false;
+    }
+    if (normalized) *normalized = info.absoluteFilePath();
+    return true;
+}
+
 bool has_control_arg(const QStringList& args) {
     for (int i = 1; i < args.size(); ++i) {
         const QString& a = args.at(i);
@@ -117,12 +152,116 @@ QStringList single_instance_forward_paths(const QStringList& args) {
         const QString& a = args.at(i);
         if (a.startsWith(QLatin1Char('-'))) {
             if (a == QStringLiteral("--socket") || a == QStringLiteral("--control-socket")) ++i;
+            else if (a == QStringLiteral("--shell-import")) ++i;
             continue;
         }
         paths.append(a);
         if (paths.size() >= kMaxPaths) break;
     }
     return paths;
+}
+
+bool load_shell_import_request(const QString& requestPath, QStringList* paths, QString* error) {
+    if (!paths) return false;
+    paths->clear();
+    if (error) error->clear();
+    QString normalized;
+    if (!shell_request_path_valid(requestPath, &normalized, error)) return false;
+    QFile file(normalized);
+    if (!file.open(QIODevice::ReadOnly)) {
+        if (error) *error = QStringLiteral("Could not read shell import request: ") + file.errorString();
+        return false;
+    }
+    if (file.size() > kMaxShellRequestBytes) {
+        if (error) *error = QStringLiteral("Shell import request exceeds the 1 MiB size limit.");
+        return false;
+    }
+    const QByteArray data = file.read(kMaxShellRequestBytes + 1);
+    file.close();
+    if (data.size() > kMaxShellRequestBytes) {
+        if (error) *error = QStringLiteral("Shell import request exceeds the 1 MiB size limit.");
+        return false;
+    }
+    QJsonParseError parse{};
+    const QJsonDocument doc = QJsonDocument::fromJson(data, &parse);
+    if (parse.error != QJsonParseError::NoError || !doc.isArray()) {
+        if (error) *error = QStringLiteral("Shell import request must be a valid JSON array of paths.");
+        return false;
+    }
+    const QJsonArray array = doc.array();
+    if (array.isEmpty()) {
+        if (error) *error = QStringLiteral("Shell import request contains no paths.");
+        return false;
+    }
+    if (array.size() > kMaxPaths) {
+        if (error) *error = QStringLiteral("Shell import request contains too many paths.");
+        return false;
+    }
+    for (const QJsonValue& value : array) {
+        if (!value.isString()) {
+            if (error) *error = QStringLiteral("Shell import request paths must be strings.");
+            return false;
+        }
+        const QString path = value.toString();
+        if (path.trimmed().isEmpty() || path.size() > kMaxShellPathChars
+                || path.contains(QChar('\0'))) {
+            if (error) *error = QStringLiteral("Shell import request contains an invalid path.");
+            return false;
+        }
+        paths->append(path);
+    }
+    return true;
+}
+
+void cleanup_shell_import_request(const QString& requestPath) {
+    QString normalized;
+    if (!shell_request_path_valid(requestPath, &normalized, nullptr)) return;
+    QFile::remove(normalized);
+}
+
+ShellImportLaunch process_shell_import_launch(
+    const QStringList& args, bool instanceDisabled, bool controlMode) {
+    ShellImportLaunch launch;
+    QString requestPath;
+    for (int i = 1; i < args.size(); ++i) {
+        const QString& a = args.at(i);
+        if (a == QStringLiteral("--shell-import")) {
+            launch.isShellImport = true;
+            if (i + 1 >= args.size()) {
+                launch.error = QStringLiteral("--shell-import requires a request file path.");
+                return launch;
+            }
+            requestPath = args.at(++i);
+            break;
+        }
+        if (a.startsWith(QStringLiteral("--shell-import="))) {
+            launch.isShellImport = true;
+            static const QString prefix = QStringLiteral("--shell-import=");
+            requestPath = a.mid(prefix.size());
+            break;
+        }
+    }
+    if (!launch.isShellImport) return launch;
+    if (requestPath.trimmed().isEmpty()) {
+        launch.error = QStringLiteral("--shell-import requires a request file path.");
+        return launch;
+    }
+    QStringList paths;
+    if (!load_shell_import_request(requestPath, &paths, &launch.error)) {
+        cleanup_shell_import_request(requestPath);
+        return launch;
+    }
+    cleanup_shell_import_request(requestPath);
+    if (!instanceDisabled && !controlMode) {
+        QString forwardError;
+        if (SingleInstance::forwardIfRunning(paths, &forwardError)) {
+            launch.handled = true;
+            launch.error = forwardError;
+            return launch;
+        }
+    }
+    launch.paths = paths;
+    return launch;
 }
 
 struct SingleInstance::Impl {

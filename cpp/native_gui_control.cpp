@@ -60,8 +60,9 @@ const QStringList kSupported = {
     QStringLiteral("method.parameters"), QStringLiteral("align.set"), QStringLiteral("option.set"),
     QStringLiteral("render.start"), QStringLiteral("render.cancel"), QStringLiteral("render.state"),
     QStringLiteral("render.result"), QStringLiteral("output.list"), QStringLiteral("output.select"),
-    QStringLiteral("output.export"), QStringLiteral("project.save"), QStringLiteral("project.open"),
-    QStringLiteral("batch.state"),
+    QStringLiteral("output.display"), QStringLiteral("output.export"), QStringLiteral("output.delete"),
+    QStringLiteral("project.save"), QStringLiteral("project.open"),
+    QStringLiteral("batch.state"), QStringLiteral("batch.cancel"),
 };
 
 QString expand_home(QString path) {
@@ -685,8 +686,9 @@ struct ControlServer::Impl {
                 || command == QStringLiteral("align.set") || command == QStringLiteral("option.set")
                 || command == QStringLiteral("render.start") || command == QStringLiteral("render.cancel")
                 || command == QStringLiteral("render.result") || command == QStringLiteral("output.select")
-                || command == QStringLiteral("output.export") || command == QStringLiteral("project.save")
-                || command == QStringLiteral("project.open"))) {
+                || command == QStringLiteral("output.display") || command == QStringLiteral("output.export")
+                || command == QStringLiteral("output.delete") || command == QStringLiteral("project.save")
+                || command == QStringLiteral("project.open") || command == QStringLiteral("batch.cancel"))) {
             const ControlCommandResult commandResult = handle_control_command(command, args, host);
             if (!commandResult.ok) {
                 return error_response(id, commandResult.errorCode, commandResult.errorMessage,

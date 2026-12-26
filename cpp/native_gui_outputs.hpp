@@ -60,6 +60,7 @@ public:
     qint64 totalBytes() const;
     std::vector<OutputInfo> outputInfos() const;
     bool selectOutputAt(int index);
+    bool removeOutputAt(int index, bool force, bool* protectedOut, QString* error);
     bool removeSelected();
     bool renameSelected(const QString& label);
     bool setComparison(int firstIndex, int secondIndex, bool enabled, int orientation, double split);
