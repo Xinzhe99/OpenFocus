@@ -1574,6 +1574,11 @@ ICC/EXIF/XMP 资源以及 PSB 输出。
 原生比例尺对话框的 **从元数据读取** 按钮会从首个栈帧的 TIFF 元数据读取 OME
 `PhysicalSizeX`、ImageJ `unit=`/XResolution 或 ResolutionUnit=3 校准值，填入手动
 µm/px 字段并启用比例尺；不会持久化元数据模式，项目/QSettings 格式仍仅限手动模式。
+原生前端默认单实例运行：再次启动并传入文件或文件夹时，参数会转发给正在运行的
+窗口（窗口置前并打开该栈），第二个进程直接以 0 退出而不打开新窗口。
+`--smoke`/`--shot`/`--help`/`--version` 绕过实例处理；`--control` 启动不转发以保持
+独立；测试可使用 `--no-single-instance` 或 `OPENFOCUS_NATIVE_GUI_NO_SINGLE_INSTANCE=1`
+完全关闭单实例行为。
 `openfocus describe` 与 `version` 不需要输入。面向 Agent 的流程见
 [AGENT_CONTROL_SPEC.md](./AGENT_CONTROL_SPEC.md) 和
 `skills/openfocus-control/SKILL.md`；桌面版启动时会自动开启受令牌保护的本地 Agent 通道。

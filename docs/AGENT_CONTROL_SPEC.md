@@ -87,7 +87,15 @@ request/response ids, and error envelope. Unlike the PyQt desktop it is
 opt-in: pass `--control` (default socket `OpenFocus-control-<pid>`) or
 `--socket NAME` (also accepted as `--control-socket NAME`) to enable the
 server. `OPENFOCUS_CONTROL_FILE` and `OPENFOCUS_DATA_DIR` isolate discovery
-files; the discovery file is removed on clean quit.
+files; the discovery file is removed on clean quit. Normal native launches
+also implement opt-out single-instance file forwarding over a separate hashed
+per-data-directory local server: a second launch sends positional paths as a
+bounded JSON line to the running GUI, which opens the stack and raises its
+window, then the second process exits 0. `--control` launches never forward
+(and may still host the instance server when no normal primary owns it);
+`--smoke`, `--shot`, `--help`, `--version`, `--no-single-instance`, and
+`OPENFOCUS_NATIVE_GUI_NO_SINGLE_INSTANCE=1` bypass single-instance handling so
+control and test runs remain independent.
 
 The native server supports the handshake/status commands `ping`, `app.info`,
 `app.state`, `stack.frames`, `render.state`, `output.list`, and `batch.state`,
