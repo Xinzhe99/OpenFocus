@@ -15,6 +15,8 @@
 #include <QWidget>
 #include <QPainter>
 #include <QImage>
+#include <QImageReader>
+#include <QImageWriter>
 #include <QColor>
 #include <QPalette>
 #include <QFont>
@@ -141,6 +143,28 @@ public:
         m_hasOutput = ready;
         if (!ready) { m_zoom = 1.0; m_srcX = 0.0; m_srcY = 0.0; }
         update();
+    }
+
+    QImage fullOutputImage() {
+        if (!m_session || !m_hasOutput || m_outputW <= 0 || m_outputH <= 0) return {};
+        const int w = m_outputW, h = m_outputH;
+        std::vector<uint8_t> bgra;
+        try {
+            bgra.assign(static_cast<size_t>(w) * static_cast<size_t>(h) * 4u, 0u);
+        } catch (...) {
+            return {};
+        }
+        of_viewport_spec_t vp = viewportSpec(w, h);
+        vp.interp = OF_INTERP_NEAREST;
+        vp.src_x = 0.0;
+        vp.src_y = 0.0;
+        vp.zoom = 1.0;
+        if (of_session_render_output_viewport_bgra(m_session, bgra.data(), w, h,
+                static_cast<int64_t>(w) * 4, &vp, 0) != OF_STATUS_OK) {
+            return {};
+        }
+        const QImage view(bgra.data(), w, h, w * 4, QImage::Format_ARGB32);
+        return view.copy();
     }
     void setOutputDimensions(int width, int height) { m_outputW = width; m_outputH = height; }
     void setFrameCount(int count) { m_frameCount = count; }
@@ -520,6 +544,7 @@ public:
         m_exposure->setCurrentIndex(0);
         m_threads->setValue(0);
         m_format->setCurrentIndex(0);
+        m_quality->setValue(90);
         m_statusLabel->setText("Parameters reset to defaults");
     }
 
@@ -675,28 +700,76 @@ public:
             error(QString("Export"), QString("Render a stack before exporting."));
             return;
         }
-        const bool png = m_format && m_format->currentIndex() == 1;
+        QString defaultSuffix = QString(".tif");
+        switch (m_format ? m_format->currentIndex() : 0) {
+            case 1: defaultSuffix = QString(".png"); break;
+            case 2: defaultSuffix = QString(".jpg"); break;
+            case 3: defaultSuffix = QString(".bmp"); break;
+            case 4: defaultSuffix = QString(".webp"); break;
+            default: break;
+        }
         QString path = QFileDialog::getSaveFileName(this,
-            png ? QString("Export Output PNG") : QString("Export Output TIFF"),
+            QString("Export Output Image"),
             m_lastSaveDir.isEmpty() ? QDir::homePath() : m_lastSaveDir,
-            png ? QString("PNG image (*.png);;All files (*)")
-                : QString("TIFF image (*.tif *.tiff);;All files (*)"));
+            QString("All images (*.tif *.tiff *.png *.jpg *.jpeg *.bmp *.webp);;"
+                    "TIFF image (*.tif *.tiff);;PNG image (*.png);;JPEG image (*.jpg *.jpeg);;"
+                    "BMP image (*.bmp);;WebP image (*.webp);;All files (*)"));
         if (path.isEmpty()) return;
-        if (QFileInfo(path).suffix().isEmpty()) path += png ? ".png" : ".tif";
+        if (QFileInfo(path).suffix().isEmpty()) path += defaultSuffix;
         if (exportTo(path)) m_lastSaveDir = QFileInfo(path).absolutePath();
     }
 
     bool exportTo(const QString& path) {
         if (!m_session || !m_outputReady) return false;
         const QString absolute = QFileInfo(path).absoluteFilePath();
-        const QByteArray utf8 = absolute.toUtf8();
         const QString suffix = QFileInfo(absolute).suffix().toLower();
-        const bool png = suffix == QString("png") || (suffix.isEmpty() && m_format && m_format->currentIndex() == 1);
-        const of_status_t rc = png
-            ? of_session_export_output_png(m_session.get(), utf8.constData())
-            : of_session_export_output_tiff(m_session.get(), utf8.constData());
-        if (rc != OF_STATUS_OK) {
-            error(QString("Export failed"), QString::fromUtf8(of_last_error_message()));
+        const QString effective = suffix.isEmpty()
+            ? (m_format && m_format->currentIndex() == 1 ? QString("png")
+               : m_format && m_format->currentIndex() == 2 ? QString("jpg")
+               : m_format && m_format->currentIndex() == 3 ? QString("bmp")
+               : m_format && m_format->currentIndex() == 4 ? QString("webp") : QString("tif"))
+            : suffix;
+        if (effective == QString("tif") || effective == QString("tiff") || effective == QString("png")) {
+            const QByteArray utf8 = absolute.toUtf8();
+            const of_status_t rc = effective == QString("png")
+                ? of_session_export_output_png(m_session.get(), utf8.constData())
+                : of_session_export_output_tiff(m_session.get(), utf8.constData());
+            if (rc != OF_STATUS_OK) {
+                error(QString("Export failed"), QString::fromUtf8(of_last_error_message()));
+                return false;
+            }
+            m_statusLabel->setText(QString("Exported %1").arg(QFileInfo(absolute).fileName()));
+            return true;
+        }
+        QString format;
+        if (effective == QString("jpg") || effective == QString("jpeg")) format = QString("jpeg");
+        else if (effective == QString("bmp") || effective == QString("webp")) format = effective;
+        else {
+            error(QString("Export failed"), QString("Unsupported image format: %1").arg(effective));
+            return false;
+        }
+        const QImage image = m_canvas->fullOutputImage();
+        if (image.isNull()) {
+            error(QString("Export failed"), QString("Could not render the full-resolution output image."));
+            return false;
+        }
+        if (!QImageWriter::supportedImageFormats().contains(format.toUtf8())) {
+            error(QString("Export failed"), QString("Image format is not supported in this build: %1").arg(format));
+            return false;
+        }
+        QSaveFile file(absolute);
+        if (!file.open(QIODevice::WriteOnly)) {
+            error(QString("Export failed"), file.errorString());
+            return false;
+        }
+        QImageWriter writer(&file, format.toUtf8());
+        writer.setQuality(m_quality ? m_quality->value() : 90);
+        if (!writer.write(image)) {
+            error(QString("Export failed"), writer.errorString());
+            return false;
+        }
+        if (!file.commit()) {
+            error(QString("Export failed"), file.errorString());
             return false;
         }
         m_statusLabel->setText(QString("Exported %1").arg(QFileInfo(absolute).fileName()));
@@ -853,11 +926,26 @@ public:
         const QString outPng = QFileInfo(paths.at(0)).absoluteFilePath() + ".gui-smoke.png";
         if (!exportTo(outPng)) { QCoreApplication::exit(2); return true; }
         QFile::remove(outPng);
+        QStringList qtFormats;
+        qtFormats << QString("jpg") << QString("bmp");
+        if (QImageWriter::supportedImageFormats().contains("webp")) qtFormats << QString("webp");
+        for (const QString& suffix : qtFormats) {
+            const QString outQt = QFileInfo(paths.at(0)).absoluteFilePath() + ".gui-smoke." + suffix;
+            if (!exportTo(outQt)) { QCoreApplication::exit(2); return true; }
+            QImageReader reader(outQt);
+            const bool readable = reader.canRead();
+            QFile::remove(outQt);
+            if (!readable) {
+                std::fprintf(stderr, "smoke: exported image did not decode: %s\n", qPrintable(suffix));
+                QCoreApplication::exit(2);
+                return true;
+            }
+        }
         const QString projectPath = QFileInfo(paths.at(0)).absoluteFilePath() + ".gui-smoke.ofproj";
         if (!saveProjectTo(projectPath)) { QCoreApplication::exit(2); return true; }
         if (!openDropped(QStringList() << projectPath)) { QCoreApplication::exit(2); return true; }
         QFile::remove(projectPath);
-        std::printf("native-gui smoke ok frames=%d source=%u rgba=%u export=ok export_png=ok project=ok reset=ok%s\n",
+        std::printf("native-gui smoke ok frames=%d source=%u rgba=%u export=ok export_png=ok export_qt=ok project=ok reset=ok%s\n",
                     static_cast<int>(state.total_frames),
                     static_cast<unsigned>(sourceChecksum),
                     static_cast<unsigned>(checksum),
@@ -994,6 +1082,8 @@ private:
         m_threads->setValue(settings.value(QString("native-gui/threads"), 0).toInt());
         m_format->setCurrentIndex(std::clamp(
             settings.value(QString("native-gui/format"), 0).toInt(), 0, m_format->count() - 1));
+        m_quality->setValue(std::clamp(
+            settings.value(QString("native-gui/quality"), 90).toInt(), 1, 100));
         m_lastOpenDir = settings.value(QString("ui/last_stack_folder"), QString()).toString();
         if (m_lastOpenDir.isEmpty()) m_lastOpenDir = QDir::homePath();
         m_lastSaveDir = settings.value(QString("ui/last_image_save_dir"), QString()).toString();
@@ -1030,6 +1120,7 @@ private:
         settings.setValue(QString("native-gui/exposure"), m_exposure->currentIndex());
         settings.setValue(QString("native-gui/threads"), m_threads->value());
         settings.setValue(QString("native-gui/format"), m_format->currentIndex());
+        settings.setValue(QString("native-gui/quality"), m_quality->value());
         settings.setValue(QString("ui/last_stack_folder"), m_lastOpenDir);
         settings.setValue(QString("ui/last_image_save_dir"), m_lastSaveDir);
         settings.setValue(QString("native-gui/recent_stacks"), serializeRecentStacks());
@@ -1111,10 +1202,18 @@ private:
         m_threads->setToolTip("Worker threads: 0 = automatic.");
         form->addRow(QString("Threads"), m_threads);
         m_format = new QComboBox(side);
-        m_format->addItems(QStringList() << "TIFF" << "PNG");
+        QStringList formats;
+        formats << "TIFF" << "PNG" << "JPEG" << "BMP";
+        if (QImageWriter::supportedImageFormats().contains("webp")) formats << "WebP";
+        m_format->addItems(formats);
         m_format->setCurrentIndex(0);
-        m_format->setToolTip("Export format: TIFF or PNG.");
+        m_format->setToolTip("Export format: TIFF/PNG are lossless; JPEG/BMP/WebP are 8-bit.");
         form->addRow(QString("Export format"), m_format);
+        m_quality = new QSpinBox(side);
+        m_quality->setRange(1, 100);
+        m_quality->setValue(90);
+        m_quality->setToolTip("Encoder quality for JPEG and WebP.");
+        form->addRow(QString("Quality"), m_quality);
         column->addLayout(form);
 
         QHBoxLayout* buttons = new QHBoxLayout();
@@ -1136,7 +1235,7 @@ private:
         m_exportButton->setText("Export Image");
         m_exportButton->setObjectName("primary");
         m_exportButton->setEnabled(false);
-        m_exportButton->setToolTip("Write the fused output as TIFF or PNG (Ctrl+E).");
+        m_exportButton->setToolTip("Write the fused output as TIFF, PNG, JPEG, BMP, or WebP (Ctrl+E).");
         connect(m_exportButton, &QPushButton::clicked, this, [this]() { exportImage(); });
         column->addWidget(m_exportButton);
 
@@ -1325,6 +1424,7 @@ private:
     QComboBox* m_exposure = nullptr;
     QSpinBox* m_threads = nullptr;
     QComboBox* m_format = nullptr;
+    QSpinBox* m_quality = nullptr;
     QStringList m_stackPaths;
     QPushButton* m_startButton = nullptr;
     QPushButton* m_cancelButton = nullptr;
