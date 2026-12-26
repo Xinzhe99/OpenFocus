@@ -453,7 +453,7 @@ and produces no original-frame depth, provenance or aligned-frame export.
 ```
 openfocus version
 openfocus describe                 # JSON capabilities/methods/commands
-openfocus gui [--control] [--socket NAME] [paths…]
+openfocus gui [--control] [--socket NAME] [--native-gui] [paths…]
 openfocus ctl <command> [flags] [--json|--pretty] [--launch] [--timeout N]
 openfocus ctl raw '<json request>'
 openfocus ctl render.start --wait

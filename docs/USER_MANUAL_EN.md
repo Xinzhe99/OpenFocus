@@ -2106,7 +2106,7 @@ with either form; the subcommands below are:
 ```bash
 openfocus version                       # print the version
 openfocus describe                      # JSON: methods, parameters, capabilities, control commands
-openfocus gui [--control] [--socket NAME] [paths…]   # start the desktop app
+openfocus gui [--control] [--socket NAME] [--native-gui] [paths…]   # start the desktop app
 openfocus ctl <command> [flags]          # drive a running window (see AGENT_CONTROL_SPEC.md)
 openfocus recipe create FILE --input … --output … [processing flags]
 openfocus recipe run FILE [--dry-run] [--experimental] [--legacy]
@@ -2114,7 +2114,9 @@ openfocus retouch replay CHECKPOINT --base BASE --sources … --output RESULT
 ```
 
 `openfocus gui` launches detached; `--control` waits for the control channel and
-prints its connection JSON. `openfocus describe` and `version` need no input.
+prints its connection JSON. `--native-gui` launches the optional native Qt6 C++
+frontend when available and currently rejects `--control`/`--socket`.
+`openfocus describe` and `version` need no input.
 The agent-facing workflow is documented in
 [AGENT_CONTROL_SPEC.md](./AGENT_CONTROL_SPEC.md) and
 `skills/openfocus-control/SKILL.md`.
