@@ -178,8 +178,16 @@ def _extract_tiff_thumbnail(path: str, page_index: Optional[int] = None) -> tupl
         with tifffile.TiffFile(path) as tif:
             if tif.is_dng:
                 return _extract_raw_thumbnail(path)
-            full_pages = [i for i, p in enumerate(tif.pages) if not getattr(p, 'is_reduced', False)]
-            reduced = [p for p in tif.pages if getattr(p, 'is_reduced', False)]
+            from core._source_frame_tiff import is_tiff_auxiliary_page
+            full_pages, reduced, primary = [], [], None
+            for i, p in enumerate(tif.pages):
+                if is_tiff_auxiliary_page(p, primary, page_index=i):
+                    if not getattr(p, 'is_mask', False):
+                        reduced.append(p)
+                else:
+                    if primary is None:
+                        primary = p
+                    full_pages.append(i)
             if len(full_pages) == 1 and reduced and (page_index is None or page_index == full_pages[0]):
                 candidates = sorted(reduced, key=lambda p: max(int(getattr(p, 'imagewidth', 0)), int(getattr(p, 'imagelength', 0))))
                 chosen = next((p for p in candidates if min(int(getattr(p, 'imagewidth', 0)), int(getattr(p, 'imagelength', 0))) >= 48), candidates[-1])

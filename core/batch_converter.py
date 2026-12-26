@@ -3,7 +3,7 @@ from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
 from contextlib import ExitStack
 import errno
 import inspect
-from itertools import chain, islice, takewhile
+from itertools import chain, islice
 import math
 import operator
 import os
@@ -134,17 +134,21 @@ def _unchanged(source, ext, max_edge, scale, cancelled):
         with tifffile.TiffFile(source) as tif:
             if tif.is_dng or ext == '.dng':
                 return bool(tif.is_dng) and ext == '.dng'
-            found_page = False
-            for page in tif.pages:
+            from core._source_frame_tiff import is_tiff_auxiliary_page
+            primary, found_page = None, False
+            for index, page in enumerate(tif.pages):
                 if cancelled():
                     raise InterruptedError()
-                if not page.is_reduced:
-                    found_page = True
-                    if max_edge is None and scale == 1:
-                        return True
-                    size = (page.imagewidth, page.imagelength)
-                    if _target_size(*size, max_edge, scale) != size:
-                        return False
+                if is_tiff_auxiliary_page(page, primary, page_index=index):
+                    continue
+                if primary is None:
+                    primary = page
+                found_page = True
+                if max_edge is None and scale == 1:
+                    return True
+                size = (page.imagewidth, page.imagelength)
+                if _target_size(*size, max_edge, scale) != size:
+                    return False
             return found_page
     with Image.open(source) as header:
         return (Image.registered_extensions().get(ext) == header.format
@@ -284,17 +288,16 @@ def _estimate_source(path, cancelled, ext=None):
     if _is_tiff_suffix(path):
         with tifffile.TiffFile(path) as tif:
             if not tif.is_dng:
+                from core._source_frame_tiff import iter_tiff_source_pages
                 count = need_ram = need_disk = 0
-                entries = iter(tif.pages)
+                entries = iter_tiff_source_pages(tif.pages)
                 while True:
                     check_cancel()
                     try:
-                        entry = next(entries)
+                        _, entry = next(entries)
                     except StopIteration:
                         break
                     check_cancel()
-                    if getattr(entry, 'is_reduced', False):
-                        continue
                     ram, disk = _tiff_requirements(path, entry)
                     need_ram, need_disk, count = max(need_ram, ram), max(need_disk, disk), count + 1
                 check_cancel()
@@ -1035,12 +1038,31 @@ def thumbnail_rgb(path, size=(96, 72)):
         return render(Image.fromarray(cv2.cvtColor(to_display_uint8(pixels), cv2.COLOR_BGR2RGB)), orientation=1)
     if _is_tiff_suffix(path):
         with tifffile.TiffFile(path) as tif:
-            from core.source_frames import _matching_tiff_previews, _tiff_orientation
-            pages = iter(tif.pages)
-            first = next((p for p in pages if not p.is_reduced), None)
+            from core._source_frame_tiff import (is_tiff_auxiliary_page, _matching_tiff_previews,
+                                                 _tiff_orientation)
+            pages, primary, first, first_index = iter(tif.pages), None, None, None
+            for index, page in enumerate(pages):
+                if is_tiff_auxiliary_page(page, primary, page_index=index):
+                    continue
+                primary, first, first_index = page, page, index
+                break
             if first is None:
                 raise ValueError('No full-resolution TIFF page is available')
-            candidates = chain((first,), _matching_tiff_previews(first, takewhile(lambda p: p.is_reduced, pages), should_cancel=None))
+            following, pending, next_index = [], next(pages, None), first_index + 1
+            while pending is not None:
+                nxt = next(pages, None)
+                if not is_tiff_auxiliary_page(pending, first, page_index=next_index):
+                    break
+                if not getattr(pending, 'is_mask', False):
+                    following.append(pending)
+                if (not getattr(pending, 'is_reduced', False) and not getattr(pending, 'is_mask', False)
+                        and nxt is not None and getattr(nxt, 'is_reduced', False)
+                        and nxt.imagewidth * pending.imagelength == nxt.imagelength * pending.imagewidth
+                        and nxt.imagewidth <= pending.imagewidth and nxt.imagelength <= pending.imagelength):
+                    following.pop()
+                    break
+                pending, next_index = nxt, next_index + 1
+            candidates = chain((first,), _matching_tiff_previews(first, following, should_cancel=None))
             small = [p for p in candidates if p.imagewidth * p.imagelength <= 4_000_000 and p.photometric.name in ('RGB', 'MINISBLACK')]
             if not small:
                 raise ValueError('No bounded TIFF preview is available')
