@@ -5,6 +5,7 @@
 #include <QColor>
 #include <QDragEnterEvent>
 #include <QDropEvent>
+#include <QEvent>
 #include <QImage>
 #include <QMimeData>
 #include <QMouseEvent>
@@ -104,6 +105,20 @@ void CanvasWidget::setScaleBarSettings(
     m_scalebar = openfocus::native_gui::normalized_scalebar_settings(settings);
     update();
 }
+void CanvasWidget::setBrushSettings(const openfocus::native_gui::BrushSettings& settings) {
+    m_brush = openfocus::native_gui::normalized_brush_settings(settings);
+    update();
+}
+void CanvasWidget::setBrushMode(bool on) {
+    m_brushMode = on;
+    m_brushPainting = false;
+    if (!on) m_brushHasHover = false;
+    setMouseTracking(on);
+    if (on) setCursor(Qt::CrossCursor);
+    else if (m_cropSelecting) setCursor(Qt::CrossCursor);
+    else unsetCursor();
+    update();
+}
 void CanvasWidget::paintEvent(QPaintEvent*) {
     QPainter painter(this);
     const openfocus::native_gui::ThemeTokens tokens = openfocus::native_gui::theme_tokens(m_uiTheme);
@@ -123,12 +138,20 @@ void CanvasWidget::paintEvent(QPaintEvent*) {
         paintMessage(painter, QString("Render failed — image is null"));
         return;
     }
-    painter.drawImage(QPoint(0, 0), image);
-    if (m_hasOutput && !m_sourcePreview && !m_wipeEnabled
+    const bool showOutput = m_hasOutput && !m_sourcePreview && !m_wipeEnabled
+        && m_outputW > 0 && m_outputH > 0;
+    const QRectF target = showOutput ? outputTargetRect() : QRectF();
+    QImage paintedImage;
+    const QImage* displayImage = &image;
+    if (showOutput && target.width() > 0.0 && target.height() > 0.0
+            && openfocus::native_gui::brush_active(m_brush)) {
+        paintedImage = openfocus::native_gui::apply_brush_overlay(image, m_brush, target);
+        if (!paintedImage.isNull()) displayImage = &paintedImage;
+    }
+    painter.drawImage(QPoint(0, 0), *displayImage);
+    if (showOutput
             && (openfocus::native_gui::annotation_active(m_annotation)
                 || openfocus::native_gui::scalebar_active(m_scalebar))) {
-        const QRectF region = m_cropActive ? QRectF(m_crop) : QRectF(0, 0, m_outputW, m_outputH);
-        const QRectF target(sourceToCanvas(region.topLeft()), sourceToCanvas(region.bottomRight()));
         if (openfocus::native_gui::annotation_active(m_annotation)) {
             openfocus::native_gui::paint_annotation_overlay(painter, target, m_annotation);
         }
@@ -139,7 +162,7 @@ void CanvasWidget::paintEvent(QPaintEvent*) {
                 openfocus::native_gui::ScaleBarSettings preview = m_scalebar;
                 preview.umPerPixel /= scale;
                 if (preview.fontSize > 0.0) preview.fontSize *= scale;
-                openfocus::native_gui::paint_scalebar_overlay(painter, target, preview, &image);
+                openfocus::native_gui::paint_scalebar_overlay(painter, target, preview, displayImage);
             }
         }
     }
@@ -152,6 +175,18 @@ void CanvasWidget::paintEvent(QPaintEvent*) {
         painter.setPen(QPen(tokens.accent, 2));
         painter.setBrush(Qt::NoBrush);
         painter.drawRect(overlay);
+    }
+    if (m_brushMode && m_brushHasHover && showOutput && target.contains(m_brushHover)) {
+        const double diameter = m_brush.diameter * std::min(target.width(), target.height());
+        const double radius = std::max(2.0, diameter * 0.5);
+        painter.save();
+        painter.setRenderHint(QPainter::Antialiasing, true);
+        painter.setBrush(Qt::NoBrush);
+        painter.setPen(QPen(QColor(0, 0, 0, 210), 3.0));
+        painter.drawEllipse(m_brushHover, radius, radius);
+        painter.setPen(QPen(tokens.accent, 1.5));
+        painter.drawEllipse(m_brushHover, radius, radius);
+        painter.restore();
     }
 }
 
@@ -173,6 +208,21 @@ void CanvasWidget::wheelEvent(QWheelEvent* event) {
 
 void CanvasWidget::mousePressEvent(QMouseEvent* event) {
     if (!m_session || m_frameCount <= 0 || event->button() != Qt::LeftButton) { event->ignore(); return; }
+    if (m_brushMode) {
+        if (m_hasOutput && !m_sourcePreview && !m_wipeEnabled) {
+            const QRectF target = outputTargetRect();
+            if (target.width() > 0.0 && target.height() > 0.0 && target.contains(event->position())) {
+                emit brushDabPainted(normalizeOutputPoint(event->position(), target));
+                m_brushPainting = true;
+                m_brushHover = event->position();
+                m_brushHasHover = true;
+                m_brushLastEmit = event->position();
+                update();
+            }
+        }
+        event->accept();
+        return;
+    }
     if (m_cropSelecting) {
         m_selecting = true;
         m_selAnchor = clampToOutput(canvasToSource(event->position()));
@@ -187,6 +237,25 @@ void CanvasWidget::mousePressEvent(QMouseEvent* event) {
 }
 
 void CanvasWidget::mouseMoveEvent(QMouseEvent* event) {
+    if (m_brushMode) {
+        const QRectF target = outputTargetRect();
+        m_brushHover = event->position();
+        m_brushHasHover = m_hasOutput && !m_sourcePreview && !m_wipeEnabled
+            && target.width() > 0.0 && target.height() > 0.0 && target.contains(m_brushHover);
+        if (m_brushPainting && (event->buttons() & Qt::LeftButton) && m_brushHasHover) {
+            const double spacing = std::max(3.0, m_brush.diameter
+                * std::min(target.width(), target.height()) * 0.35);
+            const double dx = event->position().x() - m_brushLastEmit.x();
+            const double dy = event->position().y() - m_brushLastEmit.y();
+            if (std::hypot(dx, dy) >= spacing) {
+                emit brushDabPainted(normalizeOutputPoint(event->position(), target));
+                m_brushLastEmit = event->position();
+            }
+        }
+        update();
+        event->accept();
+        return;
+    }
     if (m_selecting) {
         const QPointF point = clampToOutput(canvasToSource(event->position()));
         m_selection = QRectF(m_selAnchor, point).normalized();
@@ -205,6 +274,16 @@ void CanvasWidget::mouseMoveEvent(QMouseEvent* event) {
 }
 
 void CanvasWidget::mouseReleaseEvent(QMouseEvent* event) {
+    if (m_brushMode) {
+        if (event->button() == Qt::LeftButton) {
+            m_brushPainting = false;
+            update();
+            event->accept();
+        } else {
+            event->ignore();
+        }
+        return;
+    }
     if (event->button() == Qt::LeftButton && m_selecting) {
         m_selecting = false;
         const QPointF point = clampToOutput(canvasToSource(event->position()));
@@ -221,9 +300,29 @@ void CanvasWidget::mouseReleaseEvent(QMouseEvent* event) {
 }
 
 void CanvasWidget::mouseDoubleClickEvent(QMouseEvent* event) {
+    if (m_brushMode) { event->accept(); return; }
     if (m_cropSelecting) { event->accept(); return; }
     if (event->button() == Qt::LeftButton) { fitToWindow(); event->accept(); }
     else event->ignore();
+}
+
+void CanvasWidget::leaveEvent(QEvent* event) {
+    if (m_brushMode) {
+        m_brushHasHover = false;
+        update();
+    }
+    QWidget::leaveEvent(event);
+}
+
+QRectF CanvasWidget::outputTargetRect() const {
+    const QRectF region = m_cropActive ? QRectF(m_crop) : QRectF(0, 0, m_outputW, m_outputH);
+    return QRectF(sourceToCanvas(region.topLeft()), sourceToCanvas(region.bottomRight()));
+}
+
+QPointF CanvasWidget::normalizeOutputPoint(const QPointF& point, const QRectF& target) const {
+    if (target.width() <= 0.0 || target.height() <= 0.0) return QPointF(0.5, 0.5);
+    return QPointF(std::clamp((point.x() - target.left()) / target.width(), 0.0, 1.0),
+                   std::clamp((point.y() - target.top()) / target.height(), 0.0, 1.0));
 }
 
 void CanvasWidget::dragEnterEvent(QDragEnterEvent* event) {
