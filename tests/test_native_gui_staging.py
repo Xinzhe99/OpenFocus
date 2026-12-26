@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import re
+import struct
 import sys
 from pathlib import Path
 
@@ -12,6 +13,7 @@ from tools.build_native_gui import (
     STAGE_MANIFEST_NAME,
     clean_stage_dir,
     prune_stage,
+    stage_shared_runtime,
     verify_stage_manifest,
     write_stage_manifest,
 )
@@ -327,23 +329,145 @@ def test_build_native_gui_cleans_and_prunes_stage(tmp_path, monkeypatch):
         assert "--no-opengl-sw" not in deploy_calls[0]
 
 
+def _fake_pe(machine: int = 0x8664, version: tuple[int, int, int, int] | None = None) -> bytes:
+    header = bytearray(0x100)
+    header[:2] = b"MZ"
+    pe_offset = 0x80
+    struct.pack_into("<I", header, 0x3C, pe_offset)
+    header[pe_offset:pe_offset + 4] = b"PE\0\0"
+    struct.pack_into("<H", header, pe_offset + 4, machine)
+    payload = bytes(header)
+    if version is not None:
+        major, minor, patch, build = version
+        payload += struct.pack(
+            "<IIII", 0xFEEF04BD, 0x10000, (major << 16) | minor, (patch << 16) | build)
+    return payload
+
+
+def _shared_runtime(tmp_path: Path, *, machine: int = 0x8664):
+    runtime = tmp_path / "OpenFocus" / "_openfocus_runtime_v9.9.9"
+    qt_root = runtime / "PyQt6" / "Qt6"
+    bin_dir = qt_root / "bin"
+    plugins = qt_root / "plugins"
+    _write(bin_dir / "Qt6Core.dll", _fake_pe(machine, (6, 12, 0, 0)))
+    for name in ("Qt6Gui.dll", "Qt6Widgets.dll", "Qt6Network.dll"):
+        _write(bin_dir / name, _fake_pe(machine))
+    for relative in (
+        "platforms/qwindows.dll",
+        "styles/qmodernwindowsstyle.dll",
+        "imageformats/qjpeg.dll",
+    ):
+        _write(plugins / relative, _fake_pe(machine))
+    qt = tmp_path / "Qt"
+    _write(qt / "lib" / "cmake" / "Qt6" / "Qt6Config.cmake", "# marker")
+    _write(qt / "bin" / "Qt6Core.dll", _fake_pe(machine, (6, 8, 3, 0)))
+    built = _write(
+        tmp_path / "build" / "openfocus-gui.exe",
+        _fake_pe(machine) + b" imports Qt6Core.dll Qt6Gui.dll Qt6Widgets.dll Qt6Network.dll",
+    )
+    return runtime, qt_root, bin_dir, plugins, qt, built
+
+
+def test_shared_runtime_stages_exe_and_config_without_copying_qt(tmp_path, monkeypatch):
+    runtime, qt_root, bin_dir, _plugins, qt, built = _shared_runtime(tmp_path)
+    qt_before = {
+        path.relative_to(qt_root): path.read_bytes()
+        for path in qt_root.rglob("*") if path.is_file()
+    }
+    calls = []
+
+    def fake_run(command, **kwargs):
+        calls.append((list(command), Path(kwargs["cwd"])))
+
+    monkeypatch.setattr(build_native_gui, "_resolve_qt_prefix", lambda explicit: qt.resolve())
+    monkeypatch.setattr(build_native_gui, "_find_cmake", lambda: "cmake")
+    monkeypatch.setattr(build_native_gui, "_find_built_executable", lambda build_root: built)
+    monkeypatch.setattr(build_native_gui.subprocess, "run", fake_run)
+
+    staged = build_native_gui.build_native_gui(
+        qt_prefix=qt, build_dir=tmp_path / "build", shared_runtime=runtime)
+
+    assert staged == bin_dir.resolve() / "openfocus-gui.exe"
+    assert all(Path(command[0]).name.lower().startswith("cmake") for command, _ in calls)
+    assert not (runtime.parent / "native-gui").exists()
+    assert (bin_dir / "openfocus-gui.exe").read_bytes() == built.read_bytes()
+    assert (bin_dir / "qt.conf").read_text(encoding="utf-8") == "[Paths]\nPrefix=..\n"
+    for path, content in qt_before.items():
+        assert (qt_root / path).read_bytes() == content
+    manifest_text = (bin_dir / STAGE_MANIFEST_NAME).read_text(encoding="utf-8")
+    assert '"layout": "shared-runtime"' in manifest_text
+    assert "bin/Qt6Network.dll" in manifest_text
+    assert "plugins/platforms/qwindows.dll" in manifest_text
+    assert verify_stage_manifest(bin_dir) == []
+
+
+def test_shared_runtime_rejects_missing_referenced_qt_library(tmp_path):
+    runtime, _qt_root, bin_dir, _plugins, qt, built = _shared_runtime(tmp_path)
+    (bin_dir / "Qt6Network.dll").unlink()
+
+    with pytest.raises(FileNotFoundError, match="qt6network.dll"):
+        stage_shared_runtime(built, runtime, qt_dir=qt)
+    assert not (bin_dir / "openfocus-gui.exe").exists()
+
+
+def test_shared_runtime_rejects_missing_required_plugin(tmp_path):
+    runtime, _qt_root, _bin_dir, plugins, qt, built = _shared_runtime(tmp_path)
+    (plugins / "platforms" / "qwindows.dll").unlink()
+
+    with pytest.raises(FileNotFoundError, match="platforms/qwindows.dll"):
+        stage_shared_runtime(built, runtime, qt_dir=qt)
+
+
+def test_shared_runtime_rejects_architecture_mismatch(tmp_path):
+    runtime, _qt_root, bin_dir, _plugins, qt, built = _shared_runtime(tmp_path)
+    _write(bin_dir / "Qt6Gui.dll", _fake_pe(0xAA64))
+
+    with pytest.raises(RuntimeError, match="architecture mismatch"):
+        stage_shared_runtime(built, runtime, qt_dir=qt)
+
+
+def test_shared_runtime_rejects_older_bundled_qt(tmp_path):
+    runtime, _qt_root, bin_dir, _plugins, qt, built = _shared_runtime(tmp_path)
+    _write(bin_dir / "Qt6Core.dll", _fake_pe(0x8664, (6, 7, 3, 0)))
+
+    with pytest.raises(RuntimeError, match="older than the Qt used to build"):
+        stage_shared_runtime(built, runtime, qt_dir=qt)
+
+
+def test_shared_runtime_manifest_detects_missing_shared_file(tmp_path):
+    runtime, _qt_root, bin_dir, _plugins, qt, built = _shared_runtime(tmp_path)
+    stage_shared_runtime(built, runtime, qt_dir=qt)
+
+    (runtime / "PyQt6" / "Qt6" / "plugins" / "platforms" / "qwindows.dll").unlink()
+    errors = verify_stage_manifest(bin_dir)
+
+    assert "missing shared runtime file plugins/platforms/qwindows.dll" in errors
+
+
 def test_installer_cleans_native_gui_on_upgrade_and_uninstall():
     iss = (ROOT / "OpenFocus.iss").read_text(encoding="utf-8")
     install_block = iss.split("[InstallDelete]", 1)[1].split("[UninstallDelete]", 1)[0]
     uninstall_block = iss.split("[UninstallDelete]", 1)[1].split("[Files]", 1)[0]
+    icons_block = iss.split("[Icons]", 1)[1].split("[Registry]", 1)[0]
     assert r'Name: "{app}\native-gui"' in install_block
     assert r'Name: "{app}\native-gui"' in uninstall_block
+    assert r'Name: "{app}\_openfocus_runtime_*"' in uninstall_block
+    assert (
+        r'Filename: "{app}\_openfocus_runtime_{#APP_VERSION}\PyQt6\Qt6\bin\openfocus-gui.exe"'
+        in icons_block
+    )
 
 
-def test_prune_targets_are_not_linked_by_native_gui_target():
+def test_native_gui_target_links_qt_widgets_with_network_only():
     cmake = (ROOT / "CMakeLists.txt").read_text(encoding="utf-8")
     link = re.search(r"target_link_libraries\s*\(\s*openfocus-gui\b(.*?)\)", cmake, re.S)
     assert link, "openfocus-gui target_link_libraries not found"
     assert set(re.findall(r"Qt6::\w+", link.group(1))) == {
-        "Qt6::Core", "Qt6::Gui", "Qt6::Widgets"}
+        "Qt6::Core", "Qt6::Gui", "Qt6::Widgets", "Qt6::Network"}
     package = re.search(r"find_package\s*\(\s*Qt6\s+COMPONENTS\s+([^)]*)\)", cmake)
     assert package, "Qt6 find_package components not found"
-    assert set(package.group(1).split()) - {"REQUIRED"} == {"Core", "Gui", "Widgets"}
+    assert set(package.group(1).split()) - {"REQUIRED"} == {
+        "Core", "Gui", "Widgets", "Network"}
 
     source = (ROOT / "cpp" / "native_gui_main.cpp").read_text(encoding="utf-8")
     for header in ("QNetwork", "QtNetwork", "QSvg", "QtSvg"):
