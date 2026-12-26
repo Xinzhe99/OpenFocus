@@ -8,21 +8,28 @@ import sys
 from pathlib import Path
 
 
+def native_gui_executable_name() -> str:
+    """Return the installed native GUI executable filename for this platform."""
+    return "openfocus-gui.exe" if sys.platform == "win32" else "openfocus-gui"
+
+
 def native_gui_candidates() -> list[Path]:
     """Return candidate native GUI executable paths, highest priority first."""
     candidates: list[Path] = []
     env = os.environ.get("OPENFOCUS_NATIVE_GUI", "").strip()
     if env:
         candidates.append(Path(env))
+    executable_name = native_gui_executable_name()
     if getattr(sys, "frozen", False):
         frozen_root = Path(sys.executable).resolve().parent
-        candidates.append(frozen_root / "native-gui" / "openfocus-gui.exe")
-        candidates.append(frozen_root / "openfocus-gui.exe")
+        candidates.append(frozen_root / "native-gui" / executable_name)
+        candidates.append(frozen_root / executable_name)
     root = Path(__file__).resolve().parent.parent
     candidates.extend([
-        root / "build" / "native" / "openfocus-gui.exe",
-        root / ".tmp" / "build-gui-gcc13" / "openfocus-gui.exe",
-        root / ".tmp" / "build-gui" / "openfocus-gui.exe",
+        root / "build" / "native" / executable_name,
+        root / "build" / "native-gui" / executable_name,
+        root / ".tmp" / "build-gui-gcc13" / executable_name,
+        root / ".tmp" / "build-gui" / executable_name,
     ])
     return candidates
 
