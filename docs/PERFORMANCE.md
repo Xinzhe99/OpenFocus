@@ -1289,3 +1289,26 @@ The four fixes behind those numbers:
    from the numpy stack, and the A/B wipe caches one pixmap per side.
 
 `tests/test_display_paths.py` pins the invariants those changes rely on.
+
+## Native kernel microbenchmarks
+
+These are same-process, warm microbenchmarks on the Windows x64 workstation,
+not full-render timings. Each pair produced byte- or pixel-identical output;
+unsupported dtypes/layouts keep the Python fallback.
+
+| Kernel / path | Workload | Fallback | Native | Speedup |
+| --- | --- | ---: | ---: | ---: |
+| Background composite | 1024 × 1536 uint8 RGB | 95.5 ms | 22.7 ms | 4.2× |
+| Fusion input normalize | 3 × 1024 × 1536 uint16 | 32.2 ms | 9.6 ms | 3.4× |
+| Exposure matched-strip LUT | 128 × 3072 × 3 uint16 | 4.42 ms | 1.18 ms | 3.7× |
+| PSD winner score / merge | 6-frame 1600 × 1200 | 248.7 ms | 118.4 ms | 2.1× |
+| PSD dense depth winner | 1200 × 1600 × 6 | 21.85 ms | 7.61 ms | 2.9× |
+| Full-resolution Bayer luma | 2000 × 3000 uint16 RGGB | 103.5 ms | 8.86 ms | 11.7× |
+| Masked mosaic sample | 512 × 512 uint8 RGB + mask | 63.25 ms | 1.53 ms | 41× |
+| Masked mosaic render | 2 × 1024 × 1024 tile 512 | 1968 ms | 415 ms | 4.75× |
+| Oriented 24 MP JPEG decode | orientation 3 | 267.4 ms | 199.1 ms | 1.34× |
+| RAW preview gamma | 720 × 1080 float32 RGB | 50.96 ms | 14.73 ms | 3.46× |
+
+Kernel-level gains do not establish whole-pipeline speedups. Representative
+and large-stack end-to-end time, peak RAM, scratch, and package-size evidence
+still needs a dedicated benchmark pass.
