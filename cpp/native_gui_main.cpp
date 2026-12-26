@@ -78,6 +78,7 @@
 #include "native_gui_control_commands.hpp"
 #include "native_gui_outputs.hpp"
 #include "native_gui_depth.hpp"
+#include "native_gui_instance.hpp"
 #include "native_gui_profiles.hpp"
 #include "native_gui_psd.hpp"
 #include "native_gui_support.hpp"
@@ -1961,8 +1962,12 @@ int main(int argc, char** argv) {
     QApplication app(argc, argv);
     QCoreApplication::setOrganizationName(QString("OpenFocus"));
     QCoreApplication::setApplicationName(QString("OpenFocus"));
-    MainWindow window(settings_file());
     const QStringList args = QCoreApplication::arguments();
+    const bool instanceDisabled = single_instance_disabled(args);
+    if (!instanceDisabled && !single_instance_control_mode(args) && SingleInstance::forwardIfRunning(single_instance_forward_paths(args))) return 0;
+    MainWindow window(settings_file());
+    SingleInstance instance;
+    if (!instanceDisabled) { QString instanceError; instance.setRaiseCallback([&window]() { window.raise(); window.activateWindow(); }); if (!instance.start([&window](const QStringList& paths) { window.openDropped(paths); }, &instanceError)) qWarning().noquote() << "instance:" << instanceError; }
     const bool runSmoke = args.contains(QString("--smoke"));
     const bool runShot = args.contains(QString("--shot"));
     if (runSmoke || runShot) {

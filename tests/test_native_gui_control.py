@@ -360,3 +360,104 @@ def test_native_gui_control_workflow_roundtrip(tmp_path: Path):
                 process.wait(timeout=5)
         if process.stderr:
             process.stderr.close()
+
+
+def _single_instance_env(executable: Path, tmp_path: Path, discovery: Path) -> dict[str, str]:
+    env = os.environ.copy()
+    env["OPENFOCUS_CONTROL_FILE"] = str(discovery)
+    env["OPENFOCUS_DATA_DIR"] = str(tmp_path / "data")
+    env["OPENFOCUS_NATIVE_GUI_SETTINGS"] = str(tmp_path / "settings")
+    platforms = executable.parent / "platforms"
+    if (executable.parent / "Qt6Core.dll").is_file() and platforms.is_dir():
+        env["PATH"] = str(executable.parent) + os.pathsep + env.get("PATH", "")
+        runtime_dir = executable.parent
+        if not (runtime_dir / "Qt6Network.dll").is_file():
+            core = (runtime_dir / "Qt6Core.dll").read_bytes()
+            for candidate in sorted((Path(__file__).resolve().parents[1] / ".tmp" / "qt6").glob("*/*/bin")):
+                if ((candidate / "Qt6Network.dll").is_file()
+                        and (candidate / "Qt6Core.dll").is_file()
+                        and (candidate / "Qt6Core.dll").read_bytes() == core):
+                    runtime_dir = candidate
+                    break
+            env["PATH"] = str(runtime_dir) + os.pathsep + env["PATH"]
+        env["QT_PLUGIN_PATH"] = str(executable.parent)
+        env["QT_QPA_PLATFORM_PLUGIN_PATH"] = str(platforms)
+        env["QT_QPA_PLATFORM"] = "offscreen" if (platforms / "qoffscreen.dll").is_file() else "windows"
+    else:
+        env.setdefault("QT_QPA_PLATFORM", "offscreen")
+        plugin_path = env.get("QT_PLUGIN_PATH", "")
+        if plugin_path:
+            qt_bin = Path(plugin_path).parent / "bin"
+            if qt_bin.is_dir():
+                env["PATH"] = str(qt_bin) + os.pathsep + env.get("PATH", "")
+    return env
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="native control integration is currently validated on Windows")
+def test_native_gui_single_instance_forwards_files_and_env_bypass(tmp_path: Path):
+    executable = _native_executable()
+    frames_dir = tmp_path / "frames"
+    frames_dir.mkdir()
+    frame_paths = []
+    for index in range(3):
+        frame = np.full((32, 40, 3), 80 + index * 50, dtype=np.uint8)
+        frame[:16, :, 1] = 140
+        path = frames_dir / f"f{index:02d}.tif"
+        tifffile.imwrite(path, frame, photometric="rgb")
+        frame_paths.append(path)
+    discovery = tmp_path / "control.json"
+    socket_name = f"OpenFocus-control-instance-{os.getpid()}-{uuid.uuid4().hex[:8]}"
+    env = _single_instance_env(executable, tmp_path, discovery)
+    first = subprocess.Popen(
+        [str(executable), "--control", "--socket", socket_name],
+        env=env, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE,
+    )
+    second = None
+    bypass = None
+    try:
+        payload = _wait_for_discovery(discovery, socket_name, first)
+        call = lambda cmd, **args: require_ok(request(cmd, args or None, timeout=10, discovery=payload))
+        assert call("app.state")["stack"]["count"] == 0
+        second = subprocess.run(
+            [str(executable), *[str(path) for path in frame_paths]],
+            env=env, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE,
+            timeout=20, check=False,
+        )
+        assert second.returncode == 0, second.stderr.decode("utf-8", "replace") if second.stderr else ""
+        deadline = time.monotonic() + 10
+        state = call("app.state")
+        while time.monotonic() < deadline:
+            state = call("app.state")
+            if state["stack"]["count"] == 3 and state["stack"]["names"] == [p.name for p in frame_paths]:
+                break
+            time.sleep(0.05)
+        assert state["stack"]["count"] == 3
+        assert state["stack"]["names"] == [p.name for p in frame_paths]
+        assert Path(state["stack"]["folder"]).resolve() == frames_dir.resolve()
+
+        bypass_env = env.copy()
+        bypass_env["OPENFOCUS_NATIVE_GUI_NO_SINGLE_INSTANCE"] = "1"
+        bypass = subprocess.Popen(
+            [str(executable), *[str(path) for path in frame_paths]],
+            env=bypass_env, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE,
+        )
+        deadline = time.monotonic() + 2.0
+        while time.monotonic() < deadline and bypass.poll() is None:
+            time.sleep(0.05)
+        assert bypass.poll() is None, "OPENFOCUS_NATIVE_GUI_NO_SINGLE_INSTANCE should start an independent GUI"
+        assert call("app.state")["stack"]["names"] == [p.name for p in frame_paths]
+        assert call("app.quit", force=True)["quitting"] is True
+        assert first.wait(timeout=10) == 0
+    finally:
+        for proc in (bypass, first):
+            if proc is not None and proc.poll() is None:
+                proc.terminate()
+                try:
+                    proc.wait(timeout=5)
+                except subprocess.TimeoutExpired:
+                    proc.kill()
+                    proc.wait(timeout=5)
+            if proc is not None and proc.stderr:
+                proc.stderr.close()
+        if second is not None and second.stderr:
+            second.stderr.close()

@@ -2135,6 +2135,12 @@ ImageJ `unit=`/XResolution, or ResolutionUnit=3 calibration from the first stack
 frame's TIFF metadata, fills the manual µm/px field, and enables the scale bar;
 it does not persist a metadata mode, and project/QSettings formats remain
 manual-only.
+Normal native GUI launches are single-instance by default: launching the app
+again with files or folders forwards them to the running window (which raises
+itself and opens the stack) and exits 0 without opening a second window.
+Smoke/shot/help/version runs bypass instance handling; `--control` launches
+skip forwarding so they stay independent, and `--no-single-instance` or
+`OPENFOCUS_NATIVE_GUI_NO_SINGLE_INSTANCE=1` fully opts out for testing.
 `openfocus describe` and `version` need no input.
 The agent-facing workflow is documented in
 [AGENT_CONTROL_SPEC.md](./AGENT_CONTROL_SPEC.md) and
