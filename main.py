@@ -135,8 +135,13 @@ if __name__ == "__main__":
         from core.cli import run_cli
         sys.exit(run_cli(_argv))
 
-    from ui.app import OpenFocusApplication
-    from ui.app_bootstrap import acquire_single_instance
+    try:
+        from ui.app import OpenFocusApplication
+        from ui.app_bootstrap import acquire_single_instance
+    except ImportError as exc:
+        if not exc.name or exc.name.split(".")[0] != "PyQt6":
+            raise
+        sys.exit(__import__("core.native_gui", fromlist=["launch_native_gui"]).launch_native_gui(sys.argv[1:]))
     app = OpenFocusApplication(sys.argv)
     _single_server, _instance_lock = acquire_single_instance(
         app, shell_paths=_shell_paths, shell_request=_shell_request,
