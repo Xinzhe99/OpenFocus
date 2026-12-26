@@ -12,6 +12,7 @@
 #include <vector>
 
 #include "native_gui_annotation.hpp"
+#include "native_gui_brush.hpp"
 #include "native_gui_scalebar.hpp"
 #include "native_gui_theme.hpp"
 #include "openfocus_c_api.h"
@@ -49,10 +50,13 @@ public:
     openfocus::native_gui::ResolvedTheme uiTheme() const;
     void setAnnotationSettings(const openfocus::native_gui::AnnotationSettings& settings);
     void setScaleBarSettings(const openfocus::native_gui::ScaleBarSettings& settings);
+    void setBrushSettings(const openfocus::native_gui::BrushSettings& settings);
+    void setBrushMode(bool on);
 
 signals:
     void filesDropped(const QStringList& paths);
     void cropSelected(const QRectF& rect);
+    void brushDabPainted(const QPointF& normalized);
 
 protected:
     void paintEvent(QPaintEvent* event) override;
@@ -61,6 +65,7 @@ protected:
     void mouseMoveEvent(QMouseEvent* event) override;
     void mouseReleaseEvent(QMouseEvent* event) override;
     void mouseDoubleClickEvent(QMouseEvent* event) override;
+    void leaveEvent(QEvent* event) override;
     void dragEnterEvent(QDragEnterEvent* event) override;
     void dropEvent(QDropEvent* event) override;
 
@@ -75,6 +80,8 @@ private:
     QPointF canvasToSource(const QPointF& point) const;
     QPointF sourceToCanvas(const QPointF& point) const;
     QPointF clampToOutput(QPointF point) const;
+    QRectF outputTargetRect() const;
+    QPointF normalizeOutputPoint(const QPointF& point, const QRectF& target) const;
     void centerView();
     void clampView();
     bool ensureBuffer(size_t count);
@@ -106,6 +113,12 @@ private:
     QPointF m_dragAnchor;
     openfocus::native_gui::AnnotationSettings m_annotation;
     openfocus::native_gui::ScaleBarSettings m_scalebar;
+    openfocus::native_gui::BrushSettings m_brush;
+    bool m_brushMode = false;
+    bool m_brushPainting = false;
+    bool m_brushHasHover = false;
+    QPointF m_brushHover;
+    QPointF m_brushLastEmit;
     std::vector<uint8_t> m_buffer;
     QByteArray m_rgba;
 };

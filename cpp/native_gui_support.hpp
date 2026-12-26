@@ -9,6 +9,7 @@
 #include <QStringList>
 
 #include "native_gui_annotation.hpp"
+#include "native_gui_brush.hpp"
 #include "native_gui_i18n.hpp"
 #include "native_gui_scalebar.hpp"
 #include "native_gui_theme.hpp"

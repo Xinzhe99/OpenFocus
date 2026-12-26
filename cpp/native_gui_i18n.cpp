@@ -136,6 +136,39 @@ const QHash<QString, QString>& translations() {
             "将当前实时预览保留为已应用的比例尺叠加。");
         add("Native GUI does not support this scale-bar project configuration.",
             "原生 GUI 不支持此比例尺项目配置。");
+        add("Retouch Brush...", "修饰画笔...");
+        add("Reset Retouch Brush", "重置修饰画笔");
+        add("Retouch Brush", "修饰画笔");
+        add("Paint on canvas", "在画布上绘制");
+        add("Diameter (% of short edge)", "直径（短边百分比）");
+        add("Hardness", "硬度");
+        add("Opacity (%)", "不透明度 (%)");
+        add("Exposure (EV)", "曝光 (EV)");
+        add("When enabled, left-drag on the preview to paint local exposure dabs.",
+            "启用后，在预览上按住左键拖动以绘制局部曝光笔触。");
+        add("Left-drag on the preview to paint local exposure dabs.",
+            "在预览上按住左键拖动以绘制局部曝光笔触。");
+        add("Brush diameter as a percentage of the output short edge.",
+            "画笔直径占输出短边的百分比。");
+        add("Hardness of the brush falloff (0 = soft, 100 = hard).",
+            "画笔衰减硬度（0 = 柔和，100 = 硬边）。");
+        add("Opacity folded into the brush mask.", "不透明度，已合入画笔蒙版。");
+        add("Local exposure gain in EV (2^x), clipped to the output range.",
+            "局部曝光增益，单位为 EV (2^x)，并裁剪到输出范围。");
+        add("Add local exposure dabs to exported output; empty strokes leave output unchanged.",
+            "为导出输出添加局部曝光笔触；空笔触列表不会改变输出。");
+        add("Clear local exposure strokes and restore unannotated output.",
+            "清除局部曝光笔触并恢复未叠加的输出。");
+        add("Undo the last brush stroke.", "撤销上一个画笔笔触。");
+        add("Remove all pending brush strokes.", "清除所有待应用的画笔笔触。");
+        add("Set the brush to empty defaults and restore unannotated exports.",
+            "将画笔重置为空默认值并恢复未叠加的导出。");
+        add("Discard this dialog's brush preview and restore the applied strokes.",
+            "放弃此对话框的画笔预览并恢复已应用的笔触。");
+        add("Keep the current live preview as the applied brush strokes.",
+            "将当前实时预览保留为已应用的画笔笔触。");
+        add("Native GUI does not support this retouch brush project configuration.",
+            "原生 GUI 不支持此修饰画笔项目配置。");
         add("Could not write annotated output image.", "无法写入带叠加的输出图像。");
         add("Capture Depth Map (OpenFocus B)", "捕获深度图 (OpenFocus B)");
         add("Depth Map...", "深度图...");
@@ -455,6 +488,9 @@ const QList<DynamicRule>& dynamic_rules() {
 
         add("^Folder (.+)$", [](const QRegularExpressionMatch& m) {
             return QString::fromUtf8("文件夹 %1").arg(m.captured(1));
+        });
+        add("^Strokes: (\\d+)$", [](const QRegularExpressionMatch& m) {
+            return QString::fromUtf8("笔触：%1").arg(m.captured(1));
         });
         add("^Open at least two TIFF frames \\(found (\\d+)\\)\\.$",
             [](const QRegularExpressionMatch& m) {

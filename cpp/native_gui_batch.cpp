@@ -76,7 +76,8 @@ BatchJob batch_job_snapshot(
     const of_fuse_options_t& fuse,
     const of_tone_settings_t& tone,
     const AnnotationSettings& annotation,
-    const ScaleBarSettings& scalebar) {
+    const ScaleBarSettings& scalebar,
+    const BrushSettings& brush) {
     BatchJob job;
     job.inputs = inputs;
     job.format = format;
@@ -90,6 +91,7 @@ BatchJob batch_job_snapshot(
     job.tone = tone;
     job.annotation = annotation;
     job.scalebar = scalebar;
+    job.brush = brush;
     return job;
 }
 
@@ -236,7 +238,7 @@ BatchJobState runBatchJob(
     }
     const QByteArray utf8Path = absolute.toUtf8();
     if (!annotation_active(job.annotation) && !scalebar_active(job.scalebar)
-            && (job.format == 0 || job.format == 1)) {
+            && !brush_active(job.brush) && (job.format == 0 || job.format == 1)) {
         const of_status_t rc = job.format == 1
             ? (cropped
                 ? of_session_export_output_region_png(
@@ -279,7 +281,8 @@ BatchJobState runBatchJob(
         *elapsedMs = timer.elapsed();
         return fail(QString("Could not render the full-resolution output image."));
     }
-    if (annotation_active(job.annotation) || scalebar_active(job.scalebar)) {
+    if (annotation_active(job.annotation) || scalebar_active(job.scalebar)
+            || brush_active(job.brush)) {
         QString outFormat;
         switch (job.format) {
             case 0: outFormat = QString("tif"); break;
@@ -290,8 +293,8 @@ BatchJobState runBatchJob(
             default: return fail(QString("Unsupported batch export format."));
         }
         if (!write_annotated_image(apply_scalebar_overlay(
-                apply_annotation_overlay(image, job.annotation), job.scalebar),
-                absolute, outFormat, job.quality)) {
+                apply_annotation_overlay(apply_brush_overlay(image, job.brush), job.annotation),
+                job.scalebar), absolute, outFormat, job.quality)) {
             *elapsedMs = timer.elapsed();
             return fail(QString("Could not write annotated output image."));
         }
