@@ -450,6 +450,44 @@ def test_live_preview_weber_response_ties_and_strided_match_fallback(monkeypatch
     assert np.array_equal(native16, weber_laplacian_response(g16, e16))
 
 
+# --- Live preview: half-resolution detail energy -----------------------------
+
+@pytest.mark.parametrize("shape", [(1, 1), (1, 7), (7, 1), (2, 3), (37, 53), (64, 65)])
+def test_live_preview_detail_energy_half_matches_fallback(monkeypatch, shape):
+    from core.live_preview import _detail_energy_half
+    rng = _rng()
+    gray = rng.integers(0, 256, shape, dtype=np.uint8)
+    native = _detail_energy_half(gray)
+    assert native.dtype == np.uint16
+    _disable_native(monkeypatch)
+    fallback = _detail_energy_half(gray)
+    assert np.array_equal(native, fallback)
+
+
+def test_live_preview_detail_energy_half_plane_and_strided_match(monkeypatch):
+    import core._native as native_mod
+    from core.live_preview import _detail_energy_half
+    rng = _rng()
+    gray = rng.integers(0, 256, (65, 129), dtype=np.uint8)[:, ::-1]
+    assert not gray.flags.c_contiguous
+    h, w = gray.shape
+    hh, hw = max(1, h // 2), max(1, w // 2)
+    y0, x0 = np.arange(hh) * 2, np.arange(hw) * 2
+    y1, x1 = np.minimum(y0 + 1, h - 1), np.minimum(x0 + 1, w - 1)
+    gf = gray.astype(np.float32)
+    samples = (gf[y0[:, None], x0[None, :]], gf[y0[:, None], x1[None, :]],
+               gf[y1[:, None], x0[None, :]], gf[y1[:, None], x1[None, :]])
+    mean = sum(samples) * np.float32(0.25)
+    expected_energy = sum(np.abs(v - mean) / (np.maximum(v, mean) + np.float32(25.5))
+                          for v in samples) * np.float32(0.25)
+    energy = np.empty((hh, hw), np.float32)
+    native_mod.load_native().of_lp_detail_energy_half(gray, energy)
+    assert np.array_equal(energy, expected_energy)
+    native = _detail_energy_half(gray)
+    _disable_native(monkeypatch)
+    assert np.array_equal(native, _detail_energy_half(gray))
+
+
 # --- Edge cases: invalid args and non-contiguous fallback --------------------
 
 def test_direct_kernel_invalid_arguments_raise():
