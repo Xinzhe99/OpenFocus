@@ -380,6 +380,7 @@ public:
         if (count > 0) {
             const QFileInfo first(paths.first());
             m_lastOpenDir = first.isDir() ? QDir(paths.first()).absolutePath() : first.absolutePath();
+            recordRecentStack(paths);
         }
         m_stackList->clear();
         int index = 0;
@@ -743,6 +744,11 @@ public:
                 QCoreApplication::exit(2);
                 return true;
             }
+            if (m_recentStacks.isEmpty() || m_recentMenu->actions().isEmpty()) {
+                std::fprintf(stderr, "smoke: recent stacks roundtrip failed\n");
+                QCoreApplication::exit(2);
+                return true;
+            }
             m_radius->setValue(originalRadius);
         }
         QByteArray sourceRgba;
@@ -838,6 +844,54 @@ protected:
     }
 
 private:
+    void recordRecentStack(const QStringList& paths) {
+        if (paths.isEmpty()) return;
+        QStringList normalized;
+        normalized.reserve(paths.size());
+        for (const QString& path : paths) normalized.append(QFileInfo(path).absoluteFilePath());
+        m_recentStacks.removeAll(normalized);
+        m_recentStacks.prepend(normalized);
+        while (m_recentStacks.size() > 8) m_recentStacks.removeLast();
+        rebuildRecentMenu();
+    }
+
+    void rebuildRecentMenu() {
+        if (!m_recentMenu) return;
+        m_recentMenu->clear();
+        for (const QStringList& stack : m_recentStacks) {
+            QString label;
+            if (stack.size() == 1) {
+                const QFileInfo info(stack.first());
+                label = info.fileName().isEmpty() ? stack.first() : info.fileName();
+            } else {
+                label = QString("%1 files — %2").arg(stack.size())
+                    .arg(QFileInfo(stack.first()).dir().dirName());
+            }
+            QAction* action = m_recentMenu->addAction(label);
+            action->setToolTip(stack.join(QString("\n")));
+            connect(action, &QAction::triggered, this, [this, stack]() { openPaths(stack); });
+        }
+        if (!m_recentStacks.isEmpty()) {
+            m_recentMenu->addSeparator();
+            QAction* clear = m_recentMenu->addAction(QString("Clear Recent Stacks"));
+            connect(clear, &QAction::triggered, this, [this]() {
+                m_recentStacks.clear();
+                rebuildRecentMenu();
+            });
+        }
+        m_recentMenu->setEnabled(!m_recentStacks.isEmpty());
+    }
+
+    QString serializeRecentStacks() const {
+        QJsonArray root;
+        for (const QStringList& stack : m_recentStacks) {
+            QJsonArray item;
+            for (const QString& path : stack) item.append(path);
+            root.append(item);
+        }
+        return QString::fromUtf8(QJsonDocument(root).toJson(QJsonDocument::Compact));
+    }
+
     void loadSettings() {
         QSettings settings;
         const QString theme = settings.value(QString("ui/theme"), QString("dark")).toString();
@@ -866,6 +920,21 @@ private:
         if (m_lastSaveDir.isEmpty()) m_lastSaveDir = QDir::homePath();
         const QByteArray geometry = settings.value(QString("native-gui/geometry")).toByteArray();
         if (!geometry.isEmpty()) restoreGeometry(geometry);
+        m_recentStacks.clear();
+        const QJsonDocument recent = QJsonDocument::fromJson(
+            settings.value(QString("native-gui/recent_stacks")).toString().toUtf8());
+        if (recent.isArray()) {
+            for (const QJsonValue& value : recent.array()) {
+                if (m_recentStacks.size() >= 8) break;
+                QStringList stack;
+                for (const QJsonValue& path : value.toArray()) {
+                    const QString text = path.toString();
+                    if (!text.isEmpty()) stack.append(text);
+                }
+                if (!stack.isEmpty()) m_recentStacks.append(stack);
+            }
+        }
+        rebuildRecentMenu();
     }
 
     void saveSettings() const {
@@ -882,6 +951,7 @@ private:
         settings.setValue(QString("native-gui/format"), m_format->currentIndex());
         settings.setValue(QString("ui/last_stack_folder"), m_lastOpenDir);
         settings.setValue(QString("ui/last_image_save_dir"), m_lastSaveDir);
+        settings.setValue(QString("native-gui/recent_stacks"), serializeRecentStacks());
         settings.sync();
     }
 
@@ -1041,6 +1111,8 @@ private:
         QAction* openProjectAction = new QAction(QString("Open &Project..."), this);
         connect(openProjectAction, &QAction::triggered, this, [this]() { openProject(); });
         fileMenu->addAction(openProjectAction);
+        m_recentMenu = fileMenu->addMenu(QString("Recent &Stacks"));
+        m_recentMenu->setEnabled(false);
         QAction* exportAction = new QAction(QString("Export Output &Image..."), this);
         connect(exportAction, &QAction::triggered, this, [this]() { exportImage(); });
         fileMenu->addAction(exportAction);
@@ -1135,6 +1207,8 @@ private:
     SessionPtr m_session;
     QString m_lastOpenDir;
     QString m_lastSaveDir;
+    QList<QStringList> m_recentStacks;
+    QMenu* m_recentMenu = nullptr;
     QTimer* m_timer = nullptr;
     QListWidget* m_stackList = nullptr;
     QComboBox* m_method = nullptr;
