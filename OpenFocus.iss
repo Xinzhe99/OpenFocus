@@ -76,7 +76,7 @@ Source: "EULA.txt"; DestDir: "{app}"; Flags: ignoreversion
 
 [Icons]
 Name: "{group}\{#MyAppName}"; Filename: "{app}\{#MyAppExeName}"
-Name: "{group}\{#MyAppName} Native C++ UI"; Filename: "{app}\native-gui\openfocus-gui.exe"; Check: FileExists(ExpandConstant('{app}\native-gui\openfocus-gui.exe'))
+Name: "{group}\{#MyAppName} Native C++ UI"; Filename: "{app}\_openfocus_runtime_{#APP_VERSION}\PyQt6\Qt6\bin\openfocus-gui.exe"; Check: FileExists(ExpandConstant('{app}\_openfocus_runtime_{#APP_VERSION}\PyQt6\Qt6\bin\openfocus-gui.exe'))
 Name: "{group}\{cm:UninstallProgram,{#MyAppName}}"; Filename: "{uninstallexe}"
 Name: "{autodesktop}\{#MyAppName}"; Filename: "{app}\{#MyAppExeName}"; Tasks: desktopicon
 

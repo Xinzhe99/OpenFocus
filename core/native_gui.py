@@ -14,6 +14,23 @@ def native_gui_executable_name() -> str:
     return "openfocus-gui.exe" if sys.platform == "win32" else "openfocus-gui"
 
 
+def _frozen_runtime_roots(frozen_root: Path) -> list[Path]:
+    """Return frozen PyInstaller runtime roots that may hold the shared Qt runtime."""
+    meipass = getattr(sys, "_MEIPASS", None)
+    if meipass:
+        runtime_root = Path(meipass)
+        if runtime_root.is_dir():
+            return [runtime_root]
+    try:
+        matches = sorted(
+            (entry for entry in frozen_root.glob("_openfocus_runtime_*") if entry.is_dir()),
+            key=lambda entry: entry.name,
+        )
+    except OSError:
+        return []
+    return matches
+
+
 def native_gui_candidates() -> list[Path]:
     """Return candidate native GUI executable paths, highest priority first."""
     candidates: list[Path] = []
@@ -23,6 +40,10 @@ def native_gui_candidates() -> list[Path]:
     executable_name = native_gui_executable_name()
     if getattr(sys, "frozen", False):
         frozen_root = Path(sys.executable).resolve().parent
+        # Frozen releases share the PyInstaller PyQt6/Qt6 runtime (bin DLLs and
+        # plugins) instead of shipping a second windeployqt copy.
+        for runtime_root in _frozen_runtime_roots(frozen_root):
+            candidates.append(runtime_root / "PyQt6" / "Qt6" / "bin" / executable_name)
         candidates.append(frozen_root / "native-gui" / executable_name)
         candidates.append(frozen_root / executable_name)
     root = Path(__file__).resolve().parent.parent
@@ -47,10 +68,32 @@ def find_native_gui_executable() -> Path:
     )
 
 
+def native_gui_environment() -> dict[str, str] | None:
+    """Environment overrides needed when the frozen GUI lives inside the runtime.
+
+    The native executable looks for ``OpenFocus.portable`` beside its own
+    directory or its parent. In the shared layout it sits several levels below
+    the portable root, so pass the Python launcher's resolved portable data
+    directory explicitly. Installed builds (no marker) need no overrides.
+    """
+    if not getattr(sys, "frozen", False):
+        return None
+    if os.environ.get("OPENFOCUS_DATA_DIR"):
+        return None
+    from utils.app_paths import is_portable_mode, portable_data_dir
+    if not is_portable_mode():
+        return None
+    env = os.environ.copy()
+    env["OPENFOCUS_DATA_DIR"] = portable_data_dir()
+    return env
+
+
 def launch_native_gui(args: list[str]) -> int:
     """Run the native GUI executable with forwarded args and return its exit code."""
     executable = find_native_gui_executable()
-    return subprocess.run([str(executable), *args], check=False).returncode
+    return subprocess.run(
+        [str(executable), *args], check=False, env=native_gui_environment()
+    ).returncode
 
 
 def wait_native_control(process, socket_name: str | None = None, timeout: float = 45.0,

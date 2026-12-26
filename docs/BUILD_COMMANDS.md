@@ -56,6 +56,16 @@ only the `qwindows` platform plugin, so leave `QT_QPA_PLATFORM` unset (or set
 provide a stack large enough for scale-bar and overlay checks. Feature coverage
 and known subset limits are listed in [FEATURE_MAP.md](FEATURE_MAP.md).
 
+Windows releases use `--shared-runtime <runtime-root>` instead of
+`--stage-dir`: the built executable, a `qt.conf` pointing at the parent Qt6
+directory, and the stage manifest are placed in
+`<runtime-root>/PyQt6/Qt6/bin`, beside the Qt DLLs and plugins already bundled
+by PyInstaller. Staging verifies that referenced Qt libraries and required
+plugins exist, the PE architecture matches, the bundled Qt is not older than
+the build Qt, and any compiler-runtime DLLs missing from the shared runtime are
+available in the build prefix. Local builds keep using `--stage-dir` for a
+standalone windeployqt deployment.
+
 ## macOS desktop package
 
 After building `OpenFocus.app`, run

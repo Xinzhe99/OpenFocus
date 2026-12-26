@@ -5,7 +5,9 @@ import argparse
 import json
 import os
 from pathlib import Path
+import re
 import shutil
+import struct
 import subprocess
 import sys
 
@@ -13,6 +15,33 @@ ROOT = Path(__file__).resolve().parents[1]
 
 STAGE_MANIFEST_NAME = "native-gui-stage-manifest.json"
 STAGE_MANIFEST_SCHEMA = 1
+
+# Frozen Windows builds already ship PyQt6/Qt6/{bin,plugins} from the
+# PyInstaller runtime. The native GUI executable can live beside those DLLs
+# and reuse the existing plugins instead of carrying a second windeployqt
+# runtime in dist/OpenFocus/native-gui.
+SHARED_RUNTIME_LAYOUT = "shared-runtime"
+SHARED_QT_ROOT_RELATIVE = Path("PyQt6") / "Qt6"
+SHARED_QT_BIN_RELATIVE = SHARED_QT_ROOT_RELATIVE / "bin"
+SHARED_QT_PLUGINS_RELATIVE = SHARED_QT_ROOT_RELATIVE / "plugins"
+SHARED_QT_CONF_NAME = "qt.conf"
+SHARED_QT_CONF_CONTENT = "[Paths]\nPrefix=..\n"
+SHARED_REQUIRED_PLUGINS = (
+    "platforms/qwindows.dll",
+    "styles/qmodernwindowsstyle.dll",
+    "imageformats/qjpeg.dll",
+)
+_SHARED_FORBIDDEN_STAGE_DIRS = frozenset({
+    "plugins", "platforms", "styles", "imageformats", "iconengines",
+    "tls", "networkinformation", "generic",
+})
+_IMPORT_QT_DLL_RE = re.compile(rb"qt6[a-z0-9_]+\.dll")
+_IMPORT_COMPILER_DLL_RE = re.compile(
+    rb"(?:vcruntime|msvcp|concrt|vccorlib)[a-z0-9_]*\.dll|"
+    rb"lib(?:gcc_s_seh-1|stdc\+\+-6|winpthread-1)\.dll"
+)
+_PE_MACHINE_NAMES = {0x8664: "x64", 0x86: "x86", 0xAA64: "arm64"}
+_VS_FIXED_FILE_INFO_SIGNATURE = struct.pack("<I", 0xFEEF04BD)
 
 # openfocus-gui links only Qt6::Core, Qt6::Gui and Qt6::Widgets (see
 # CMakeLists.txt). windeployqt still copies optional Qt modules and the plugins
@@ -259,7 +288,214 @@ def verify_stage_manifest(stage_root: Path) -> list[str]:
     for relative in pruned:
         if (root / relative).exists():
             errors.append(f"pruned file present: {relative}")
+    layout = manifest.get("layout", "standalone")
+    if layout == SHARED_RUNTIME_LAYOUT:
+        errors.extend(_verify_shared_manifest(root, manifest))
+    elif layout != "standalone":
+        errors.append(f"unsupported native GUI stage layout: {layout!r}")
     return errors
+
+
+def _verify_shared_manifest(root: Path, manifest: dict) -> list[str]:
+    """Check a shared-runtime stage still resolves to the bundled Qt runtime."""
+    errors: list[str] = []
+    qt_root_relative = manifest.get("qt_root")
+    shared_required = manifest.get("shared_required")
+    if not isinstance(qt_root_relative, str) or not isinstance(shared_required, list):
+        return ["shared stage manifest needs qt_root and shared_required"]
+    qt_root = (root / qt_root_relative).resolve()
+    for relative in shared_required:
+        if not (qt_root / relative).is_file():
+            errors.append(f"missing shared runtime file {relative}")
+    for name in sorted(_SHARED_FORBIDDEN_STAGE_DIRS):
+        if (root / name).exists():
+            errors.append(f"duplicated Qt plugin directory in native stage: {name}")
+    try:
+        qt_conf = (root / SHARED_QT_CONF_NAME).read_text(encoding="utf-8")
+    except OSError:
+        return errors + [f"missing {SHARED_QT_CONF_NAME}"]
+    lines = {line.replace(" ", "").strip().lower() for line in qt_conf.splitlines()}
+    if "[paths]" not in lines or "prefix=.." not in lines:
+        errors.append(f"unexpected {SHARED_QT_CONF_NAME} contents")
+    return errors
+
+
+def _pe_machine(path: Path) -> int:
+    """Return the COFF machine type from a PE file header."""
+    with path.open("rb") as handle:
+        header = handle.read(0x1000)
+    if header[:2] != b"MZ" or len(header) < 0x40:
+        raise ValueError(f"not a PE executable: {path}")
+    pe_offset = struct.unpack_from("<I", header, 0x3C)[0]
+    if pe_offset + 6 > len(header) or header[pe_offset:pe_offset + 4] != b"PE\0\0":
+        raise ValueError(f"invalid PE header: {path}")
+    return struct.unpack_from("<H", header, pe_offset + 4)[0]
+
+
+def _pe_file_version(path: Path) -> tuple[int, int, int, int] | None:
+    """Read the VS_FIXEDFILEINFO version tuple without loading the whole DLL."""
+    overlap = len(_VS_FIXED_FILE_INFO_SIGNATURE) - 1
+    tail = b""
+    with path.open("rb") as handle:
+        while True:
+            chunk = handle.read(1 << 20)
+            if not chunk:
+                return None
+            data = tail + chunk
+            index = data.find(_VS_FIXED_FILE_INFO_SIGNATURE)
+            if index >= 0:
+                if index + 16 <= len(data):
+                    _struct_version, version_ms, version_ls = struct.unpack_from("<III", data, index + 4)
+                    return (
+                        version_ms >> 16,
+                        version_ms & 0xFFFF,
+                        version_ls >> 16,
+                        version_ls & 0xFFFF,
+                    )
+                tail = data[index:]
+            else:
+                tail = data[-overlap:] if overlap else b""
+
+
+def _binary_import_names(executable: Path) -> tuple[set[str], set[str]]:
+    """Return lowercased Qt DLL and compiler runtime names imported by the exe."""
+    data = executable.read_bytes().lower()
+    qt_names = {match.group(0).decode("ascii") for match in _IMPORT_QT_DLL_RE.finditer(data)}
+    compiler_names = {
+        match.group(0).decode("ascii") for match in _IMPORT_COMPILER_DLL_RE.finditer(data)
+    }
+    return qt_names, compiler_names
+
+
+def _find_file_ci(directory: Path, lower_name: str) -> Path | None:
+    try:
+        entries = sorted(directory.iterdir(), key=lambda entry: entry.name.lower())
+    except OSError:
+        return None
+    for entry in entries:
+        if entry.is_file() and entry.name.lower() == lower_name:
+            return entry
+    return None
+
+
+def stage_shared_runtime(
+    built_executable: Path,
+    runtime_root: Path,
+    *,
+    qt_dir: Path,
+) -> Path:
+    """Stage the native GUI into an existing frozen PyQt6/Qt6 runtime.
+
+    The executable, its plugin configuration and the stage manifest land in
+    ``<runtime_root>/PyQt6/Qt6/bin`` beside the already bundled Qt DLLs. No Qt
+    library or plugin is copied, so the frozen package keeps one Qt runtime.
+    """
+    if sys.platform != "win32":
+        raise ValueError("shared native GUI runtime staging is Windows-only")
+    executable = built_executable.resolve()
+    if not executable.is_file():
+        raise FileNotFoundError(f"built native GUI executable not found: {built_executable}")
+    runtime_root = runtime_root.resolve()
+    qt_root = runtime_root / SHARED_QT_ROOT_RELATIVE
+    bin_dir = runtime_root / SHARED_QT_BIN_RELATIVE
+    plugins_dir = runtime_root / SHARED_QT_PLUGINS_RELATIVE
+    if not bin_dir.is_dir() or not plugins_dir.is_dir():
+        raise FileNotFoundError(
+            f"frozen PyQt6/Qt6 runtime layout not found under {runtime_root} "
+            "(expected PyQt6/Qt6/bin and PyQt6/Qt6/plugins)"
+        )
+
+    qt_imports, compiler_imports = _binary_import_names(executable)
+    required_qt = {"qt6core.dll", "qt6gui.dll", "qt6widgets.dll"} | qt_imports
+    resolved_qt: dict[str, Path] = {}
+    missing_qt: list[str] = []
+    for name in sorted(required_qt):
+        found = _find_file_ci(bin_dir, name)
+        if found is None:
+            missing_qt.append(name)
+        else:
+            resolved_qt[name] = found
+    if missing_qt:
+        raise FileNotFoundError(
+            "bundled Qt runtime is missing libraries required by openfocus-gui: "
+            + ", ".join(missing_qt)
+        )
+
+    missing_plugins = [
+        relative for relative in SHARED_REQUIRED_PLUGINS
+        if not (plugins_dir / relative).is_file()
+    ]
+    if missing_plugins:
+        raise FileNotFoundError(
+            "bundled Qt runtime is missing plugins required by openfocus-gui: "
+            + ", ".join(missing_plugins)
+        )
+
+    executable_machine = _pe_machine(executable)
+    for _name, path in sorted(resolved_qt.items()):
+        runtime_machine = _pe_machine(path)
+        if runtime_machine != executable_machine:
+            raise RuntimeError(
+                f"architecture mismatch: openfocus-gui is "
+                f"{_PE_MACHINE_NAMES.get(executable_machine, hex(executable_machine))}, "
+                f"bundled {path.name} is "
+                f"{_PE_MACHINE_NAMES.get(runtime_machine, hex(runtime_machine))}"
+            )
+
+    build_core = qt_dir / "bin" / "Qt6Core.dll"
+    if build_core.is_file():
+        build_version = _pe_file_version(build_core)
+        runtime_version = _pe_file_version(resolved_qt["qt6core.dll"])
+        if build_version and runtime_version and runtime_version < build_version:
+            raise RuntimeError(
+                "bundled Qt runtime is older than the Qt used to build openfocus-gui: "
+                + ".".join(str(part) for part in runtime_version)
+                + " < " + ".".join(str(part) for part in build_version)
+            )
+
+    compiler_copies: list[tuple[Path, str]] = []
+    search_dirs = [executable.parent, qt_dir / "bin"]
+    for name in sorted(compiler_imports):
+        if _find_file_ci(bin_dir, name) is not None:
+            continue
+        source = None
+        for directory in search_dirs:
+            source = _find_file_ci(directory, name)
+            if source is not None:
+                break
+        if source is None:
+            raise FileNotFoundError(
+                f"compiler runtime {name} required by openfocus-gui is missing "
+                "from both the shared runtime and the build Qt prefix"
+            )
+        compiler_copies.append((source, source.name))
+
+    staged = bin_dir / executable.name
+    shutil.copy2(executable, staged)
+    (bin_dir / SHARED_QT_CONF_NAME).write_text(SHARED_QT_CONF_CONTENT, encoding="utf-8")
+    for source, target_name in compiler_copies:
+        shutil.copy2(source, bin_dir / target_name)
+
+    shared_required = sorted(
+        [path.relative_to(qt_root).as_posix() for path in resolved_qt.values()]
+        + [f"plugins/{relative}" for relative in SHARED_REQUIRED_PLUGINS]
+    )
+    manifest = {
+        "schema": STAGE_MANIFEST_SCHEMA,
+        "layout": SHARED_RUNTIME_LAYOUT,
+        "platform": "windows",
+        "executable": staged.name,
+        "qt_root": os.path.relpath(qt_root, bin_dir).replace(os.sep, "/"),
+        "required": sorted([staged.name, SHARED_QT_CONF_NAME]),
+        "shared_required": shared_required,
+        "unused_qt_modules": [],
+        "pruned": [],
+    }
+    write_stage_manifest(bin_dir, manifest)
+    errors = verify_stage_manifest(bin_dir)
+    if errors:
+        raise RuntimeError("shared native GUI stage verification failed: " + "; ".join(errors))
+    return staged
 
 
 def _find_cmake() -> str:
@@ -311,10 +547,18 @@ def build_native_gui(
     qt_prefix: Path | None = None,
     build_dir: Path | None = None,
     stage_dir: Path | None = None,
+    shared_runtime: Path | None = None,
     generator: str | None = None,
     clean: bool = False,
 ) -> Path:
-    """Configure, build, and optionally deploy openfocus-gui next to its Qt runtime."""
+    """Configure, build, and optionally stage openfocus-gui.
+
+    ``stage_dir`` produces a standalone windeployqt deployment for local use.
+    ``shared_runtime`` stages only the executable and metadata into an existing
+    frozen PyQt6/Qt6 runtime so the release keeps one Qt runtime.
+    """
+    if stage_dir is not None and shared_runtime is not None:
+        raise ValueError("stage_dir and shared_runtime are mutually exclusive")
     qt_dir = _resolve_qt_prefix(qt_prefix)
     if not (qt_dir / "lib" / "cmake" / "Qt6").is_dir():
         raise FileNotFoundError(f"Qt6 CMake package not found under {qt_dir}")
@@ -345,6 +589,8 @@ def build_native_gui(
     )
     executable = _find_built_executable(build_root)
 
+    if shared_runtime is not None:
+        return stage_shared_runtime(executable, shared_runtime, qt_dir=qt_dir)
     if stage_dir is None:
         return executable
     stage_root = stage_dir.resolve()
@@ -369,7 +615,11 @@ def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--qt-prefix", type=Path, help="Qt6 prefix containing lib/cmake/Qt6")
     parser.add_argument("--build-dir", type=Path, help="CMake build directory")
-    parser.add_argument("--stage-dir", type=Path, help="Copy executable and deploy Qt runtime here")
+    staging = parser.add_mutually_exclusive_group()
+    staging.add_argument("--stage-dir", type=Path,
+                         help="Copy executable and deploy a standalone Qt runtime here")
+    staging.add_argument("--shared-runtime", type=Path,
+                         help="Stage only the executable into a frozen PyQt6/Qt6 runtime root")
     parser.add_argument("--generator", help="Explicit CMake generator (e.g. Ninja)")
     parser.add_argument("--clean", action="store_true", help="Remove existing build directory first")
     args = parser.parse_args(argv)
@@ -377,6 +627,7 @@ def main(argv: list[str] | None = None) -> int:
         qt_prefix=args.qt_prefix,
         build_dir=args.build_dir,
         stage_dir=args.stage_dir,
+        shared_runtime=args.shared_runtime,
         generator=args.generator,
         clean=args.clean,
     )
