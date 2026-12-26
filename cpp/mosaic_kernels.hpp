@@ -75,4 +75,34 @@ int32_t of_mosaic_pyramid_accum_level(
     int32_t num_threads = 0
 );
 
+/**
+ * Alpha-weighted bilinear source sampling matching core/mosaic.py::_masked_sample.
+ *
+ * `source` is C-contiguous uint8/uint16 with shape (SH, SW) or (SH, SW, channels),
+ * channels in {1, 3, 4}; `source_kind` is 0 for uint8 and 1 for uint16.
+ * `mask` is optional C-contiguous bool/uint8/uint16 (SH, SW); `mask_kind` is
+ * -1 for none, 0 for bool, 1 for uint8, and 2 for uint16.
+ * `mx`/`my` are C-contiguous float64 (H, W); `valid` is C-contiguous bool (H, W).
+ * `colors` is C-contiguous float32 (H, W, 3); `opacity` is C-contiguous float32 (H, W).
+ *
+ * Returns 0 on success, negative error code on invalid arguments.
+ */
+int32_t of_mosaic_masked_sample(
+    const void* source,
+    int32_t source_height,
+    int32_t source_width,
+    int32_t channels,
+    int32_t source_kind,
+    const void* mask,
+    int32_t mask_kind,
+    const double* mx,
+    const double* my,
+    const uint8_t* valid,
+    float* colors,
+    float* opacity,
+    int32_t height,
+    int32_t width,
+    int32_t num_threads = 0
+);
+
 }  // namespace openfocus

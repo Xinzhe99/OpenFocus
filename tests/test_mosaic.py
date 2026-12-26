@@ -702,6 +702,59 @@ def test_native_mask_opacity_changes_alpha_without_dimming_unassociated_colors(d
     np.testing.assert_array_equal(image[:, :, 3], expected)
 
 
+@pytest.mark.parametrize('dtype', [np.uint8, np.uint16])
+@pytest.mark.parametrize('channels', [None, 1, 3, 4])
+@pytest.mark.parametrize('mask_dtype', [None, np.bool_, np.uint8, np.uint16])
+def test_native_masked_mosaic_sample_matches_python_fallback_bit_exact(
+    monkeypatch, dtype, channels, mask_dtype,
+):
+    from core import _native
+    mod = _native.load_native()
+    if mod is None or not hasattr(mod, 'of_mosaic_masked_sample'):
+        pytest.skip('Native mosaic masked-sample kernel not built')
+    rng = np.random.default_rng(419)
+    sh, sw = 37, 41
+    maximum = np.iinfo(dtype).max
+    shape = (sh, sw) if channels is None else (sh, sw, channels)
+    source = rng.integers(0, maximum + 1, shape, dtype=dtype)
+    if mask_dtype is None:
+        mask = None
+    elif mask_dtype == np.bool_:
+        mask = rng.random((sh, sw)) < 0.8
+    else:
+        mask = rng.integers(0, np.iinfo(mask_dtype).max + 1, (sh, sw), dtype=mask_dtype)
+    mx = rng.uniform(-2.0, sw + 1.0, (sh, sw)).astype(np.float64)
+    my = rng.uniform(-2.0, sh + 1.0, (sh, sw)).astype(np.float64)
+    valid = rng.random((sh, sw)) < 0.75
+    mx[0, 0], my[0, 0], valid[0, 0] = 0.0, 0.0, True
+    mx[-1, -1], my[-1, -1], valid[-1, -1] = sw - 1, sh - 1, True
+
+    native_colors, native_opacity = mosaic._masked_sample(source, mask, mx, my, valid, None)
+    monkeypatch.setattr(mosaic, '_native_masked_sample_kernel', lambda: None)
+    fallback_colors, fallback_opacity = mosaic._masked_sample(source, mask, mx, my, valid, None)
+    assert native_colors.tobytes() == fallback_colors.tobytes()
+    assert native_opacity.tobytes() == fallback_opacity.tobytes()
+    with pytest.raises(RegistrationCancelled):
+        mosaic._masked_sample(source, mask, mx, my, valid, lambda: True)
+
+
+def test_render_mosaic_masked_sampling_matches_python_fallback(monkeypatch):
+    from core import _native
+    mod = _native.load_native()
+    if mod is None or not hasattr(mod, 'of_mosaic_masked_sample'):
+        pytest.skip('Native mosaic masked-sample kernel not built')
+    rng = np.random.default_rng(421)
+    images = [rng.integers(0, 65536, (96, 128, 3), dtype=np.uint16) for _ in range(2)]
+    masks = [rng.integers(0, 65536, (96, 128), dtype=np.uint16) for _ in range(2)]
+    masks[0][:, :8] = 0
+    frames = [make_frame(str(i), image, mask=mask) for i, (image, mask) in enumerate(zip(images, masks))]
+    transforms = [_placement(), _placement(64)]
+    native, _ = render_mosaic(frames, transforms, tile_size=64)
+    monkeypatch.setattr(mosaic, '_native_masked_sample_kernel', lambda: None)
+    fallback, _ = render_mosaic(frames, transforms, tile_size=64)
+    np.testing.assert_array_equal(native, fallback)
+
+
 def test_icc_exif_mixed_profiles_and_disk_region_lease(tmp_path):
     source = _texture(32, 48)
     profile = srgb_icc_profile()
