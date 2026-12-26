@@ -174,6 +174,18 @@ public:
     // stale outputs / pyramids. Empty input clears the session cleanly.
     void set_stack_paths(const std::vector<std::string>& raw_paths);
 
+    // Installs pre-decoded packed RGB frames held in memory (native-endian
+    // uint8/uint16 chunky RGB). `source_paths` are optional original source
+    // labels (empty, or one non-empty entry per frame). All frames must share
+    // width/height/bits; empty frames clear the stack like set_stack_paths({}).
+    // Cancels/joins any in-flight render and resets stale outputs/pyramids.
+    void set_stack_rgb_frames(
+        const std::vector<std::shared_ptr<const std::vector<uint8_t>>>& frames,
+        uint32_t width,
+        uint32_t height,
+        uint16_t bits_per_sample,
+        const std::vector<std::string>& source_paths = {});
+
     size_t frame_count() const noexcept;
     openfocus::native_cli::TiffImageInfo frame_info(size_t index) const;
 
@@ -277,6 +289,14 @@ public:
 
 private:
     using Clock = std::chrono::steady_clock;
+
+    void install_stack(
+        std::vector<std::string> paths,
+        std::vector<openfocus::native_cli::TiffImageInfo> infos,
+        std::vector<openfocus::TiffFrameSpec> specs,
+        uint32_t width,
+        uint32_t height,
+        uint16_t bits_per_sample);
 
     struct RefPyramidEntry {
         size_t frame_index = 0;

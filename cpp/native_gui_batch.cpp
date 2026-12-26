@@ -1,5 +1,6 @@
 #include "native_gui_batch.hpp"
 
+#include "native_gui_rasters.hpp"
 #include "native_gui_support.hpp"
 
 #include <QCheckBox>
@@ -144,14 +145,11 @@ BatchJobState runBatchJob(
     if (!included_paths_for_exclusions(originalPaths, job.excludedFrames, &includedPaths, &pathError)) {
         return fail(pathError);
     }
-    std::vector<QByteArray> storage;
-    const auto pointers = utf8_pointers(includedPaths, storage);
-    const of_status_t setRc = of_session_set_stack_paths(
-        session, pointers.data(), static_cast<int32_t>(pointers.size()));
-    if (setRc != OF_STATUS_OK) return fail(QString::fromUtf8(of_last_error_message()));
+    QString loadError;
+    if (!load_session_stack_from_paths(session, includedPaths, &loadError)) return fail(loadError);
     const int frameCount = of_session_frame_count(session);
     if (frameCount < 2) {
-        return fail(QString("Open at least two TIFF frames (found %1).").arg(frameCount));
+        return fail(QString("Open at least two TIFF or raster frames (found %1).").arg(frameCount));
     }
     of_tiff_info_t info{};
     if (of_session_frame_info(session, 0, &info) != OF_STATUS_OK) {
@@ -466,7 +464,7 @@ BatchQueueDialog::BatchQueueDialog(QWidget* parent) : QDialog(parent) {
     });
     addRow->addWidget(m_addStackButton);
     m_addFolderButton = new QPushButton(QString("Add Folder..."), this);
-    m_addFolderButton->setToolTip("Queue a folder of TIFF frames as one stack.");
+    m_addFolderButton->setToolTip("Queue a folder of TIFF or raster frames as one stack.");
     connect(m_addFolderButton, &QPushButton::clicked, this, [this]() {
         if (m_callbacks.addFolder) m_callbacks.addFolder();
     });

@@ -9,6 +9,7 @@ import time
 import uuid
 
 import numpy as np
+from PIL import Image
 import pytest
 import tifffile
 
@@ -394,6 +395,101 @@ def _single_instance_env(executable: Path, tmp_path: Path, discovery: Path) -> d
 
 
 @pytest.mark.skipif(sys.platform != "win32", reason="native control integration is currently validated on Windows")
+def test_native_gui_control_raster_stack_render_export_and_errors(tmp_path: Path):
+    executable = _native_executable()
+    stack = tmp_path / "raster_stack"
+    stack.mkdir()
+    frame_paths: list[Path] = []
+    yy, xx = np.mgrid[0:64, 0:48]
+    for index in range(3):
+        rgb = np.stack([
+            (80 + xx * 3 + index * 30) % 256,
+            (50 + yy * 4 + index * 20) % 256,
+            (120 + (xx + yy) * 2 + index * 45) % 256,
+        ], axis=-1).astype(np.uint8)
+        path = stack / f"r{index:02d}.png"
+        image = Image.fromarray(rgb[:, :, 1], mode="L") if index == 1 else Image.fromarray(rgb, mode="RGB")
+        image.save(path)
+        frame_paths.append(path)
+    appendage = stack / "notes.txt"
+    appendage.write_text("ignored by stack folder scan", encoding="utf-8")
+
+    bad_png = tmp_path / "bad.png"
+    bad_png.write_bytes(b"not a png")
+    alpha_png = tmp_path / "alpha.png"
+    Image.fromarray(np.full((32, 32, 4), 128, dtype=np.uint8), mode="RGBA").save(alpha_png)
+    unsupported = tmp_path / "frame.txt"
+    unsupported.write_text("not an image", encoding="utf-8")
+
+    discovery = tmp_path / "control-raster.json"
+    socket_name = f"OpenFocus-control-raster-{os.getpid()}-{uuid.uuid4().hex[:8]}"
+    env = _single_instance_env(executable, tmp_path, discovery)
+    process = subprocess.Popen(
+        [str(executable), "--control", "--socket", socket_name],
+        env=env, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE,
+    )
+    try:
+        payload = _wait_for_discovery(discovery, socket_name, process)
+        call = lambda cmd, **args: require_ok(request(cmd, args or None, timeout=12, discovery=payload))
+
+        for bad_path in (bad_png, alpha_png, unsupported):
+            call("stack.load", files=[str(bad_path)])
+            frames = call("stack.frames")
+            assert frames["load"]["finished"] is True
+            error = frames["load"]["error"]
+            assert error, bad_path
+            assert frames["count"] == 0
+            if bad_path == bad_png:
+                assert "Could not decode" in error or "Could not read" in error
+            elif bad_path == alpha_png:
+                assert "alpha" in error.lower()
+            else:
+                assert "Unsupported stack frame format" in error
+
+        started = call("stack.load", files=[str(p) for p in frame_paths])
+        assert started["loading"] is True
+        assert started["source"] == [str(p) for p in frame_paths]
+        frames = call("stack.frames")
+        assert frames["count"] == 3 and frames["included"] == [0, 1, 2]
+        assert frames["dtype"] == "uint8" and frames["shape"] == [64, 48, 3]
+        assert frames["load"]["finished"] is True and not frames["load"]["error"]
+
+        assert call("render.start")["started"] is True
+        deadline = time.monotonic() + 20
+        state = None
+        while time.monotonic() < deadline:
+            state = call("render.state")
+            if state["state"] in ("done", "cancelled", "error") and not state["busy"]:
+                break
+            time.sleep(0.02)
+        assert state is not None and state["state"] == "done", state
+        result = call("render.result")
+        assert result["dtype"] == "uint8" and result["shape"] == [64, 48, 3]
+        exported_path = tmp_path / "raster_export.png"
+        exported = call("output.export", index=0, path=str(exported_path))
+        assert exported["written"] is True and Path(exported["path"]).is_file()
+        with Image.open(exported_path) as exported_image:
+            assert exported_image.size == (48, 64)
+
+        folder_started = call("stack.load", folder=str(stack))
+        assert folder_started["loading"] is True
+        frames = call("stack.frames")
+        assert frames["count"] == 3 and frames["dtype"] == "uint8"
+        assert frames["load"]["finished"] is True and not frames["load"]["error"]
+        assert call("app.quit", force=True)["quitting"] is True
+        assert process.wait(timeout=10) == 0
+    finally:
+        if process.poll() is None:
+            process.terminate()
+            try:
+                process.wait(timeout=5)
+            except subprocess.TimeoutExpired:
+                process.kill()
+                process.wait(timeout=5)
+        if process.stderr:
+            process.stderr.close()
+
+
 def test_native_gui_single_instance_forwards_files_and_env_bypass(tmp_path: Path):
     executable = _native_executable()
     frames_dir = tmp_path / "frames"

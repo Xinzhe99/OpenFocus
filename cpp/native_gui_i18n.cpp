@@ -205,6 +205,8 @@ const QHash<QString, QString>& translations() {
         add("The stack contains no frames.", "栈中没有帧。");
         add("No TIFF frames were provided.", "未提供 TIFF 帧。");
         add("The selected folder contains no TIFF frames.", "所选文件夹中没有 TIFF 帧。");
+        add("No TIFF or raster frames were provided.", "未提供 TIFF 或栅格帧。");
+        add("The selected folder contains no TIFF or raster frames.", "所选文件夹中没有 TIFF 或栅格帧。");
         add("Stack path is empty.", "栈路径为空。");
         add("Could not read stack directory: %1", "无法读取栈目录：%1");
         add("Select a frame to toggle exclusion.", "请选择要切换排除状态的帧。");
@@ -273,6 +275,7 @@ const QHash<QString, QString>& translations() {
         add("Watch Folder", "监视文件夹");
         add("Open Stack", "打开栈");
         add("Open Focus TIFF Stack", "打开 OpenFocus TIFF 栈");
+        add("Open Focus TIFF or Raster Stack", "打开 OpenFocus TIFF 或栅格栈");
         add("Open Focus Folder", "打开 OpenFocus 文件夹");
         add("Save OpenFocus Project", "保存 OpenFocus 项目");
         add("Open OpenFocus Project", "打开 OpenFocus 项目");
@@ -303,8 +306,11 @@ const QHash<QString, QString>& translations() {
         add("Export Depth Map PNG", "导出深度图 PNG");
         add("Delete profile", "删除配置");
         add("Open at least two TIFF frames.", "请至少打开两个 TIFF 帧。");
+        add("Open at least two TIFF or raster frames.", "请至少打开两个 TIFF 或栅格帧。");
         add("Open at least two TIFF frames before adding a batch job.",
             "添加批处理任务前请至少打开两个 TIFF 帧。");
+        add("Open at least two TIFF or raster frames before adding a batch job.",
+            "添加批处理任务前请至少打开两个 TIFF 或栅格帧。");
         add("Open a TIFF stack before saving a project.", "保存项目前请打开一个 TIFF 栈。");
         add("Project contains no readable TIFF frames.", "项目不包含可读取的 TIFF 帧。");
         add("Project contains no sources.", "项目不包含源文件。");
@@ -517,6 +523,7 @@ const QHash<QString, QString>& translations() {
         add("Queue the open stack with the current fusion parameters, format, quality, and crop ROI.",
             "将当前打开的栈按当前融合参数、格式、质量和裁剪区域加入队列。");
         add("Queue a folder of TIFF frames as one stack.", "将一个 TIFF 帧文件夹作为一个栈加入队列。");
+        add("Queue a folder of TIFF or raster frames as one stack.", "将一个 TIFF 或栅格帧文件夹作为一个栈加入队列。");
         add("Remove the selected queued job.", "移除所选的排队任务。");
         add("Remove every queued batch job.", "移除所有排队的批处理任务。");
         add("Choose the folder for jobs added from now on.", "选择此后添加任务的输出文件夹。");
@@ -605,6 +612,10 @@ const QList<DynamicRule>& dynamic_rules() {
         add("^Open at least two TIFF frames \\(found (\\d+)\\)\\.$",
             [](const QRegularExpressionMatch& m) {
                 return QString::fromUtf8("请至少打开两个 TIFF 帧（找到 %1 个）。").arg(m.captured(1));
+            });
+        add("^Open at least two TIFF or raster frames \\(found (\\d+)\\)\\.$",
+            [](const QRegularExpressionMatch& m) {
+                return QString::fromUtf8("请至少打开两个 TIFF 或栅格帧（找到 %1 个）。").arg(m.captured(1));
             });
         add("^Render ended unexpectedly \\(state (\\d+)\\)\\.$",
             [](const QRegularExpressionMatch& m) {

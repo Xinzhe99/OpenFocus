@@ -81,6 +81,7 @@
 #include "native_gui_instance.hpp"
 #include "native_gui_profiles.hpp"
 #include "native_gui_psd.hpp"
+#include "native_gui_rasters.hpp"
 #include "native_gui_support.hpp"
 #include "native_gui_tone.hpp"
 #include "native_gui_watch.hpp"
@@ -123,7 +124,7 @@ public:
         }
     }
 
-    bool openPaths(const QStringList& paths, const QList<int>& requestedExcluded = QList<int>(), bool recordRecent = true) {
+    bool openPaths(const QStringList& paths, const QList<int>& requestedExcluded = QList<int>(), bool recordRecent = true, bool projectSources = false) {
         if (paths.isEmpty()) {
             if (m_session) of_session_set_stack_paths(m_session.get(), nullptr, 0);
             m_stackPaths.clear(); m_excludedFrames.clear(); m_frameCount = 0; m_stackList->clear(); m_canvas->setFrameCount(0); m_canvas->setOutputReady(false); m_outputReady = false; if (m_outputs) m_outputs->clear(); clearCrop(); m_startButton->setEnabled(false); m_cancelButton->setEnabled(false); m_exportButton->setEnabled(false); m_projectPath.clear(); m_projectDirty = false; m_loadError.clear(); m_loadFinished = true; set_localized_text(m_statusLabel, QString("Ready — open a TIFF stack")); updateWipeLabels(); updateBatchUi(); return true;
@@ -131,7 +132,7 @@ public:
         if (!m_session) return false;
         QStringList originalPaths;
         QString resolveError;
-        if (!resolve_stack_frames(paths, &originalPaths, &resolveError)) { error(QString("Open Stack"), resolveError); return false; }
+        if (!resolve_stack_frames(paths, &originalPaths, &resolveError)) { error(QString("Open Stack"), resolveError); return false; } if (projectSources && !all_tiff_stack_paths(originalPaths)) { error(QString("Open Project"), QString("Native GUI project loading supports TIFF sources only; open raster stacks directly instead.")); return false; }
         QList<int> excluded;
         QString excludeError;
         if (!normalize_excluded_frames(requestedExcluded, static_cast<int>(originalPaths.size()), &excluded, &excludeError)) { error(QString("Open Stack"), excludeError); return false; }
@@ -139,10 +140,8 @@ public:
         if (!included_paths_for_exclusions(originalPaths, excluded, &includedPaths, &excludeError)) { error(QString("Open Stack"), excludeError); return false; }
         m_stackPaths = originalPaths;
         m_excludedFrames = excluded;
-        std::vector<QByteArray> storage;
-        const auto pointers = utf8_pointers(includedPaths, storage);
-        const of_status_t rc = of_session_set_stack_paths(m_session.get(), pointers.data(), static_cast<int32_t>(pointers.size()));
-        if (rc != OF_STATUS_OK) { error(QString("Open Stack"), QString::fromUtf8(of_last_error_message())); return false; }
+        QString loadError;
+        if (!load_session_stack_from_paths(m_session.get(), includedPaths, &loadError)) { error(QString("Open Stack"), loadError); return false; }
         const int count = of_session_frame_count(m_session.get());
         m_frameCount = count;
         if (count > 0) {
@@ -307,7 +306,7 @@ public:
     bool startRender() {
         if (m_batchActive) return false;
         if (!m_session || m_frameCount < 2) {
-            error(QString("Render"), QString("Open at least two TIFF frames."));
+            error(QString("Render"), QString("Open at least two TIFF or raster frames."));
             return false;
         }
         of_fuse_options_t opts{};
@@ -431,7 +430,7 @@ public:
     }
 
     bool saveProjectTo(const QString& path) {
-        if (!m_session || m_stackPaths.isEmpty()) return false;
+        if (!m_session || m_stackPaths.isEmpty()) return false; if (!all_tiff_stack_paths(m_stackPaths)) { error(QString("Save Project"), QString("Saving projects for raster stacks is not supported yet; open TIFF sources.")); return false; }
         const int methodIndex = std::clamp(m_method->currentIndex(), 0, 2);
         const QString method = fusion_method_name(methodIndex);
         const double smoothing = m_smoothing->value();
@@ -526,7 +525,7 @@ public:
             const QString frame = frames.at(i).toString();
             if (!frame.isEmpty()) paths.append(frame);
         }
-        if (paths.isEmpty() || !openPaths(paths)) {
+        if (paths.isEmpty() || !openPaths(paths, QList<int>(), true, true)) {
             error(QString("Open Project"), QString("Project contains no readable TIFF frames."));
             return false;
         }
@@ -761,7 +760,7 @@ public:
             error(QString("Open Project"), QString("Invalid project thread count."));
             return false;
         }
-        if (!openPaths(paths, excludedFrames)) {
+        if (!openPaths(paths, excludedFrames, true, true)) {
             error(QString("Open Project"), QString("Project contains no readable TIFF frames."));
             return false;
         }
@@ -883,7 +882,7 @@ public:
     bool addCurrentStackToBatch() {
         if (m_batchActive) return false;
         if (m_stackPaths.isEmpty() || m_frameCount < 2) {
-            error(QString("Batch Queue"), QString("Open at least two TIFF frames before adding a batch job."));
+            error(QString("Batch Queue"), QString("Open at least two TIFF or raster frames before adding a batch job."));
             return false;
         }
         return addBatchInputs(m_stackPaths, m_excludedFrames);
@@ -1108,9 +1107,9 @@ public:
     }
 
     void openFiles() {
-        const QStringList paths = QFileDialog::getOpenFileNames(this, translate_text(QString("Open Focus TIFF Stack")),
+        const QStringList paths = QFileDialog::getOpenFileNames(this, translate_text(QString("Open Focus TIFF or Raster Stack")),
             m_lastOpenDir.isEmpty() ? QDir::homePath() : m_lastOpenDir,
-            QString("TIFF image (*.tif *.tiff);;All files (*)"));
+            QString("TIFF or raster image (*.tif *.tiff *.png *.jpg *.jpeg *.bmp *.webp);;TIFF image (*.tif *.tiff);;All files (*)"));
         if (paths.isEmpty()) return;
         openPaths(paths);
     }
@@ -1404,7 +1403,8 @@ public:
         run_i18n_smoke_or_exit(this, QFileInfo(paths.at(0)).absoluteFilePath() + QString(".gui-smoke-i18n.ini")); if (!run_render_settings_smoke_or_exit(m_renderSettings, QFileInfo(projectPath).absoluteFilePath() + QString(".render-settings-smoke.ini"), [this]() { of_fuse_options_t opts{}; captureFuseOptions(&opts); return opts; })) return true;
         if (!run_template_smoke_or_exit(TemplateControls{m_method, m_radius, m_feather, m_smoothing, m_align, m_exposure, m_threads, m_renderSettings}, QFileInfo(paths.at(0)).absoluteFilePath() + QString(".gui-smoke-template"))) return true;
         if (!run_theme_smoke_or_exit(this, QFileInfo(paths.at(0)).absoluteFilePath() + QString(".gui-smoke-theme.ini"))) return true;
-        std::printf("native-gui smoke ok frames=%d source=%u rgba=%u export=ok export_png=ok export_qt=ok project=ok render=ok crop=ok reset=ok batch=ok watch=ok depth=ok profiles=ok tone=ok i18n=ok annotation=ok annotation_tile=ok theme=ok exclude=ok scalebar=ok scalebar_meta=ok outputs=ok psd=ok template=ok brush=ok%s\n",
+        if (!run_raster_smoke_or_exit(this, QFileInfo(paths.at(0)).absoluteFilePath() + QString(".gui-smoke-raster"), [this](const QStringList& p, const QList<int>& e) { return openPaths(p, e, false); }, [this]() { if (!startRender()) return false; of_session_render_state_t s{}; if (of_session_wait_render(m_session.get(), -1, &s) != OF_STATUS_OK || s.state != OF_SESSION_STATE_COMPLETED) return false; pollState(); return true; }, [this](const QString& p) { return exportTo(p); })) return true;
+        std::printf("native-gui smoke ok frames=%d source=%u rgba=%u export=ok export_png=ok export_qt=ok project=ok render=ok crop=ok reset=ok batch=ok watch=ok depth=ok profiles=ok tone=ok i18n=ok annotation=ok annotation_tile=ok theme=ok exclude=ok scalebar=ok scalebar_meta=ok outputs=ok psd=ok template=ok raster=ok brush=ok%s\n",
                     static_cast<int>(state.total_frames),
                     static_cast<unsigned>(sourceChecksum),
                     static_cast<unsigned>(checksum),

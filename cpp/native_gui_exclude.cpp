@@ -4,6 +4,7 @@
 #include "native_gui_batch.hpp"
 #include "native_gui_brush.hpp"
 #include "native_gui_i18n.hpp"
+#include "native_gui_rasters.hpp"
 #include "native_gui_scalebar.hpp"
 #include "openfocus_c_api.h"
 
@@ -54,11 +55,6 @@ char lower_ascii_char(char ch) noexcept {
 std::string lower_ascii(std::string text) {
     for (char& ch : text) ch = lower_ascii_char(ch);
     return text;
-}
-
-bool is_tiff_extension(const std::filesystem::path& path) {
-    const std::string ext = lower_ascii(path.extension().u8string());
-    return ext == ".tif" || ext == ".tiff";
 }
 
 bool natural_less(const std::string& a, const std::string& b) noexcept {
@@ -150,11 +146,11 @@ bool resolve_stack_frames(const QStringList& inputs, QStringList* originalPaths,
                 const std::filesystem::path entryPath = entry.path();
                 const std::string name = entryPath.filename().u8string();
                 if (name.empty() || name[0] == '.') continue;
-                if (!is_tiff_extension(entryPath)) continue;
+                if (!is_supported_stack_extension(entryPath)) continue;
                 entries.emplace_back(name, entryPath.u8string());
             }
             if (entries.empty()) {
-                set_error(error, QStringLiteral("The selected folder contains no TIFF frames."));
+                set_error(error, QStringLiteral("The selected folder contains no TIFF or raster frames."));
                 return false;
             }
             std::sort(entries.begin(), entries.end(),
@@ -168,7 +164,7 @@ bool resolve_stack_frames(const QStringList& inputs, QStringList* originalPaths,
         }
     }
     if (originalPaths->isEmpty()) {
-        set_error(error, QStringLiteral("No TIFF frames were provided."));
+        set_error(error, QStringLiteral("No TIFF or raster frames were provided."));
         return false;
     }
     return true;

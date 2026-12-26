@@ -79,6 +79,7 @@ EXPECTED_EXPORTED_SYMBOLS = frozenset({
     "of_session_create",
     "of_session_destroy",
     "of_session_set_stack_paths",
+    "of_session_set_stack_rgb",
     "of_session_frame_count",
     "of_session_frame_info",
     "of_session_start_render",
@@ -824,7 +825,7 @@ int main(int argc, char** argv) {
     if (api_ver == NULL || eng_ver == NULL || simd == NULL) {
         return 3;
     }
-    if (strcmp(api_ver, "1.7.0") != 0) {
+    if (strcmp(api_ver, "1.8.0") != 0) {
         fprintf(stderr, "unexpected api version: %s\n", api_ver);
         return 4;
     }
@@ -1056,7 +1057,7 @@ int main(int argc, char** argv) {
 
 
 def test_version_capabilities_and_cancel_token(c_api: ctypes.CDLL):
-    assert c_api.of_c_api_version().decode("utf-8") == "1.7.0"
+    assert c_api.of_c_api_version().decode("utf-8") == "1.8.0"
     assert c_api.of_engine_version().decode("utf-8") == APP_VERSION
     assert c_api.of_simd_isa_name().decode("utf-8") in {"AVX-512", "AVX2", "NEON", "Scalar"}
 
