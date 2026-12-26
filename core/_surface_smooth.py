@@ -94,29 +94,14 @@ def _despike_surface(z: np.ndarray, z_range: float) -> np.ndarray:
     # Pass 1: 5x5 median + true local MAD (median of |z - med5|) catches 1-2px needle
     # spikes even in dense noise regions while keeping clean step edges exact.
     if min(h, w) >= 5:
-        despiked = None
-        if out.ndim == 2 and out.dtype == np.float32 and out.size > 0:
-            native = _native_kernel("of_surface_despike_5x5")
-            if native is not None:
-                try:
-                    src = np.ascontiguousarray(out, dtype=np.float32)
-                    dst = np.empty_like(src)
-                    mad_mult = float(np.float32(2.5 * 1.4826))
-                    if native(src, dst, float(floor_scale), float(ceil_scale), mad_mult, 0) == 0:
-                        despiked = dst
-                except (ValueError, TypeError, RuntimeError):
-                    despiked = None
-        if despiked is not None:
-            out = despiked
-        else:
-            med5 = cv2.medianBlur(out, 5)
-            residual = np.abs(out - med5)
-            local_mad = cv2.medianBlur(residual, 5)
-            thresh = np.clip(np.float32(2.5 * 1.4826) * local_mad, floor_scale, ceil_scale)
-            spikes = residual > thresh
-            if spikes.any():
-                out[spikes] = med5[spikes]
-            del med5, residual, local_mad, thresh, spikes
+        med5 = cv2.medianBlur(out, 5)
+        residual = np.abs(out - med5)
+        local_mad = cv2.medianBlur(residual, 5)
+        thresh = np.clip(np.float32(2.5 * 1.4826) * local_mad, floor_scale, ceil_scale)
+        spikes = residual > thresh
+        if spikes.any():
+            out[spikes] = med5[spikes]
+        del med5, residual, local_mad, thresh, spikes
 
     # Pass 2: 2x nearest-downsampled 5x5 median (effective 10x10) catches 3-4px dark-gap /
     # border clusters without blurring clean step edges (INTER_NEAREST keeps steps sharp).

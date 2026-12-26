@@ -911,6 +911,20 @@ def test_smooth_index_map_surface_options_and_nan_safety():
     assert float(out[valid].min()) >= 0.0 and float(out[valid].max()) <= 1.0
 
 
+@pytest.mark.parametrize("nonfinite", [False, True])
+def test_smooth_index_map_clip_matches_nonfinite_preserving_reference(monkeypatch, nonfinite):
+    from core import _surface_smooth
+    values = np.array([[-2.0, 0.25, 0.75, 2.0], [np.nan, 1.5, -1.5, 0.5]], dtype=np.float32)
+    if nonfinite:
+        values[0, 0], values[1, 3] = np.inf, -np.inf
+    monkeypatch.setattr(_surface_smooth, "smooth_height_field", lambda *a, **k: values.copy())
+    out = smooth_index_map(np.zeros((2, 4), dtype=np.float32), smoothing=1.0, despike=True)
+    valid = np.isfinite(values)
+    expected = values.copy()
+    expected[valid] = np.clip(values[valid], 0.0, 1.0)
+    assert np.array_equal(out, expected, equal_nan=True)
+
+
 def test_estimate_focus_confidence_from_image_and_stack():
     from core._surface_smooth import estimate_focus_confidence
 

@@ -57,27 +57,6 @@ void require_same_shape(const A& a, const B& b, const char* name) {
     }
 }
 
-int32_t of_surface_despike_5x5_py(ConstCpuArray in, AnyCpuArray out, double floor_scale,
-                                  double ceil_scale, double mad_mult, int num_threads) {
-    int64_t height = 0;
-    int64_t width = 0;
-    require_f32_2d(in, "in", &height, &width);
-    require_f32_2d(out, "out", &height, &width);
-    require_same_shape(in, out, "out");
-    const auto* in_ptr = static_cast<const float*>(in.data());
-    auto* out_ptr = static_cast<float*>(out.data());
-    const int32_t rc = [&]() {
-        nb::gil_scoped_release release;
-        return of_surface_despike_5x5(in_ptr, out_ptr, static_cast<int32_t>(height),
-                                      static_cast<int32_t>(width),
-                                      static_cast<float>(floor_scale),
-                                      static_cast<float>(ceil_scale),
-                                      static_cast<float>(mad_mult),
-                                      num_threads > 0 ? num_threads : 0);
-    }();
-    return rc;
-}
-
 int32_t of_surface_separable_gaussian_f32_py(ConstCpuArray in, AnyCpuArray out, double sigma,
                                              int num_threads) {
     int64_t height = 0;
@@ -127,9 +106,6 @@ int32_t of_surface_confidence_blend_py(ConstCpuArray z_despiked, ConstCpuArray z
 }  // namespace
 
 void register_surface_smooth_kernels(nb::module_& m) {
-    m.def("of_surface_despike_5x5", &of_surface_despike_5x5_py, nb::arg("in"), nb::arg("out"),
-          nb::arg("floor_scale"), nb::arg("ceil_scale"), nb::arg("mad_mult"),
-          nb::arg("num_threads") = 0);
     m.def("of_surface_separable_gaussian_f32", &of_surface_separable_gaussian_f32_py,
           nb::arg("in"), nb::arg("out"), nb::arg("sigma"), nb::arg("num_threads") = 0);
     m.def("of_surface_confidence_blend", &of_surface_confidence_blend_py, nb::arg("z_despiked"),
