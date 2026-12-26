@@ -8,6 +8,7 @@
 #include <QString>
 #include <QStringList>
 
+#include "native_gui_annotation.hpp"
 #include "native_gui_i18n.hpp"
 
 #include <vector>

@@ -11,6 +11,7 @@
 #include <cstdint>
 #include <vector>
 
+#include "native_gui_annotation.hpp"
 #include "openfocus_c_api.h"
 
 class QPainter;
@@ -43,6 +44,7 @@ public:
     bool renderInto(int vw, int vh, QByteArray* out_rgba, quint32* out_checksum);
     bool renderSourceInto(int vw, int vh, QByteArray* out_rgba, quint32* out_checksum);
     void setTheme(bool dark);
+    void setAnnotationSettings(const openfocus::native_gui::AnnotationSettings& settings);
 
 signals:
     void filesDropped(const QStringList& paths);
@@ -98,6 +100,7 @@ private:
     QPointF m_selAnchor;
     bool m_darkTheme = true;
     QPointF m_dragAnchor;
+    openfocus::native_gui::AnnotationSettings m_annotation;
     std::vector<uint8_t> m_buffer;
     QByteArray m_rgba;
 };

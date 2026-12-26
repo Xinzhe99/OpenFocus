@@ -444,7 +444,7 @@ public:
         }
         root.insert(QString("source_transforms"), QJsonArray());
         root.insert(QString("unrecoverable_source_changes"), QJsonArray());
-        store_tone_project_settings(m_session.get(), &settings);
+        store_tone_project_settings(m_session.get(), &settings); store_annotation_project_settings(this, &settings);
         root.insert(QString("settings"), settings);
         QSaveFile file(QFileInfo(path).absoluteFilePath());
         if (!file.open(QIODevice::WriteOnly | QIODevice::Text)) {
@@ -634,12 +634,7 @@ public:
             error(QString("Open Project"), QString("Native GUI does not yet support excluded frames, correction, sharpening, sensor cleanup, or scale bars."));
             return false;
         }
-        const QJsonObject watermark = settings.value(QString("watermark")).toObject();
-        if (!watermark.value(QString("text")).toString().trimmed().isEmpty()
-                || watermark.value(QString("copyright_enabled")).toBool(false)) {
-            error(QString("Open Project"), QString("Native GUI does not yet support watermark projects."));
-            return false;
-        }
+        if (!restore_annotation_project_settings(this, settings.value(QString("watermark")).toObject())) { error(QString("Open Project"), QString("Native GUI does not support this watermark project configuration.")); return false; }
         const QString method = settings.value(QString("fusion_method")).toString();
         const int methodIndex = fusion_method_index(method);
         if (methodIndex < 0) {
@@ -785,7 +780,7 @@ public:
                : m_format && m_format->currentIndex() == 3 ? QString("bmp")
                : m_format && m_format->currentIndex() == 4 ? QString("webp") : QString("tif"))
             : suffix;
-        if (effective == QString("tif") || effective == QString("tiff") || effective == QString("png")) {
+        if (!annotation_is_active(this) && (effective == QString("tif") || effective == QString("tiff") || effective == QString("png"))) {
             const QByteArray utf8 = absolute.toUtf8();
             const bool cropped = m_cropActive && m_cropW > 0 && m_cropH > 0;
             const of_status_t rc = effective == QString("png")
@@ -804,7 +799,7 @@ public:
         }
         QString format;
         if (effective == QString("jpg") || effective == QString("jpeg")) format = QString("jpeg");
-        else if (effective == QString("bmp") || effective == QString("webp")) format = effective;
+        else if (effective == QString("bmp") || effective == QString("webp") || effective == QString("tif") || effective == QString("tiff") || effective == QString("png")) format = (effective == QString("tiff")) ? QString("tif") : effective;
         else {
             error(QString("Export failed"), QString("Unsupported image format: %1").arg(effective));
             return false;
@@ -813,6 +808,9 @@ public:
         if (image.isNull()) {
             error(QString("Export failed"), QString("Could not render the full-resolution output image."));
             return false;
+        }
+        if (annotation_is_active(this)) {
+            if (!write_annotated_image(apply_annotation_overlay(image, annotation_snapshot(this)), absolute, format, m_quality ? m_quality->value() : 90)) { error(QString("Export failed"), QString("Could not write annotated output image.")); return false; } set_localized_text(m_statusLabel, QString("Exported %1").arg(QFileInfo(absolute).fileName())); return true;
         }
         if (!QImageWriter::supportedImageFormats().contains(format.toUtf8())) {
             error(QString("Export failed"), QString("Image format is not supported in this build: %1").arg(format));
@@ -844,7 +842,7 @@ public:
             m_format ? m_format->currentIndex() : 0,
             m_quality ? m_quality->value() : 90,
             m_cropActive && m_cropW > 0 && m_cropH > 0,
-            m_cropX, m_cropY, m_cropW, m_cropH, fuse, tone_settings_for_snapshot(m_session.get()));
+            m_cropX, m_cropY, m_cropW, m_cropH, fuse, tone_settings_for_snapshot(m_session.get()), annotation_snapshot(this));
     }
 
     bool appendBatchInputs(const QStringList& inputs, QString* outError) {
@@ -1305,6 +1303,7 @@ public:
                 return true;
             }
         }
+        if (!run_annotation_smoke_or_exit(this, [this](const QString& path) { return exportTo(path); }, QFileInfo(paths.at(0)).absoluteFilePath() + QString(".gui-smoke-annotation"))) return true;
         QString projectPath = QFileInfo(paths.at(0)).absoluteFilePath() + ".gui-smoke.ofproj";
         const bool keepProject = qEnvironmentVariableIsSet("OPENFOCUS_NATIVE_GUI_SMOKE_PROJECT");
         if (keepProject) {
@@ -1391,7 +1390,7 @@ public:
         if (!run_profiles_smoke_or_exit(ProfileControls{m_method, m_radius, m_feather, m_smoothing, m_align, m_exposure, m_threads, m_format, m_quality}, QFileInfo(paths.at(0)).absoluteFilePath() + ".gui-smoke-profiles.ini")) return true;
         if (!run_tone_smoke_or_exit(m_session.get(), QFileInfo(paths.at(0)).absoluteFilePath() + QString(".gui-smoke-tone.png"))) return true;
         run_i18n_smoke_or_exit(this, QFileInfo(paths.at(0)).absoluteFilePath() + QString(".gui-smoke-i18n.ini"));
-        std::printf("native-gui smoke ok frames=%d source=%u rgba=%u export=ok export_png=ok export_qt=ok project=ok crop=ok reset=ok batch=ok watch=ok depth=ok profiles=ok tone=ok i18n=ok%s\n",
+        std::printf("native-gui smoke ok frames=%d source=%u rgba=%u export=ok export_png=ok export_qt=ok project=ok crop=ok reset=ok batch=ok watch=ok depth=ok profiles=ok tone=ok i18n=ok annotation=ok%s\n",
                     static_cast<int>(state.total_frames),
                     static_cast<unsigned>(sourceChecksum),
                     static_cast<unsigned>(checksum),
@@ -1530,7 +1529,7 @@ private:
             settings.value(QString("native-gui/format"), 0).toInt(), 0, m_format->count() - 1));
         m_quality->setValue(std::clamp(
             settings.value(QString("native-gui/quality"), 90).toInt(), 1, 100));
-        restore_tone_preference(m_session.get(), settings.value(QString("native-gui/tones")).toString());
+        restore_tone_preference(m_session.get(), settings.value(QString("native-gui/tones")).toString()); restore_annotation_preference(this, settings.value(QString("native-gui/annotation")).toString());
         m_lastOpenDir = settings.value(QString("ui/last_stack_folder"), QString()).toString();
         if (m_lastOpenDir.isEmpty()) m_lastOpenDir = QDir::homePath();
         m_lastSaveDir = settings.value(QString("ui/last_image_save_dir"), QString()).toString();
@@ -1572,7 +1571,7 @@ private:
         settings.setValue(QString("native-gui/threads"), m_threads->value());
         settings.setValue(QString("native-gui/format"), m_format->currentIndex());
         settings.setValue(QString("native-gui/quality"), m_quality->value());
-        settings.setValue(QString("native-gui/tones"), tone_preference_string(m_session.get()));
+        settings.setValue(QString("native-gui/tones"), tone_preference_string(m_session.get())); settings.setValue(QString("native-gui/annotation"), annotation_preference_string(this));
         settings.setValue(QString("ui/last_stack_folder"), m_lastOpenDir);
         settings.setValue(QString("ui/last_image_save_dir"), m_lastSaveDir);
         settings.setValue(QString("native-gui/recent_stacks"), serializeRecentStacks());
@@ -1816,7 +1815,7 @@ private:
         QAction* batchAction = new QAction(QString("Batch / &Watch Queue..."), this);
         connect(batchAction, &QAction::triggered, this, [this]() { openBatchDialog(); });
         renderMenu->addAction(batchAction);
-        install_tone_controls(m_session.get(), this, renderMenu);
+        install_tone_controls(m_session.get(), this, renderMenu); install_annotation_controls(this, renderMenu);
 
         QShortcut* openKeys = new QShortcut(QKeySequence("Ctrl+O"), this);
         connect(openKeys, &QShortcut::activated, this, [this]() { openFiles(); });

@@ -203,6 +203,8 @@ if(OPENFOCUS_BUILD_NATIVE_GUI)
     openfocus-gui
     WIN32
     cpp/native_gui_main.cpp
+    cpp/native_gui_annotation.cpp
+    cpp/native_gui_annotation.hpp
     cpp/native_gui_batch.cpp
     cpp/native_gui_batch.hpp
     cpp/native_gui_canvas.cpp
