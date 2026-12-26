@@ -14,6 +14,15 @@ namespace openfocus {
 int32_t of_surface_separable_gaussian_f32(const float* in, float* out, int32_t height,
                                           int32_t width, float sigma, int32_t num_threads);
 
+// Fast path for sparse invalid masks: fill non-finite pixels using the sigma=2
+// separable Gaussian exactly matching the full native Gaussian pass. Returns 0
+// when all invalid pixels were filled, 1 when the mask is too large or not yet
+// filled at sigma=2 (caller falls back to the multi-scale fill), negative on
+// invalid arguments. Output is not valid unless 0 is returned.
+int32_t of_surface_sparse_fill_invalid_sigma2(
+    const float* arr, const bool* valid, float* out, int32_t height, int32_t width,
+    int32_t max_invalid, int32_t num_threads);
+
 // of_surface_confidence_blend: fused elementwise confidence-weighted blend.
 // alpha = clip(conf / low_thresh, 0, 1); finite z_filled pixels become
 // alpha*z_despiked + (1-alpha)*z_filled, others keep z_despiked. Returns 0 on

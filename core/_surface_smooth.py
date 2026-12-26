@@ -24,6 +24,19 @@ def _fill_invalid_for_filter(arr: np.ndarray, valid: np.ndarray) -> np.ndarray:
     if valid.all():
         return np.ascontiguousarray(arr, dtype=np.float32)
     h, w = arr.shape
+    if (arr.dtype == np.float32 and arr.flags.c_contiguous
+            and valid.dtype == np.bool_ and valid.flags.c_contiguous
+            and valid.shape == arr.shape):
+        max_invalid = max(256, valid.size // 32)
+        if valid.size - int(np.count_nonzero(valid)) <= max_invalid:
+            fill_sparse = _native_kernel("of_surface_sparse_fill_invalid_sigma2")
+            if fill_sparse is not None:
+                out = np.empty_like(arr, order="C")
+                try:
+                    if fill_sparse(arr, valid, out, max_invalid, 0) == 0:
+                        return out
+                except (ValueError, TypeError, RuntimeError):
+                    pass
     num = np.where(valid, arr, np.float32(0.0)).astype(np.float32, copy=False)
     den = valid.astype(np.float32)
     filled = arr.astype(np.float32, copy=True)
