@@ -1335,6 +1335,7 @@ void run_scalebar_smoke_impl(
         worker.requestCancel();
         worker.wait(30000);
     }
+    QCoreApplication::processEvents();
     if (batchState != static_cast<int>(BatchJobState::Completed) || !QFileInfo::exists(batchPath)) {
         fail(QStringLiteral("batch scale bar overlay export failed: ") + batchMessage);
         set_scalebar_settings(parent, original);

@@ -799,6 +799,7 @@ void run_exclude_smoke_impl(
             worker.requestCancel();
             worker.wait(30000);
         }
+        QCoreApplication::processEvents();
         if (batchState != static_cast<int>(BatchJobState::Completed)
                 || !QFileInfo::exists(batchPath)) {
             fail(QStringLiteral("batch excluded-frame export failed: ") + batchMessage);

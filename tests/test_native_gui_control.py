@@ -461,3 +461,40 @@ def test_native_gui_single_instance_forwards_files_and_env_bypass(tmp_path: Path
                 proc.stderr.close()
         if second is not None and second.stderr:
             second.stderr.close()
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="native control integration is currently validated on Windows")
+def test_native_gui_template_smoke_json_is_python_compatible(tmp_path: Path):
+    from utils.project_file import load_template
+
+    executable = _native_executable()
+    frames_dir = tmp_path / "frames"
+    frames_dir.mkdir()
+    frame_paths = []
+    for index in range(3):
+        frame = np.full((64, 80, 3), 90 + index * 30, dtype=np.uint8)
+        frame[:32, :, 1] = 150
+        path = frames_dir / f"f{index:02d}.tif"
+        tifffile.imwrite(path, frame, photometric="rgb")
+        frame_paths.append(path)
+    template_path = tmp_path / "smoke-saved.oftemplate"
+    env = _single_instance_env(executable, tmp_path, tmp_path / "control.json")
+    env["OPENFOCUS_NATIVE_GUI_SMOKE_TEMPLATE"] = str(template_path)
+    result = subprocess.run(
+        [str(executable), "--smoke", *[str(path) for path in frame_paths]],
+        env=env, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+        timeout=120, check=False,
+    )
+    assert result.returncode == 0, result.stderr.decode("utf-8", "replace")
+    assert b"template=ok" in result.stdout
+    assert template_path.is_file()
+    settings = load_template(str(template_path))
+    assert settings["fusion_method"] == "openfocus_b"
+    assert settings["alignment_method"] == "openfocus"
+    assert settings["thread_count"] == 3
+    assert settings["exposure_match"] is True and settings["exposure_match_rgb"] is True
+    assert settings["stack_reverse_order"] is True and settings["base_frame_correct"] is True
+    assert settings["sharpen_output"] is True and settings["sharpen_strength"] == 145
+    assert settings["method_parameters"]["openfocus_b"]["radius"] == 12
+    assert settings["method_parameters"]["openfocus_b"]["feather"] == 4
+    assert settings["method_parameters"]["openfocus_b"]["smoothing"] == pytest.approx(7.5)

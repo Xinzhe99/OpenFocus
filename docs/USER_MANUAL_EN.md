@@ -2141,6 +2141,16 @@ itself and opens the stack) and exits 0 without opening a second window.
 Smoke/shot/help/version runs bypass instance handling; `--control` launches
 skip forwarding so they stay independent, and `--no-single-instance` or
 `OPENFOCUS_NATIVE_GUI_NO_SINGLE_INSTANCE=1` fully opts out for testing.
+The native File menu also provides **Save Processing Template...** and **Apply
+Processing Template...** (Ctrl+Alt+S / Ctrl+Alt+O) using Python-compatible
+`.oftemplate` v2 JSON. Templates store only the supported native subset of
+processing settings and never source paths, tone, scale bar, brush, or
+watermark state. Applying a template updates the current controls, marks the
+project dirty, and preserves the loaded sources; the picker also accepts a
+project `.ofproj` or recipe `.json` with project settings. Unknown fields,
+unsupported algorithms/options, malformed JSON, and non-default unsupported
+values are rejected with a clear localized error without changing current
+settings.
 `openfocus describe` and `version` need no input.
 The agent-facing workflow is documented in
 [AGENT_CONTROL_SPEC.md](./AGENT_CONTROL_SPEC.md) and
