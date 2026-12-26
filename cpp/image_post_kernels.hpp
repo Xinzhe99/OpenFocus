@@ -73,4 +73,40 @@ int32_t of_depth_estimate_indices(
     int32_t num_threads = 0
 );
 
+/**
+ * Copy pixels selected by a 1-based uint16 source-index map from a list of
+ * same-shaped uint8/uint16 frames into a contiguous output canvas, matching
+ * core/depth_products.py::render_indices. Zero indices leave zero pixels and
+ * promote 8-bit sources by *257 when the output is uint16.
+ *
+ * Frame views carry element strides (like nanobind ndarray::stride), so strided
+ * frames and index views are accepted. Output must be C-contiguous.
+ *
+ * Returns 0 on success, 1 when an index exceeds frame_count, negative on
+ * invalid arguments.
+ */
+struct DepthRenderFrameView {
+    const void* data = nullptr;
+    int64_t stride_row = 0;
+    int64_t stride_col = 0;
+    int64_t stride_ch = 0;
+    int32_t channels = 1;
+    bool is_u16 = false;
+};
+
+int32_t of_depth_render_indices(
+    const uint16_t* indices,
+    int64_t idx_stride_row,
+    int64_t idx_stride_col,
+    const DepthRenderFrameView* frames,
+    int32_t frame_count,
+    void* out,
+    int32_t height,
+    int32_t width,
+    int32_t channels,
+    bool out_is_u16,
+    int32_t row_start = 0,
+    int32_t row_stop = -1
+);
+
 }  // namespace openfocus

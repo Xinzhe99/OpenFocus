@@ -3,6 +3,7 @@
 #include "image_post_kernels.hpp"
 
 #include <nanobind/ndarray.h>
+#include <nanobind/stl/list.h>
 #include <nanobind/stl/optional.h>
 
 #include <cstdint>
@@ -10,6 +11,7 @@
 #include <optional>
 #include <stdexcept>
 #include <string>
+#include <vector>
 
 namespace openfocus {
 namespace {
@@ -227,6 +229,117 @@ int32_t of_depth_estimate_indices_py(
     );
 }
 
+int32_t of_depth_render_indices_py(
+    ConstCpuArray indices,
+    nb::list frames,
+    AnyCpuArray out,
+    int32_t row_start,
+    int32_t row_stop
+) {
+    if (indices.ndim() != 2 || indices.dtype() != nb::dtype<uint16_t>()) {
+        throw std::invalid_argument("indices must be a 2-D uint16 array");
+    }
+    const int64_t h = static_cast<int64_t>(indices.shape(0));
+    const int64_t w = static_cast<int64_t>(indices.shape(1));
+    if (h > std::numeric_limits<int32_t>::max() || w > std::numeric_limits<int32_t>::max()) {
+        throw std::invalid_argument("indices dimensions exceed int32 range");
+    }
+    const int64_t count = static_cast<int64_t>(frames.size());
+    if (count < 2 || count > 65535) {
+        throw std::invalid_argument("frames count must be in [2, 65535]");
+    }
+    std::vector<openfocus::DepthRenderFrameView> views;
+    views.reserve(static_cast<size_t>(count));
+    int32_t channels = 0;
+    int32_t frame_ndim = -1;
+    bool any_u16 = false, any_u8 = false;
+    for (nb::handle item : frames) {
+        ConstCpuArray frame = nb::cast<ConstCpuArray>(item);
+        if (frame.ndim() != 2 && frame.ndim() != 3) {
+            throw std::invalid_argument("frame must be 2-D or 3-D");
+        }
+        const int32_t nd = static_cast<int32_t>(frame.ndim());
+        if (frame_ndim < 0) {
+            frame_ndim = nd;
+        } else if (nd != frame_ndim) {
+            throw std::invalid_argument("frames must have matching shapes");
+        }
+        if (static_cast<int64_t>(frame.shape(0)) != h
+            || static_cast<int64_t>(frame.shape(1)) != w) {
+            throw std::invalid_argument("frame dimensions must match indices");
+        }
+        const int64_t ch = (nd == 3) ? static_cast<int64_t>(frame.shape(2)) : 1;
+        if (ch <= 0 || ch > std::numeric_limits<int32_t>::max()) {
+            throw std::invalid_argument("frame channels exceed int32 range");
+        }
+        if (channels == 0) {
+            channels = static_cast<int32_t>(ch);
+        } else if (static_cast<int64_t>(channels) != ch) {
+            throw std::invalid_argument("frames must have matching shapes");
+        }
+        openfocus::DepthRenderFrameView view{};
+        view.data = frame.data();
+        view.stride_row = static_cast<int64_t>(frame.stride(0));
+        view.stride_col = static_cast<int64_t>(frame.stride(1));
+        view.stride_ch = (nd == 3) ? static_cast<int64_t>(frame.stride(2)) : 0;
+        view.channels = static_cast<int32_t>(ch);
+        if (frame.dtype() == nb::dtype<uint8_t>()) {
+            view.is_u16 = false;
+            any_u8 = true;
+        } else if (frame.dtype() == nb::dtype<uint16_t>()) {
+            view.is_u16 = true;
+            any_u16 = true;
+        } else {
+            throw std::invalid_argument("frame must be uint8 or uint16");
+        }
+        views.push_back(view);
+    }
+    if (out.ndim() != frame_ndim) {
+        throw std::invalid_argument("out must match the frame ndim");
+    }
+    if (static_cast<int64_t>(out.shape(0)) != h
+        || static_cast<int64_t>(out.shape(1)) != w
+        || (frame_ndim == 3 && static_cast<int64_t>(out.shape(2)) != channels)) {
+        throw std::invalid_argument("out shape must match frames");
+    }
+    if (!is_c_contiguous(out)) {
+        throw std::invalid_argument("out must be C-contiguous");
+    }
+    const bool out_is_u16 = out.dtype() == nb::dtype<uint16_t>();
+    if (!out_is_u16 && out.dtype() != nb::dtype<uint8_t>()) {
+        throw std::invalid_argument("out must be uint8 or uint16");
+    }
+    if (out_is_u16 != any_u16) {
+        throw std::invalid_argument("out dtype must follow the stack bit depth");
+    }
+    if (h == 0 || w == 0) {
+        return 0;
+    }
+    if (row_stop < 0) {
+        row_stop = static_cast<int32_t>(h);
+    }
+    if (row_start < 0 || row_start > row_stop || row_stop > h) {
+        throw std::invalid_argument("row range must be within the indices height");
+    }
+    const uint16_t* idx_ptr = static_cast<const uint16_t*>(indices.data());
+    void* out_ptr = out.data();
+    nb::gil_scoped_release release;
+    return openfocus::of_depth_render_indices(
+        idx_ptr,
+        static_cast<int64_t>(indices.stride(0)),
+        static_cast<int64_t>(indices.stride(1)),
+        views.data(),
+        static_cast<int32_t>(count),
+        out_ptr,
+        static_cast<int32_t>(h),
+        static_cast<int32_t>(w),
+        channels,
+        out_is_u16,
+        row_start,
+        row_stop
+    );
+}
+
 }  // namespace
 
 void register_image_post_kernels(nb::module_& m) {
@@ -257,6 +370,15 @@ void register_image_post_kernels(nb::module_& m) {
         nb::arg("count"),
         nb::arg("valid_mask") = nb::none(),
         nb::arg("num_threads") = 0
+    );
+    m.def(
+        "of_depth_render_indices",
+        &of_depth_render_indices_py,
+        nb::arg("indices"),
+        nb::arg("frames"),
+        nb::arg("out"),
+        nb::arg("row_start") = 0,
+        nb::arg("row_stop") = -1
     );
 }
 

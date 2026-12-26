@@ -326,6 +326,183 @@ int32_t of_colormap_colorize(
     return 0;
 }
 
+namespace {
+
+template <bool Promote, typename DstT, typename SrcT>
+inline DstT depth_render_cast(SrcT value) {
+    if constexpr (Promote) {
+        return static_cast<DstT>(static_cast<uint16_t>(value) * 257u);
+    } else {
+        return static_cast<DstT>(value);
+    }
+}
+
+template <bool Promote, typename SrcT, typename DstT>
+inline void depth_render_copy_pixel(const SrcT* src, int64_t src_ch_stride,
+                                    DstT* dst, int32_t channels) {
+    if (channels == 3) {
+        dst[0] = depth_render_cast<Promote, DstT>(src[0]);
+        dst[1] = depth_render_cast<Promote, DstT>(src[src_ch_stride]);
+        dst[2] = depth_render_cast<Promote, DstT>(src[2 * src_ch_stride]);
+    } else if (channels == 4) {
+        dst[0] = depth_render_cast<Promote, DstT>(src[0]);
+        dst[1] = depth_render_cast<Promote, DstT>(src[src_ch_stride]);
+        dst[2] = depth_render_cast<Promote, DstT>(src[2 * src_ch_stride]);
+        dst[3] = depth_render_cast<Promote, DstT>(src[3 * src_ch_stride]);
+    } else {
+        for (int32_t c = 0; c < channels; ++c) {
+            dst[c] = depth_render_cast<Promote, DstT>(src[c * src_ch_stride]);
+        }
+    }
+}
+
+template <typename SrcT, typename DstT>
+int32_t depth_render_uniform(
+    const uint16_t* indices,
+    int64_t idx_stride_row,
+    int64_t idx_stride_col,
+    const DepthRenderFrameView* frames,
+    int32_t frame_count,
+    DstT* out,
+    int32_t width,
+    int32_t channels,
+    int32_t row_start,
+    int32_t row_stop
+) {
+    const int64_t out_row = static_cast<int64_t>(width) * channels;
+    for (int64_t y = row_start; y < row_stop; ++y) {
+        const uint16_t* irow = indices + y * idx_stride_row;
+        DstT* orow = out + y * out_row;
+        for (int64_t x = 0; x < width; ++x) {
+            const uint32_t idx = irow[x * idx_stride_col];
+            DstT* dst = orow + x * channels;
+            if (idx == 0) {
+                for (int32_t c = 0; c < channels; ++c) {
+                    dst[c] = static_cast<DstT>(0);
+                }
+                continue;
+            }
+            if (idx > static_cast<uint32_t>(frame_count)) {
+                return 1;
+            }
+            const DepthRenderFrameView& frame = frames[idx - 1];
+            const SrcT* src = static_cast<const SrcT*>(frame.data)
+                + y * frame.stride_row + x * frame.stride_col;
+            depth_render_copy_pixel<false>(src, frame.stride_ch, dst, channels);
+        }
+    }
+    return 0;
+}
+
+int32_t depth_render_mixed(
+    const uint16_t* indices,
+    int64_t idx_stride_row,
+    int64_t idx_stride_col,
+    const DepthRenderFrameView* frames,
+    int32_t frame_count,
+    uint16_t* out,
+    int32_t width,
+    int32_t channels,
+    int32_t row_start,
+    int32_t row_stop
+) {
+    const int64_t out_row = static_cast<int64_t>(width) * channels;
+    for (int64_t y = row_start; y < row_stop; ++y) {
+        const uint16_t* irow = indices + y * idx_stride_row;
+        uint16_t* orow = out + y * out_row;
+        for (int64_t x = 0; x < width; ++x) {
+            const uint32_t idx = irow[x * idx_stride_col];
+            uint16_t* dst = orow + x * channels;
+            if (idx == 0) {
+                for (int32_t c = 0; c < channels; ++c) {
+                    dst[c] = 0;
+                }
+                continue;
+            }
+            if (idx > static_cast<uint32_t>(frame_count)) {
+                return 1;
+            }
+            const DepthRenderFrameView& frame = frames[idx - 1];
+            if (frame.is_u16) {
+                const uint16_t* src = static_cast<const uint16_t*>(frame.data)
+                    + y * frame.stride_row + x * frame.stride_col;
+                depth_render_copy_pixel<false>(src, frame.stride_ch, dst, channels);
+            } else {
+                const uint8_t* src = static_cast<const uint8_t*>(frame.data)
+                    + y * frame.stride_row + x * frame.stride_col;
+                depth_render_copy_pixel<true>(src, frame.stride_ch, dst, channels);
+            }
+        }
+    }
+    return 0;
+}
+
+}  // namespace
+
+int32_t of_depth_render_indices(
+    const uint16_t* indices,
+    int64_t idx_stride_row,
+    int64_t idx_stride_col,
+    const DepthRenderFrameView* frames,
+    int32_t frame_count,
+    void* out,
+    int32_t height,
+    int32_t width,
+    int32_t channels,
+    bool out_is_u16,
+    int32_t row_start,
+    int32_t row_stop
+) {
+    if (frame_count < 2 || frame_count > 65535) {
+        return -2;
+    }
+    if (height < 0 || width < 0 || channels <= 0) {
+        return -1;
+    }
+    if (row_stop < 0 || row_stop > height) {
+        row_stop = height;
+    }
+    if (row_start < 0 || row_start > row_stop) {
+        return -1;
+    }
+    if (height == 0 || width == 0 || row_start == row_stop) {
+        return 0;
+    }
+    if (indices == nullptr || frames == nullptr || out == nullptr) {
+        return -1;
+    }
+    bool any_u16 = false, any_u8 = false;
+    for (int32_t i = 0; i < frame_count; ++i) {
+        if (frames[i].data == nullptr || frames[i].channels != channels) {
+            return -1;
+        }
+        if (frames[i].is_u16) {
+            any_u16 = true;
+        } else {
+            any_u8 = true;
+        }
+    }
+    if (out_is_u16 && !any_u16) {
+        return -1;
+    }
+    if (!out_is_u16 && any_u16) {
+        return -1;
+    }
+    if (!out_is_u16) {
+        return depth_render_uniform<uint8_t, uint8_t>(
+            indices, idx_stride_row, idx_stride_col, frames, frame_count,
+            static_cast<uint8_t*>(out), width, channels, row_start, row_stop);
+    }
+    if (!any_u8) {
+        return depth_render_uniform<uint16_t, uint16_t>(
+            indices, idx_stride_row, idx_stride_col, frames, frame_count,
+            static_cast<uint16_t*>(out), width, channels, row_start, row_stop);
+    }
+    return depth_render_mixed(
+        indices, idx_stride_row, idx_stride_col, frames, frame_count,
+        static_cast<uint16_t*>(out), width, channels, row_start, row_stop);
+}
+
 int32_t of_depth_estimate_indices(
     const float* index,
     const uint8_t* valid_mask,
