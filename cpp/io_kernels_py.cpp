@@ -21,8 +21,8 @@ using ConstU8ContigArray =
         nb::ndarray<const std::uint8_t, nb::ndim<1>, nb::c_contig, nb::device::cpu>;
 using U8ContigArray =
         nb::ndarray<std::uint8_t, nb::ndim<1>, nb::c_contig, nb::device::cpu>;
-using ConstU8Contig2DArray =
-        nb::ndarray<const std::uint8_t, nb::ndim<2>, nb::c_contig, nb::device::cpu>;
+using ConstU8Array2D =
+        nb::ndarray<const std::uint8_t, nb::ndim<2>, nb::device::cpu>;
 using ContigArray = nb::ndarray<nb::device::cpu, nb::c_contig>;
 
 template <typename NDArray>
@@ -87,7 +87,7 @@ nb::bytes of_io_packbits_encode_py(ConstU8ContigArray src) {
 }
 
 std::tuple<nb::bytes, nb::bytes> of_io_packbits_encode_rows_py(
-    ConstU8Contig2DArray src,
+    ConstU8Array2D src,
     int32_t count_bytes
 ) {
     const ArrayView src_view = make_view(src);

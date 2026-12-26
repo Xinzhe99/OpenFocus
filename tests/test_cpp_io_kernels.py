@@ -97,6 +97,18 @@ def test_packbits_decode_roundtrip_and_edge_cases():
         np.empty((0, 8), dtype=np.uint8), 2)
     assert bytes(empty_counts) == b"" and bytes(empty_packed) == b""
 
+    # Strided channel planes encode identically without a contiguous full-plane copy.
+    rgb = rng.integers(0, 256, size=(7, 777, 3), dtype=np.uint8)
+    for plane in (rgb[..., 1], rgb[::2, ::-1, 0], np.asfortranarray(rgb[..., 0])):
+        for count_bytes, count_dtype in ((2, ">u2"), (4, ">u4")):
+            counts, packed = mod.of_io_packbits_encode_rows(plane, count_bytes)
+            contiguous = np.ascontiguousarray(plane, dtype=np.uint8)
+            ref_counts, ref_packed = psd_export._encode_rle_strip(
+                np.ascontiguousarray(contiguous, dtype=np.uint8), count_dtype=count_dtype)
+            assert bytes(counts) == ref_counts and bytes(packed) == ref_packed
+            assert psd_export._encode_rle_plane(plane, count_dtype=count_dtype) == (
+                ref_counts, (ref_packed,))
+
     # Header 128 is a PackBits no-op; must skip cleanly without corrupting output.
     stream = np.frombuffer(bytes([128, 1, 10, 20, 128, 254, 77]), dtype=np.uint8)
     dst = np.empty(16, dtype=np.uint8)
