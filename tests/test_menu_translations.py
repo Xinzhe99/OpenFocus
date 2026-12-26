@@ -304,25 +304,11 @@ def test_staged_update_and_check_updates_keep_versions(qapp):
         qapp.processEvents()
 
 
-def test_ai_pack_and_community_menu_states(qapp, monkeypatch):
-    from core import inference_pack
+def test_ai_pack_removed_and_community_menu_states(qapp):
     from ui.menus import apply_community_menu_visibility
 
-    installed, opened = {"value": False}, []
-    monkeypatch.setattr(inference_pack, "worker_command", lambda: ["python", "worker.py"] if installed["value"] else None)
-
-    def cfg(window):
-        window.accelerator_banner = types.SimpleNamespace(open_settings=lambda: opened.append(True))
-
-    with _built_menu_window(qapp, cfg) as window:
-        act = window.ui_objs["action_ai_pack"]
-        assert act.isCheckable() is True and act.isChecked() is False
-        act.trigger()
-        assert opened == [True] and act.isChecked() is False
-        installed["value"] = True
-        window.ui_objs["menu_settings"].popup(window.mapToGlobal(window.rect().topLeft()))
-        qapp.processEvents()
-        assert act.isChecked() is True
+    with _built_menu_window(qapp) as window:
+        assert "action_ai_pack" not in window.ui_objs
 
         apply_community_menu_visibility(window, False)
         dev_menu = window.ui_objs["menu_community_dev"]

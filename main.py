@@ -750,12 +750,6 @@ class OpenFocus(
         main_layout.addWidget(self._client_governance.release_banner)
         main_layout.addWidget(self._client_governance.terms_banner)
         main_layout.addWidget(self._client_governance.announcements)
-        from ui.accelerator_setup import AcceleratorBanner
-        from ui.menus import refresh_ai_pack_action
-        self.accelerator_banner = AcceleratorBanner(self)
-        self.accelerator_banner.installed.connect(self._update_dynamic_status)
-        self.accelerator_banner.installed.connect(lambda: refresh_ai_pack_action(self))
-        main_layout.addWidget(self.accelerator_banner)
         main_layout.addWidget(self._client_governance.runtime_announcements)
         main_layout.addWidget(self.main_splitter, 1)
 

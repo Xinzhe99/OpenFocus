@@ -74,8 +74,8 @@ jobs:
       - name: Build native C++ extension
         run: python tools/build_native.py
 
-      - name: Verify inference runtime
-        run: python -c "import onnxruntime as ort; assert {'CPUExecutionProvider','DmlExecutionProvider'} <= set(ort.get_available_providers())"
+      - name: Verify built-in native inference engine
+        run: python -c "from core import _openfocus_native as n; assert hasattr(n, 'stackmff_native_logits')"
 
       - name: Write Windows version resource
         run: python tools/write_version_file.py
@@ -168,11 +168,7 @@ jobs:
             --exclude-module readline `
             --exclude-module yaml `
             --exclude-module PIL.ImageTk `
-            --exclude-module onnxruntime.transformers `
-            --exclude-module onnxruntime.quantization `
-            --exclude-module onnxruntime.tools `
-            --exclude-module onnxruntime.backend `
-            --exclude-module onnxruntime.datasets `
+            --exclude-module onnxruntime `
             --exclude-module numpy._core.tests `
             --exclude-module numpy.lib.tests `
             --exclude-module numpy.ma.tests `
@@ -404,16 +400,13 @@ jobs:
           pip install --only-binary=pyopencl -r requirements.txt
           pip install pyinstaller "cmake>=3.18" ninja "nanobind>=2.0"
 
-      - name: Verify ONNX Runtime providers
-        run: python -c "import onnxruntime as ort; providers = ort.get_available_providers(); print(providers); assert 'CPUExecutionProvider' in providers"
-
       - name: Build native C++ extension
         run: python tools/build_native.py
 
       - name: Verify the native extension
         run: |
           file core/_openfocus_native*.so
-          python -c "from core import _native; print(_native.native_info()); assert _native.native_available()"
+          python -c "from core import _native, _openfocus_native as n; print(_native.native_info()); assert _native.native_available() and hasattr(n, 'stackmff_native_logits')"
 
       - name: Generate .icns icon
         run: |
@@ -514,11 +507,7 @@ jobs:
             --exclude-module readline \
             --exclude-module yaml \
             --exclude-module PIL.ImageTk \
-            --exclude-module onnxruntime.transformers \
-            --exclude-module onnxruntime.quantization \
-            --exclude-module onnxruntime.tools \
-            --exclude-module onnxruntime.backend \
-            --exclude-module onnxruntime.datasets \
+            --exclude-module onnxruntime \
             --exclude-module numpy._core.tests \
             --exclude-module numpy.lib.tests \
             --exclude-module numpy.ma.tests \
@@ -652,7 +641,7 @@ jobs:
           python -m pip install --only-binary=pyopencl -r requirements.txt pyinstaller "cmake>=3.18" ninja "nanobind>=2.0"
           python tools/build_native.py
           python -m pip check
-          python -c "import onnxruntime as ort; assert 'CPUExecutionProvider' in ort.get_available_providers()"
+          python -c "from core import _openfocus_native as n; assert hasattr(n, 'stackmff_native_logits')"
       - name: Verify AI models
         run: |
           for w in weights/stackmff_final.onnx weights/stackmff_v2_final.onnx weights/stackmff_v3_final.onnx weights/stackmff_v4_flash.onnx; do
@@ -694,9 +683,7 @@ jobs:
             --exclude-module pdb --exclude-module numpy.f2py --exclude-module numpy.testing \
             --exclude-module numpy.polynomial --exclude-module numpy.matlib \
             --exclude-module pyreadline3 --exclude-module readline --exclude-module yaml \
-            --exclude-module PIL.ImageTk --exclude-module onnxruntime.transformers \
-            --exclude-module onnxruntime.quantization --exclude-module onnxruntime.tools \
-            --exclude-module onnxruntime.backend --exclude-module onnxruntime.datasets \
+            --exclude-module PIL.ImageTk --exclude-module onnxruntime \
             --exclude-module numpy._core.tests --exclude-module numpy.lib.tests \
             --exclude-module numpy.ma.tests --exclude-module numpy.linalg.tests \
             --exclude-module numpy.fft.tests --exclude-module numpy.random.tests \

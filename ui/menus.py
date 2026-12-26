@@ -45,26 +45,6 @@ def format_check_updates_label() -> str:
     return f"{trans.t('menu_check_updates')} (v{app_display_version()})"
 
 
-def is_ai_accelerator_pack_installed(window=None) -> bool:
-    """Return True when the optional AI inference accelerator pack is installed."""
-    status = getattr(getattr(window, "accelerator_banner", None), "status", None) if window is not None else None
-    if status is not None and hasattr(status, "installed"):
-        return bool(status.installed)
-    try:
-        from core import inference_pack
-        return inference_pack.worker_command() is not None
-    except (ImportError, OSError, AttributeError, RuntimeError):
-        return False
-
-
-def refresh_ai_pack_action(window: QMainWindow) -> None:
-    """Sync the AI Accelerator Pack menu checkmark with actual installation state."""
-    if (action := (getattr(window, "ui_objs", None) or {}).get("action_ai_pack")) is not None:
-        if not action.isCheckable():
-            action.setCheckable(True)
-        action.setChecked(is_ai_accelerator_pack_installed(window))
-
-
 def refresh_mosaic_action(window: QMainWindow) -> None:
     if (action := getattr(window, "ui_objs", {}).get("mosaic_title")) is not None:
         enabled = experimental_enabled(window)
@@ -238,11 +218,6 @@ def setup_menus(window: QMainWindow) -> None:
         dialog.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose)
         dialog.open()
 
-    def _open_ai_pack_settings(_checked: bool = False) -> None:
-        refresh_ai_pack_action(window)
-        if (banner := getattr(window, "accelerator_banner", None)) is not None:
-            banner.open_settings()
-
     file_menu = _add_submenu(menubar, window, "menu_file")
     _populate(file_menu, window, (
         ("action_new_window", _safe_call(window, "open_new_window"), {"shortcut": "Ctrl+Shift+N", "trans_key": "action_new_window"}),
@@ -367,10 +342,8 @@ def setup_menus(window: QMainWindow) -> None:
         ("action_ui_icc_preview", lambda checked: getattr(window, "set_ui_icc_preview", lambda *_a: None)(checked), {"checkable": True, "checked": bool(getattr(window, "enable_ui_icc_preview", True)), "tooltip_key": "action_ui_icc_preview_hint", "trans_key": "action_ui_icc_preview"}),
         None,
         ("action_gpu_accel", window.set_use_gpu, {"checkable": True, "checked": bool(gpu_enabled and getattr(window, "use_gpu", True)), "enabled": gpu_enabled, "tooltip_key": "msg_gpu_accel_hint" if gpu_enabled else "msg_gpu_accel_unavailable"}),
-        ("action_ai_pack", _open_ai_pack_settings, {"text_key": "ai_pack_title", "trans_key": "ai_pack_title", "checkable": True}),
         None,
     ))
-    settings_menu.aboutToShow.connect(lambda: refresh_ai_pack_action(window))
     if (refresh_gpu := getattr(window, "_refresh_gpu_action", None)) is not None:
         settings_menu.aboutToShow.connect(refresh_gpu)
     if (opencl is None or (gpu_kind is None and runtime_installed)) and hasattr(window, "_probe_device_kind_async"):

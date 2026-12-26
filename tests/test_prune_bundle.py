@@ -556,7 +556,7 @@ def test_newly_unlocked_dev_and_unused_modules_are_excluded_everywhere():
         "unittest", "pydoc", "pydoc_data", "pdb",
         "numpy.f2py", "numpy.testing", "numpy.polynomial", "numpy.matlib",
         "pyreadline3", "readline", "yaml", "PIL.ImageTk",
-        "onnxruntime.transformers",
+        "onnxruntime",
         "code", "codeop", "fileinput", "difflib", "ftplib", "smtplib", "netrc",
     }
     for command in _pyinstaller_commands():

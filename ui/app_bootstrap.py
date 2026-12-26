@@ -271,8 +271,6 @@ def launch_desktop_window(
             if paths:
                 app.queue_import(paths, explorer=explorer, request_path=request_path)
             raise_and_focus(window)
-            if wants_ai:
-                window.accelerator_banner.open_settings()
             return True
 
         def _on_new_connection() -> None:
@@ -326,10 +324,6 @@ def launch_desktop_window(
     if is_secondary:
         raise_and_focus(window)
     QTimer.singleShot(2200, lambda: not _window_unavailable(window) and window._client_governance.start())
-    if ai_runtime_flag:
-        QTimer.singleShot(0, window.accelerator_banner.open_settings)
-    elif not is_secondary:
-        QTimer.singleShot(2000, lambda: not _window_unavailable(window) and window.accelerator_banner.check_at_startup())
     if not is_secondary:
         try:
             from ui.crash_report import offer_previous_crash

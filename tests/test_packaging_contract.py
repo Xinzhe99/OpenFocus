@@ -50,29 +50,10 @@ def test_there_are_no_optional_dependency_groups():
 def test_the_ai_stack_is_a_base_dependency():
     deps = [Requirement(dep) for dep in _project()["dependencies"]]
     names = {dep.name for dep in deps}
-    for required in ("onnxruntime", "onnxruntime-directml", "numpy", "opencv-python-headless"):
+    for required in ("numpy", "opencv-python-headless", "pyopencl"):
         assert required in names, f"{required} must be declared for the supported platforms"
-    for removed in ("scipy", "dtcwt", "six"):
-        assert removed not in names, f"{removed} was replaced by native C++17/NumPy implementations"
-    runtime = [dep for dep in deps if dep.name.startswith("onnxruntime")]
-    for platform, machine, expected in (
-        ("win32", "AMD64", "onnxruntime-directml"),
-        ("win32", "ARM64", "onnxruntime"),
-        ("darwin", "arm64", "onnxruntime"),
-        ("darwin", "x86_64", "onnxruntime"),
-        ("linux", "x86_64", "onnxruntime"),
-    ):
-        for python_version in ("3.10", "3.11", "3.12", "3.13"):
-            environment = {
-                "sys_platform": platform,
-                "platform_machine": machine,
-                "python_version": python_version,
-            }
-            selected = [
-                dep for dep in runtime if dep.marker is None or dep.marker.evaluate(environment)
-            ]
-            assert [dep.name for dep in selected] == [expected], (environment, selected)
-            assert "1.23.0" in selected[0].specifier, (environment, selected)
+    for removed in ("scipy", "dtcwt", "six", "onnxruntime", "onnxruntime-directml"):
+        assert removed not in names, f"{removed} was replaced by built-in native C++17/OpenCL/NumPy implementations"
 
 
 def test_dynamic_onnx_checkpoints_are_packaged():

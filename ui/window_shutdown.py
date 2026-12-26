@@ -102,8 +102,6 @@ class WindowShutdownMixin:
             running.extend(w.isRunning() for w in getattr(sm, "_retiring_review_workers", ()))
         if (gallery := peek_lazy_attr(self, "gallery_controller", "_gallery_controller")) is not None:
             running.append(gallery.publication_in_progress)
-        if (accel := getattr(self, "accelerator_banner", None)) is not None:
-            running.append(accel.installing())
         running.extend(w.isRunning() for w in getattr(sys.modules.get("ui.sensor_cleanup"), "_INSPECTIONS", ()))
         for name in _WORKER_DICT_ATTRS:
             running.extend(w.isRunning() for w in getattr(self, name, {}).values())
@@ -175,8 +173,6 @@ class WindowShutdownMixin:
         busy = account_dialog is not None and account_dialog.cancel_account_jobs(self)
         if (gallery := peek_lazy_attr(self, "gallery_controller", "_gallery_controller")) is not None:
             busy = gallery.publication_in_progress or busy
-        if (accel := getattr(self, "accelerator_banner", None)) is not None:
-            busy = accel.shutdown_running() or busy
         if (sc := sys.modules.get("ui.sensor_cleanup")) is not None:
             busy = sc.cancel_sensor_inspections(self) or busy
         for mod, cls, mode in _SHUTDOWN_DIALOG_SPECS:

@@ -68,11 +68,11 @@ def test_startup_probes_survive_partially_initialized_modules(monkeypatch):
     monkeypatch.setattr(probes.importlib.util, 'find_spec', lambda name: specs.append(name) or object())
 
     # Partially initialized multi_focus_fusion: the availability probe falls through to find_spec.
-    assert probes.fast_ai_fusion_available() is True and specs == ['onnxruntime']
+    assert probes.fast_ai_fusion_available() is True and specs == ['core._openfocus_native']
     mff.is_ai_fusion_available = lambda: 1
-    assert probes.fast_ai_fusion_available() is True and specs == ['onnxruntime']
+    assert probes.fast_ai_fusion_available() is True and specs == ['core._openfocus_native']
     mff.is_ai_fusion_available = 5  # attribute bound but not callable yet
-    assert probes.fast_ai_fusion_available() is True and specs == ['onnxruntime', 'onnxruntime']
+    assert probes.fast_ai_fusion_available() is True and specs == ['core._openfocus_native', 'core._openfocus_native']
     mff.is_ai_fusion_available = lambda: False
     assert probes.fast_ai_fusion_available() is False
 

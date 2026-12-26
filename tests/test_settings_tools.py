@@ -928,14 +928,30 @@ def test_feedback_failed_replace_preserves_previous_archive(monkeypatch, tmp_pat
 
 
 def test_environment_reports_missing_onnx_runtime(monkeypatch):
+    import importlib.util
     import sys
     from dialogs.about import EnvironmentInfoDialog
     from locales import trans
 
     monkeypatch.setitem(sys.modules, "onnxruntime", None)
+    monkeypatch.setattr(importlib.util, "find_spec", lambda name: None if name == "core._openfocus_native" else object())
     text = EnvironmentInfoDialog.environment_report()
-    assert f"StackMFF V1/V2/V3: {trans.t('env_not_installed')}" in text
+    assert f"StackMFF V1/V2/V3/V4: {trans.t('env_not_installed')}" in text
     assert trans.t('env_stackmff_unavailable') in text
+
+
+def test_environment_reports_native_engine_without_onnxruntime(monkeypatch):
+    import importlib.util
+    import sys
+    from dialogs.about import EnvironmentInfoDialog
+    import core.multi_focus_fusion as mff
+
+    monkeypatch.setitem(sys.modules, "onnxruntime", None)
+    monkeypatch.setattr(importlib.util, "find_spec", lambda name: object() if name == "core._openfocus_native" else None)
+    monkeypatch.setattr(mff, "ensure_neural_device_kind", lambda: "OPENCL")
+    text = EnvironmentInfoDialog.environment_report()
+    assert "Built-in native engine (C++17 / OpenCL 1.2)" in text
+    assert "StackMFF V1/V2/V3/V4: OpenCL Native" in text
 
 
 @pytest.mark.parametrize("kind,device", [
@@ -950,7 +966,7 @@ def test_environment_reports_neural_provider(monkeypatch, kind, device):
     monkeypatch.setitem(sys.modules, "onnxruntime", SimpleNamespace(__version__="1.0"))
     monkeypatch.setattr(mff, "ensure_neural_device_kind", lambda: kind)
     text = EnvironmentInfoDialog.environment_report()
-    assert f"StackMFF V1/V2/V3: {device}" in text
+    assert f"StackMFF V1/V2/V3/V4: {device}" in text
     if kind == "N/A":
         assert trans.t('env_no_gpu') in text
         assert trans.t('env_cpu_mode') in text
@@ -986,7 +1002,7 @@ def test_environment_explains_an_unadmitted_provider(monkeypatch):
     monkeypatch.setattr(mff, "ensure_neural_device_kind", lambda: "CUDA")
     monkeypatch.setattr(neural_runtime, "_UNADMITTED", "CUDA")
     text = EnvironmentInfoDialog.environment_report()
-    assert "StackMFF V1/V2/V3: CPU" in text
+    assert "StackMFF V1/V2/V3/V4: CPU" in text
     assert trans.t('env_gpu_memory_unknown').format(device="CUDA") in text
     assert trans.t('env_no_gpu') not in text
     assert trans.t('env_cpu_mode') in text

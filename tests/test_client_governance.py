@@ -9,7 +9,7 @@ from PyQt6.QtWidgets import QDialogButtonBox, QMainWindow, QVBoxLayout, QWidget
 from controllers import client_governance as governance
 from locales import trans
 from tests.test_control_channel import _destroy_main_window, _new_main_window, wait_until
-from ui.accelerator_setup import InlineBanner
+from ui.inline_banner import InlineBanner
 from utils.account_client import AccountError
 from utils.client_config import ClientConfig, ClientNotice, ConfigRefresh, ReleasePolicy, TermsPolicy
 from utils.usage_analytics import SEED_KEY, client_config_install_id
@@ -116,7 +116,6 @@ def test_main_workspace_uses_runtime_reminder_and_stays_operable_anonymously(qap
         monkeypatch.setattr(desktop, '_client', origin)
         desktop.start()
         assert wait_until(desktop.runtime_announcements.isVisible)
-        assert isinstance(window.accelerator_banner, InlineBanner)
         assert isinstance(desktop.runtime_announcements, InlineBanner)
         assert desktop.runtime_announcements.label.text() == '<runtime>\nService notice'
         assert desktop.runtime_announcements.label.textFormat() == Qt.TextFormat.PlainText
