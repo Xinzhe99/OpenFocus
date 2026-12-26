@@ -21,7 +21,6 @@ bool is_tiff_stack_path(const QString& path);
 bool is_raster_stack_path(const QString& path);
 bool is_supported_stack_path(const QString& path);
 bool is_supported_stack_extension(const std::filesystem::path& path);
-bool all_tiff_stack_paths(const QStringList& paths);
 
 // Installs `includedPaths` into `session`: all-TIFF uses
 // of_session_set_stack_paths, raster/mixed decodes 8-bit RGB/grayscale or

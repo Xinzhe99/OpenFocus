@@ -410,7 +410,7 @@ BatchQueueDialog::BatchQueueDialog(QWidget* parent) : QDialog(parent) {
     layout->setSpacing(8);
     auto* watchRow = new QHBoxLayout();
     m_watchChooseButton = new QPushButton(QString("Watch Folder..."), this);
-    m_watchChooseButton->setToolTip("Choose a folder to monitor for new TIFF stacks (flat TIFF files or stack subfolders).");
+    m_watchChooseButton->setToolTip("Choose a folder to monitor for new image stacks (flat TIFF/raster files or stack subfolders).");
     connect(m_watchChooseButton, &QPushButton::clicked, this, [this]() {
         if (m_callbacks.chooseWatchFolder) m_callbacks.chooseWatchFolder();
     });

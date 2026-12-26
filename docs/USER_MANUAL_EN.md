@@ -2167,9 +2167,14 @@ natural order. Mixed TIFF+raster stacks are decoded via Qt only when its TIFF
 plugin is available and are rejected clearly otherwise (the bundled Qt
 runtime supplies PNG/JPEG/BMP; WebP and TIFF plugins may be absent). Raster
 stacks use the in-memory `of_session_set_stack_rgb` path without temp TIFF
-files and work with render/export/exclusions/batch jobs; native project
-open/save remains TIFF-only and rejects raster sources clearly, and the
-watch-folder scanner stays TIFF-only.
+files and work with render/export/exclusions/batch jobs. Native projects save
+and reload raster stacks as well as TIFF stacks, preserving exclusions, render
+options, ROI crop, watermark, scale-bar, brush, and tone settings; absolute and
+relative source paths resolve from `sources`/`source_folders`, and invalid,
+missing, corrupt, or unsupported projects fail closed. The watch folder accepts
+TIFF and raster stacks (flat files or child stack folders) in natural order,
+ignores derived `*_fused` outputs and unsettled/temp files, and queues raster
+jobs for batch rendering.
 `openfocus describe` and `version` need no input.
 The agent-facing workflow is documented in
 [AGENT_CONTROL_SPEC.md](./AGENT_CONTROL_SPEC.md) and

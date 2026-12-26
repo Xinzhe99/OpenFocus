@@ -312,7 +312,9 @@ const QHash<QString, QString>& translations() {
         add("Open at least two TIFF or raster frames before adding a batch job.",
             "添加批处理任务前请至少打开两个 TIFF 或栅格帧。");
         add("Open a TIFF stack before saving a project.", "保存项目前请打开一个 TIFF 栈。");
+        add("Open a stack before saving a project.", "保存项目前请打开一个图像栈。");
         add("Project contains no readable TIFF frames.", "项目不包含可读取的 TIFF 帧。");
+        add("Project contains no readable image frames.", "项目不包含可读取的图像帧。");
         add("Project contains no sources.", "项目不包含源文件。");
         add("Project contains an empty source path.", "项目包含空的源文件路径。");
         add("Unsupported OpenFocus project format version.", "不支持的 OpenFocus 项目格式版本。");
@@ -514,6 +516,8 @@ const QHash<QString, QString>& translations() {
         // Batch queue dialog and watch statuses.
         add("Choose a folder to monitor for new TIFF stacks (flat TIFF files or stack subfolders).",
             "选择要监视新 TIFF 栈的文件夹（平铺 TIFF 文件或栈子文件夹）。");
+        add("Choose a folder to monitor for new image stacks (flat TIFF/raster files or stack subfolders).",
+            "选择要监视新图像栈的文件夹（平铺 TIFF/栅格文件或栈子文件夹）。");
         add("Automatically queue new stacks detected in the watch folder. Jobs are queued only; "
             "press Run Batch to render.",
             "自动将监视文件夹中检测到的新栈加入队列。任务仅排队；请按“运行批处理”进行渲染。");

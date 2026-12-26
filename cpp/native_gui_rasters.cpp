@@ -183,13 +183,6 @@ bool is_supported_stack_path(const QString& path) {
     return is_tiff_stack_path(path) || is_raster_stack_path(path);
 }
 
-bool all_tiff_stack_paths(const QStringList& paths) {
-    for (const QString& path : paths) {
-        if (!is_tiff_stack_path(path)) return false;
-    }
-    return true;
-}
-
 bool is_supported_stack_extension(const std::filesystem::path& path) {
     const QString ext = QString::fromStdString(path.extension().u8string()).toLower();
     return ext == QStringLiteral(".tif") || ext == QStringLiteral(".tiff")

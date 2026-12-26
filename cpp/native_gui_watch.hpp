@@ -26,8 +26,9 @@ struct WatchScanResult {
     QString error;
 };
 
-// Scans one folder level: direct TIFF files grouped as one flat stack, plus each
-// direct stack subfolder containing at least two TIFF frames. Derived *_fused
+// Scans one folder level: direct TIFF/raster files grouped as one flat stack,
+// plus each direct stack subfolder containing at least two TIFF/raster frames.
+// Derived *_fused
 // outputs, hidden/temp files, symlinks, empty files, and files newer than
 // min_file_age_ms are ignored. Keys are stable/case-normalized on Windows.
 WatchScanResult scan_watch_folder(const QString& folder, qint64 min_file_age_ms = 0);
@@ -84,9 +85,10 @@ struct WatchSmokeHooks {
 };
 
 // Synthetic watch-folder smoke check: creates a temporary watch root beside
-// sourceTiffs[0], enables watching, seeds a stack subfolder plus direct TIFF
-// files, and verifies manual Scan Now enqueues two stacks once without
-// duplicates. Cleans the controller and synthetic folder before returning.
+// sourceTiffs[0], enables watching, seeds TIFF and raster stack subfolders plus
+// direct TIFF/raster files, verifies settle-time/derived filtering and manual
+// Scan Now enqueueing three stacks once without duplicates, and renders the
+// watched raster stack through BatchWorker. Cleans all synthetic state.
 bool run_watch_smoke(
     WatchFolderController& controller,
     const QStringList& sourceTiffs,
