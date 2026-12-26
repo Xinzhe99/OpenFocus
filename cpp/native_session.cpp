@@ -7,11 +7,13 @@
 #include "openfocus_ab.hpp"
 #include "openfocus_c.hpp"
 #include "openfocus_pipeline.hpp"
+#include "thread_pool.hpp"
 
 #include <algorithm>
 #include <array>
 #include <cmath>
 #include <cstring>
+#include <exception>
 #include <filesystem>
 #include <fstream>
 #include <iomanip>
@@ -945,17 +947,34 @@ void NativeSession::set_stack_paths(const std::vector<std::string>& raw_paths) {
         if (expanded.size() > 65536u) {
             throw std::invalid_argument("stack exceeds maximum of 65536 frames");
         }
-        infos.reserve(expanded.size());
+        infos.resize(expanded.size());
         specs.reserve(expanded.size());
+        std::vector<std::exception_ptr> inspect_errors(expanded.size());
+        const int inspect_threads = std::max(1, std::min(8, resolve_threads(0)));
+        openfocus::parallel_for(
+            static_cast<int64_t>(expanded.size()),
+            1,
+            inspect_threads,
+            [&](int64_t start, int64_t stop) {
+                for (int64_t index = start; index < stop; ++index) {
+                    const size_t i = static_cast<size_t>(index);
+                    try {
+                        infos[i] = openfocus::native_cli::inspect_tiff(expanded[i]);
+                    } catch (...) {
+                        inspect_errors[i] = std::current_exception();
+                    }
+                }
+            });
         for (size_t i = 0u; i < expanded.size(); ++i) {
-            const std::string& frame_path = expanded[i];
-            openfocus::native_cli::TiffImageInfo info;
-            try {
-                info = openfocus::native_cli::inspect_tiff(frame_path);
-            } catch (const std::runtime_error& exc) {
-                throw IoError(exc.what());
+            if (inspect_errors[i]) {
+                try {
+                    std::rethrow_exception(inspect_errors[i]);
+                } catch (const std::runtime_error& exc) {
+                    throw IoError(exc.what());
+                }
             }
-
+            const std::string& frame_path = expanded[i];
+            const openfocus::native_cli::TiffImageInfo& info = infos[i];
             std::string reason;
             if (!openfocus::native_cli::is_streamable_rgb_tiff(info, &reason)) {
                 throw UnsupportedError("Unsupported TIFF '" + frame_path + "': " + reason);
@@ -972,7 +991,6 @@ void NativeSession::set_stack_paths(const std::vector<std::string>& raw_paths) {
                     + "-bit) does not match first frame (" + std::to_string(width) + "x"
                     + std::to_string(height) + ", " + std::to_string(bps) + "-bit)");
             }
-            infos.push_back(std::move(info));
             specs.push_back(std::move(spec));
         }
     }
