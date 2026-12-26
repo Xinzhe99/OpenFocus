@@ -72,6 +72,9 @@
 #include <QSaveFile>
 #include <QSettings>
 #include <QCloseEvent>
+#include <QDialog>
+#include <QElapsedTimer>
+#include <QThread>
 
 #include <algorithm>
 #include <cmath>
@@ -81,6 +84,8 @@
 #include <string>
 #include <vector>
 
+#include "native_gui_batch.hpp"
+#include "native_gui_canvas.hpp"
 #include "native_gui_support.hpp"
 #include "openfocus_c_api.h"
 
@@ -94,375 +99,6 @@ struct SessionDeleter {
 using SessionPtr = std::unique_ptr<of_session_t, SessionDeleter>;
 
 }  // namespace
-
-class CanvasWidget final : public QWidget {
-    Q_OBJECT
-public:
-    explicit CanvasWidget(of_session_t* session, QWidget* parent = nullptr)
-        : QWidget(parent), m_session(session) {
-        setAcceptDrops(true);
-        setFocusPolicy(Qt::StrongFocus);
-        setMinimumSize(320, 240);
-    }
-
-    void setOutputReady(bool ready) {
-        m_hasOutput = ready;
-        if (!ready) { m_zoom = 1.0; m_srcX = 0.0; m_srcY = 0.0; }
-        update();
-    }
-
-    QImage fullOutputImage() {
-        if (!m_session || !m_hasOutput || m_outputW <= 0 || m_outputH <= 0) return {};
-        const int w = viewWidth(), h = viewHeight();
-        if (w <= 0 || h <= 0) return {};
-        std::vector<uint8_t> bgra;
-        try {
-            bgra.assign(static_cast<size_t>(w) * static_cast<size_t>(h) * 4u, 0u);
-        } catch (...) {
-            return {};
-        }
-        of_viewport_spec_t vp = viewportSpec(w, h);
-        vp.interp = OF_INTERP_NEAREST;
-        vp.src_x = m_cropActive ? static_cast<double>(m_crop.x()) : 0.0;
-        vp.src_y = m_cropActive ? static_cast<double>(m_crop.y()) : 0.0;
-        vp.zoom = 1.0;
-        if (of_session_render_output_viewport_bgra(m_session, bgra.data(), w, h,
-                static_cast<int64_t>(w) * 4, &vp, 0) != OF_STATUS_OK) {
-            return {};
-        }
-        const QImage view(bgra.data(), w, h, w * 4, QImage::Format_ARGB32);
-        return view.copy();
-    }
-    void setOutputDimensions(int width, int height) { m_outputW = width; m_outputH = height; }
-    void setFrameCount(int count) { m_frameCount = count; }
-    void setCropRect(const QRect& rect) {
-        if (rect.isValid() && rect.width() > 0 && rect.height() > 0) {
-            m_cropActive = true;
-            m_crop = rect;
-        } else {
-            m_cropActive = false;
-            m_crop = QRect();
-        }
-        m_srcX = 0.0;
-        m_srcY = 0.0;
-        if (m_session && m_frameCount > 0) fitToWindow();
-        update();
-    }
-    void setCropSelecting(bool on) {
-        m_cropSelecting = on;
-        m_selecting = false;
-        m_selection = QRectF();
-        if (on) setCursor(Qt::CrossCursor);
-        else unsetCursor();
-        update();
-    }
-    int outputWidth() const { return m_outputW; }
-    int outputHeight() const { return m_outputH; }
-    void setSourcePreviewEnabled(bool on) { m_sourcePreview = on; update(); }
-    void setWipeEnabled(bool on) { m_wipeEnabled = on; update(); }
-    void setWipeFrame(int frame) { m_wipeFrame = frame; update(); }
-    void setWipeSplit(double split) { m_wipeSplit = std::clamp(split, 0.0, 1.0); update(); }
-    void setWipeOrientation(int orientation) { m_orientation = orientation; update(); }
-
-    void fitToWindow() {
-        if (!m_session || m_frameCount <= 0 || m_outputW <= 0 || m_outputH <= 0) return;
-        const int viewW = viewWidth(), viewH = viewHeight();
-        if (viewW <= 0 || viewH <= 0) return;
-        const double zoom = std::min(width() / static_cast<double>(viewW),
-                                     height() / static_cast<double>(viewH));
-        if (!(zoom > 0.0) || !std::isfinite(zoom)) return;
-        m_zoom = std::clamp(zoom, 0.05, 64.0);
-        centerView();
-        update();
-    }
-
-    void zoomBy(double factor) {
-        if (!m_session || m_frameCount <= 0 || m_outputW <= 0 || m_outputH <= 0) return;
-        if (width() <= 0 || height() <= 0 || !(factor > 0.0) || !std::isfinite(factor)) return;
-        const double centerX = m_srcX + width() / (2.0 * m_zoom);
-        const double centerY = m_srcY + height() / (2.0 * m_zoom);
-        m_zoom = std::clamp(m_zoom * factor, 0.05, 64.0);
-        m_srcX = centerX - width() / (2.0 * m_zoom);
-        m_srcY = centerY - height() / (2.0 * m_zoom);
-        clampView();
-        update();
-    }
-
-    bool renderInto(int vw, int vh, QByteArray* out_rgba, quint32* out_checksum) {
-        return renderIntoImpl(vw, vh, false, out_rgba, out_checksum);
-    }
-
-    bool renderSourceInto(int vw, int vh, QByteArray* out_rgba, quint32* out_checksum) {
-        return renderIntoImpl(vw, vh, true, out_rgba, out_checksum);
-    }
-
-signals:
-    void filesDropped(const QStringList& paths);
-    void cropSelected(const QRectF& rect);
-
-protected:
-    void paintEvent(QPaintEvent*) override {
-        QPainter painter(this);
-        painter.fillRect(rect(), QColor(18, 20, 24));
-        const int vw = width(), vh = height();
-        if (!m_session || m_frameCount <= 0 || vw <= 0 || vh <= 0) {
-            paintMessage(painter, QString("Open a stack to preview"));
-            return;
-        }
-        if (!prepareFrame(vw, vh, false)) {
-            paintMessage(painter, QString("Preview failed — ") + QString::fromUtf8(of_last_error_message()));
-            return;
-        }
-        const QImage image(reinterpret_cast<const uchar*>(m_rgba.constData()), vw, vh,
-                           static_cast<qsizetype>(vw) * 4, QImage::Format_RGBA8888);
-        if (image.isNull()) {
-            paintMessage(painter, QString("Render failed — image is null"));
-            return;
-        }
-        painter.drawImage(QPoint(0, 0), image);
-        if (m_cropSelecting && !m_selection.isNull() && !m_selection.isEmpty()) {
-            const QRectF overlay(sourceToCanvas(m_selection.topLeft()),
-                                 sourceToCanvas(m_selection.bottomRight()));
-            painter.fillRect(overlay, QColor(47, 128, 237, 64));
-            painter.setPen(QPen(QColor(47, 128, 237), 2));
-            painter.setBrush(Qt::NoBrush);
-            painter.drawRect(overlay);
-        }
-    }
-
-    void wheelEvent(QWheelEvent* event) override {
-        if (!m_session || m_frameCount <= 0) { event->ignore(); return; }
-        const int delta = event->angleDelta().y();
-        if (delta == 0) { event->ignore(); return; }
-        const double old_zoom = m_zoom;
-        const QPointF cursor = event->position();
-        const double source_x = m_srcX + cursor.x() / old_zoom;
-        const double source_y = m_srcY + cursor.y() / old_zoom;
-        m_zoom = std::clamp(old_zoom * std::pow(1.12, delta / 120.0), 0.05, 64.0);
-        m_srcX = source_x - cursor.x() / m_zoom;
-        m_srcY = source_y - cursor.y() / m_zoom;
-        clampView();
-        update();
-        event->accept();
-    }
-
-    void mousePressEvent(QMouseEvent* event) override {
-        if (!m_session || m_frameCount <= 0 || event->button() != Qt::LeftButton) { event->ignore(); return; }
-        if (m_cropSelecting) {
-            m_selecting = true;
-            m_selAnchor = clampToOutput(canvasToSource(event->position()));
-            m_selection = QRectF(m_selAnchor, m_selAnchor);
-            update();
-            event->accept();
-            return;
-        }
-        m_dragging = true;
-        m_dragAnchor = event->position();
-        event->accept();
-    }
-
-    void mouseMoveEvent(QMouseEvent* event) override {
-        if (m_selecting) {
-            const QPointF point = clampToOutput(canvasToSource(event->position()));
-            m_selection = QRectF(m_selAnchor, point).normalized();
-            update();
-            event->accept();
-            return;
-        }
-        if (!m_dragging) { event->ignore(); return; }
-        const QPointF delta = event->position() - m_dragAnchor;
-        m_dragAnchor = event->position();
-        m_srcX -= delta.x() / m_zoom;
-        m_srcY -= delta.y() / m_zoom;
-        clampView();
-        update();
-        event->accept();
-    }
-
-    void mouseReleaseEvent(QMouseEvent* event) override {
-        if (event->button() == Qt::LeftButton && m_selecting) {
-            m_selecting = false;
-            const QPointF point = clampToOutput(canvasToSource(event->position()));
-            m_selection = QRectF(m_selAnchor, point).normalized();
-            if (m_selection.width() >= 1.0 && m_selection.height() >= 1.0) {
-                emit cropSelected(m_selection);
-            }
-            update();
-            event->accept();
-            return;
-        }
-        if (event->button() == Qt::LeftButton) { m_dragging = false; event->accept(); }
-        else event->ignore();
-    }
-
-    void mouseDoubleClickEvent(QMouseEvent* event) override {
-        if (m_cropSelecting) { event->accept(); return; }
-        if (event->button() == Qt::LeftButton) { fitToWindow(); event->accept(); }
-        else event->ignore();
-    }
-
-    void dragEnterEvent(QDragEnterEvent* event) override {
-        if (event->mimeData() && event->mimeData()->hasUrls()) event->accept();
-        else event->ignore();
-    }
-
-    void dropEvent(QDropEvent* event) override {
-        if (!event->mimeData() || !event->mimeData()->hasUrls()) { event->ignore(); return; }
-        QStringList paths;
-        for (const QUrl& url : event->mimeData()->urls()) paths << url.toLocalFile();
-        if (paths.isEmpty()) { event->ignore(); return; }
-        emit filesDropped(paths);
-        event->accept();
-    }
-
-public:
-    void setTheme(bool dark) { m_darkTheme = dark; }
-private:
-    bool prepareFrame(int vw, int vh, bool forceSource) {
-        if (!m_session || m_frameCount <= 0 || vw <= 0 || vh <= 0) return false;
-        if (!ensureBuffer(static_cast<size_t>(vw) * static_cast<size_t>(vh) * 4u)) return false;
-        const of_viewport_spec_t vp = viewportSpec(vw, vh);
-        const int frame = std::clamp(m_wipeFrame, 0, std::max(0, m_frameCount - 1));
-        of_status_t rc = OF_STATUS_OK;
-        if (forceSource || m_sourcePreview || !m_hasOutput) {
-            rc = of_session_render_source_viewport_bgra(
-                m_session, frame, m_buffer.data(), vw, vh, static_cast<int64_t>(vw) * 4, &vp, 0);
-        } else if (m_wipeEnabled) {
-            const of_wipe_spec_t wp = wipeSpec();
-            rc = of_session_render_wipe_viewport_bgra(
-                m_session, frame, m_buffer.data(), vw, vh, static_cast<int64_t>(vw) * 4, &vp, &wp, 0);
-        } else {
-            rc = of_session_render_output_viewport_bgra(
-                m_session, m_buffer.data(), vw, vh, static_cast<int64_t>(vw) * 4, &vp, 0);
-        }
-        if (rc != OF_STATUS_OK) return false;
-        convertToRgba(vw, vh);
-        return true;
-    }
-
-    bool renderIntoImpl(int vw, int vh, bool forceSource, QByteArray* out_rgba, quint32* out_checksum) {
-        if (!m_session || m_frameCount <= 0 || m_outputW <= 0 || m_outputH <= 0
-                || vw <= 0 || vh <= 0) return false;
-        const int viewW = viewWidth(), viewH = viewHeight();
-        if (viewW <= 0 || viewH <= 0) return false;
-        if (!forceSource && !m_sourcePreview && !m_hasOutput) return false;
-        const double zoom = std::min(vw / static_cast<double>(viewW),
-                                     vh / static_cast<double>(viewH));
-        if (!(zoom > 0.0) || !std::isfinite(zoom)) return false;
-        m_zoom = std::clamp(zoom, 0.05, 64.0);
-        m_srcX = (viewW - vw / m_zoom) / 2.0;
-        m_srcY = (viewH - vh / m_zoom) / 2.0;
-        if (!prepareFrame(vw, vh, forceSource)) return false;
-        *out_rgba = QByteArray(m_rgba.constData(), static_cast<qsizetype>(vw) * vh * 4);
-        uint32_t hash = 2166136261u;
-        const uint8_t* bytes = reinterpret_cast<const uint8_t*>(m_rgba.constData());
-        for (size_t i = 0, n = static_cast<size_t>(vw) * vh * 4; i < n; ++i) {
-            hash ^= bytes[i];
-            hash *= 16777619u;
-        }
-        *out_checksum = hash;
-        return true;
-    }
-
-    void paintMessage(QPainter& painter, const QString& message) const {
-        painter.setPen(QColor(125, 132, 145));
-        painter.drawText(rect(), Qt::AlignCenter, message);
-    }
-    int viewWidth() const { return m_cropActive ? m_crop.width() : m_outputW; }
-    int viewHeight() const { return m_cropActive ? m_crop.height() : m_outputH; }
-    double viewOriginX() const { return (m_cropActive ? static_cast<double>(m_crop.x()) : 0.0) + m_srcX; }
-    double viewOriginY() const { return (m_cropActive ? static_cast<double>(m_crop.y()) : 0.0) + m_srcY; }
-    QPointF canvasToSource(const QPointF& point) const {
-        return QPointF(viewOriginX() + point.x() / m_zoom, viewOriginY() + point.y() / m_zoom);
-    }
-    QPointF sourceToCanvas(const QPointF& point) const {
-        return QPointF((point.x() - viewOriginX()) * m_zoom, (point.y() - viewOriginY()) * m_zoom);
-    }
-    QPointF clampToOutput(QPointF point) const {
-        point.setX(std::clamp(point.x(), 0.0, static_cast<double>(std::max(0, m_outputW))));
-        point.setY(std::clamp(point.y(), 0.0, static_cast<double>(std::max(0, m_outputH))));
-        return point;
-    }
-    void centerView() {
-        m_srcX = (viewWidth() - width() / m_zoom) / 2.0;
-        m_srcY = (viewHeight() - height() / m_zoom) / 2.0;
-    }
-    void clampView() {
-        if (viewWidth() <= 0 || viewHeight() <= 0 || !(m_zoom > 0.0)) return;
-        const double span_x = viewWidth() - width() / m_zoom;
-        const double span_y = viewHeight() - height() / m_zoom;
-        m_srcX = std::clamp(m_srcX, std::min(0.0, span_x), std::max(0.0, span_x));
-        m_srcY = std::clamp(m_srcY, std::min(0.0, span_y), std::max(0.0, span_y));
-    }
-    bool ensureBuffer(size_t count) {
-        try {
-            m_buffer.assign(count, static_cast<uint8_t>(0));
-            m_rgba.resize(static_cast<qsizetype>(count));
-        } catch (...) {
-            return false;
-        }
-        return true;
-    }
-    of_viewport_spec_t viewportSpec(int vw, int vh) const {
-        of_viewport_spec_t vp{};
-        vp.struct_size = static_cast<uint32_t>(sizeof(vp));
-        vp.interp = OF_INTERP_AUTO;
-        vp.src_x = viewOriginX();
-        vp.src_y = viewOriginY();
-        vp.zoom = m_zoom;
-        of_bgra_color_t bg{};
-        if (m_darkTheme) bg = of_bgra_color_t{24, 20, 18, 255};
-        else bg = of_bgra_color_t{245, 247, 250, 255};
-        vp.bg_color = bg;
-        return vp;
-    }
-    of_wipe_spec_t wipeSpec() const {
-        of_wipe_spec_t wp{};
-        wp.struct_size = static_cast<uint32_t>(sizeof(wp));
-        wp.orientation = m_orientation == 1 ? OF_WIPE_HORIZONTAL : OF_WIPE_VERTICAL;
-        wp.peek = OF_WIPE_PEEK_NONE;
-        wp.divider_thickness = 2;
-        wp.split_pos = m_wipeSplit;
-        wp.divider_color = {0xED, 0x80, 0x2F, 255};
-        return wp;
-    }
-    void convertToRgba(int vw, int vh) {
-        const size_t count = static_cast<size_t>(vw) * static_cast<size_t>(vh);
-        for (size_t i = 0; i < count; ++i) {
-            const uint8_t* src = m_buffer.data() + i * 4u;
-            uint8_t* dst = reinterpret_cast<uint8_t*>(m_rgba.data()) + i * 4u;
-            dst[0] = src[2];
-            dst[1] = src[1];
-            dst[2] = src[0];
-            dst[3] = src[3];
-        }
-    }
-
-    of_session_t* m_session = nullptr;
-    bool m_hasOutput = false;
-    bool m_wipeEnabled = false;
-    bool m_sourcePreview = false;
-    int m_outputW = 0;
-    int m_outputH = 0;
-    int m_frameCount = 0;
-    int m_wipeFrame = 0;
-    int m_orientation = 0;
-    double m_wipeSplit = 0.5;
-    double m_zoom = 1.0;
-    double m_srcX = 0.0;
-    double m_srcY = 0.0;
-    bool m_dragging = false;
-    bool m_cropActive = false;
-    bool m_cropSelecting = false;
-    bool m_selecting = false;
-    QRect m_crop;
-    QRectF m_selection;
-    QPointF m_selAnchor;
-    bool m_darkTheme = true;
-    QPointF m_dragAnchor;
-    std::vector<uint8_t> m_buffer;
-    QByteArray m_rgba;
-};
 
 class MainWindow final : public QMainWindow {
 public:
@@ -479,6 +115,15 @@ public:
         m_timer->setInterval(50);
         connect(m_timer, &QTimer::timeout, this, [this]() { pollState(); });
         m_timer->start();
+    }
+
+    ~MainWindow() override {
+        if (m_batchRunner) {
+            m_batchRunner->requestCancel();
+            m_batchRunner->wait();
+            delete m_batchRunner;
+            m_batchRunner = nullptr;
+        }
     }
 
     bool openPaths(const QStringList& paths) {
@@ -551,6 +196,7 @@ public:
                         + QString::fromUtf8(of_engine_version()));
         if (count > 0) m_stackList->setCurrentRow(0);
         updateWipeLabels();
+        updateBatchUi();
         return true;
     }
 
@@ -597,22 +243,28 @@ public:
         if (m_statusLabel) m_statusLabel->setText(QString("Crop cleared"));
     }
 
+    bool captureFuseOptions(of_fuse_options_t* opts) const {
+        if (!opts || of_fuse_options_init_defaults(opts) != OF_STATUS_OK) return false;
+        opts->method = static_cast<int32_t>(m_method->currentIndex());
+        opts->radius = m_radius->value();
+        opts->feather = m_feather->value();
+        opts->smoothing = m_smoothing->value();
+        opts->num_threads = m_threads->value();
+        opts->align_mode = static_cast<int32_t>(m_align->currentIndex());
+        const int exposure = m_exposure->currentIndex();
+        opts->flags = exposure == 1 ? OF_FUSE_FLAG_MATCH_EXPOSURE
+            : exposure == 2 ? OF_FUSE_FLAG_MATCH_EXPOSURE_RGB : OF_FUSE_FLAG_NONE;
+        return true;
+    }
+
     bool startRender() {
+        if (m_batchActive) return false;
         if (!m_session || m_frameCount < 2) {
             error(QString("Render"), QString("Open at least two TIFF frames."));
             return false;
         }
         of_fuse_options_t opts{};
-        if (of_fuse_options_init_defaults(&opts) != OF_STATUS_OK) return false;
-        opts.method = static_cast<int32_t>(m_method->currentIndex());
-        opts.radius = m_radius->value();
-        opts.feather = m_feather->value();
-        opts.smoothing = m_smoothing->value();
-        opts.num_threads = m_threads->value();
-        opts.align_mode = static_cast<int32_t>(m_align->currentIndex());
-        const int exposure = m_exposure->currentIndex();
-        opts.flags = exposure == 1 ? OF_FUSE_FLAG_MATCH_EXPOSURE
-            : exposure == 2 ? OF_FUSE_FLAG_MATCH_EXPOSURE_RGB : OF_FUSE_FLAG_NONE;
+        if (!captureFuseOptions(&opts)) return false;
         const of_status_t rc = of_session_start_render(m_session.get(), &opts);
         if (rc != OF_STATUS_OK) {
             error(QString("Render"), QString::fromUtf8(of_last_error_message()));
@@ -653,7 +305,7 @@ public:
     }
 
     void pollState() {
-        if (!m_session) return;
+        if (!m_session || m_batchActive) return;
         of_session_render_state_t state{};
         if (of_session_get_render_state(m_session.get(), &state) != OF_STATUS_OK) return;
         switch (state.state) {
@@ -1105,6 +757,7 @@ public:
     }
 
     void exportImage() {
+        if (m_batchActive) return;
         if (!m_outputReady) {
             error(QString("Export"), QString("Render a stack before exporting."));
             return;
@@ -1188,6 +841,269 @@ public:
         }
         m_statusLabel->setText(QString("Exported %1").arg(QFileInfo(absolute).fileName()));
         return true;
+    }
+
+    BatchJob makeBatchJob(const QStringList& inputs) const {
+        BatchJob job;
+        job.inputs = inputs;
+        job.format = m_format ? m_format->currentIndex() : 0;
+        job.quality = m_quality ? m_quality->value() : 90;
+        job.cropActive = m_cropActive && m_cropW > 0 && m_cropH > 0;
+        job.cropX = m_cropX;
+        job.cropY = m_cropY;
+        job.cropW = m_cropW;
+        job.cropH = m_cropH;
+        captureFuseOptions(&job.fuse);
+        return job;
+    }
+
+    QString batchInputSummary(const QStringList& inputs) const {
+        if (inputs.isEmpty()) return QString();
+        const QFileInfo first(inputs.first());
+        if (inputs.size() == 1) {
+            return first.isDir() ? QString("Folder %1").arg(first.fileName()) : first.fileName();
+        }
+        return QString("%1 +%2").arg(first.fileName()).arg(inputs.size() - 1);
+    }
+
+    bool addBatchInputs(const QStringList& inputs) {
+        if (m_batchActive || inputs.isEmpty()) return false;
+        BatchJob job = makeBatchJob(inputs);
+        if (job.fuse.struct_size != static_cast<uint32_t>(sizeof(job.fuse))) {
+            error(QString("Batch Queue"), QString("Could not initialize fusion parameters."));
+            return false;
+        }
+        const QString output = batch_default_output_path(inputs, m_batchOutputDir, job.format, m_batchJobs);
+        const QFileInfo outInfo(output);
+        if (!QDir().mkpath(outInfo.absolutePath())) {
+            error(QString("Batch Queue"),
+                  QString("Could not create output folder: %1").arg(outInfo.absolutePath()));
+            return false;
+        }
+        job.outputPath = outInfo.absoluteFilePath();
+        job.label = QString("%1 → %2").arg(batchInputSummary(inputs), outInfo.fileName());
+        m_batchJobs.append(job);
+        refreshBatchList();
+        return true;
+    }
+
+    bool addCurrentStackToBatch() {
+        if (m_batchActive) return false;
+        if (m_stackPaths.isEmpty() || m_frameCount < 2) {
+            error(QString("Batch Queue"), QString("Open at least two TIFF frames before adding a batch job."));
+            return false;
+        }
+        return addBatchInputs(m_stackPaths);
+    }
+
+    void addBatchFolder() {
+        if (m_batchActive) return;
+        const QString dir = QFileDialog::getExistingDirectory(this,
+            QString("Add Stack Folder to Batch Queue"),
+            m_lastOpenDir.isEmpty() ? QDir::homePath() : m_lastOpenDir);
+        if (dir.isEmpty()) return;
+        const QString absolute = QDir(dir).absolutePath();
+        if (addBatchInputs(QStringList() << absolute)) m_lastOpenDir = absolute;
+    }
+
+    void chooseBatchOutputDir() {
+        if (m_batchActive) return;
+        const QString dir = QFileDialog::getExistingDirectory(this, QString("Batch Output Folder"),
+            m_batchOutputDir.isEmpty()
+                ? (m_lastSaveDir.isEmpty() ? QDir::homePath() : m_lastSaveDir)
+                : m_batchOutputDir);
+        if (dir.isEmpty()) return;
+        m_batchOutputDir = QDir(dir).absolutePath();
+        updateBatchUi();
+    }
+
+    void resetBatchOutputDir() {
+        if (m_batchActive) return;
+        m_batchOutputDir.clear();
+        updateBatchUi();
+    }
+
+    void removeBatchJob() {
+        if (m_batchActive || !m_batchDialog) return;
+        const int row = m_batchDialog->currentRow();
+        if (row < 0 || row >= m_batchJobs.size()) return;
+        m_batchJobs.removeAt(row);
+        refreshBatchList();
+    }
+
+    void clearBatchQueue() {
+        if (m_batchActive) return;
+        m_batchJobs.clear();
+        refreshBatchList();
+    }
+
+    void openBatchDialog() {
+        if (!m_batchDialog) return;
+        m_batchDialog->show();
+        m_batchDialog->raise();
+        m_batchDialog->activateWindow();
+    }
+
+    void refreshBatchList() {
+        if (m_batchDialog) m_batchDialog->refresh(m_batchJobs);
+        updateBatchUi();
+    }
+
+    void updateBatchItem(int index) {
+        if (m_batchDialog) m_batchDialog->updateItem(index, m_batchJobs);
+    }
+
+    void updateBatchUi() {
+        if (m_batchDialog) {
+            m_batchDialog->updateState(m_batchActive,
+                !m_stackPaths.isEmpty() && m_frameCount >= 2, m_batchJobs, m_batchOutputDir);
+        }
+    }
+
+    bool startBatch() {
+        if (m_batchActive || !m_session || m_batchJobs.isEmpty()) return false;
+        if (m_batchRunner) {
+            if (m_batchRunner->isRunning()) return false;
+            m_batchRunner->wait();
+            delete m_batchRunner;
+            m_batchRunner = nullptr;
+        }
+        pollState();
+        of_session_render_state_t state{};
+        if (of_session_get_render_state(m_session.get(), &state) != OF_STATUS_OK
+                || state.state == OF_SESSION_STATE_RUNNING) {
+            error(QString("Batch Queue"),
+                  QString("Wait for the active render to finish or cancel it before starting a batch."));
+            return false;
+        }
+        for (BatchJob& job : m_batchJobs) {
+            job.status = BatchJobState::Queued;
+            job.message.clear();
+            job.elapsedMs = 0.0;
+            job.currentFrame = 0;
+            job.totalFrames = 0;
+        }
+        refreshBatchList();
+        m_batchActive = true;
+        m_timer->stop();
+        m_startButton->setEnabled(false);
+        m_cancelButton->setEnabled(false);
+        m_exportButton->setEnabled(false);
+        m_progress->setRange(0, std::max(1, static_cast<int>(m_batchJobs.size())));
+        m_progress->setValue(0);
+        m_batchRunner = new BatchWorker(m_batchJobs);
+        connect(m_batchRunner, &BatchWorker::jobStarted, this,
+                [this](int index) { onBatchJobStarted(index); });
+        connect(m_batchRunner, &BatchWorker::jobProgress, this,
+                [this](int index, int current, int total, const QString& stage) {
+                    onBatchJobProgress(index, current, total, stage);
+                });
+        connect(m_batchRunner, &BatchWorker::jobFinished, this,
+                [this](int index, int jobState, const QString& message, double elapsedMs) {
+                    onBatchJobFinished(index, jobState, message, elapsedMs);
+                });
+        connect(m_batchRunner, &BatchWorker::batchFinished, this,
+                [this](bool allCompleted, int completedCount, int failedCount, bool cancelled) {
+                    onBatchFinished(allCompleted, completedCount, failedCount, cancelled);
+                });
+        m_batchRunner->start();
+        updateBatchUi();
+        m_statusLabel->setText(QString("Batch — %1 job(s) queued").arg(m_batchJobs.size()));
+        return true;
+    }
+
+    void cancelBatch() {
+        if (!m_batchActive || !m_batchRunner) return;
+        m_batchRunner->requestCancel();
+        if (m_batchDialog) m_batchDialog->setCancelEnabled(false);
+        if (m_statusLabel) m_statusLabel->setText("Cancelling batch...");
+    }
+
+    void onBatchJobStarted(int index) {
+        if (index < 0 || index >= m_batchJobs.size()) return;
+        BatchJob& job = m_batchJobs[index];
+        job.status = BatchJobState::Running;
+        job.currentFrame = 0;
+        job.totalFrames = 0;
+        job.message.clear();
+        updateBatchItem(index);
+        if (m_statusLabel) {
+            m_statusLabel->setText(QString("Batch %1/%2 · %3")
+                .arg(index + 1).arg(m_batchJobs.size()).arg(job.label));
+        }
+    }
+
+    void onBatchJobProgress(int index, int current, int total, const QString& stage) {
+        if (index < 0 || index >= m_batchJobs.size()) return;
+        BatchJob& job = m_batchJobs[index];
+        job.currentFrame = current;
+        job.totalFrames = total;
+        updateBatchItem(index);
+        if (m_progress) {
+            const int span = std::max(1, total);
+            m_progress->setRange(0, span);
+            m_progress->setValue(std::clamp(current, 0, span));
+        }
+        if (m_statusLabel) {
+            m_statusLabel->setText(QString("Batch %1/%2 · %3 · %4/%5 · %6")
+                .arg(index + 1).arg(m_batchJobs.size()).arg(job.label)
+                .arg(current).arg(total).arg(stage));
+        }
+    }
+
+    void onBatchJobFinished(int index, int jobState, const QString& message, double elapsedMs) {
+        if (index < 0 || index >= m_batchJobs.size()) return;
+        BatchJob& job = m_batchJobs[index];
+        const int clamped = std::clamp(jobState,
+            static_cast<int>(BatchJobState::Queued), static_cast<int>(BatchJobState::Cancelled));
+        job.status = static_cast<BatchJobState>(clamped);
+        job.message = message;
+        job.elapsedMs = elapsedMs;
+        if (job.status == BatchJobState::Completed && job.totalFrames > 0) {
+            job.currentFrame = job.totalFrames;
+        }
+        updateBatchItem(index);
+    }
+
+    void onBatchFinished(bool allCompleted, int completedCount, int failedCount, bool cancelled) {
+        Q_UNUSED(allCompleted);
+        m_batchActive = false;
+        double totalMs = 0.0;
+        QString details;
+        for (const BatchJob& job : m_batchJobs) {
+            totalMs += job.elapsedMs;
+            if (job.status == BatchJobState::Failed && !job.message.isEmpty()) {
+                details += QString("%1: %2\n").arg(job.label, job.message);
+            }
+        }
+        QString summary;
+        if (cancelled) {
+            summary = QString("Batch cancelled — %1 done, %2 failed").arg(completedCount).arg(failedCount);
+        } else if (failedCount > 0) {
+            summary = QString("Batch finished — %1 done, %2 failed").arg(completedCount).arg(failedCount);
+        } else {
+            summary = QString("Batch finished — %1 job(s) exported").arg(completedCount);
+        }
+        summary += QString(" · %1 ms").arg(totalMs, 0, 'f', 0);
+        if (m_statusLabel) m_statusLabel->setText(summary);
+        if (m_startButton) m_startButton->setEnabled(m_frameCount >= 2);
+        if (m_cancelButton) m_cancelButton->setEnabled(false);
+        if (m_exportButton) m_exportButton->setEnabled(m_outputReady);
+        if (m_progress) {
+            if (m_outputReady) {
+                const int span = std::max(1, m_frameCount);
+                m_progress->setRange(0, span);
+                m_progress->setValue(span);
+            } else {
+                m_progress->setRange(0, 1);
+                m_progress->setValue(0);
+            }
+        }
+        updateBatchUi();
+        if (failedCount > 0 && !m_silent) {
+            QMessageBox::warning(this, QString("Batch Queue"),
+                details.trimmed().isEmpty() ? summary : summary + QString("\n\n") + details.trimmed());
+        }
     }
 
     void openFiles() {
@@ -1409,7 +1325,55 @@ public:
             QCoreApplication::exit(2);
             return true;
         }
-        std::printf("native-gui smoke ok frames=%d source=%u rgba=%u export=ok export_png=ok export_qt=ok project=ok crop=ok reset=ok%s\n",
+        const QString batchDir = QDir(QFileInfo(paths.at(0)).absolutePath())
+            .filePath(QFileInfo(paths.at(0)).fileName() + QString(".gui-smoke-batch"));
+        QDir(batchDir).removeRecursively();
+        bool batchOk = QDir().mkpath(batchDir);
+        m_batchOutputDir = batchDir;
+        m_format->setCurrentIndex(0);
+        batchOk = batchOk && addCurrentStackToBatch();
+        batchOk = batchOk && applyCropRect(cropX, cropY, cropW, cropH);
+        m_format->setCurrentIndex(1);
+        batchOk = batchOk && addCurrentStackToBatch();
+        m_format->setCurrentIndex(2);
+        batchOk = batchOk && addCurrentStackToBatch();
+        m_format->setCurrentIndex(0);
+        batchOk = batchOk && startBatch();
+        if (batchOk) {
+            QElapsedTimer batchTimer;
+            batchTimer.start();
+            while (m_batchActive && batchTimer.elapsed() < 120000) {
+                QCoreApplication::processEvents();
+                QThread::msleep(5);
+            }
+            QCoreApplication::processEvents();
+            batchOk = !m_batchActive && m_batchJobs.size() == 3;
+            for (int i = 0; batchOk && i < m_batchJobs.size(); ++i) {
+                batchOk = m_batchJobs.at(i).status == BatchJobState::Completed
+                    && QFileInfo::exists(m_batchJobs.at(i).outputPath);
+            }
+            if (batchOk) {
+                of_tiff_info_t batchInfo{};
+                const QByteArray batchTiff = m_batchJobs.at(0).outputPath.toUtf8();
+                QImageReader pngReader(m_batchJobs.at(1).outputPath);
+                QImageReader jpgReader(m_batchJobs.at(2).outputPath);
+                batchOk = of_inspect_tiff(batchTiff.constData(), &batchInfo) == OF_STATUS_OK
+                    && batchInfo.width == static_cast<uint32_t>(fullW)
+                    && batchInfo.height == static_cast<uint32_t>(fullH)
+                    && pngReader.canRead() && pngReader.size() == QSize(cropW, cropH)
+                    && jpgReader.canRead() && jpgReader.size() == QSize(cropW, cropH);
+            }
+        }
+        QDir(batchDir).removeRecursively();
+        m_batchOutputDir.clear();
+        clearCrop();
+        clearBatchQueue();
+        if (!batchOk) {
+            std::fprintf(stderr, "smoke: batch render/export queue failed\n");
+            QCoreApplication::exit(2);
+            return true;
+        }
+        std::printf("native-gui smoke ok frames=%d source=%u rgba=%u export=ok export_png=ok export_qt=ok project=ok crop=ok reset=ok batch=ok%s\n",
                     static_cast<int>(state.total_frames),
                     static_cast<unsigned>(sourceChecksum),
                     static_cast<unsigned>(checksum),
@@ -1819,6 +1783,9 @@ private:
         QAction* resetAction = new QAction(QString("Reset &Parameters"), this);
         connect(resetAction, &QAction::triggered, this, [this]() { resetParameters(); });
         renderMenu->addAction(resetAction);
+        QAction* batchAction = new QAction(QString("Batch &Queue..."), this);
+        connect(batchAction, &QAction::triggered, this, [this]() { openBatchDialog(); });
+        renderMenu->addAction(batchAction);
 
         QShortcut* openKeys = new QShortcut(QKeySequence("Ctrl+O"), this);
         connect(openKeys, &QShortcut::activated, this, [this]() { openFiles(); });
@@ -1850,6 +1817,19 @@ private:
         m_progress->setValue(0);
         m_progress->setTextVisible(false);
         statusBar()->addPermanentWidget(m_progress);
+
+        m_batchDialog = new BatchQueueDialog(this);
+        BatchQueueDialog::Callbacks batchCallbacks;
+        batchCallbacks.addStack = [this]() { addCurrentStackToBatch(); };
+        batchCallbacks.addFolder = [this]() { addBatchFolder(); };
+        batchCallbacks.remove = [this]() { removeBatchJob(); };
+        batchCallbacks.clear = [this]() { clearBatchQueue(); };
+        batchCallbacks.chooseOutput = [this]() { chooseBatchOutputDir(); };
+        batchCallbacks.defaultOutput = [this]() { resetBatchOutputDir(); };
+        batchCallbacks.run = [this]() { startBatch(); };
+        batchCallbacks.cancel = [this]() { cancelBatch(); };
+        m_batchDialog->setCallbacks(batchCallbacks);
+        updateBatchUi();
     }
 
     void toggleTheme() {
@@ -1938,6 +1918,11 @@ private:
     int m_cropH = 0;
     QAction* m_cropAction = nullptr;
     QAction* m_clearCropAction = nullptr;
+    BatchQueueDialog* m_batchDialog = nullptr;
+    QList<BatchJob> m_batchJobs;
+    BatchWorker* m_batchRunner = nullptr;
+    QString m_batchOutputDir;
+    bool m_batchActive = false;
 };
 
 int main(int argc, char** argv) {
@@ -1958,5 +1943,3 @@ int main(int argc, char** argv) {
     }
     return app.exec();
 }
-
-#include "native_gui_main.moc"
