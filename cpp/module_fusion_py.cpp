@@ -920,6 +920,30 @@ void of_pyr_pool_weight_2x2_py(ConstAnyCpuArray src_w, AnyCpuArray dst_w, int nu
     openfocus::of_pyr_pool_weight_2x2_cpp(sv, dv, num_threads);
 }
 
+void of_pyr_select_coarsest_py(
+    ConstAnyCpuArray coarse,
+    ConstAnyCpuArray w_prev,
+    AnyCpuArray coarsest,
+    AnyCpuArray coarsest_w,
+    bool is_first,
+    int num_threads
+) {
+    const auto cv = make_array_view(coarse);
+    const auto wv = make_array_view(w_prev);
+    const auto ov = make_array_view(coarsest);
+    const auto ow = make_array_view(coarsest_w);
+    if (cv.ndim != 3 || ov.ndim != 3 || wv.ndim != 2 || ow.ndim != 2
+            || cv.shape[0] != ov.shape[0] || cv.shape[1] != ov.shape[1] || cv.shape[2] != ov.shape[2]
+            || ow.shape[0] != cv.shape[0] || ow.shape[1] != cv.shape[1]
+            || !cv.is_float || cv.itemsize != 4 || !ov.is_float || ov.itemsize != 4
+            || !ow.is_float || ow.itemsize != 4
+            || !((wv.is_float && wv.itemsize == 4) || (!wv.is_float && wv.itemsize == 2))) {
+        throw std::invalid_argument("of_pyr_select_coarsest expects matching 3D f32 coarse planes and 2D u16/f32 weights");
+    }
+    nb::gil_scoped_release release;
+    openfocus::of_pyr_select_coarsest_cpp(cv, wv, ov, ow, is_first, num_threads);
+}
+
 void of_pyr_process_guided_level_f32_py(
     ConstAnyCpuArray fine,
     AnyCpuArray coarse,
@@ -1283,6 +1307,16 @@ void register_fusion_bindings(nb::module_& m) {
         &of_pyr_pool_weight_2x2_py,
         nb::arg("src_w"),
         nb::arg("dst_w"),
+        nb::arg("num_threads") = 1
+    );
+    m.def(
+        "of_pyr_select_coarsest",
+        &of_pyr_select_coarsest_py,
+        nb::arg("coarse"),
+        nb::arg("w_prev"),
+        nb::arg("coarsest"),
+        nb::arg("coarsest_w"),
+        nb::arg("is_first"),
         nb::arg("num_threads") = 1
     );
     m.def(
