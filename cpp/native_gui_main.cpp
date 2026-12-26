@@ -481,6 +481,18 @@ public:
         m_statusLabel->setText("Cancelling...");
     }
 
+    void resetParameters() {
+        m_method->setCurrentIndex(1);
+        m_radius->setValue(8);
+        m_feather->setValue(3);
+        m_smoothing->setValue(4.0);
+        m_align->setCurrentIndex(0);
+        m_exposure->setCurrentIndex(0);
+        m_threads->setValue(0);
+        m_format->setCurrentIndex(0);
+        m_statusLabel->setText("Parameters reset to defaults");
+    }
+
     void pollState() {
         if (!m_session) return;
         of_session_render_state_t state{};
@@ -763,6 +775,17 @@ public:
             }
             m_radius->setValue(originalRadius);
         }
+        m_method->setCurrentIndex(0);
+        m_radius->setValue(17);
+        resetParameters();
+        if (m_method->currentIndex() != 1 || m_radius->value() != 8
+                || m_feather->value() != 3 || m_align->currentIndex() != 0
+                || m_exposure->currentIndex() != 0 || m_threads->value() != 0
+                || m_format->currentIndex() != 0) {
+            std::fprintf(stderr, "smoke: reset parameters failed\n");
+            QCoreApplication::exit(2);
+            return true;
+        }
         QByteArray sourceRgba;
         quint32 sourceChecksum = 0;
         if (!m_canvas->renderSourceInto(320, 200, &sourceRgba, &sourceChecksum)) {
@@ -797,7 +820,7 @@ public:
         if (!saveProjectTo(projectPath)) { QCoreApplication::exit(2); return true; }
         if (!loadProjectFrom(projectPath)) { QCoreApplication::exit(2); return true; }
         QFile::remove(projectPath);
-        std::printf("native-gui smoke ok frames=%d source=%u rgba=%u export=ok export_png=ok project=ok%s\n",
+        std::printf("native-gui smoke ok frames=%d source=%u rgba=%u export=ok export_png=ok project=ok reset=ok%s\n",
                     static_cast<int>(state.total_frames),
                     static_cast<unsigned>(sourceChecksum),
                     static_cast<unsigned>(checksum),
@@ -1162,6 +1185,9 @@ private:
         QAction* wipeAction = new QAction(QString("&Toggle Wipe Compare"), this);
         connect(wipeAction, &QAction::triggered, this, [this]() { toggleWipe(); });
         renderMenu->addAction(wipeAction);
+        QAction* resetAction = new QAction(QString("Reset &Parameters"), this);
+        connect(resetAction, &QAction::triggered, this, [this]() { resetParameters(); });
+        renderMenu->addAction(resetAction);
 
         QShortcut* openKeys = new QShortcut(QKeySequence("Ctrl+O"), this);
         connect(openKeys, &QShortcut::activated, this, [this]() { openFiles(); });
