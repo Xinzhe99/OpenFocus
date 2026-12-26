@@ -1,4 +1,4 @@
-"""End-to-end tests for C++17 NativeSession, C11 ABI v1.5.0 (of_session_* & of_gpu_*)."""
+"""End-to-end tests for C++17 NativeSession, C11 ABI v1.6.0 (of_session_* & of_gpu_*)."""
 from __future__ import annotations
 
 import ctypes
@@ -335,7 +335,7 @@ int main(int argc, char** argv) {
         fprintf(stderr, "usage: c11_session_consumer <stack_dir> <out.tif>\n");
         return 2;
     }
-    if (strcmp(of_c_api_version(), "1.5.0") != 0) {
+    if (strcmp(of_c_api_version(), "1.6.0") != 0) {
         fprintf(stderr, "unexpected api version: %s\n", of_c_api_version());
         return 3;
     }
@@ -565,6 +565,10 @@ def test_session_project_roundtrip_preserves_stack_and_options(
     opts.num_threads = 2
     opts.flags = OF_FUSE_FLAG_MATCH_EXPOSURE
     opts.align_mode = OF_ALIGN_ECC
+    opts.reverse_order = 1
+    opts.base_frame_correct = 1
+    opts.sharpen_output = 1
+    opts.sharpen_strength = 77
 
     sess = session_api.of_session_create()
     assert sess is not None
@@ -606,6 +610,10 @@ def test_session_project_roundtrip_preserves_stack_and_options(
         assert restored.flags == opts.flags
         assert restored.align_mode == opts.align_mode
         assert restored.reserved_v11 == 0
+        assert restored.reverse_order == opts.reverse_order
+        assert restored.base_frame_correct == opts.base_frame_correct
+        assert restored.sharpen_output == opts.sharpen_output
+        assert restored.sharpen_strength == opts.sharpen_strength
 
         assert session_api.of_session_start_render(loaded, ctypes.byref(restored)) == OF_STATUS_OK
         assert session_api.of_session_wait_render(loaded, -1, ctypes.byref(rstate)) == OF_STATUS_OK

@@ -44,6 +44,7 @@ add_library(
   cpp/native_exposure.cpp
   cpp/native_openfocus_align.cpp
   cpp/native_session.cpp
+  cpp/native_session_project.cpp
   cpp/native_session_depth.cpp
   cpp/native_session_tones.cpp
   cpp/native_tiff_io.cpp
@@ -223,6 +224,8 @@ if(OPENFOCUS_BUILD_NATIVE_GUI)
     cpp/native_gui_profiles.hpp
     cpp/native_gui_project_guard.cpp
     cpp/native_gui_project_guard.hpp
+    cpp/native_gui_render_settings.cpp
+    cpp/native_gui_render_settings.hpp
     cpp/native_gui_scalebar.cpp
     cpp/native_gui_scalebar.hpp
     cpp/native_gui_tone.cpp

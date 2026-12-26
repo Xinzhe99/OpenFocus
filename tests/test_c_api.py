@@ -24,6 +24,7 @@ from core.canvas_engine import (
 )
 from fusion_methods.openfocus_a import openfocus_a_impl
 from fusion_methods.openfocus_bc import openfocus_b_impl, openfocus_c_impl
+from core.multi_focus_fusion import MultiFocusFusion
 from utils.image_utils import quantize_fuse_output
 
 
@@ -198,6 +199,20 @@ class OfFuseOptionsV10(ctypes.Structure):
     ]
 
 
+class OfFuseOptionsV15(ctypes.Structure):
+    _fields_ = [
+        ("struct_size", ctypes.c_uint32),
+        ("method", ctypes.c_int32),
+        ("radius", ctypes.c_int32),
+        ("feather", ctypes.c_int32),
+        ("smoothing", ctypes.c_double),
+        ("num_threads", ctypes.c_int32),
+        ("flags", ctypes.c_uint32),
+        ("align_mode", ctypes.c_int32),
+        ("reserved_v11", ctypes.c_uint32),
+    ]
+
+
 class OfFuseOptions(ctypes.Structure):
     _fields_ = [
         ("struct_size", ctypes.c_uint32),
@@ -209,6 +224,10 @@ class OfFuseOptions(ctypes.Structure):
         ("flags", ctypes.c_uint32),
         ("align_mode", ctypes.c_int32),
         ("reserved_v11", ctypes.c_uint32),
+        ("reverse_order", ctypes.c_int32),
+        ("base_frame_correct", ctypes.c_int32),
+        ("sharpen_output", ctypes.c_int32),
+        ("sharpen_strength", ctypes.c_int32),
     ]
 
 
@@ -538,6 +557,31 @@ def _run_python_reference(
     return np.ascontiguousarray(quantized[:, :, ::-1])
 
 
+def _run_python_render_reference(
+    rgb_frames: list[np.ndarray],
+    *,
+    reverse: bool,
+    base_frame_correct: bool,
+    sharpen_output: bool,
+    sharpen_strength: int,
+) -> np.ndarray:
+    fusion = MultiFocusFusion(
+        "openfocus_b",
+        use_gpu=False,
+        tile_enabled=False,
+        exposure_match=False,
+        base_frame="first" if base_frame_correct else "none",
+        sort_mode="desc" if reverse else "asc",
+    )
+    raw = fusion.fuse(
+        rgb_frames,
+        thread_count=2,
+        sharpen_output=sharpen_output,
+        sharpen_strength=sharpen_strength,
+    )
+    return np.ascontiguousarray(quantize_fuse_output(raw, rgb_frames[0].dtype == np.uint16))
+
+
 def _image_buffer_to_numpy(buf_ptr: ctypes.POINTER(OfImageBuffer)) -> np.ndarray:
     buf = buf_ptr.contents
     assert buf.channels == 3
@@ -774,11 +818,11 @@ int main(int argc, char** argv) {
     if (api_ver == NULL || eng_ver == NULL || simd == NULL) {
         return 3;
     }
-    if (strcmp(api_ver, "1.5.0") != 0) {
+    if (strcmp(api_ver, "1.6.0") != 0) {
         fprintf(stderr, "unexpected api version: %s\n", api_ver);
         return 4;
     }
-    if (sizeof(of_fuse_options_t) != 40u) {
+    if (sizeof(of_fuse_options_t) != 56u) {
         fprintf(stderr, "unexpected of_fuse_options_t size: %zu\n", sizeof(of_fuse_options_t));
         return 4;
     }
@@ -1006,7 +1050,7 @@ int main(int argc, char** argv) {
 
 
 def test_version_capabilities_and_cancel_token(c_api: ctypes.CDLL):
-    assert c_api.of_c_api_version().decode("utf-8") == "1.5.0"
+    assert c_api.of_c_api_version().decode("utf-8") == "1.6.0"
     assert c_api.of_engine_version().decode("utf-8") == APP_VERSION
     assert c_api.of_simd_isa_name().decode("utf-8") in {"AVX-512", "AVX2", "NEON", "Scalar"}
 
@@ -1356,7 +1400,8 @@ def _interior_psnr_mse(actual: np.ndarray, reference: np.ndarray, margin: int = 
 def test_v10_fuse_options_abi_backwards_compatibility(c_api: ctypes.CDLL, tmp_path: Path):
     """A binary compiled against C ABI 1.0.0 passes a 32-byte of_fuse_options_t and must keep working."""
     assert ctypes.sizeof(OfFuseOptionsV10) == 32
-    assert ctypes.sizeof(OfFuseOptions) == 40
+    assert ctypes.sizeof(OfFuseOptionsV15) == 40
+    assert ctypes.sizeof(OfFuseOptions) == 56
 
     frames = _make_synthetic_focus_stack(num_frames=3, height=64, width=80, dtype=np.dtype(np.uint8))
     paths = []
@@ -1381,11 +1426,34 @@ def test_v10_fuse_options_abi_backwards_compatibility(c_api: ctypes.CDLL, tmp_pa
     )
     assert st10 == OF_STATUS_OK, f"v1.0 struct failed: {c_api.of_last_error_message().decode()}"
 
+    v15 = OfFuseOptionsV15(
+        struct_size=ctypes.sizeof(OfFuseOptionsV15),
+        method=OF_METHOD_C,
+        radius=8,
+        feather=3,
+        smoothing=4.0,
+        num_threads=2,
+        flags=0,
+        align_mode=OF_ALIGN_NONE,
+        reserved_v11=0,
+    )
+    out_v15 = ctypes.POINTER(OfImageBuffer)()
+    st15 = c_api.of_fuse_tiff_stack(
+        c_paths, len(paths), ctypes.byref(v15), None, OF_PROGRESS_CB(0), None, ctypes.byref(out_v15)
+    )
+    assert st15 == OF_STATUS_OK, f"v1.5 struct failed: {c_api.of_last_error_message().decode()}"
+    try:
+        np.testing.assert_array_equal(_image_buffer_to_numpy(out_v10), _image_buffer_to_numpy(out_v15))
+    finally:
+        c_api.of_image_buffer_destroy(out_v15)
+
     v11 = OfFuseOptions()
     assert c_api.of_fuse_options_init_defaults(ctypes.byref(v11)) == OF_STATUS_OK
     v11.method = OF_METHOD_C
     v11.num_threads = 2
     assert v11.align_mode == OF_ALIGN_NONE
+    assert v11.reverse_order == 0 and v11.base_frame_correct == 0
+    assert v11.sharpen_output == 0 and v11.sharpen_strength == 100
     out_v11 = ctypes.POINTER(OfImageBuffer)()
     st11 = c_api.of_fuse_tiff_stack(
         c_paths, len(paths), ctypes.byref(v11), None, OF_PROGRESS_CB(0), None, ctypes.byref(out_v11)
@@ -1422,6 +1490,86 @@ def test_v10_fuse_options_abi_backwards_compatibility(c_api: ctypes.CDLL, tmp_pa
     assert c_api.of_fuse_tiff_stack(
         c_paths, len(paths), ctypes.byref(v11), None, OF_PROGRESS_CB(0), None, ctypes.byref(bad_out)
     ) == OF_STATUS_UNSUPPORTED
+
+
+@pytest.mark.parametrize("dtype", [np.uint8, np.uint16], ids=["u8", "u16"])
+def test_fuse_tiff_stack_render_options_parity(c_api: ctypes.CDLL, tmp_path: Path, dtype):
+    """Reverse, base-frame correction and output sharpening match Python within 2 LSBs.
+
+    Base-frame correction blurs the quantized public frame, so its parity tolerance is
+    documented as max 2 LSBs instead of bit-exact equality.
+    """
+    frames = _make_synthetic_focus_stack(num_frames=4, height=80, width=96, dtype=np.dtype(dtype))
+    frame_paths: list[Path] = []
+    for idx, frame in enumerate(frames):
+        p = tmp_path / f"opts_{dtype.__name__}_{idx}.tif"
+        tifffile.imwrite(p, frame, photometric="rgb", compression=None)
+        frame_paths.append(p)
+    c_paths, _keep = _make_c_paths(frame_paths)
+    combos = (
+        (True, False, False, 100),
+        (False, True, False, 100),
+        (False, False, True, 123),
+        (True, True, True, 60),
+    )
+    outputs = []
+    for reverse, base, sharpen, strength in combos:
+        opts = OfFuseOptions()
+        assert c_api.of_fuse_options_init_defaults(ctypes.byref(opts)) == OF_STATUS_OK
+        opts.method = OF_METHOD_B
+        opts.radius = 8
+        opts.feather = 3
+        opts.smoothing = 4.0
+        opts.num_threads = 2
+        opts.reverse_order = int(reverse)
+        opts.base_frame_correct = int(base)
+        opts.sharpen_output = int(sharpen)
+        opts.sharpen_strength = strength
+        out_ptr = ctypes.POINTER(OfImageBuffer)()
+        status = c_api.of_fuse_tiff_stack(
+            c_paths, len(frame_paths), ctypes.byref(opts), None, OF_PROGRESS_CB(0), None, ctypes.byref(out_ptr)
+        )
+        assert status == OF_STATUS_OK, c_api.of_last_error_message().decode()
+        try:
+            actual = _image_buffer_to_numpy(out_ptr)
+        finally:
+            c_api.of_image_buffer_destroy(out_ptr)
+        expected = _run_python_render_reference(
+            frames,
+            reverse=reverse,
+            base_frame_correct=base,
+            sharpen_output=sharpen,
+            sharpen_strength=strength,
+        )
+        assert actual.shape == expected.shape and actual.dtype == expected.dtype
+        max_diff = int(np.max(np.abs(actual.astype(np.int32) - expected.astype(np.int32))))
+        assert max_diff <= 2, f"{dtype.__name__} {reverse=} {base=} {sharpen=} max_diff={max_diff}"
+        outputs.append(actual)
+    assert not np.array_equal(outputs[0], outputs[1])
+
+
+def test_fuse_options_render_validation(c_api: ctypes.CDLL, tmp_path: Path):
+    frames = _make_synthetic_focus_stack(num_frames=2, height=32, width=32, dtype=np.dtype(np.uint8))
+    paths = []
+    for idx, frame in enumerate(frames):
+        p = tmp_path / f"val_{idx}.tif"
+        tifffile.imwrite(p, frame, photometric="rgb", compression=None)
+        paths.append(p)
+    c_paths, _keep = _make_c_paths(paths)
+    for field, value in (
+        ("sharpen_strength", 201),
+        ("sharpen_strength", -1),
+        ("reverse_order", 2),
+        ("base_frame_correct", -1),
+        ("sharpen_output", 2),
+    ):
+        opts = OfFuseOptions()
+        assert c_api.of_fuse_options_init_defaults(ctypes.byref(opts)) == OF_STATUS_OK
+        setattr(opts, field, value)
+        out_ptr = ctypes.POINTER(OfImageBuffer)()
+        assert c_api.of_fuse_tiff_stack(
+            c_paths, len(paths), ctypes.byref(opts), None, OF_PROGRESS_CB(0), None, ctypes.byref(out_ptr)
+        ) == OF_STATUS_INVALID_ARG, f"{field}={value} should be rejected"
 
 
 @pytest.mark.parametrize("method", [OF_METHOD_A, OF_METHOD_B, OF_METHOD_C])

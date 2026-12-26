@@ -22,7 +22,7 @@ struct ProfileValues {
     int radius = 8;
     int feather = 3;
     double smoothing = 4.0;
-    int align = 0;
+    int align = 2;
     int exposure = 0;
     int threads = 0;
     int format = 0;

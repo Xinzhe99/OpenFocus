@@ -3,6 +3,7 @@
 #include "native_ecc_align.hpp"
 #include "native_exposure.hpp"
 #include "native_openfocus_align.hpp"
+#include "compositing_kernels.hpp"
 #include "openfocus_a_weber.hpp"
 #include "openfocus_ab.hpp"
 #include "openfocus_c.hpp"
@@ -616,6 +617,14 @@ void validate_fuse_options(const FuseOptions& opts) {
         throw std::invalid_argument(
             "invalid align_mode (expected OF_ALIGN_NONE, OF_ALIGN_ECC, or OF_ALIGN_OPENFOCUS)");
     }
+    if ((opts.reverse_order != 0 && opts.reverse_order != 1)
+            || (opts.base_frame_correct != 0 && opts.base_frame_correct != 1)
+            || (opts.sharpen_output != 0 && opts.sharpen_output != 1)) {
+        throw std::invalid_argument("render flags must be 0 or 1");
+    }
+    if (opts.sharpen_strength < 0 || opts.sharpen_strength > 200) {
+        throw std::invalid_argument("sharpen_strength must be between 0 and 200");
+    }
 }
 
 bool natural_less(const std::string& a, const std::string& b) noexcept {
@@ -722,6 +731,213 @@ std::vector<std::string> expand_tiff_paths(const std::vector<std::string>& raw_i
     return expanded;
 }
 
+namespace {
+
+int reflect_border(int index, int size) {
+    if (size <= 1) return 0;
+    while (index < 0 || index >= size) {
+        if (index < 0) index = -index;
+        if (index >= size) index = 2 * size - 2 - index;
+    }
+    return index;
+}
+
+void gaussian_blur_rgb(std::vector<float>& image, int height, int width, float sigma) {
+    if (sigma <= 0.0f || height <= 0 || width <= 0) return;
+    const int radius = std::max(1, static_cast<int>(std::ceil(4.0f * sigma)));
+    std::vector<float> kernel(static_cast<size_t>(2 * radius + 1));
+    double total = 0.0;
+    for (int i = -radius; i <= radius; ++i) {
+        const double value = std::exp(-0.5 * std::pow(static_cast<double>(i) / sigma, 2.0));
+        kernel[static_cast<size_t>(i + radius)] = static_cast<float>(value);
+        total += value;
+    }
+    for (float& value : kernel) value = static_cast<float>(value / total);
+    std::vector<float> temp(image.size());
+    for (int y = 0; y < height; ++y) {
+        for (int x = 0; x < width; ++x) {
+            float sum[3] = {0.0f, 0.0f, 0.0f};
+            for (int i = -radius; i <= radius; ++i) {
+                const int sx = reflect_border(x + i, width);
+                const size_t src = (static_cast<size_t>(y) * width + sx) * 3u;
+                const float weight = kernel[static_cast<size_t>(i + radius)];
+                for (int c = 0; c < 3; ++c) sum[c] += image[src + c] * weight;
+            }
+            const size_t dst = (static_cast<size_t>(y) * width + x) * 3u;
+            for (int c = 0; c < 3; ++c) temp[dst + c] = sum[c];
+        }
+    }
+    for (int y = 0; y < height; ++y) {
+        for (int x = 0; x < width; ++x) {
+            float sum[3] = {0.0f, 0.0f, 0.0f};
+            for (int i = -radius; i <= radius; ++i) {
+                const int sy = reflect_border(y + i, height);
+                const size_t src = (static_cast<size_t>(sy) * width + x) * 3u;
+                const float weight = kernel[static_cast<size_t>(i + radius)];
+                for (int c = 0; c < 3; ++c) sum[c] += temp[src + c] * weight;
+            }
+            const size_t dst = (static_cast<size_t>(y) * width + x) * 3u;
+            for (int c = 0; c < 3; ++c) image[dst + c] = sum[c];
+        }
+    }
+}
+
+void area_resize_rgb(const std::vector<float>& src, int h, int w, std::vector<float>& dst,
+                     int oh, int ow) {
+    std::vector<float> horizontal(static_cast<size_t>(h) * ow * 3u, 0.0f);
+    for (int y = 0; y < h; ++y) {
+        for (int dx = 0; dx < ow; ++dx) {
+            const double sx0 = static_cast<double>(dx) * w / ow;
+            const double sx1 = static_cast<double>(dx + 1) * w / ow;
+            const double span = sx1 - sx0;
+            float sum[3] = {0.0f, 0.0f, 0.0f};
+            for (int sx = static_cast<int>(std::floor(sx0)); sx < static_cast<int>(std::ceil(sx1)); ++sx) {
+                const double overlap = std::min(sx1, static_cast<double>(sx + 1))
+                    - std::max(sx0, static_cast<double>(sx));
+                if (overlap <= 0.0) continue;
+                const size_t index = (static_cast<size_t>(y) * w + sx) * 3u;
+                for (int c = 0; c < 3; ++c) sum[c] += src[index + c] * static_cast<float>(overlap / span);
+            }
+            const size_t index = (static_cast<size_t>(y) * ow + dx) * 3u;
+            for (int c = 0; c < 3; ++c) horizontal[index + c] = sum[c];
+        }
+    }
+    dst.assign(static_cast<size_t>(oh) * ow * 3u, 0.0f);
+    for (int dy = 0; dy < oh; ++dy) {
+        const double sy0 = static_cast<double>(dy) * h / oh;
+        const double sy1 = static_cast<double>(dy + 1) * h / oh;
+        const double span = sy1 - sy0;
+        for (int x = 0; x < ow; ++x) {
+            float sum[3] = {0.0f, 0.0f, 0.0f};
+            for (int sy = static_cast<int>(std::floor(sy0)); sy < static_cast<int>(std::ceil(sy1)); ++sy) {
+                const double overlap = std::min(sy1, static_cast<double>(sy + 1))
+                    - std::max(sy0, static_cast<double>(sy));
+                if (overlap <= 0.0) continue;
+                const size_t index = (static_cast<size_t>(sy) * ow + x) * 3u;
+                for (int c = 0; c < 3; ++c) sum[c] += horizontal[index + c] * static_cast<float>(overlap / span);
+            }
+            const size_t index = (static_cast<size_t>(dy) * ow + x) * 3u;
+            for (int c = 0; c < 3; ++c) dst[index + c] = sum[c];
+        }
+    }
+}
+
+void bilinear_upsample_rgb(const std::vector<float>& src, int sh, int sw,
+                           std::vector<float>& dst, int dh, int dw) {
+    dst.assign(static_cast<size_t>(dh) * dw * 3u, 0.0f);
+    for (int y = 0; y < dh; ++y) {
+        const float fy = (static_cast<float>(y) + 0.5f) * sh / dh - 0.5f;
+        const int y0 = std::clamp(static_cast<int>(std::floor(fy)), 0, sh - 1);
+        const int y1 = std::clamp(y0 + 1, 0, sh - 1);
+        const float wy = std::clamp(fy - static_cast<float>(y0), 0.0f, 1.0f);
+        for (int x = 0; x < dw; ++x) {
+            const float fx = (static_cast<float>(x) + 0.5f) * sw / dw - 0.5f;
+            const int x0 = std::clamp(static_cast<int>(std::floor(fx)), 0, sw - 1);
+            const int x1 = std::clamp(x0 + 1, 0, sw - 1);
+            const float wx = std::clamp(fx - static_cast<float>(x0), 0.0f, 1.0f);
+            const size_t i00 = (static_cast<size_t>(y0) * sw + x0) * 3u;
+            const size_t i01 = (static_cast<size_t>(y0) * sw + x1) * 3u;
+            const size_t i10 = (static_cast<size_t>(y1) * sw + x0) * 3u;
+            const size_t i11 = (static_cast<size_t>(y1) * sw + x1) * 3u;
+            const size_t out = (static_cast<size_t>(y) * dw + x) * 3u;
+            for (int c = 0; c < 3; ++c) {
+                const float top = src[i00 + c] * (1.0f - wx) + src[i01 + c] * wx;
+                const float bottom = src[i10 + c] * (1.0f - wx) + src[i11 + c] * wx;
+                dst[out + c] = top * (1.0f - wy) + bottom * wy;
+            }
+        }
+    }
+}
+
+void apply_base_correction_output(
+        uint8_t* pixels, const TiffFrameSpec& base_spec, uint32_t width, uint32_t height,
+        uint16_t bits, const float* gains, int n_threads,
+        const std::function<bool()>& is_cancelled) {
+    if (!pixels || width == 0u || height == 0u) return;
+    const int itemsize = bits == 16u ? 2 : 1;
+    const size_t elem_count = static_cast<size_t>(width) * height * 3u;
+    std::vector<uint8_t> raw(elem_count * static_cast<size_t>(itemsize));
+    openfocus::read_rgb_tiff_into(
+        base_spec, raw.data(), raw.size(), itemsize,
+        static_cast<int64_t>(height), static_cast<int64_t>(width), n_threads, true);
+    if (check_cancelled(is_cancelled)) throw CancelledError();
+
+    std::vector<float> fused(elem_count);
+    std::vector<float> base(elem_count);
+    const float peak = bits == 16u ? 65535.0f : 255.0f;
+    const float to_255 = 255.0f / peak;
+    if (bits == 16u) {
+        const auto* raw16 = reinterpret_cast<const uint16_t*>(raw.data());
+        const auto* pix16 = reinterpret_cast<const uint16_t*>(pixels);
+        for (size_t i = 0; i < elem_count; ++i) {
+            fused[i] = static_cast<float>(pix16[i]) * to_255;
+            const float gain = gains ? gains[i % 3u] : 1.0f;
+            base[i] = std::clamp(static_cast<float>(raw16[i]) * to_255 * gain, 0.0f, 255.0f);
+        }
+    } else {
+        for (size_t i = 0; i < elem_count; ++i) {
+            fused[i] = static_cast<float>(pixels[i]);
+            const float gain = gains ? gains[i % 3u] : 1.0f;
+            base[i] = std::clamp(static_cast<float>(raw[i]) * gain, 0.0f, 255.0f);
+        }
+    }
+
+    const int w = static_cast<int>(width);
+    const int h = static_cast<int>(height);
+    std::vector<float> corrected = fused;
+    if (static_cast<int64_t>(w) * h < 65536) {
+        const std::vector<float> fused_original = fused;
+        gaussian_blur_rgb(fused, h, w, 32.0f);
+        gaussian_blur_rgb(base, h, w, 32.0f);
+        for (size_t i = 0; i < elem_count; ++i) {
+            corrected[i] = fused_original[i] + (base[i] - fused[i]);
+        }
+    } else {
+        const int sw = std::max(1, w / 8);
+        const int sh = std::max(1, h / 8);
+        std::vector<float> fused_small, base_small;
+        area_resize_rgb(fused, h, w, fused_small, sh, sw);
+        area_resize_rgb(base, h, w, base_small, sh, sw);
+        gaussian_blur_rgb(fused_small, sh, sw, 4.0f);
+        gaussian_blur_rgb(base_small, sh, sw, 4.0f);
+        std::vector<float> diff_small(fused_small.size());
+        for (size_t i = 0; i < fused_small.size(); ++i) diff_small[i] = base_small[i] - fused_small[i];
+        std::vector<float> diff;
+        bilinear_upsample_rgb(diff_small, sh, sw, diff, h, w);
+        corrected.assign(elem_count, 0.0f);
+        for (size_t i = 0; i < elem_count; ++i) corrected[i] = fused[i] + diff[i];
+    }
+    if (check_cancelled(is_cancelled)) throw CancelledError();
+    if (bits == 16u) {
+        auto* pix16 = reinterpret_cast<uint16_t*>(pixels);
+        for (size_t i = 0; i < elem_count; ++i) {
+            const float value = std::clamp(corrected[i], 0.0f, 255.0f);
+            pix16[i] = static_cast<uint16_t>(std::clamp<long>(std::lrint(value * (65535.0f / 255.0f)), 0, 65535));
+        }
+    } else {
+        for (size_t i = 0; i < elem_count; ++i) {
+            pixels[i] = static_cast<uint8_t>(std::clamp(corrected[i], 0.0f, 255.0f));
+        }
+    }
+}
+
+void apply_output_sharpen(uint8_t* pixels, uint32_t width, uint32_t height, uint16_t bits,
+                          int strength, int n_threads) {
+    if (!pixels || strength == 0) return;
+    const int itemsize = bits == 16u ? 2 : 1;
+    const size_t frame_bytes = static_cast<size_t>(width) * height * 3u * static_cast<size_t>(itemsize);
+    std::vector<uint8_t> dst(frame_bytes);
+    const int elem_kind = bits == 16u ? 1 : 0;
+    if (openfocus::of_unsharp_mask_sigma1(
+            pixels, dst.data(), static_cast<int>(height), static_cast<int>(width), 3,
+            elem_kind, static_cast<float>(strength) / 200.0f, n_threads) != 0) {
+        throw std::runtime_error("output sharpen kernel failed");
+    }
+    std::memcpy(pixels, dst.data(), frame_bytes);
+}
+
+}  // namespace
+
 OutputBuffer fuse_tiff_stack_specs(
     const std::vector<openfocus::TiffFrameSpec>& specs,
     uint32_t width,
@@ -745,6 +961,14 @@ OutputBuffer fuse_tiff_stack_specs(
     if (check_cancelled(is_cancelled)) {
         throw CancelledError();
     }
+
+    std::vector<TiffFrameSpec> reversed_specs;
+    const std::vector<TiffFrameSpec>* ordered = &specs;
+    if (opts.reverse_order != 0 && count > 1u) {
+        reversed_specs.assign(specs.rbegin(), specs.rend());
+        ordered = &reversed_specs;
+    }
+    const std::vector<TiffFrameSpec>& active_specs = *ordered;
 
     const int num_frames = static_cast<int>(count);
     const int itemsize = static_cast<int>(bits_per_sample / 8u);
@@ -791,7 +1015,7 @@ OutputBuffer fuse_tiff_stack_specs(
             emit_progress(on_progress, cur, tot, "align");
         };
         auto align_res = openfocus::native_align::solve_tiff_stack_ecc(
-            specs, itemsize, h, w, n_threads, align_cancel, align_progress,
+            active_specs, itemsize, h, w, n_threads, align_cancel, align_progress,
             want_exposure ? &collected_means : nullptr, exposure_rgb);
         if (align_res.cancelled || check_cancelled(is_cancelled)) {
             throw CancelledError();
@@ -806,7 +1030,7 @@ OutputBuffer fuse_tiff_stack_specs(
         };
         openfocus::native_align::NativeOpenFocusAlignOptions of_opts{};
         auto align_res = openfocus::native_align::solve_tiff_stack_openfocus(
-            specs, itemsize, h, w, n_threads, of_opts, align_cancel, align_progress,
+            active_specs, itemsize, h, w, n_threads, of_opts, align_cancel, align_progress,
             want_exposure ? &collected_means : nullptr, exposure_rgb);
         if (align_res.cancelled || check_cancelled(is_cancelled)) {
             throw CancelledError();
@@ -828,7 +1052,7 @@ OutputBuffer fuse_tiff_stack_specs(
                 emit_progress(on_progress, cur, tot, "exposure");
             };
             auto exp_res = openfocus::native_exposure::estimate_tiff_stack_exposure(
-                specs, itemsize, h, w, exposure_rgb, n_threads, exp_cancel, exp_progress);
+                active_specs, itemsize, h, w, exposure_rgb, n_threads, exp_cancel, exp_progress);
             if (exp_res.cancelled || check_cancelled(is_cancelled)) {
                 throw CancelledError();
             }
@@ -873,7 +1097,7 @@ OutputBuffer fuse_tiff_stack_specs(
 
         if (opts.method == static_cast<int32_t>(FuseMethod::OpenFocusA)) {
             const auto summary = openfocus::of_fuse_openfocus_a_tiff_ring_cpp(
-                specs.data(), itemsize, count, h, w,
+                active_specs.data(), itemsize, count, h, w,
                 minv.data(), gains.data(), wtab, out_ptr, h, w,
                 opts.radius, opts.smoothing,
                 conf.num_slots, conf.producer_workers, conf.fuse_threads,
@@ -886,7 +1110,7 @@ OutputBuffer fuse_tiff_stack_specs(
             }
         } else {
             const auto summary = openfocus::of_fuse_openfocus_c_tiff_ring_cpp(
-                specs.data(), itemsize, count, h, w,
+                active_specs.data(), itemsize, count, h, w,
                 minv.data(), gains.data(), wtab, out_ptr, nullptr, h, w,
                 opts.smoothing * 0.6,
                 conf.num_slots, conf.producer_workers, conf.fuse_threads,
@@ -910,7 +1134,7 @@ OutputBuffer fuse_tiff_stack_specs(
         }
     } else {
         fuse_openfocus_b_tiff_ring(
-            specs, itemsize, h, w, minv.data(), gains.data(), wtab,
+            active_specs, itemsize, h, w, minv.data(), gains.data(), wtab,
             any_non_identity_warp, any_non_unit_gain,
             opts.radius, opts.smoothing, opts.feather,
             n_threads, is_cancelled, on_progress, pixel_storage.get(),
@@ -923,6 +1147,18 @@ OutputBuffer fuse_tiff_stack_specs(
         }
     }
 
+    if (check_cancelled(is_cancelled)) {
+        throw CancelledError();
+    }
+    if (opts.base_frame_correct != 0 && !active_specs.empty()) {
+        apply_base_correction_output(
+            pixel_storage.get(), active_specs.front(), width, height, bits_per_sample,
+            want_exposure ? gains.data() : nullptr, n_threads, is_cancelled);
+    }
+    if (opts.sharpen_output != 0) {
+        apply_output_sharpen(pixel_storage.get(), width, height, bits_per_sample,
+                             opts.sharpen_strength, n_threads);
+    }
     if (check_cancelled(is_cancelled)) {
         throw CancelledError();
     }
@@ -1641,200 +1877,6 @@ void NativeSession::export_output_png(const std::string& output_path) const {
             out->bits_per_sample);
     } catch (const std::runtime_error& exc) {
         throw IoError(exc.what());
-    }
-}
-
-namespace {
-
-constexpr uintmax_t kMaxProjectFileBytes = 64u * 1024u * 1024u;
-
-std::string encode_project_path_hex(const std::string& path) {
-    static constexpr char kHex[] = "0123456789abcdef";
-    std::string out;
-    out.reserve(path.size() * 2u);
-    for (const unsigned char byte : path) {
-        out.push_back(kHex[byte >> 4]);
-        out.push_back(kHex[byte & 0x0fu]);
-    }
-    return out;
-}
-
-int project_hex_nibble(char ch) noexcept {
-    if (ch >= '0' && ch <= '9') {
-        return ch - '0';
-    }
-    if (ch >= 'a' && ch <= 'f') {
-        return ch - 'a' + 10;
-    }
-    if (ch >= 'A' && ch <= 'F') {
-        return ch - 'A' + 10;
-    }
-    return -1;
-}
-
-std::string decode_project_path_hex(const std::string& hex, const std::string& project_path) {
-    if (hex.empty() || (hex.size() % 2u) != 0u) {
-        throw IoError("Invalid project file '" + project_path + "': malformed frame path");
-    }
-    std::string path;
-    path.reserve(hex.size() / 2u);
-    for (size_t i = 0u; i < hex.size(); i += 2u) {
-        const int hi = project_hex_nibble(hex[i]);
-        const int lo = project_hex_nibble(hex[i + 1u]);
-        if (hi < 0 || lo < 0) {
-            throw IoError("Invalid project file '" + project_path + "': malformed frame path");
-        }
-        path.push_back(static_cast<char>((hi << 4) | lo));
-    }
-    return path;
-}
-
-}  // namespace
-
-void NativeSession::save_project(const std::string& output_path) const {
-    if (output_path.empty()) {
-        throw std::invalid_argument("output_path must be a non-empty string");
-    }
-    std::vector<std::string> paths;
-    FuseOptions opts{};
-    {
-        std::lock_guard<std::mutex> lock(mutex_);
-        paths = stack_paths_;
-        opts = project_options_;
-    }
-
-    std::ostringstream out;
-    out.imbue(std::locale::classic());
-    out << "OPENFOCUS_PROJECT 1\n";
-    out << "method " << opts.method << '\n';
-    out << "radius " << opts.radius << '\n';
-    out << "feather " << opts.feather << '\n';
-    out << "smoothing " << std::setprecision(17) << opts.smoothing << '\n';
-    out << "num_threads " << opts.num_threads << '\n';
-    out << "flags " << opts.flags << '\n';
-    out << "align_mode " << opts.align_mode << '\n';
-    out << "frames " << paths.size() << '\n';
-    for (const std::string& path : paths) {
-        out << "path " << encode_project_path_hex(path) << '\n';
-    }
-
-    try {
-        openfocus::native_cli::write_text_atomic(output_path, out.str());
-    } catch (const std::runtime_error& exc) {
-        throw IoError(exc.what());
-    }
-}
-
-void NativeSession::load_project(const std::string& input_path) {
-    if (input_path.empty()) {
-        throw std::invalid_argument("input_path must be a non-empty string");
-    }
-    std::error_code ec;
-    const std::filesystem::path path = std::filesystem::u8path(input_path);
-    if (!std::filesystem::exists(path, ec) || ec
-            || !std::filesystem::is_regular_file(path, ec) || ec) {
-        throw IoError("Project file not found: '" + input_path + "'");
-    }
-    const uintmax_t size = std::filesystem::file_size(path, ec);
-    if (ec) {
-        throw IoError("Cannot read project file '" + input_path + "': " + ec.message());
-    }
-    if (size > kMaxProjectFileBytes) {
-        throw IoError("Project file is too large: '" + input_path + "'");
-    }
-    std::ifstream file(path, std::ios::binary);
-    if (!file) {
-        throw IoError("Cannot open project file: '" + input_path + "'");
-    }
-    std::string text(static_cast<size_t>(size), '\0');
-    if (!text.empty()) {
-        file.read(text.data(), static_cast<std::streamsize>(text.size()));
-        if (!file) {
-            throw IoError("Failed reading project file: '" + input_path + "'");
-        }
-    }
-
-    std::istringstream in(text);
-    in.imbue(std::locale::classic());
-    auto fail = [&](const std::string& detail) {
-        return IoError("Invalid project file '" + input_path + "': " + detail);
-    };
-    auto require_key = [&](const char* expected) {
-        std::string key;
-        if (!(in >> key) || key != expected) {
-            throw fail(std::string("expected '") + expected + "'");
-        }
-    };
-    auto read_i32 = [&](const char* key) -> int32_t {
-        require_key(key);
-        long long value = 0;
-        if (!(in >> value)
-                || value < std::numeric_limits<int32_t>::min()
-                || value > std::numeric_limits<int32_t>::max()) {
-            throw fail(std::string("invalid ") + key);
-        }
-        return static_cast<int32_t>(value);
-    };
-    auto read_u32 = [&](const char* key) -> uint32_t {
-        require_key(key);
-        unsigned long long value = 0;
-        if (!(in >> value) || value > std::numeric_limits<uint32_t>::max()) {
-            throw fail(std::string("invalid ") + key);
-        }
-        return static_cast<uint32_t>(value);
-    };
-
-    std::string magic;
-    int version = 0;
-    if (!(in >> magic >> version) || magic != "OPENFOCUS_PROJECT" || version != 1) {
-        throw fail("unsupported header");
-    }
-
-    FuseOptions opts{};
-    opts.method = read_i32("method");
-    opts.radius = read_i32("radius");
-    opts.feather = read_i32("feather");
-    require_key("smoothing");
-    if (!(in >> opts.smoothing)) {
-        throw fail("invalid smoothing");
-    }
-    opts.num_threads = read_i32("num_threads");
-    opts.flags = read_u32("flags");
-    opts.align_mode = read_i32("align_mode");
-    const int32_t frame_count = read_i32("frames");
-    if (frame_count < 0 || frame_count > 65536) {
-        throw fail("frame count out of range");
-    }
-
-    std::vector<std::string> paths;
-    paths.reserve(static_cast<size_t>(frame_count));
-    for (int32_t i = 0; i < frame_count; ++i) {
-        require_key("path");
-        std::string hex;
-        if (!(in >> hex)) {
-            throw fail("missing frame path");
-        }
-        std::string decoded = decode_project_path_hex(hex, input_path);
-        if (decoded.empty() || decoded.find('\0') != std::string::npos) {
-            throw fail("invalid frame path");
-        }
-        paths.push_back(std::move(decoded));
-    }
-    std::string trailing;
-    if (in >> trailing) {
-        throw fail("unexpected trailing data");
-    }
-
-    try {
-        validate_fuse_options(opts);
-    } catch (const std::runtime_error& exc) {
-        throw fail(std::string("invalid render options: ") + exc.what());
-    }
-
-    set_stack_paths(paths);
-    {
-        std::lock_guard<std::mutex> lock(mutex_);
-        project_options_ = opts;
     }
 }
 

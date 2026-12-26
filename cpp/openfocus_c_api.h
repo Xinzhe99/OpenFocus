@@ -13,7 +13,7 @@
 #include <stdint.h>
 
 #define OF_C_API_VERSION_MAJOR 1
-#define OF_C_API_VERSION_MINOR 5
+#define OF_C_API_VERSION_MINOR 6
 #define OF_C_API_VERSION_PATCH 0
 
 #if defined(_WIN32) || defined(__CYGWIN__)
@@ -202,6 +202,11 @@ typedef struct of_fuse_options_t {
     /* Added in C ABI 1.1.0 (guarded by struct_size for 1.0.0 binary compatibility): */
     int32_t align_mode;   /* of_align_mode_t (default: OF_ALIGN_NONE) */
     uint32_t reserved_v11;/* Reserved padding for 8-byte alignment (must be 0) */
+    /* Added in C ABI 1.6.0 (guarded by struct_size; zero/false defaults for older callers): */
+    int32_t reverse_order;      /* 0 = asc (default), 1 = reverse frame order before stacking */
+    int32_t base_frame_correct; /* 0 = off (default), 1 = first-frame low-frequency correction */
+    int32_t sharpen_output;     /* 0 = off (default), 1 = apply output unsharp mask */
+    int32_t sharpen_strength;   /* 0..200 percent, default 100 (matches output_sharpen) */
 } of_fuse_options_t;
 
 /* Initializes *opts with ABI struct_size and default fusion parameters. */

@@ -135,7 +135,9 @@ openfocus::session::FuseOptions parse_c_fuse_options(
 ) {
     constexpr uint32_t kFuseOptionsV10Size =
         static_cast<uint32_t>(offsetof(of_fuse_options_t, align_mode));
-    constexpr uint32_t kFuseOptionsV11Size =
+    constexpr uint32_t kFuseOptionsV15Size =
+        static_cast<uint32_t>(offsetof(of_fuse_options_t, reverse_order));
+    constexpr uint32_t kFuseOptionsV16Size =
         static_cast<uint32_t>(sizeof(of_fuse_options_t));
 
     of_fuse_options_t effective{};
@@ -145,10 +147,13 @@ openfocus::session::FuseOptions parse_c_fuse_options(
         if (opts->struct_size == kFuseOptionsV10Size) {
             is_v10_caller = true;
             std::memcpy(&effective, opts, kFuseOptionsV10Size);
-            effective.struct_size = kFuseOptionsV11Size;
+            effective.struct_size = kFuseOptionsV16Size;
             effective.align_mode = OF_ALIGN_NONE;
             effective.reserved_v11 = 0u;
-        } else if (opts->struct_size == kFuseOptionsV11Size) {
+        } else if (opts->struct_size == kFuseOptionsV15Size) {
+            std::memcpy(&effective, opts, kFuseOptionsV15Size);
+            effective.struct_size = kFuseOptionsV16Size;
+        } else if (opts->struct_size == kFuseOptionsV16Size) {
             effective = *opts;
         } else {
             throw std::invalid_argument(
@@ -172,6 +177,10 @@ openfocus::session::FuseOptions parse_c_fuse_options(
     out.num_threads = effective.num_threads;
     out.flags = effective.flags;
     out.align_mode = effective.align_mode;
+    out.reverse_order = effective.reverse_order;
+    out.base_frame_correct = effective.base_frame_correct;
+    out.sharpen_output = effective.sharpen_output;
+    out.sharpen_strength = effective.sharpen_strength;
     openfocus::session::validate_fuse_options(out);
     return out;
 }
@@ -362,6 +371,10 @@ OF_API of_status_t of_fuse_options_init_defaults(of_fuse_options_t* opts) {
     opts->flags = 0u;
     opts->align_mode = OF_ALIGN_NONE;
     opts->reserved_v11 = 0u;
+    opts->reverse_order = 0;
+    opts->base_frame_correct = 0;
+    opts->sharpen_output = 0;
+    opts->sharpen_strength = 100;
     return OF_STATUS_OK;
 }
 

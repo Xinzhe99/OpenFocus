@@ -140,7 +140,7 @@ CASES = [
     ("snapshot_scale", _set(("frame_order", 0, "snapshot_scale"), 0.5), "snapshot_scale"),
     ("page", _set(("frame_order", 0, "page"), 1), "page"),
     ("source_px_um", _set(("source_px_um",), 0.25), "source_px_um"),
-    ("sharpen_strength", _set(("settings", "sharpen_strength"), 120), "sharpen_strength"),
+    ("sharpen_strength", _set(("settings", "sharpen_strength"), 201), "sharpen_strength"),
     ("defect_mask_sha256", _set(("settings", "defect_mask_sha256"), "a" * 64), "defect_mask_sha256"),
     ("exposure_reference_index", _set(("settings", "exposure_reference_index"), 0), "exposure_reference_index"),
     ("tile_enabled", _set(("settings", "tile_enabled"), False), "tile_enabled"),
@@ -176,6 +176,33 @@ def test_python_default_project_roundtrips_and_nondefault_field_is_rejected(
     result = _run_guard("validate", mutated_path)
     assert result.returncode == 1, result.stdout + result.stderr
     assert error_token in result.stdout, result.stdout
+
+
+def test_supported_render_settings_fields_roundtrip(tmp_path: Path):
+    project = _base_project(tmp_path)
+    project["settings"]["stack_reverse_order"] = True
+    project["settings"]["base_frame_correct"] = True
+    project["settings"]["sharpen_output"] = True
+    project["settings"]["sharpen_strength"] = 123
+    project["frame_order"] = [
+        {"source": 0, "name": "f00.tif"},
+        {"source": 1, "name": "f01.tif"},
+    ]
+    input_path = tmp_path / "supported.ofproj"
+    input_path.write_text(json.dumps(project), encoding="utf-8")
+    validated = _run_guard("validate", input_path)
+    assert validated.returncode == 0, validated.stdout + validated.stderr
+    saved_path = tmp_path / "supported-saved.ofproj"
+    saved = _run_guard("save-defaults", input_path, saved_path)
+    assert saved.returncode == 0, saved.stdout + saved.stderr
+    data = json.loads(saved_path.read_text(encoding="utf-8"))
+    assert data["settings"]["stack_reverse_order"] is True
+    assert data["settings"]["base_frame_correct"] is True
+    assert data["settings"]["sharpen_output"] is True
+    assert data["settings"]["sharpen_strength"] == 123
+    assert _run_guard("validate", saved_path).returncode == 0
+    ok, error, _ = validate_project(str(saved_path), require_sources=True)
+    assert ok, error
 
 
 def test_native_save_defaults_validate_with_python(tmp_path: Path):
@@ -224,6 +251,9 @@ def test_native_save_defaults_validate_with_python(tmp_path: Path):
     assert saved_settings["reg_downscale_width"] == 1024
     assert saved_settings["ai_batch_size"] == 2
     assert saved_settings["current_index"] == -1
+    assert saved_settings["stack_reverse_order"] is False
+    assert saved_settings["base_frame_correct"] is False
+    assert saved_settings["sharpen_output"] is False
     assert saved_settings["brightness_by_method"] == {"base_correct": {}, "exposure_match": {}}
     assert saved_settings["registration_parameters"] == _default_registrations()
     assert saved_settings["native_gui_tone"] == {"version": 1}
