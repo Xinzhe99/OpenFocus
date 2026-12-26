@@ -24,6 +24,8 @@
 #include <QPoint>
 #include <QPointF>
 #include <QRect>
+#include <QRectF>
+#include <QPen>
 #include <QSize>
 #include <QPixmap>
 #include <QScreen>
@@ -79,8 +81,10 @@
 #include <string>
 #include <vector>
 
+#include "native_gui_support.hpp"
 #include "openfocus_c_api.h"
 
+using namespace openfocus::native_gui;
 
 namespace {
 
@@ -88,74 +92,6 @@ struct SessionDeleter {
     void operator()(of_session_t* session) const noexcept { of_session_destroy(session); }
 };
 using SessionPtr = std::unique_ptr<of_session_t, SessionDeleter>;
-
-QString native_gui_settings_file() {
-    if (qEnvironmentVariableIsSet("OPENFOCUS_NATIVE_GUI_SETTINGS")) {
-        const QString dir = qEnvironmentVariable("OPENFOCUS_NATIVE_GUI_SETTINGS");
-        if (!dir.isEmpty()) {
-            QDir().mkpath(dir);
-            return QDir(dir).filePath("settings.ini");
-        }
-    }
-    const QString dataDirEnv = qEnvironmentVariable("OPENFOCUS_DATA_DIR");
-    if (!dataDirEnv.isEmpty()) {
-        const QString dir = QDir(QDir::cleanPath(dataDirEnv)).absolutePath();
-        QDir().mkpath(dir);
-        return QDir(dir).filePath("settings.ini");
-    }
-    const QString appDir = QCoreApplication::applicationDirPath();
-    for (const QString& base : {appDir, QDir::cleanPath(appDir + QString("/.."))}) {
-        if (!QFileInfo(QDir(base).filePath("OpenFocus.portable")).exists()) continue;
-        const QString dataDir = QDir(base).filePath("OpenFocusData");
-        if (!QDir().mkpath(dataDir)) continue;
-        QFile probe(QDir(dataDir).filePath(".write_test"));
-        if (!probe.open(QIODevice::WriteOnly)) continue;
-        probe.write("ok");
-        probe.close();
-        probe.remove();
-        return QDir(dataDir).filePath("settings.ini");
-    }
-    return QString();
-}
-
-QString fusion_method_name(int index) {
-    switch (index) {
-        case 0: return QString("openfocus_a");
-        case 1: return QString("openfocus_b");
-        case 2: return QString("openfocus_c");
-        default: return QString();
-    }
-}
-
-int fusion_method_index(const QString& name) {
-    if (name == QString("openfocus_a")) return 0;
-    if (name == QString("openfocus_b")) return 1;
-    if (name == QString("openfocus_c")) return 2;
-    return -1;
-}
-
-QString alignment_method_name(int index) {
-    if (index == 1) return QString("ecc");
-    if (index == 2) return QString("openfocus");
-    return QString("none");
-}
-
-int alignment_method_index(const QString& name) {
-    if (name == QString("none")) return 0;
-    if (name == QString("ecc")) return 1;
-    if (name == QString("openfocus")) return 2;
-    return -1;
-}
-
-std::vector<const char*> utf8_pointers(const QStringList& items, std::vector<QByteArray>& storage) {
-    storage.clear();
-    storage.reserve(items.size());
-    for (const QString& item : items) storage.push_back(item.toUtf8());
-    std::vector<const char*> pointers;
-    pointers.reserve(storage.size());
-    for (const QByteArray& encoded : storage) pointers.push_back(encoded.constData());
-    return pointers;
-}
 
 }  // namespace
 
@@ -177,7 +113,8 @@ public:
 
     QImage fullOutputImage() {
         if (!m_session || !m_hasOutput || m_outputW <= 0 || m_outputH <= 0) return {};
-        const int w = m_outputW, h = m_outputH;
+        const int w = viewWidth(), h = viewHeight();
+        if (w <= 0 || h <= 0) return {};
         std::vector<uint8_t> bgra;
         try {
             bgra.assign(static_cast<size_t>(w) * static_cast<size_t>(h) * 4u, 0u);
@@ -186,8 +123,8 @@ public:
         }
         of_viewport_spec_t vp = viewportSpec(w, h);
         vp.interp = OF_INTERP_NEAREST;
-        vp.src_x = 0.0;
-        vp.src_y = 0.0;
+        vp.src_x = m_cropActive ? static_cast<double>(m_crop.x()) : 0.0;
+        vp.src_y = m_cropActive ? static_cast<double>(m_crop.y()) : 0.0;
         vp.zoom = 1.0;
         if (of_session_render_output_viewport_bgra(m_session, bgra.data(), w, h,
                 static_cast<int64_t>(w) * 4, &vp, 0) != OF_STATUS_OK) {
@@ -198,6 +135,29 @@ public:
     }
     void setOutputDimensions(int width, int height) { m_outputW = width; m_outputH = height; }
     void setFrameCount(int count) { m_frameCount = count; }
+    void setCropRect(const QRect& rect) {
+        if (rect.isValid() && rect.width() > 0 && rect.height() > 0) {
+            m_cropActive = true;
+            m_crop = rect;
+        } else {
+            m_cropActive = false;
+            m_crop = QRect();
+        }
+        m_srcX = 0.0;
+        m_srcY = 0.0;
+        if (m_session && m_frameCount > 0) fitToWindow();
+        update();
+    }
+    void setCropSelecting(bool on) {
+        m_cropSelecting = on;
+        m_selecting = false;
+        m_selection = QRectF();
+        if (on) setCursor(Qt::CrossCursor);
+        else unsetCursor();
+        update();
+    }
+    int outputWidth() const { return m_outputW; }
+    int outputHeight() const { return m_outputH; }
     void setSourcePreviewEnabled(bool on) { m_sourcePreview = on; update(); }
     void setWipeEnabled(bool on) { m_wipeEnabled = on; update(); }
     void setWipeFrame(int frame) { m_wipeFrame = frame; update(); }
@@ -206,8 +166,10 @@ public:
 
     void fitToWindow() {
         if (!m_session || m_frameCount <= 0 || m_outputW <= 0 || m_outputH <= 0) return;
-        const double zoom = std::min(width() / static_cast<double>(m_outputW),
-                                     height() / static_cast<double>(m_outputH));
+        const int viewW = viewWidth(), viewH = viewHeight();
+        if (viewW <= 0 || viewH <= 0) return;
+        const double zoom = std::min(width() / static_cast<double>(viewW),
+                                     height() / static_cast<double>(viewH));
         if (!(zoom > 0.0) || !std::isfinite(zoom)) return;
         m_zoom = std::clamp(zoom, 0.05, 64.0);
         centerView();
@@ -236,6 +198,7 @@ public:
 
 signals:
     void filesDropped(const QStringList& paths);
+    void cropSelected(const QRectF& rect);
 
 protected:
     void paintEvent(QPaintEvent*) override {
@@ -257,6 +220,14 @@ protected:
             return;
         }
         painter.drawImage(QPoint(0, 0), image);
+        if (m_cropSelecting && !m_selection.isNull() && !m_selection.isEmpty()) {
+            const QRectF overlay(sourceToCanvas(m_selection.topLeft()),
+                                 sourceToCanvas(m_selection.bottomRight()));
+            painter.fillRect(overlay, QColor(47, 128, 237, 64));
+            painter.setPen(QPen(QColor(47, 128, 237), 2));
+            painter.setBrush(Qt::NoBrush);
+            painter.drawRect(overlay);
+        }
     }
 
     void wheelEvent(QWheelEvent* event) override {
@@ -277,12 +248,27 @@ protected:
 
     void mousePressEvent(QMouseEvent* event) override {
         if (!m_session || m_frameCount <= 0 || event->button() != Qt::LeftButton) { event->ignore(); return; }
+        if (m_cropSelecting) {
+            m_selecting = true;
+            m_selAnchor = clampToOutput(canvasToSource(event->position()));
+            m_selection = QRectF(m_selAnchor, m_selAnchor);
+            update();
+            event->accept();
+            return;
+        }
         m_dragging = true;
         m_dragAnchor = event->position();
         event->accept();
     }
 
     void mouseMoveEvent(QMouseEvent* event) override {
+        if (m_selecting) {
+            const QPointF point = clampToOutput(canvasToSource(event->position()));
+            m_selection = QRectF(m_selAnchor, point).normalized();
+            update();
+            event->accept();
+            return;
+        }
         if (!m_dragging) { event->ignore(); return; }
         const QPointF delta = event->position() - m_dragAnchor;
         m_dragAnchor = event->position();
@@ -294,11 +280,23 @@ protected:
     }
 
     void mouseReleaseEvent(QMouseEvent* event) override {
+        if (event->button() == Qt::LeftButton && m_selecting) {
+            m_selecting = false;
+            const QPointF point = clampToOutput(canvasToSource(event->position()));
+            m_selection = QRectF(m_selAnchor, point).normalized();
+            if (m_selection.width() >= 1.0 && m_selection.height() >= 1.0) {
+                emit cropSelected(m_selection);
+            }
+            update();
+            event->accept();
+            return;
+        }
         if (event->button() == Qt::LeftButton) { m_dragging = false; event->accept(); }
         else event->ignore();
     }
 
     void mouseDoubleClickEvent(QMouseEvent* event) override {
+        if (m_cropSelecting) { event->accept(); return; }
         if (event->button() == Qt::LeftButton) { fitToWindow(); event->accept(); }
         else event->ignore();
     }
@@ -345,13 +343,15 @@ private:
     bool renderIntoImpl(int vw, int vh, bool forceSource, QByteArray* out_rgba, quint32* out_checksum) {
         if (!m_session || m_frameCount <= 0 || m_outputW <= 0 || m_outputH <= 0
                 || vw <= 0 || vh <= 0) return false;
+        const int viewW = viewWidth(), viewH = viewHeight();
+        if (viewW <= 0 || viewH <= 0) return false;
         if (!forceSource && !m_sourcePreview && !m_hasOutput) return false;
-        const double zoom = std::min(vw / static_cast<double>(m_outputW),
-                                     vh / static_cast<double>(m_outputH));
+        const double zoom = std::min(vw / static_cast<double>(viewW),
+                                     vh / static_cast<double>(viewH));
         if (!(zoom > 0.0) || !std::isfinite(zoom)) return false;
         m_zoom = std::clamp(zoom, 0.05, 64.0);
-        m_srcX = (m_outputW - vw / m_zoom) / 2.0;
-        m_srcY = (m_outputH - vh / m_zoom) / 2.0;
+        m_srcX = (viewW - vw / m_zoom) / 2.0;
+        m_srcY = (viewH - vh / m_zoom) / 2.0;
         if (!prepareFrame(vw, vh, forceSource)) return false;
         *out_rgba = QByteArray(m_rgba.constData(), static_cast<qsizetype>(vw) * vh * 4);
         uint32_t hash = 2166136261u;
@@ -368,14 +368,29 @@ private:
         painter.setPen(QColor(125, 132, 145));
         painter.drawText(rect(), Qt::AlignCenter, message);
     }
+    int viewWidth() const { return m_cropActive ? m_crop.width() : m_outputW; }
+    int viewHeight() const { return m_cropActive ? m_crop.height() : m_outputH; }
+    double viewOriginX() const { return (m_cropActive ? static_cast<double>(m_crop.x()) : 0.0) + m_srcX; }
+    double viewOriginY() const { return (m_cropActive ? static_cast<double>(m_crop.y()) : 0.0) + m_srcY; }
+    QPointF canvasToSource(const QPointF& point) const {
+        return QPointF(viewOriginX() + point.x() / m_zoom, viewOriginY() + point.y() / m_zoom);
+    }
+    QPointF sourceToCanvas(const QPointF& point) const {
+        return QPointF((point.x() - viewOriginX()) * m_zoom, (point.y() - viewOriginY()) * m_zoom);
+    }
+    QPointF clampToOutput(QPointF point) const {
+        point.setX(std::clamp(point.x(), 0.0, static_cast<double>(std::max(0, m_outputW))));
+        point.setY(std::clamp(point.y(), 0.0, static_cast<double>(std::max(0, m_outputH))));
+        return point;
+    }
     void centerView() {
-        m_srcX = (m_outputW - width() / m_zoom) / 2.0;
-        m_srcY = (m_outputH - height() / m_zoom) / 2.0;
+        m_srcX = (viewWidth() - width() / m_zoom) / 2.0;
+        m_srcY = (viewHeight() - height() / m_zoom) / 2.0;
     }
     void clampView() {
-        if (m_outputW <= 0 || m_outputH <= 0 || !(m_zoom > 0.0)) return;
-        const double span_x = m_outputW - width() / m_zoom;
-        const double span_y = m_outputH - height() / m_zoom;
+        if (viewWidth() <= 0 || viewHeight() <= 0 || !(m_zoom > 0.0)) return;
+        const double span_x = viewWidth() - width() / m_zoom;
+        const double span_y = viewHeight() - height() / m_zoom;
         m_srcX = std::clamp(m_srcX, std::min(0.0, span_x), std::max(0.0, span_x));
         m_srcY = std::clamp(m_srcY, std::min(0.0, span_y), std::max(0.0, span_y));
     }
@@ -392,8 +407,8 @@ private:
         of_viewport_spec_t vp{};
         vp.struct_size = static_cast<uint32_t>(sizeof(vp));
         vp.interp = OF_INTERP_AUTO;
-        vp.src_x = m_srcX;
-        vp.src_y = m_srcY;
+        vp.src_x = viewOriginX();
+        vp.src_y = viewOriginY();
         vp.zoom = m_zoom;
         of_bgra_color_t bg{};
         if (m_darkTheme) bg = of_bgra_color_t{24, 20, 18, 255};
@@ -437,6 +452,12 @@ private:
     double m_srcX = 0.0;
     double m_srcY = 0.0;
     bool m_dragging = false;
+    bool m_cropActive = false;
+    bool m_cropSelecting = false;
+    bool m_selecting = false;
+    QRect m_crop;
+    QRectF m_selection;
+    QPointF m_selAnchor;
     bool m_darkTheme = true;
     QPointF m_dragAnchor;
     std::vector<uint8_t> m_buffer;
@@ -496,6 +517,15 @@ public:
         }
         m_canvas->setFrameCount(count);
         m_canvas->setOutputReady(false);
+        m_cropActive = false;
+        m_cropX = m_cropY = m_cropW = m_cropH = 0;
+        m_canvas->setCropRect(QRect());
+        m_canvas->setCropSelecting(false);
+        if (m_cropAction) {
+            m_cropAction->setChecked(false);
+            m_cropAction->setEnabled(count > 0);
+        }
+        if (m_clearCropAction) m_clearCropAction->setEnabled(false);
         if (count > 0 && m_canvas->isVisible()) m_canvas->fitToWindow();
         m_canvas->setWipeEnabled(m_wipeBox->isChecked());
         m_canvas->setWipeFrame(0);
@@ -522,6 +552,49 @@ public:
         if (count > 0) m_stackList->setCurrentRow(0);
         updateWipeLabels();
         return true;
+    }
+
+    bool applyCropRect(int x, int y, int width, int height) {
+        if (!m_canvas) return false;
+        const int ow = m_canvas->outputWidth();
+        const int oh = m_canvas->outputHeight();
+        if (ow <= 0 || oh <= 0 || x < 0 || y < 0 || width <= 0 || height <= 0
+                || x + width > ow || y + height > oh) {
+            return false;
+        }
+        const bool full = (x == 0 && y == 0 && width == ow && height == oh);
+        m_cropActive = !full;
+        if (full) {
+            m_cropX = m_cropY = m_cropW = m_cropH = 0;
+            m_canvas->setCropRect(QRect());
+        } else {
+            m_cropX = x;
+            m_cropY = y;
+            m_cropW = width;
+            m_cropH = height;
+            m_canvas->setCropRect(QRect(x, y, width, height));
+        }
+        m_canvas->setCropSelecting(false);
+        if (m_cropAction) m_cropAction->setChecked(false);
+        if (m_clearCropAction) m_clearCropAction->setEnabled(m_cropActive);
+        if (m_statusLabel) {
+            m_statusLabel->setText(m_cropActive
+                ? QString("Crop ROI %1×%2 at %3,%4").arg(width).arg(height).arg(x).arg(y)
+                : QString("Crop cleared"));
+        }
+        return true;
+    }
+
+    void clearCrop() {
+        if (m_canvas) {
+            m_canvas->setCropRect(QRect());
+            m_canvas->setCropSelecting(false);
+        }
+        m_cropActive = false;
+        m_cropX = m_cropY = m_cropW = m_cropH = 0;
+        if (m_cropAction) m_cropAction->setChecked(false);
+        if (m_clearCropAction) m_clearCropAction->setEnabled(false);
+        if (m_statusLabel) m_statusLabel->setText(QString("Crop cleared"));
     }
 
     bool startRender() {
@@ -575,6 +648,7 @@ public:
         m_threads->setValue(0);
         m_format->setCurrentIndex(0);
         m_quality->setValue(90);
+        clearCrop();
         m_statusLabel->setText("Parameters reset to defaults");
     }
 
@@ -709,6 +783,21 @@ public:
         root.insert(QString("scale_factor"), 1.0);
         root.insert(QString("linear_raw"), false);
         root.insert(QString("labels"), QJsonObject());
+        if (m_cropActive) {
+            QJsonObject roi;
+            roi.insert(QString("active"), true);
+            QJsonArray size;
+            size.append(m_canvas ? m_canvas->outputWidth() : 0);
+            size.append(m_canvas ? m_canvas->outputHeight() : 0);
+            QJsonArray rect;
+            rect.append(m_cropX);
+            rect.append(m_cropY);
+            rect.append(m_cropW);
+            rect.append(m_cropH);
+            roi.insert(QString("size"), size);
+            roi.insert(QString("rect"), rect);
+            root.insert(QString("roi_selection"), roi);
+        }
         root.insert(QString("source_transforms"), QJsonArray());
         root.insert(QString("unrecoverable_source_changes"), QJsonArray());
         root.insert(QString("settings"), settings);
@@ -835,9 +924,45 @@ public:
             error(QString("Open Project"), QString("Native GUI does not yet support scaled, transformed, or linear RAW projects."));
             return false;
         }
-        const QJsonObject roi = root.value(QString("roi_selection")).toObject();
-        if (roi.value(QString("active")).toBool(false) || root.contains(QString("alignment_roi"))) {
-            error(QString("Open Project"), QString("Native GUI does not yet support ROI or alignment-ROI projects."));
+        bool roiActive = false;
+        int roiFullW = 0, roiFullH = 0, roiX = 0, roiY = 0, roiW = 0, roiH = 0;
+        if (root.contains(QString("roi_selection"))) {
+            if (!root.value(QString("roi_selection")).isObject()) {
+                error(QString("Open Project"), QString("Project ROI data is malformed."));
+                return false;
+            }
+            const QJsonObject roi = root.value(QString("roi_selection")).toObject();
+            const QJsonValue activeValue = roi.value(QString("active"));
+            if (!activeValue.isUndefined() && !activeValue.isBool()) {
+                error(QString("Open Project"), QString("Project ROI active flag is malformed."));
+                return false;
+            }
+            if (activeValue.toBool(false)) {
+                const QJsonValue sizeValue = roi.value(QString("size"));
+                const QJsonValue rectValue = roi.value(QString("rect"));
+                const QJsonArray size = sizeValue.toArray();
+                const QJsonArray rect = rectValue.toArray();
+                auto readInt = [](const QJsonValue& value, int& out) {
+                    const double real = value.toDouble();
+                    if (!value.isDouble() || !std::isfinite(real) || std::floor(real) != real
+                            || real < -2147483647.0 || real > 2147483647.0) return false;
+                    out = static_cast<int>(real);
+                    return true;
+                };
+                if (!sizeValue.isArray() || !rectValue.isArray() || size.size() != 2 || rect.size() != 4
+                        || !readInt(size.at(0), roiFullW) || !readInt(size.at(1), roiFullH)
+                        || !readInt(rect.at(0), roiX) || !readInt(rect.at(1), roiY)
+                        || !readInt(rect.at(2), roiW) || !readInt(rect.at(3), roiH)
+                        || roiFullW <= 0 || roiFullH <= 0 || roiW <= 0 || roiH <= 0
+                        || roiX < 0 || roiY < 0 || roiX + roiW > roiFullW || roiY + roiH > roiFullH) {
+                    error(QString("Open Project"), QString("Project ROI selection is outside image bounds."));
+                    return false;
+                }
+                roiActive = true;
+            }
+        }
+        if (root.contains(QString("alignment_roi"))) {
+            error(QString("Open Project"), QString("Native GUI does not yet support alignment-ROI projects."));
             return false;
         }
         const QJsonObject labels = root.value(QString("labels")).toObject();
@@ -940,6 +1065,11 @@ public:
             error(QString("Open Project"), QString("Project contains no readable TIFF frames."));
             return false;
         }
+        if (roiActive && (roiFullW != m_canvas->outputWidth() || roiFullH != m_canvas->outputHeight()
+                || !applyCropRect(roiX, roiY, roiW, roiH))) {
+            error(QString("Open Project"), QString("Project ROI selection does not match the loaded image."));
+            return false;
+        }
         m_method->setCurrentIndex(methodIndex);
         m_radius->setValue(static_cast<int>(std::llround(radius)));
         m_feather->setValue(static_cast<int>(std::llround(feather)));
@@ -1010,9 +1140,14 @@ public:
             : suffix;
         if (effective == QString("tif") || effective == QString("tiff") || effective == QString("png")) {
             const QByteArray utf8 = absolute.toUtf8();
+            const bool cropped = m_cropActive && m_cropW > 0 && m_cropH > 0;
             const of_status_t rc = effective == QString("png")
-                ? of_session_export_output_png(m_session.get(), utf8.constData())
-                : of_session_export_output_tiff(m_session.get(), utf8.constData());
+                ? (cropped
+                    ? of_session_export_output_region_png(m_session.get(), m_cropX, m_cropY, m_cropW, m_cropH, utf8.constData())
+                    : of_session_export_output_png(m_session.get(), utf8.constData()))
+                : (cropped
+                    ? of_session_export_output_region_tiff(m_session.get(), m_cropX, m_cropY, m_cropW, m_cropH, utf8.constData())
+                    : of_session_export_output_tiff(m_session.get(), utf8.constData()));
             if (rc != OF_STATUS_OK) {
                 error(QString("Export failed"), QString::fromUtf8(of_last_error_message()));
                 return false;
@@ -1205,6 +1340,43 @@ public:
         const QString outPng = QFileInfo(paths.at(0)).absoluteFilePath() + ".gui-smoke.png";
         if (!exportTo(outPng)) { QCoreApplication::exit(2); return true; }
         QFile::remove(outPng);
+        const int fullW = m_canvas->outputWidth();
+        const int fullH = m_canvas->outputHeight();
+        if (fullW <= 0 || fullH <= 0) {
+            std::fprintf(stderr, "smoke: output dimensions unavailable\n");
+            QCoreApplication::exit(2);
+            return true;
+        }
+        const int cropW = std::max(1, fullW / 2);
+        const int cropH = std::max(1, fullH / 2);
+        const int cropX = std::min(1, fullW - cropW);
+        const int cropY = std::min(1, fullH - cropH);
+        if (!applyCropRect(cropX, cropY, cropW, cropH)) {
+            std::fprintf(stderr, "smoke: crop selection failed\n");
+            QCoreApplication::exit(2);
+            return true;
+        }
+        QByteArray cropRgba;
+        quint32 cropChecksum = 0;
+        if (!m_canvas->renderInto(320, 200, &cropRgba, &cropChecksum)
+                || !m_canvas->renderSourceInto(320, 200, &cropRgba, &cropChecksum)) {
+            std::fprintf(stderr, "smoke: cropped preview render failed\n");
+            QCoreApplication::exit(2);
+            return true;
+        }
+        const QString outCrop = QFileInfo(paths.at(0)).absoluteFilePath() + ".gui-smoke-crop.tif";
+        if (!exportTo(outCrop)) { QCoreApplication::exit(2); return true; }
+        of_tiff_info_t cropInfo{};
+        const QByteArray cropPathUtf8 = outCrop.toUtf8();
+        const bool cropExportOk = of_inspect_tiff(cropPathUtf8.constData(), &cropInfo) == OF_STATUS_OK
+            && cropInfo.width == static_cast<uint32_t>(cropW)
+            && cropInfo.height == static_cast<uint32_t>(cropH);
+        QFile::remove(outCrop);
+        if (!cropExportOk) {
+            std::fprintf(stderr, "smoke: cropped export dimensions mismatch\n");
+            QCoreApplication::exit(2);
+            return true;
+        }
         QStringList qtFormats;
         qtFormats << QString("jpg") << QString("bmp");
         if (QImageWriter::supportedImageFormats().contains("webp")) qtFormats << QString("webp");
@@ -1212,10 +1384,10 @@ public:
             const QString outQt = QFileInfo(paths.at(0)).absoluteFilePath() + ".gui-smoke." + suffix;
             if (!exportTo(outQt)) { QCoreApplication::exit(2); return true; }
             QImageReader reader(outQt);
-            const bool readable = reader.canRead();
+            const bool readable = reader.canRead() && reader.size() == QSize(cropW, cropH);
             QFile::remove(outQt);
             if (!readable) {
-                std::fprintf(stderr, "smoke: exported image did not decode: %s\n", qPrintable(suffix));
+                std::fprintf(stderr, "smoke: exported image did not decode at cropped dimensions: %s\n", qPrintable(suffix));
                 QCoreApplication::exit(2);
                 return true;
             }
@@ -1228,8 +1400,16 @@ public:
         }
         if (!saveProjectTo(projectPath)) { QCoreApplication::exit(2); return true; }
         if (!openDropped(QStringList() << projectPath)) { QCoreApplication::exit(2); return true; }
+        const bool cropRoundtrip = m_cropActive && m_cropX == cropX && m_cropY == cropY
+            && m_cropW == cropW && m_cropH == cropH;
+        clearCrop();
         if (!keepProject) QFile::remove(projectPath);
-        std::printf("native-gui smoke ok frames=%d source=%u rgba=%u export=ok export_png=ok export_qt=ok project=ok reset=ok%s\n",
+        if (!cropRoundtrip) {
+            std::fprintf(stderr, "smoke: crop project roundtrip failed\n");
+            QCoreApplication::exit(2);
+            return true;
+        }
+        std::printf("native-gui smoke ok frames=%d source=%u rgba=%u export=ok export_png=ok export_qt=ok project=ok crop=ok reset=ok%s\n",
                     static_cast<int>(state.total_frames),
                     static_cast<unsigned>(sourceChecksum),
                     static_cast<unsigned>(checksum),
@@ -1558,6 +1738,17 @@ private:
         m_canvas = new CanvasWidget(m_session.get(), central);
         connect(m_canvas, &CanvasWidget::filesDropped, this,
                 [this](const QStringList& paths) { openDropped(paths); });
+        connect(m_canvas, &CanvasWidget::cropSelected, this, [this](const QRectF& rect) {
+            if (!m_canvas) return;
+            const int ow = m_canvas->outputWidth(), oh = m_canvas->outputHeight();
+            const int x1 = std::clamp(qRound(rect.left()), 0, ow);
+            const int y1 = std::clamp(qRound(rect.top()), 0, oh);
+            const int x2 = std::clamp(qRound(rect.right()), 0, ow);
+            const int y2 = std::clamp(qRound(rect.bottom()), 0, oh);
+            if (x2 <= x1 || y2 <= y1 || !applyCropRect(x1, y1, x2 - x1, y2 - y1)) {
+                m_statusLabel->setText(QString("Crop selection ignored"));
+            }
+        });
         root->addWidget(side);
         root->addWidget(m_canvas, 1);
         setCentralWidget(central);
@@ -1599,6 +1790,17 @@ private:
         QAction* zoomOutAction = new QAction(QString("Zoom &Out"), this);
         connect(zoomOutAction, &QAction::triggered, this, [this]() { m_canvas->zoomBy(0.8); });
         viewMenu->addAction(zoomOutAction);
+        m_cropAction = new QAction(QString("Select Crop &ROI"), this);
+        m_cropAction->setCheckable(true);
+        m_cropAction->setEnabled(false);
+        connect(m_cropAction, &QAction::toggled, this, [this](bool on) {
+            if (m_canvas) m_canvas->setCropSelecting(on);
+        });
+        viewMenu->addAction(m_cropAction);
+        m_clearCropAction = new QAction(QString("&Clear Crop"), this);
+        m_clearCropAction->setEnabled(false);
+        connect(m_clearCropAction, &QAction::triggered, this, [this]() { clearCrop(); });
+        viewMenu->addAction(m_clearCropAction);
         viewMenu->addSeparator();
         QAction* themeAction = new QAction(QString("Toggle &Theme"), this);
         connect(themeAction, &QAction::triggered, this, [this]() { toggleTheme(); });
@@ -1729,13 +1931,20 @@ private:
     bool m_outputReady = false;
     int m_reportedState = -1;
     bool m_silent = false;
+    bool m_cropActive = false;
+    int m_cropX = 0;
+    int m_cropY = 0;
+    int m_cropW = 0;
+    int m_cropH = 0;
+    QAction* m_cropAction = nullptr;
+    QAction* m_clearCropAction = nullptr;
 };
 
 int main(int argc, char** argv) {
     QApplication app(argc, argv);
     QCoreApplication::setOrganizationName(QString("OpenFocus"));
     QCoreApplication::setApplicationName(QString("OpenFocus"));
-    MainWindow window(native_gui_settings_file());
+    MainWindow window(settings_file());
     const QStringList args = QCoreApplication::arguments();
     if (window.runSmoke(args) || window.runShot(args)) return 0;
     QStringList inputs;
