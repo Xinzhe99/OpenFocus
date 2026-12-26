@@ -642,6 +642,29 @@ OF_API of_status_t of_session_export_output_png(
 );
 
 /*
+ * Atomically exports a sub-rectangle (x, y, width, height) of the completed output
+ * as an uncompressed chunky RGB TIFF or RGB PNG, preserving 8/16-bit depth.
+ * Invalid or out-of-bounds regions leave session state and destination untouched.
+ */
+OF_API of_status_t of_session_export_output_region_tiff(
+    const of_session_t* session,
+    int32_t x,
+    int32_t y,
+    int32_t width,
+    int32_t height,
+    const char* output_path
+);
+
+OF_API of_status_t of_session_export_output_region_png(
+    const of_session_t* session,
+    int32_t x,
+    int32_t y,
+    int32_t width,
+    int32_t height,
+    const char* output_path
+);
+
+/*
  * Atomically saves the session's loaded stack paths and current render options
  * (defaults before first render, or last started render options) to a project file.
  */

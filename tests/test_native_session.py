@@ -182,6 +182,16 @@ def _bind_session_c_api(lib_path: Path) -> ctypes.CDLL:
     lib.of_session_export_output_png.argtypes = [ctypes.c_void_p, ctypes.c_char_p]
     lib.of_session_export_output_png.restype = ctypes.c_int
 
+    lib.of_session_export_output_region_tiff.argtypes = [
+        ctypes.c_void_p, ctypes.c_int32, ctypes.c_int32, ctypes.c_int32, ctypes.c_int32, ctypes.c_char_p
+    ]
+    lib.of_session_export_output_region_tiff.restype = ctypes.c_int
+
+    lib.of_session_export_output_region_png.argtypes = [
+        ctypes.c_void_p, ctypes.c_int32, ctypes.c_int32, ctypes.c_int32, ctypes.c_int32, ctypes.c_char_p
+    ]
+    lib.of_session_export_output_region_png.restype = ctypes.c_int
+
     lib.of_session_save_project.argtypes = [ctypes.c_void_p, ctypes.c_char_p]
     lib.of_session_save_project.restype = ctypes.c_int
 
@@ -678,6 +688,26 @@ def test_session_async_render_parity_vs_of_fuse_tiff_stack(
             assert np.array_equal(decoded, (expected >> 8).astype(np.uint8))
         else:
             assert np.array_equal(decoded, expected)
+        height, width = expected.shape[:2]
+        x, y = width // 4, height // 4
+        crop_w, crop_h = max(1, width // 2), max(1, height // 2)
+        out_crop_tif = tmp_path / f"session_crop_m{method}_{dtype.__name__}.tif"
+        assert session_api.of_session_export_output_region_tiff(
+            sess, x, y, crop_w, crop_h, os.fsencode(str(out_crop_tif))) == OF_STATUS_OK
+        assert np.array_equal(
+            tifffile.imread(out_crop_tif),
+            expected[y:y + crop_h, x:x + crop_w])
+        out_crop_png = tmp_path / f"session_crop_m{method}_{dtype.__name__}.png"
+        assert session_api.of_session_export_output_region_png(
+            sess, x, y, crop_w, crop_h, os.fsencode(str(out_crop_png))) == OF_STATUS_OK
+        assert session_api.of_session_export_output_region_tiff(
+            sess, width - 1, 0, 2, 1, os.fsencode(str(tmp_path / "bad_crop.tif"))
+        ) == OF_STATUS_INVALID_ARG
+        assert session_api.of_session_export_output_region_png(
+            sess, 0, 0, 0, 1, os.fsencode(str(tmp_path / "bad_crop.png"))
+        ) == OF_STATUS_INVALID_ARG
+        assert not (tmp_path / "bad_crop.tif").exists()
+        assert not (tmp_path / "bad_crop.png").exists()
     finally:
         session_api.of_session_destroy(sess)
 

@@ -366,6 +366,58 @@ OF_API of_status_t of_session_export_output_png(
     }
 }
 
+OF_API of_status_t of_session_export_output_region_tiff(
+    const of_session_t* session,
+    int32_t x,
+    int32_t y,
+    int32_t width,
+    int32_t height,
+    const char* output_path
+) {
+    clear_last_error();
+    if (session == nullptr) {
+        set_last_error("of_session_export_output_region_tiff: session must not be NULL");
+        return OF_STATUS_INVALID_ARG;
+    }
+    if (output_path == nullptr || output_path[0] == '\0') {
+        set_last_error("of_session_export_output_region_tiff: output_path must be a non-empty string");
+        return OF_STATUS_INVALID_ARG;
+    }
+    try {
+        session->impl.export_output_region_tiff(
+            std::string(output_path), x, y, width, height);
+        return OF_STATUS_OK;
+    } catch (...) {
+        return translate_current_exception(/*runtime_is_io=*/true);
+    }
+}
+
+OF_API of_status_t of_session_export_output_region_png(
+    const of_session_t* session,
+    int32_t x,
+    int32_t y,
+    int32_t width,
+    int32_t height,
+    const char* output_path
+) {
+    clear_last_error();
+    if (session == nullptr) {
+        set_last_error("of_session_export_output_region_png: session must not be NULL");
+        return OF_STATUS_INVALID_ARG;
+    }
+    if (output_path == nullptr || output_path[0] == '\0') {
+        set_last_error("of_session_export_output_region_png: output_path must be a non-empty string");
+        return OF_STATUS_INVALID_ARG;
+    }
+    try {
+        session->impl.export_output_region_png(
+            std::string(output_path), x, y, width, height);
+        return OF_STATUS_OK;
+    } catch (...) {
+        return translate_current_exception(/*runtime_is_io=*/true);
+    }
+}
+
 OF_API of_status_t of_session_save_project(
     const of_session_t* session,
     const char* output_path

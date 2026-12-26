@@ -1521,6 +1521,65 @@ void NativeSession::export_output_tiff(const std::string& output_path) const {
     }
 }
 
+void NativeSession::export_output_region_tiff(
+    const std::string& output_path, int32_t x, int32_t y, int32_t width, int32_t height) const {
+    export_output_region(output_path, x, y, width, height, false);
+}
+
+void NativeSession::export_output_region_png(
+    const std::string& output_path, int32_t x, int32_t y, int32_t width, int32_t height) const {
+    export_output_region(output_path, x, y, width, height, true);
+}
+
+void NativeSession::export_output_region(
+    const std::string& output_path, int32_t x, int32_t y, int32_t width, int32_t height,
+    bool as_png) const {
+    if (output_path.empty()) {
+        throw std::invalid_argument("output_path must be a non-empty string");
+    }
+    if (x < 0 || y < 0 || width <= 0 || height <= 0) {
+        throw std::invalid_argument("output region must have non-negative origin and positive dimensions");
+    }
+    std::shared_ptr<const OutputBuffer> out;
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        if (!output_buffer_ || !output_buffer_->data) {
+            throw std::invalid_argument("no completed render output available to export");
+        }
+        out = output_buffer_;
+    }
+    if (static_cast<uint64_t>(x) + static_cast<uint64_t>(width) > out->width
+            || static_cast<uint64_t>(y) + static_cast<uint64_t>(height) > out->height) {
+        throw std::invalid_argument("output region exceeds completed output bounds");
+    }
+    const size_t bytes_per_pixel = out->bits_per_sample == 16u ? 6u : 3u;
+    const size_t dst_row_bytes = static_cast<size_t>(width) * bytes_per_pixel;
+    const size_t src_stride = out->row_stride_bytes != 0u
+        ? out->row_stride_bytes : static_cast<size_t>(out->width) * bytes_per_pixel;
+    std::vector<uint8_t> cropped(static_cast<size_t>(height) * dst_row_bytes);
+    for (int32_t row = 0; row < height; ++row) {
+        const uint8_t* src = out->data.get()
+            + static_cast<size_t>(y + row) * src_stride
+            + static_cast<size_t>(x) * bytes_per_pixel;
+        std::memcpy(cropped.data() + static_cast<size_t>(row) * dst_row_bytes,
+                    src, dst_row_bytes);
+    }
+    try {
+        if (as_png) {
+            openfocus::native_cli::write_rgb_png_atomic(
+                output_path, cropped.data(), static_cast<uint32_t>(width),
+                static_cast<uint32_t>(height), out->bits_per_sample);
+        } else {
+            const std::string sw_tag = std::string("OpenFocus ") + OPENFOCUS_NATIVE_VERSION;
+            openfocus::native_cli::write_rgb_tiff_atomic(
+                output_path, cropped.data(), static_cast<uint32_t>(width),
+                static_cast<uint32_t>(height), out->bits_per_sample, sw_tag);
+        }
+    } catch (const std::runtime_error& exc) {
+        throw IoError(exc.what());
+    }
+}
+
 void NativeSession::export_output_png(const std::string& output_path) const {
     if (output_path.empty()) {
         throw std::invalid_argument("output_path must be a non-empty string");
