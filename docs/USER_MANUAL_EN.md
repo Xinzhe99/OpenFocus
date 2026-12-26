@@ -2151,6 +2151,12 @@ project `.ofproj` or recipe `.json` with project settings. Unknown fields,
 unsupported algorithms/options, malformed JSON, and non-default unsupported
 values are rejected with a clear localized error without changing current
 settings.
+Native text watermarks keep the legacy single-position mode by default and
+add an incremental **Tiled** mode with rotation angle −60..60° and
+sparse/standard/dense density, modeled on the Python watermark layout. Single
+mode with default angle 0 keeps existing bytes and legacy QSettings defaults;
+font families, custom positions, EXIF macros, copyright prefix/suffix, and
+source/registered scopes remain unsupported and are rejected fail-closed.
 `openfocus describe` and `version` need no input.
 The agent-facing workflow is documented in
 [AGENT_CONTROL_SPEC.md](./AGENT_CONTROL_SPEC.md) and

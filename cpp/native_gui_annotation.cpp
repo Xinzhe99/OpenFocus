@@ -36,6 +36,7 @@
 #include <QSettings>
 #include <QSignalBlocker>
 #include <QStringList>
+#include <QTransform>
 #include <QVBoxLayout>
 #include <QWidget>
 
@@ -57,6 +58,9 @@ constexpr double kMinAnnotationOpacity = 0.05;
 constexpr double kMaxAnnotationOpacity = 0.90;
 constexpr double kMinAnnotationSize = 1.0;
 constexpr double kMaxAnnotationSize = 12.0;
+constexpr double kMinAnnotationAngle = -60.0;
+constexpr double kMaxAnnotationAngle = 60.0;
+constexpr int kMaxAnnotationCells = 8000;
 constexpr int kMaxAnnotationUndo = 64;
 
 const QStringList& annotation_positions() {
@@ -74,6 +78,21 @@ bool valid_position(const QString& position) {
 
 bool valid_color(const QString& color) {
     return color == QStringLiteral("white") || color == QStringLiteral("black");
+}
+
+bool valid_mode(const QString& mode) {
+    return mode == QStringLiteral("single") || mode == QStringLiteral("tiled");
+}
+
+bool valid_density(const QString& density) {
+    return density == QStringLiteral("sparse") || density == QStringLiteral("standard")
+        || density == QStringLiteral("dense");
+}
+
+double density_gap(const QString& density) {
+    if (density == QStringLiteral("sparse")) return 1.900;
+    if (density == QStringLiteral("dense")) return 1.080;
+    return 1.400;
 }
 
 bool has_control_chars(const QString& text) {
@@ -138,11 +157,11 @@ QJsonObject style_to_project_json(const AnnotationSettings& settings) {
     style.insert(QStringLiteral("size_percent"), settings.sizePercent);
     style.insert(QStringLiteral("opacity"), settings.opacity);
     style.insert(QStringLiteral("color"), settings.color);
-    style.insert(QStringLiteral("angle"), 0.0);
-    style.insert(QStringLiteral("density"), QStringLiteral("standard"));
+    style.insert(QStringLiteral("angle"), settings.angle);
+    style.insert(QStringLiteral("density"), settings.density);
     style.insert(QStringLiteral("copyright_enabled"), false);
     style.insert(QStringLiteral("copyright_position"), QStringLiteral("prefix"));
-    style.insert(QStringLiteral("mode"), QStringLiteral("single"));
+    style.insert(QStringLiteral("mode"), settings.mode);
     style.insert(QStringLiteral("position"), settings.position);
     style.insert(QStringLiteral("custom_x"), 0.95);
     style.insert(QStringLiteral("custom_y"), 0.95);
@@ -157,6 +176,9 @@ QJsonObject preference_to_json(const AnnotationSettings& settings) {
     object.insert(QStringLiteral("opacity"), settings.opacity);
     object.insert(QStringLiteral("size_percent"), settings.sizePercent);
     object.insert(QStringLiteral("color"), settings.color);
+    object.insert(QStringLiteral("mode"), settings.mode);
+    object.insert(QStringLiteral("angle"), settings.angle);
+    object.insert(QStringLiteral("density"), settings.density);
     return object;
 }
 
@@ -188,6 +210,26 @@ AnnotationSettings preference_from_json(const QJsonObject& object, bool* valid) 
     }
     out.opacity = opacity;
     out.sizePercent = size;
+    if (object.contains(QStringLiteral("mode"))) {
+        if (!object.value(QStringLiteral("mode")).isString()
+                || !valid_mode(object.value(QStringLiteral("mode")).toString())) {
+            return default_annotation_settings();
+        }
+        out.mode = object.value(QStringLiteral("mode")).toString();
+    }
+    if (object.contains(QStringLiteral("angle"))) {
+        if (!parse_double_value(object.value(QStringLiteral("angle")), &out.angle)
+                || out.angle < kMinAnnotationAngle || out.angle > kMaxAnnotationAngle) {
+            return default_annotation_settings();
+        }
+    }
+    if (object.contains(QStringLiteral("density"))) {
+        if (!object.value(QStringLiteral("density")).isString()
+                || !valid_density(object.value(QStringLiteral("density")).toString())) {
+            return default_annotation_settings();
+        }
+        out.density = object.value(QStringLiteral("density")).toString();
+    }
     if (valid) *valid = true;
     return out;
 }
@@ -204,14 +246,21 @@ bool parse_active_style(const QJsonObject& style, AnnotationSettings* out, bool*
         if (unsupported && has_exif_macro(parsed.text)) *unsupported = true;
         return false;
     }
-    const QString mode = style.value(QStringLiteral("mode")).toString();
-    if (mode != QStringLiteral("single")) {
+    const QJsonValue modeValue = style.value(QStringLiteral("mode"));
+    parsed.mode = modeValue.isUndefined() ? QStringLiteral("single") : modeValue.toString();
+    if (!modeValue.isUndefined() && !modeValue.isString()) return false;
+    if (!valid_mode(parsed.mode)) {
         if (unsupported) *unsupported = true;
         return false;
     }
     const QString fontFamily = style.value(QStringLiteral("font_family")).toString();
     if (!fontFamily.isEmpty()) {
         if (unsupported) *unsupported = true;
+        return false;
+    }
+    if (style.contains(QStringLiteral("font_family"))
+            && !style.value(QStringLiteral("font_family")).isString()
+            && !style.value(QStringLiteral("font_family")).isNull()) {
         return false;
     }
     if (style.value(QStringLiteral("copyright_enabled")).toBool(false)) {
@@ -222,13 +271,41 @@ bool parse_active_style(const QJsonObject& style, AnnotationSettings* out, bool*
             && !style.value(QStringLiteral("copyright_enabled")).isBool()) {
         return false;
     }
-    double angle = 0.0;
-    if (style.contains(QStringLiteral("angle"))) {
-        if (!parse_double_value(style.value(QStringLiteral("angle")), &angle)) return false;
-        if (std::fabs(angle) > 1e-3) {
+    if (style.contains(QStringLiteral("copyright_position"))) {
+        const QJsonValue pos = style.value(QStringLiteral("copyright_position"));
+        if (!pos.isString() || pos.toString() != QStringLiteral("prefix")) {
             if (unsupported) *unsupported = true;
             return false;
         }
+    }
+    if (style.contains(QStringLiteral("custom_x"))) {
+        double customX = 0.95;
+        if (!parse_double_value(style.value(QStringLiteral("custom_x")), &customX)) return false;
+        if (std::fabs(customX - 0.95) > 1e-9) {
+            if (unsupported) *unsupported = true;
+            return false;
+        }
+    }
+    if (style.contains(QStringLiteral("custom_y"))) {
+        double customY = 0.95;
+        if (!parse_double_value(style.value(QStringLiteral("custom_y")), &customY)) return false;
+        if (std::fabs(customY - 0.95) > 1e-9) {
+            if (unsupported) *unsupported = true;
+            return false;
+        }
+    }
+    if (style.contains(QStringLiteral("angle"))) {
+        if (!parse_double_value(style.value(QStringLiteral("angle")), &parsed.angle)) return false;
+        if (parsed.angle < kMinAnnotationAngle || parsed.angle > kMaxAnnotationAngle) return false;
+    } else {
+        parsed.angle = 0.0;
+    }
+    if (style.contains(QStringLiteral("density"))) {
+        if (!style.value(QStringLiteral("density")).isString()) return false;
+        parsed.density = style.value(QStringLiteral("density")).toString();
+        if (!valid_density(parsed.density)) return false;
+    } else {
+        parsed.density = QStringLiteral("standard");
     }
     parsed.position = style.value(QStringLiteral("position")).toString(parsed.position);
     if (!valid_position(parsed.position)) {
@@ -327,6 +404,20 @@ bool parse_watermark_project(const QJsonObject& watermark, AnnotationSettings* o
     if (!valid_position(draft.position)) draft.position = QStringLiteral("bottom_right");
     draft.color = watermark.value(QStringLiteral("color")).toString(draft.color);
     if (!valid_color(draft.color)) draft.color = QStringLiteral("white");
+    if (watermark.contains(QStringLiteral("mode"))) {
+        const QString mode = watermark.value(QStringLiteral("mode")).toString();
+        if (valid_mode(mode)) draft.mode = mode;
+    }
+    if (watermark.contains(QStringLiteral("angle"))) {
+        double angle = 0.0;
+        if (parse_double_value(watermark.value(QStringLiteral("angle")), &angle)) {
+            draft.angle = std::clamp(angle, kMinAnnotationAngle, kMaxAnnotationAngle);
+        }
+    }
+    if (watermark.contains(QStringLiteral("density"))) {
+        const QString density = watermark.value(QStringLiteral("density")).toString();
+        if (valid_density(density)) draft.density = density;
+    }
     double opacity = 0.28;
     if (parse_double_value(watermark.value(QStringLiteral("opacity")), &opacity)) {
         draft.opacity = std::clamp(opacity, kMinAnnotationOpacity, kMaxAnnotationOpacity);
@@ -391,21 +482,29 @@ AnnotationSettings normalized_annotation_settings(const AnnotationSettings& sett
     if (out.text.trimmed().isEmpty()) out.text.clear();
     if (!valid_position(out.position)) out.position = QStringLiteral("bottom_right");
     if (!valid_color(out.color)) out.color = QStringLiteral("white");
+    if (!valid_mode(out.mode)) out.mode = QStringLiteral("single");
+    if (!valid_density(out.density)) out.density = QStringLiteral("standard");
     if (!std::isfinite(out.opacity)) out.opacity = 0.28;
     if (!std::isfinite(out.sizePercent)) out.sizePercent = 3.5;
+    if (!std::isfinite(out.angle)) out.angle = 0.0;
     out.opacity = std::clamp(out.opacity, kMinAnnotationOpacity, kMaxAnnotationOpacity);
     out.sizePercent = std::clamp(out.sizePercent, kMinAnnotationSize, kMaxAnnotationSize);
+    out.angle = std::clamp(out.angle, kMinAnnotationAngle, kMaxAnnotationAngle);
     return out;
 }
 
 bool same_annotation_settings(const AnnotationSettings& a, const AnnotationSettings& b) {
     return a.enabled == b.enabled && a.text == b.text && a.position == b.position
-        && a.opacity == b.opacity && a.sizePercent == b.sizePercent && a.color == b.color;
+        && a.opacity == b.opacity && a.sizePercent == b.sizePercent && a.color == b.color
+        && a.mode == b.mode && a.angle == b.angle && a.density == b.density;
 }
 
 bool annotation_active(const AnnotationSettings& settings) {
     return settings.enabled && !settings.text.trimmed().isEmpty()
-        && valid_position(settings.position) && valid_color(settings.color);
+        && valid_position(settings.position) && valid_color(settings.color)
+        && valid_mode(settings.mode) && valid_density(settings.density)
+        && std::isfinite(settings.angle) && settings.angle >= kMinAnnotationAngle
+        && settings.angle <= kMaxAnnotationAngle;
 }
 
 void paint_annotation_overlay(
@@ -425,24 +524,102 @@ void paint_annotation_overlay(
     path.addText(0.0, 0.0, font, cfg.text);
     const QRectF bounds = path.boundingRect();
     if (bounds.width() <= 0.0 || bounds.height() <= 0.0) return;
-    const QPointF topLeft = annotation_position_for(bounds, cfg.position, targetRect);
-    const QPainterPath placed = path.translated(
-        targetRect.left() + topLeft.x() - bounds.left(),
-        targetRect.top() + topLeft.y() - bounds.top());
     const bool whiteInk = cfg.color != QStringLiteral("black");
     const QColor ink = whiteInk ? QColor(255, 255, 255) : QColor(0, 0, 0);
     const QColor edge = whiteInk ? QColor(0, 0, 0) : QColor(255, 255, 255);
+    const QPen edgePen(edge, std::max(1.0, std::round(fontPx * 0.07)),
+                       Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin);
     painter.save();
     painter.setClipRect(targetRect);
     painter.setRenderHint(QPainter::Antialiasing, true);
     painter.setOpacity(cfg.opacity);
     painter.setBrush(Qt::NoBrush);
-    painter.setPen(QPen(edge, std::max(1.0, std::round(fontPx * 0.07)),
-                        Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin));
-    painter.drawPath(placed);
+    painter.setPen(edgePen);
+    if (cfg.mode == QStringLiteral("single") && cfg.angle == 0.0) {
+        // Legacy single-position path: keep the exact prior geometry/bytes.
+        const QPointF topLeft = annotation_position_for(bounds, cfg.position, targetRect);
+        const QPainterPath placed = path.translated(
+            targetRect.left() + topLeft.x() - bounds.left(),
+            targetRect.top() + topLeft.y() - bounds.top());
+        painter.drawPath(placed);
+        painter.setPen(Qt::NoPen);
+        painter.setBrush(ink);
+        painter.drawPath(placed);
+        painter.restore();
+        return;
+    }
+    QPainterPath local = path.translated(-bounds.left(), -bounds.top());
+    if (cfg.angle != 0.0) {
+        QTransform rotation;
+        rotation.rotate(cfg.angle);
+        local = rotation.map(local);
+        const QRectF rotated = local.boundingRect();
+        local = local.translated(-rotated.left(), -rotated.top());
+    }
+    const QRectF stampBounds = local.boundingRect();
+    if (stampBounds.width() <= 0.0 || stampBounds.height() <= 0.0) {
+        painter.restore();
+        return;
+    }
+    auto drawStamp = [&](const QPointF& topLeft) {
+        const QPainterPath placed = local.translated(topLeft.x(), topLeft.y());
+        painter.setPen(edgePen);
+        painter.setBrush(Qt::NoBrush);
+        painter.drawPath(placed);
+        painter.setPen(Qt::NoPen);
+        painter.setBrush(ink);
+        painter.drawPath(placed);
+    };
+    if (cfg.mode == QStringLiteral("single")) {
+        const QPointF topLeft = annotation_position_for(stampBounds, cfg.position, targetRect);
+        drawStamp(QPointF(targetRect.left() + topLeft.x(), targetRect.top() + topLeft.y()));
+        painter.restore();
+        return;
+    }
+    const double gap = density_gap(cfg.density);
+    const double stampW = stampBounds.width();
+    const double stampH = stampBounds.height();
+    const double rowPitch = std::max(stampH + 0.5, stampH * gap);
+    const double colPitch = std::max(stampW + 0.5, stampW * gap);
+    const double rad = cfg.angle * 3.14159265358979323846 / 180.0;
+    const double ux = std::cos(rad), uy = std::sin(rad);
+    const double vx = -std::sin(rad), vy = std::cos(rad);
+    const double w = targetRect.width();
+    const double h = targetRect.height();
+    const double radius = 0.5 * std::hypot(w, h);
+    const int nRows = static_cast<int>(std::ceil((radius + stampH) / rowPitch));
+    const int nCols = static_cast<int>(std::ceil((radius + stampW) / colPitch));
+    if (static_cast<long long>(2 * nRows + 1) * (2 * nCols + 1) > kMaxAnnotationCells) {
+        painter.restore();
+        return;
+    }
+    const double cx = targetRect.center().x();
+    const double cy = targetRect.center().y();
+    painter.setPen(edgePen);
+    painter.setBrush(Qt::NoBrush);
+    for (int row = -nRows; row <= nRows; ++row) {
+        for (int col = -nCols; col <= nCols; ++col) {
+            const double offsetCol = col + (row & 1) * 0.5;
+            const double cellX = cx + offsetCol * colPitch * ux + row * rowPitch * vx;
+            const double cellY = cy + offsetCol * colPitch * uy + row * rowPitch * vy;
+            const QRectF stampRect(cellX - stampW / 2.0, cellY - stampH / 2.0, stampW, stampH);
+            if (!stampRect.intersects(targetRect)) continue;
+            const QPainterPath placed = local.translated(stampRect.left(), stampRect.top());
+            painter.drawPath(placed);
+        }
+    }
     painter.setPen(Qt::NoPen);
     painter.setBrush(ink);
-    painter.drawPath(placed);
+    for (int row = -nRows; row <= nRows; ++row) {
+        for (int col = -nCols; col <= nCols; ++col) {
+            const double offsetCol = col + (row & 1) * 0.5;
+            const double cellX = cx + offsetCol * colPitch * ux + row * rowPitch * vx;
+            const double cellY = cy + offsetCol * colPitch * uy + row * rowPitch * vy;
+            const QRectF stampRect(cellX - stampW / 2.0, cellY - stampH / 2.0, stampW, stampH);
+            if (!stampRect.intersects(targetRect)) continue;
+            painter.drawPath(local.translated(stampRect.left(), stampRect.top()));
+        }
+    }
     painter.restore();
 }
 
@@ -577,6 +754,25 @@ public:
             m_position->addItem(QString::fromUtf8(item.label), QString::fromLatin1(item.key));
         }
         form->addRow(QStringLiteral("Position"), m_position);
+        m_mode = new QComboBox(this);
+        m_mode->setObjectName(QStringLiteral("annotationMode"));
+        m_mode->addItem(QStringLiteral("Single"), QStringLiteral("single"));
+        m_mode->addItem(QStringLiteral("Tiled"), QStringLiteral("tiled"));
+        form->addRow(QStringLiteral("Mode"), m_mode);
+        m_density = new QComboBox(this);
+        m_density->setObjectName(QStringLiteral("annotationDensity"));
+        m_density->addItem(QStringLiteral("Sparse"), QStringLiteral("sparse"));
+        m_density->addItem(QStringLiteral("Standard"), QStringLiteral("standard"));
+        m_density->addItem(QStringLiteral("Dense"), QStringLiteral("dense"));
+        form->addRow(QStringLiteral("Density"), m_density);
+        m_angle = new QDoubleSpinBox(this);
+        m_angle->setRange(kMinAnnotationAngle, kMaxAnnotationAngle);
+        m_angle->setDecimals(1);
+        m_angle->setSingleStep(1.0);
+        m_angle->setSuffix(QStringLiteral("°"));
+        m_angle->setKeyboardTracking(false);
+        m_angle->setObjectName(QStringLiteral("annotationAngle"));
+        form->addRow(QStringLiteral("Angle"), m_angle);
         m_opacity = new QDoubleSpinBox(this);
         m_opacity->setRange(5.0, 90.0);
         m_opacity->setDecimals(0);
@@ -632,6 +828,12 @@ public:
         connect(m_text, &QLineEdit::textChanged, this, [this](const QString&) { previewChanged(); });
         connect(m_position, QOverload<int>::of(&QComboBox::currentIndexChanged), this,
                 [this](int) { previewChanged(); });
+        connect(m_mode, QOverload<int>::of(&QComboBox::currentIndexChanged), this,
+                [this](int) { previewChanged(); });
+        connect(m_density, QOverload<int>::of(&QComboBox::currentIndexChanged), this,
+                [this](int) { previewChanged(); });
+        connect(m_angle, QOverload<double>::of(&QDoubleSpinBox::valueChanged), this,
+                [this](double) { previewChanged(); });
         connect(m_opacity, QOverload<double>::of(&QDoubleSpinBox::valueChanged), this,
                 [this](double) { previewChanged(); });
         connect(m_size, QOverload<double>::of(&QDoubleSpinBox::valueChanged), this,
@@ -652,6 +854,11 @@ public:
         m_text->setText(cfg.text);
         const int positionIndex = m_position->findData(cfg.position);
         m_position->setCurrentIndex(positionIndex >= 0 ? positionIndex : 0);
+        const int modeIndex = m_mode->findData(cfg.mode);
+        m_mode->setCurrentIndex(modeIndex >= 0 ? modeIndex : 0);
+        const int densityIndex = m_density->findData(cfg.density);
+        m_density->setCurrentIndex(densityIndex >= 0 ? densityIndex : 1);
+        m_angle->setValue(cfg.angle);
         m_opacity->setValue(std::round(cfg.opacity * 100.0));
         m_size->setValue(cfg.sizePercent);
         const int colorIndex = m_color->findData(cfg.color);
@@ -682,6 +889,9 @@ private:
         out.opacity = m_opacity->value() / 100.0;
         out.sizePercent = m_size->value();
         out.color = m_color->currentData().toString();
+        out.mode = m_mode->currentData().toString();
+        out.density = m_density->currentData().toString();
+        out.angle = m_angle->value();
         return normalized_annotation_settings(out);
     }
 
@@ -691,6 +901,11 @@ private:
         m_text->setText(cfg.text);
         const int positionIndex = m_position->findData(cfg.position);
         m_position->setCurrentIndex(positionIndex >= 0 ? positionIndex : 0);
+        const int modeIndex = m_mode->findData(cfg.mode);
+        m_mode->setCurrentIndex(modeIndex >= 0 ? modeIndex : 0);
+        const int densityIndex = m_density->findData(cfg.density);
+        m_density->setCurrentIndex(densityIndex >= 0 ? densityIndex : 1);
+        m_angle->setValue(cfg.angle);
         m_opacity->setValue(std::round(cfg.opacity * 100.0));
         m_size->setValue(cfg.sizePercent);
         const int colorIndex = m_color->findData(cfg.color);
@@ -758,6 +973,9 @@ private:
     QCheckBox* m_enabled = nullptr;
     QLineEdit* m_text = nullptr;
     QComboBox* m_position = nullptr;
+    QComboBox* m_mode = nullptr;
+    QComboBox* m_density = nullptr;
+    QDoubleSpinBox* m_angle = nullptr;
     QDoubleSpinBox* m_opacity = nullptr;
     QDoubleSpinBox* m_size = nullptr;
     QComboBox* m_color = nullptr;
@@ -1078,6 +1296,22 @@ void run_annotation_smoke_impl(
     }
     QFile::remove(iniPath);
 
+    {
+        const QString legacy = QStringLiteral(
+            "{\"enabled\":true,\"text\":\"Legacy\",\"position\":\"bottom_right\","
+            "\"opacity\":0.28,\"size_percent\":3.5,\"color\":\"white\"}");
+        set_annotation_settings(parent, default_annotation_settings());
+        restore_annotation_preference(parent, legacy);
+        const AnnotationSettings restored = annotation_snapshot(parent);
+        if (!restored.enabled || restored.text != QStringLiteral("Legacy")
+                || restored.mode != QStringLiteral("single") || restored.angle != 0.0
+                || restored.density != QStringLiteral("standard")) {
+            fail(QStringLiteral("legacy QSettings annotation defaults were not preserved"));
+            set_annotation_settings(parent, original);
+            return;
+        }
+    }
+
     set_annotation_settings(parent, test);
     QJsonObject projectSettings;
     store_annotation_project_settings(parent, &projectSettings);
@@ -1095,24 +1329,118 @@ void run_annotation_smoke_impl(
         set_annotation_settings(parent, original);
         return;
     }
+    AnnotationSettings tiled = test;
+    tiled.mode = QStringLiteral("tiled");
+    tiled.angle = -25.0;
+    tiled.density = QStringLiteral("dense");
+    const QString tilePng = basePath + QStringLiteral(".tile.png");
+    const QString tilePng2 = basePath + QStringLiteral(".tile2.png");
+    const QString tileAnglePng = basePath + QStringLiteral(".tile-angle.png");
+    safe_remove(tilePng);
+    safe_remove(tilePng2);
+    safe_remove(tileAnglePng);
+    set_annotation_settings(parent, tiled);
+    if (!exportFn(tilePng) || !exportFn(tilePng2)) {
+        fail(QStringLiteral("tiled watermark export failed"));
+        set_annotation_settings(parent, original);
+        return;
+    }
+    const QByteArray tileBytes = read_file_bytes(tilePng);
+    if (tileBytes.isEmpty() || tileBytes != read_file_bytes(tilePng2)) {
+        fail(QStringLiteral("tiled watermark export is not deterministic"));
+        set_annotation_settings(parent, original);
+        return;
+    }
+    const QImage singleImage = QImageReader(basePath + QStringLiteral(".on.png")).read();
+    const QImage tileImage = QImageReader(tilePng).read();
+    if (singleImage.isNull() || tileImage.isNull() || !image_differs(singleImage, tileImage)) {
+        fail(QStringLiteral("tiled watermark did not change pixels versus single mode"));
+        set_annotation_settings(parent, original);
+        return;
+    }
+    AnnotationSettings angled = tiled;
+    angled.angle = 20.0;
+    set_annotation_settings(parent, angled);
+    if (!exportFn(tileAnglePng) || tileBytes == read_file_bytes(tileAnglePng)) {
+        fail(QStringLiteral("watermark angle change did not change output"));
+        set_annotation_settings(parent, original);
+        return;
+    }
+    set_annotation_settings(parent, tiled);
+    {
+        QSettings settings(iniPath, QSettings::IniFormat);
+        settings.setValue(QStringLiteral("native-gui/annotation"), annotation_preference_string(parent));
+        settings.sync();
+    }
+    {
+        QSettings settings(iniPath, QSettings::IniFormat);
+        set_annotation_settings(parent, default_annotation_settings());
+        restore_annotation_preference(parent, settings.value(QStringLiteral("native-gui/annotation")).toString());
+        if (!same_annotation_settings(annotation_snapshot(parent), canonical_applied(tiled))) {
+            fail(QStringLiteral("tiled annotation preference did not roundtrip through QSettings"));
+            set_annotation_settings(parent, original);
+            return;
+        }
+    }
+    store_annotation_project_settings(parent, &projectSettings);
+    const QJsonObject tiledWatermark = projectSettings.value(QStringLiteral("watermark")).toObject();
+    set_annotation_settings(parent, default_annotation_settings());
+    if (!restore_annotation_project_settings(parent, tiledWatermark)
+            || !same_annotation_settings(annotation_snapshot(parent), canonical_applied(tiled))) {
+        fail(QStringLiteral("tiled watermark project did not roundtrip"));
+        set_annotation_settings(parent, original);
+        return;
+    }
+    BatchJob tiledSnapshot = batch_job_snapshot(
+        QStringList() << QStringLiteral("input.tif"), 0, 90, false, 0, 0, 0, 0,
+        of_fuse_options_t{}, of_tone_settings_t{}, canonical_applied(tiled));
+    if (!same_annotation_settings(tiledSnapshot.annotation, canonical_applied(tiled))) {
+        fail(QStringLiteral("tiled batch watermark snapshot did not roundtrip"));
+        set_annotation_settings(parent, original);
+        return;
+    }
+
     QJsonObject unsupported = watermark;
-    unsupported.insert(QStringLiteral("mode"), QStringLiteral("tiled"));
-    if (watermark.value(QStringLiteral("output")).isObject()) {
-        QJsonObject output = watermark.value(QStringLiteral("output")).toObject();
-        output.insert(QStringLiteral("mode"), QStringLiteral("tiled"));
+    if (unsupported.value(QStringLiteral("output")).isObject()) {
+        QJsonObject output = unsupported.value(QStringLiteral("output")).toObject();
+        output.insert(QStringLiteral("font_family"), QStringLiteral("Arial"));
         unsupported.insert(QStringLiteral("output"), output);
     }
     set_annotation_settings(parent, default_annotation_settings());
     if (restore_annotation_project_settings(parent, unsupported)) {
-        fail(QStringLiteral("unsupported tiled watermark project configuration was accepted"));
+        fail(QStringLiteral("unsupported font-family watermark configuration was accepted"));
         set_annotation_settings(parent, original);
         return;
     }
-    if (annotation_snapshot(parent).enabled) {
-        fail(QStringLiteral("rejected project configuration mutated the active overlay"));
+    auto rejected = [&](const QString& field, const QJsonValue& value) {
+        QJsonObject candidate = tiledWatermark;
+        if (candidate.value(QStringLiteral("output")).isObject()) {
+            QJsonObject output = candidate.value(QStringLiteral("output")).toObject();
+            output.insert(field, value);
+            candidate.insert(QStringLiteral("output"), output);
+        }
+        candidate.insert(field, value);
+        set_annotation_settings(parent, default_annotation_settings());
+        return !restore_annotation_project_settings(parent, candidate) && !annotation_snapshot(parent).enabled;
+    };
+    if (!rejected(QStringLiteral("position"), QStringLiteral("custom"))
+            || !rejected(QStringLiteral("angle"), 90.0)
+            || !rejected(QStringLiteral("density"), QStringLiteral("ultra"))
+            || !rejected(QStringLiteral("custom_x"), 0.2)) {
+        fail(QStringLiteral("invalid or unsupported watermark project configuration was accepted"));
         set_annotation_settings(parent, original);
         return;
     }
+
+    set_annotation_settings(parent, original);
+    for (const QString& suffix : suffixes) {
+        safe_remove(basePath + QStringLiteral(".off.") + suffix);
+        safe_remove(basePath + QStringLiteral(".on.") + suffix);
+        safe_remove(basePath + QStringLiteral(".off2.") + suffix);
+    }
+    safe_remove(tilePng);
+    safe_remove(tilePng2);
+    safe_remove(tileAnglePng);
 
     BatchJob snapshot = batch_job_snapshot(
         QStringList() << QStringLiteral("input.tif"), 0, 90, false, 0, 0, 0, 0,
