@@ -2,7 +2,7 @@
 import sys
 
 from PyQt6 import sip
-from PyQt6.QtCore import Qt
+from PyQt6.QtCore import Qt, QTimer
 from PyQt6.QtGui import QAction, QFont
 from PyQt6.QtWidgets import QApplication, QDialog, QMenu, QPushButton
 
@@ -40,6 +40,22 @@ def apply_application_appearance(theme, points) -> None:
 
 class WorkspaceAppearanceMixin:
     """Theme/font management, GPU/ICC preferences, and live UI retranslation."""
+
+    def _arm_startup_probe(self):
+        """Start optional accelerator probes after the first window paint."""
+        if getattr(self, "_startup_probe_armed", False):
+            return
+        self._startup_probe_armed = True
+        # Let the paint event finish before the worker imports the heavy fusion stack.
+        timer = QTimer(self)
+        timer.setSingleShot(True)
+        timer.timeout.connect(self._probe_stackmff_availability_async)
+        timer.start(0)
+        self._startup_probe_timer = timer
+
+    def paintEvent(self, event):  # noqa: N802
+        super().paintEvent(event)
+        self._arm_startup_probe()
 
     def _system_theme_changed(self, scheme):
         if self.theme_mode == "system" and not getattr(self, "_shutting_down", False):
