@@ -260,23 +260,53 @@ def _build_strip_buckets(lo, hi, y0, y1, count, should_cancel):
         stop = min(y1, start + _STRIP_ROWS)
         lf = lo[start:stop].ravel()
         hf = hi[start:stop].ravel()
-        cl = np.bincount(lf, minlength=count)
-        ol = np.argsort(lf, kind='mergesort').astype(np.int32, copy=False)
-        offl = np.empty(count + 1, dtype=np.int64)
-        offl[0] = 0
-        np.cumsum(cl, out=offl[1:])
-        diff_idx = np.flatnonzero(hf != lf).astype(np.int32, copy=False)
-        if diff_idx.size:
-            hd = hf[diff_idx]
-            ch = np.bincount(hd, minlength=count)
-            oh = diff_idx[np.argsort(hd, kind='mergesort')]
+        if count <= 8:
+            lo_parts = []
+            cl = np.empty(count, dtype=np.int64)
+            for layer in range(count):
+                part = np.flatnonzero(lf == layer).astype(np.int32, copy=False)
+                lo_parts.append(part)
+                cl[layer] = part.size
+            ol = np.concatenate(lo_parts) if count > 1 else lo_parts[0]
+            offl = np.empty(count + 1, dtype=np.int64)
+            offl[0] = 0
+            np.cumsum(cl, out=offl[1:])
+            diff_idx = np.flatnonzero(hf != lf).astype(np.int32, copy=False)
+            hi_parts = []
+            ch = np.empty(count, dtype=np.int64)
+            if diff_idx.size:
+                hd = hf[diff_idx]
+                for layer in range(count):
+                    part = diff_idx[hd == layer].astype(np.int32, copy=False)
+                    hi_parts.append(part)
+                    ch[layer] = part.size
+            else:
+                empty = np.empty(0, dtype=np.int32)
+                for layer in range(count):
+                    hi_parts.append(empty)
+                    ch[layer] = 0
+            oh = np.concatenate(hi_parts) if count > 1 else hi_parts[0]
             offh = np.empty(count + 1, dtype=np.int64)
             offh[0] = 0
             np.cumsum(ch, out=offh[1:])
         else:
-            ch = np.zeros(count, dtype=np.int64)
-            oh = diff_idx
-            offh = np.zeros(count + 1, dtype=np.int64)
+            cl = np.bincount(lf, minlength=count)
+            ol = np.argsort(lf, kind='mergesort').astype(np.int32, copy=False)
+            offl = np.empty(count + 1, dtype=np.int64)
+            offl[0] = 0
+            np.cumsum(cl, out=offl[1:])
+            diff_idx = np.flatnonzero(hf != lf).astype(np.int32, copy=False)
+            if diff_idx.size:
+                hd = hf[diff_idx]
+                ch = np.bincount(hd, minlength=count)
+                oh = diff_idx[np.argsort(hd, kind='mergesort')]
+                offh = np.empty(count + 1, dtype=np.int64)
+                offh[0] = 0
+                np.cumsum(ch, out=offh[1:])
+            else:
+                ch = np.zeros(count, dtype=np.int64)
+                oh = diff_idx
+                offh = np.zeros(count + 1, dtype=np.int64)
         sid = len(lo_buckets)
         lo_buckets.append((start, stop, ol, offl))
         hi_buckets.append((oh, offh))
@@ -285,16 +315,25 @@ def _build_strip_buckets(lo, hi, y0, y1, count, should_cancel):
     return lo_buckets, hi_buckets, active_strips
 
 
-def _accum_bucket_pixels(pixels_flat, acc_flat, idx, weights_flat, gain, normalize_stack, channels, swap_rgb=False):
-    pix = pixels_flat[idx]
+def _accum_bucket_pixels(pixels_flat, acc_flat, idx, weights_flat, gain, normalize_stack, channels, swap_rgb=False,
+                          accumulate=True):
+    pix = np.take(pixels_flat, idx, axis=0)
     if swap_rgb:
         pix = pix[:, ::-1].copy()
     elif pix.ndim == 1:
         pix = pix[:, None]
     elif channels == 3 and pix.shape[1] == 1:
         pix = np.repeat(pix, 3, axis=1)
-    pix_f = _convert_active_pixels(pix, gain, normalize_stack)
-    acc_flat[idx] += pix_f * weights_flat[idx, None]
+    weights = np.take(weights_flat, idx)
+    if pixels_flat.dtype == np.uint8 and gain == 1.0 and not normalize_stack:
+        contribution = pix * weights[:, None]
+    else:
+        pix_f = _convert_active_pixels(pix, gain, normalize_stack)
+        contribution = pix_f * weights[:, None]
+    if accumulate:
+        acc_flat[idx] += contribution
+    else:
+        acc_flat[idx] = contribution
 
 
 def _blend_soft_from_focus_map(
@@ -326,9 +365,10 @@ def _blend_soft_from_focus_map(
     w_lo = np.float32(1.0) - w_hi
 
     acc = create_frame((h, w, channels), np.float32)
+    acc_view = np.asarray(acc)
     for start in range(0, h, _STRIP_ROWS):
         common.cancel(should_cancel)
-        acc[start:min(h, start + _STRIP_ROWS)] = 0.0
+        acc_view[start:min(h, start + _STRIP_ROWS)] = 0.0
 
     # Cap per-chunk bucket index memory (~16 MiB) for bounded RAM even on 8K stacks.
     chunk_rows = max(_STRIP_ROWS, ((4 * 1024 * 1024) // max(1, w) // _STRIP_ROWS) * _STRIP_ROWS)
@@ -357,10 +397,11 @@ def _blend_soft_from_focus_map(
                     oh, offh = hi_buckets[sid]
                     rgb_band = read_rgb_tiff_rows(frame, start, stop, scratch, should_cancel=should_cancel)
                     pf = rgb_band.reshape(-1, 3)
-                    af = acc[start:stop].reshape(-1, 3)
+                    af = acc_view[start:stop].reshape(-1, 3)
                     a, b = int(offl[layer]), int(offl[layer + 1])
                     if b > a:
-                        _accum_bucket_pixels(pf, af, ol[a:b], w_lo[start:stop].ravel(), gain, normalize_stack, 3, True)
+                        _accum_bucket_pixels(pf, af, ol[a:b], w_lo[start:stop].ravel(), gain, normalize_stack, 3, True,
+                                             accumulate=False)
                     a, b = int(offh[layer]), int(offh[layer + 1])
                     if b > a:
                         _accum_bucket_pixels(pf, af, oh[a:b], w_hi[start:stop].ravel(), gain, normalize_stack, 3, True)
@@ -374,10 +415,11 @@ def _blend_soft_from_focus_map(
                 rows = slice(start, stop)
                 with frame_region(image, rows) as pixels:
                     pf = pixels.reshape(-1) if pixels.ndim == 2 else pixels.reshape(-1, pixels.shape[2])
-                    af = acc[rows].reshape(-1, channels)
+                    af = acc_view[rows].reshape(-1, channels)
                     a, b = int(offl[layer]), int(offl[layer + 1])
                     if b > a:
-                        _accum_bucket_pixels(pf, af, ol[a:b], w_lo[rows].ravel(), gain, normalize_stack, channels)
+                        _accum_bucket_pixels(pf, af, ol[a:b], w_lo[rows].ravel(), gain, normalize_stack, channels,
+                                             accumulate=False)
                     a, b = int(offh[layer]), int(offh[layer + 1])
                     if b > a:
                         _accum_bucket_pixels(pf, af, oh[a:b], w_hi[rows].ravel(), gain, normalize_stack, channels)
@@ -387,25 +429,26 @@ def _blend_soft_from_focus_map(
     if output_float32:
         for start in range(0, h, _STRIP_ROWS):
             common.cancel(should_cancel)
-            strip = acc[start:min(h, start + _STRIP_ROWS)]
+            strip = acc_view[start:min(h, start + _STRIP_ROWS)]
             np.clip(strip, 0.0, 255.0, out=strip)
         return acc, pos
 
     if out_dtype is np.uint8:
         out_shape = (h, w) if is_2d else (h, w, channels)
         out = create_frame(out_shape, np.uint8)
+        out_view = np.asarray(out)
         for start in range(0, h, _STRIP_ROWS):
             common.cancel(should_cancel)
             stop = min(h, start + _STRIP_ROWS)
-            strip = acc[start:stop]
+            strip = acc_view[start:stop]
             np.clip(strip, 0.0, 255.0, out=strip)
             np.rint(strip, out=strip)
-            out[start:stop] = strip[:, :, 0] if is_2d else strip
+            out_view[start:stop] = strip[:, :, 0] if is_2d else strip
         return out, pos
 
     for start in range(0, h, _STRIP_ROWS):
         common.cancel(should_cancel)
-        strip = acc[start:min(h, start + _STRIP_ROWS)]
+        strip = acc_view[start:min(h, start + _STRIP_ROWS)]
         np.clip(strip, 0.0, 255.0, out=strip)
     return (acc[:, :, 0] if is_2d else acc), pos
 

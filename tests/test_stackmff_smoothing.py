@@ -255,6 +255,147 @@ def test_cli_smoothing_reaches_stackmff_fusion_and_depth(tmp_path, monkeypatch):
         cli._resolve_algorithm_arguments(bad)
 
 
+def _reference_strip_buckets(lo, hi, count):
+    lo_buckets, hi_buckets, active_strips = [], [], [[] for _ in range(count)]
+    for start in range(0, lo.shape[0], 128):
+        stop = min(lo.shape[0], start + 128)
+        lf, hf = lo[start:stop].ravel(), hi[start:stop].ravel()
+        cl = np.bincount(lf, minlength=count)
+        ol = np.argsort(lf, kind="mergesort").astype(np.int32)
+        offl = np.empty(count + 1, dtype=np.int64)
+        offl[0] = 0
+        np.cumsum(cl, out=offl[1:])
+        diff_idx = np.flatnonzero(hf != lf).astype(np.int32)
+        if diff_idx.size:
+            hd = hf[diff_idx]
+            ch = np.bincount(hd, minlength=count)
+            oh = diff_idx[np.argsort(hd, kind="mergesort")]
+            offh = np.empty(count + 1, dtype=np.int64)
+            offh[0] = 0
+            np.cumsum(ch, out=offh[1:])
+        else:
+            ch = np.zeros(count, dtype=np.int64)
+            oh = diff_idx
+            offh = np.zeros(count + 1, dtype=np.int64)
+        sid = len(lo_buckets)
+        lo_buckets.append((start, stop, ol, offl))
+        hi_buckets.append((oh, offh))
+        for layer in np.flatnonzero(cl + ch):
+            active_strips[layer].append(sid)
+    return lo_buckets, hi_buckets, active_strips
+
+
+def test_strip_buckets_match_stable_sort_reference():
+    from fusion_methods._stackmff_focus_cache import _build_strip_buckets
+
+    rng = np.random.default_rng(20261227)
+    for count in (1, 2, 3, 4, 7, 8, 9, 12):
+        pos = rng.integers(0, count, (147, 29)).astype(np.float32)
+        lo = np.floor(pos).astype(np.int32)
+        hi = np.minimum(lo + 1, count - 1)
+        got = _build_strip_buckets(lo, hi, 0, lo.shape[0], count, None)
+        ref = _reference_strip_buckets(lo, hi, count)
+        assert got[2] == ref[2]
+        for (gs, ge, gol, goffl), (rs, re, rol, roffl) in zip(got[0], ref[0]):
+            assert (gs, ge) == (rs, re)
+            assert gol.dtype == rol.dtype == np.int32
+            assert np.array_equal(gol, rol)
+            assert np.array_equal(goffl, roffl)
+        for (goh, goffh), (roh, roffh) in zip(got[1], ref[1]):
+            assert goh.dtype == roh.dtype == np.int32
+            assert np.array_equal(goh, roh)
+            assert np.array_equal(goffh, roffh)
+
+
+def _reference_blend_soft(frames, focus_map, *, out_dtype, exposure_gains=None, normalize_stack=False,
+                          output_float32=False):
+    from fusion_methods._stackmff_focus_cache import _convert_active_pixels
+
+    count = len(frames)
+    first_shape = frames[0].shape
+    h, w = first_shape[:2]
+    is_2d = len(first_shape) == 2
+    channels = 1 if is_2d else first_shape[2]
+    pos = np.clip(np.asarray(focus_map, dtype=np.float32), 0.0, float(count - 1))
+    lo = np.floor(pos).astype(np.int32)
+    hi = np.minimum(lo + 1, count - 1)
+    w_hi = (pos - lo).astype(np.float32)
+    w_lo = np.float32(1.0) - w_hi
+    lf, hf = lo.ravel(), hi.ravel()
+    acc = np.zeros((h, w, channels), dtype=np.float32)
+    acc_flat = acc.reshape(-1, channels)
+    for layer, frame in enumerate(frames):
+        gain = exposure_gains[layer] if exposure_gains is not None else 1.0
+        pixels = np.asarray(frame)
+        pf = pixels.reshape(-1) if pixels.ndim == 2 else pixels.reshape(-1, pixels.shape[2])
+
+        def clip_pix(pix):
+            if pix.ndim == 1:
+                pix = pix[:, None]
+            return pix
+
+        idx = np.flatnonzero(lf == layer)
+        if idx.size:
+            pix = clip_pix(pf[idx])
+            acc_flat[idx] += _convert_active_pixels(pix, gain, normalize_stack) * w_lo.ravel()[idx, None]
+        idx = np.flatnonzero((hf == layer) & (hf != lf))
+        if idx.size:
+            pix = clip_pix(pf[idx])
+            acc_flat[idx] += _convert_active_pixels(pix, gain, normalize_stack) * w_hi.ravel()[idx, None]
+    if output_float32:
+        np.clip(acc, 0.0, 255.0, out=acc)
+        return acc, pos
+    if out_dtype is np.uint8:
+        np.clip(acc, 0.0, 255.0, out=acc)
+        np.rint(acc, out=acc)
+        out = np.zeros((h, w) if is_2d else (h, w, channels), dtype=np.uint8)
+        out[...] = acc[:, :, 0] if is_2d else acc
+        return out, pos
+    np.clip(acc, 0.0, 255.0, out=acc)
+    return (acc[:, :, 0] if is_2d else acc), pos
+
+
+@pytest.mark.parametrize("shape,channels,frames_n,out_dtype,gains,normalize,float_out", [
+    ((131, 19, 3), 3, 4, np.uint8, None, False, False),
+    ((131, 19, 3), 3, 4, np.uint8, (1.0, 0.8, 1.15, 0.95), False, False),
+    ((131, 19), 1, 3, np.uint8, None, False, False),
+    ((131, 19, 3), 3, 3, np.float32, None, True, True),
+])
+def test_blend_soft_from_focus_map_matches_reference(shape, channels, frames_n, out_dtype, gains,
+                                                     normalize, float_out):
+    from fusion_methods._stackmff_focus_cache import _blend_soft_from_focus_map
+
+    rng = np.random.default_rng(20261228)
+    dtype = np.uint16 if normalize else np.uint8
+    high = 65536 if dtype == np.uint16 else 256
+    frames = [rng.integers(0, high, shape, dtype=dtype) for _ in range(frames_n)]
+    focus_map = (rng.random(shape[:2], dtype=np.float32) * (frames_n - 1)).astype(np.float32)
+    kwargs = dict(out_dtype=out_dtype, exposure_gains=gains, normalize_stack=normalize,
+                  output_float32=float_out)
+    got, got_pos = _blend_soft_from_focus_map(frames, focus_map, **kwargs)
+    ref, ref_pos = _reference_blend_soft(frames, focus_map, **kwargs)
+    assert np.array_equal(np.asarray(got), np.asarray(ref))
+    assert np.array_equal(got_pos, ref_pos)
+
+
+def test_accum_bucket_pixels_swap_rgb_and_accumulate_exact():
+    from fusion_methods._stackmff_focus_cache import _accum_bucket_pixels
+
+    rng = np.random.default_rng(20261229)
+    pixels = rng.integers(0, 256, (64, 3), dtype=np.uint8)
+    high = rng.integers(0, 256, (64, 3), dtype=np.uint8)
+    weights = rng.random(64, dtype=np.float32)
+    idx = np.array([1, 4, 9, 16, 25, 36, 49, 63], dtype=np.int32)
+    acc = np.zeros((64, 3), dtype=np.float32)
+    _accum_bucket_pixels(pixels, acc, idx, weights, 1.0, False, 3, True, accumulate=False)
+    expected = np.zeros((64, 3), dtype=np.float32)
+    expected[idx] += pixels[idx][:, ::-1].astype(np.float32) * weights[idx, None]
+    assert np.array_equal(acc, expected)
+    _accum_bucket_pixels(high, acc, idx, weights, 1.0, False, 3, True, accumulate=True)
+    expected[idx] += high[idx][:, ::-1].astype(np.float32) * weights[idx, None]
+    assert np.array_equal(acc, expected)
+
+
 def test_project_backfills_smoothing_default_when_missing(tmp_path):
     from utils import project_file
 
