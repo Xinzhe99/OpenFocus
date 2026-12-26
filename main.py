@@ -8,8 +8,8 @@ from contextlib import contextmanager
 from constants import CLI_SUBCOMMANDS, app_display_version, RESOURCE_PREFERENCE_DEFAULT
 
 # Must precede numpy/torch imports so MKL and torch OpenMP runtimes coexist.
-from utils.runtime_limits import configure_native_thread_env; configure_native_thread_env()
-
+if not (__name__ == "__main__" and sys.argv[1:] in (["--version"], ["-V"], ["--help"], ["-h"])):
+    from utils.runtime_limits import configure_native_thread_env; configure_native_thread_env()
 # Windowed PyInstaller builds may set streams to None even with inherited handles.
 def _is_cli_invocation(argv):
     if argv and argv[0] in CLI_SUBCOMMANDS:

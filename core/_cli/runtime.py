@@ -10,7 +10,6 @@ from typing import Any, List, Optional, Sequence
 from constants import TILE_THRESHOLD
 from core.algorithms import fusion_algorithms, registration_algorithms
 from core.cli_i18n import selected_language
-from utils import performance_profile
 from utils.logging_setup import get_logger, log_operation
 
 _log = get_logger(__name__)
@@ -285,6 +284,7 @@ def _run_cli_admitted(args) -> int:
 def _run_cli_profiled(args) -> int:
     """Run with an active profile; a profiling failure never changes the exit code."""
     from core._cli.runner import _cli_performance_report, _run_cli_parsed
+    from utils import performance_profile
 
     profile = performance_profile.PerformanceProfile()
     args._performance_profile = profile

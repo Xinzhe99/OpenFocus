@@ -11,6 +11,7 @@ from typing import Callable, Optional, Tuple
 
 from utils.release_notes import LANGUAGES, RELEASE_NOTES, localized_bodies
 from utils.logging_setup import get_logger
+from utils.version_tags import is_beta
 
 _logger = get_logger(__name__)
 
@@ -122,11 +123,6 @@ def parse_version(tag: str) -> Optional[Tuple[int, ...]]:
 def _beta_number(tag: str) -> Optional[int]:
     match = re.search(r"-beta\.([1-9][0-9]*)$", tag.strip())
     return int(match.group(1)) if match else None
-
-
-def is_beta(tag: str) -> bool:
-    return isinstance(tag, str) and bool(
-        re.search(r"-beta\.[1-9][0-9]*$", tag) or re.search(r"\.999999999\.[1-9][0-9]*$", tag))
 
 
 def is_newer(latest_tag: str, current_version: str) -> bool:

@@ -13,7 +13,6 @@ from contextlib import contextmanager
 from contextvars import ContextVar
 
 from constants import app_display_version
-from utils.app_paths import user_data_dir
 
 LOG_DIR_NAME = "logs"
 MAX_BYTES = 1_000_000
@@ -53,7 +52,10 @@ def logs_dir() -> Path:
     if _directory is not None:
         return _directory
     override = os.environ.get("OPENFOCUS_LOG_DIR")
-    return Path(override).expanduser() if override else user_data_dir() / LOG_DIR_NAME
+    if override:
+        return Path(override).expanduser()
+    from utils.app_paths import user_data_dir
+    return user_data_dir() / LOG_DIR_NAME
 
 
 def session_log_path() -> Path:

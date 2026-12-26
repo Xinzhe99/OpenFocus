@@ -8,15 +8,11 @@ from PyQt6.QtGui import QDesktopServices
 from PyQt6.QtWidgets import QDialog, QDialogButtonBox, QLabel, QPushButton, QVBoxLayout
 
 from constants import app_display_version
-from dialogs.account import _AccountJob
 from locales import trans
 from ui._qt_builders import set_confirmation_button_order
 from ui.inline_banner import InlineBanner
-from utils.client_config import ClientConfigClient
-from utils.feature_telemetry import set_remote_telemetry_enabled
 from utils.settings_store import get_settings
-from utils.updater import is_beta, is_newer
-from utils.usage_analytics import SEED_KEY, client_config_install_id
+from utils.version_tags import is_beta
 
 _PLATFORMS = {'win32': 'windows', 'darwin': 'macos', 'linux': 'linux'}
 _DISMISSED_NOTICES = 'client_config/dismissed_notices'
@@ -25,6 +21,16 @@ _MAX_DISMISSALS = 128
 
 def _open_url(url):
     QDesktopServices.openUrl(QUrl(url))
+
+
+def _is_newer(latest_tag: str, current_version: str) -> bool:
+    from utils.updater import is_newer
+    return is_newer(latest_tag, current_version)
+
+
+def set_remote_telemetry_enabled(enabled: bool) -> None:
+    from utils.feature_telemetry import set_remote_telemetry_enabled as set_enabled
+    set_enabled(enabled)
 
 
 class AnnouncementBanner(InlineBanner):
@@ -112,6 +118,7 @@ class ClientGovernance(QObject):
         return 'zh' if trans.current_lang == 'zh' else 'en'
 
     def _request_scope(self):
+        from utils.usage_analytics import SEED_KEY, client_config_install_id
         install_id = None
         if self._window.usage_analytics.enabled():
             if seed := get_settings().value(SEED_KEY, '', type=str):
@@ -135,6 +142,7 @@ class ClientGovernance(QObject):
         platform = _PLATFORMS[sys.platform]
 
         def refresh():
+            from utils.client_config import ClientConfigClient
             if self._client is None:
                 self._client = ClientConfigClient()
             result = self._client.refresh(version=self._version, platform=platform, channel=self._channel,
@@ -207,7 +215,7 @@ class ClientGovernance(QObject):
             if release.min_supported_version:
                 text += ' ' + trans.t('client_release_minimum').format(version=release.min_supported_version)
         elif (release.update_eligible and self._release_identity != self._dismissed_release
-              and is_newer(recommended.split('+', 1)[0], self._version)):
+              and _is_newer(recommended.split('+', 1)[0], self._version)):
             text = trans.t('client_release_recommended').format(version=recommended)
         else:
             self.release_banner.hide()
@@ -268,6 +276,7 @@ class ClientGovernance(QObject):
         self._start_terms_job(context, check, accepting=False)
 
     def _start_terms_job(self, context, call, *, accepting):
+        from dialogs.account import _AccountJob
         job = _AccountJob(call, self._window)
         self._terms_job = context, accepting
         job.finished.connect(self._terms_finished)
