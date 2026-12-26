@@ -2,9 +2,11 @@
 
 #include "native_gui_support.hpp"
 
+#include <QCheckBox>
 #include <QDir>
 #include <QElapsedTimer>
 #include <QFileInfo>
+#include <QFontMetrics>
 #include <QHBoxLayout>
 #include <QImage>
 #include <QImageWriter>
@@ -12,6 +14,8 @@
 #include <QListWidget>
 #include <QPushButton>
 #include <QSaveFile>
+#include <QSignalBlocker>
+#include <QSizePolicy>
 #include <QVBoxLayout>
 
 #include <algorithm>
@@ -58,6 +62,38 @@ QString batch_default_output_path(
         candidate = host.filePath(QString("%1_fused_%2.%3").arg(stem).arg(suffix).arg(ext));
     }
     return candidate;
+}
+
+BatchJob batch_job_snapshot(
+    const QStringList& inputs,
+    int format,
+    int quality,
+    bool cropActive,
+    int cropX,
+    int cropY,
+    int cropW,
+    int cropH,
+    const of_fuse_options_t& fuse) {
+    BatchJob job;
+    job.inputs = inputs;
+    job.format = format;
+    job.quality = quality;
+    job.cropActive = cropActive;
+    job.cropX = cropX;
+    job.cropY = cropY;
+    job.cropW = cropW;
+    job.cropH = cropH;
+    job.fuse = fuse;
+    return job;
+}
+
+QString batch_input_summary(const QStringList& inputs) {
+    if (inputs.isEmpty()) return QString();
+    const QFileInfo first(inputs.first());
+    if (inputs.size() == 1) {
+        return first.isDir() ? QString("Folder %1").arg(first.fileName()) : first.fileName();
+    }
+    return QString("%1 +%2").arg(first.fileName()).arg(inputs.size() - 1);
 }
 
 namespace {
@@ -313,11 +349,48 @@ QString batchJobTooltip(const BatchJob& job) {
 }  // namespace
 
 BatchQueueDialog::BatchQueueDialog(QWidget* parent) : QDialog(parent) {
-    setWindowTitle(QString("Batch Render Queue"));
-    resize(560, 380);
+    setWindowTitle(QString("Batch / Watch Queue"));
+    resize(560, 430);
     auto* layout = new QVBoxLayout(this);
     layout->setContentsMargins(10, 10, 10, 10);
     layout->setSpacing(8);
+    auto* watchRow = new QHBoxLayout();
+    m_watchChooseButton = new QPushButton(QString("Watch Folder..."), this);
+    m_watchChooseButton->setToolTip("Choose a folder to monitor for new TIFF stacks (flat TIFF files or stack subfolders).");
+    connect(m_watchChooseButton, &QPushButton::clicked, this, [this]() {
+        if (m_callbacks.chooseWatchFolder) m_callbacks.chooseWatchFolder();
+    });
+    watchRow->addWidget(m_watchChooseButton);
+    m_watchCheck = new QCheckBox(QString("Watch for new stacks"), this);
+    m_watchCheck->setToolTip("Automatically queue new stacks detected in the watch folder. Jobs are queued only; press Run Batch to render.");
+    connect(m_watchCheck, &QCheckBox::toggled, this, [this](bool on) {
+        if (m_callbacks.watchToggled) m_callbacks.watchToggled(on);
+    });
+    watchRow->addWidget(m_watchCheck);
+    m_watchClearButton = new QPushButton(QString("Clear"), this);
+    m_watchClearButton->setToolTip("Stop watching and clear the watch folder.");
+    connect(m_watchClearButton, &QPushButton::clicked, this, [this]() {
+        if (m_callbacks.clearWatchFolder) m_callbacks.clearWatchFolder();
+    });
+    watchRow->addWidget(m_watchClearButton);
+    m_watchScanButton = new QPushButton(QString("Scan Now"), this);
+    m_watchScanButton->setToolTip("Rescan the watch folder immediately and queue any new stacks.");
+    connect(m_watchScanButton, &QPushButton::clicked, this, [this]() {
+        if (m_callbacks.scanWatch) m_callbacks.scanWatch();
+    });
+    watchRow->addWidget(m_watchScanButton);
+    layout->addLayout(watchRow);
+    auto* watchInfoRow = new QHBoxLayout();
+    m_watchFolderLabel = new QLabel(QString("Watch folder: not set"), this);
+    m_watchFolderLabel->setStyleSheet("color:#8b93a5;");
+    m_watchFolderLabel->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Preferred);
+    watchInfoRow->addWidget(m_watchFolderLabel, 1);
+    m_watchStatusLabel = new QLabel(QString("Watch off"), this);
+    m_watchStatusLabel->setStyleSheet("color:#8b93a5;");
+    watchInfoRow->addWidget(m_watchStatusLabel);
+    layout->addLayout(watchInfoRow);
+    setWatchState(QString(), false, QString("Watch off"));
+    layout->addWidget(new QLabel(QString("Batch queue"), this));
     m_outputLabel = new QLabel(this);
     m_outputLabel->setStyleSheet("color:#8b93a5;");
     layout->addWidget(m_outputLabel);
@@ -409,6 +482,24 @@ void BatchQueueDialog::updateItem(int index, const QList<BatchJob>& jobs) {
     QListWidgetItem* item = m_list->item(index);
     item->setText(batchJobText(job));
     item->setToolTip(batchJobTooltip(job));
+}
+
+void BatchQueueDialog::setWatchState(const QString& folder, bool enabled, const QString& status) {
+    m_watchFolderLabel->setText(folder.isEmpty()
+        ? QString("Watch folder: not set")
+        : m_watchFolderLabel->fontMetrics().elidedText(
+            QString("Watch folder: %1").arg(QDir::toNativeSeparators(folder)),
+            Qt::ElideMiddle, 320));
+    m_watchFolderLabel->setToolTip(folder);
+    m_watchStatusLabel->setText(status);
+    m_watchStatusLabel->setToolTip(status);
+    {
+        const QSignalBlocker blocker(m_watchCheck);
+        m_watchCheck->setChecked(enabled);
+    }
+    m_watchCheck->setEnabled(!folder.isEmpty());
+    m_watchClearButton->setEnabled(!folder.isEmpty());
+    m_watchScanButton->setEnabled(!folder.isEmpty());
 }
 
 void BatchQueueDialog::updateState(

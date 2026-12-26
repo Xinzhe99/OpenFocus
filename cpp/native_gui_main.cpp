@@ -14,18 +14,13 @@
 #include <QApplication>
 #include <QMainWindow>
 #include <QWidget>
-#include <QPainter>
 #include <QImage>
 #include <QImageReader>
 #include <QImageWriter>
 #include <QColor>
 #include <QPalette>
-#include <QFont>
-#include <QPoint>
-#include <QPointF>
 #include <QRect>
 #include <QRectF>
-#include <QPen>
 #include <QSize>
 #include <QPixmap>
 #include <QScreen>
@@ -59,20 +54,12 @@
 #include <QString>
 #include <QStringList>
 #include <QByteArray>
-#include <QUrl>
-#include <QMimeData>
-#include <QDragEnterEvent>
-#include <QDropEvent>
-#include <QWheelEvent>
-#include <QMouseEvent>
-#include <QObject>
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QJsonArray>
 #include <QSaveFile>
 #include <QSettings>
 #include <QCloseEvent>
-#include <QDialog>
 #include <QElapsedTimer>
 #include <QThread>
 
@@ -87,6 +74,7 @@
 #include "native_gui_batch.hpp"
 #include "native_gui_canvas.hpp"
 #include "native_gui_support.hpp"
+#include "native_gui_watch.hpp"
 #include "openfocus_c_api.h"
 
 using namespace openfocus::native_gui;
@@ -118,6 +106,7 @@ public:
     }
 
     ~MainWindow() override {
+        if (m_watchController) m_watchController->shutdown();
         if (m_batchRunner) {
             m_batchRunner->requestCancel();
             m_batchRunner->wait();
@@ -844,47 +833,42 @@ public:
     }
 
     BatchJob makeBatchJob(const QStringList& inputs) const {
-        BatchJob job;
-        job.inputs = inputs;
-        job.format = m_format ? m_format->currentIndex() : 0;
-        job.quality = m_quality ? m_quality->value() : 90;
-        job.cropActive = m_cropActive && m_cropW > 0 && m_cropH > 0;
-        job.cropX = m_cropX;
-        job.cropY = m_cropY;
-        job.cropW = m_cropW;
-        job.cropH = m_cropH;
-        captureFuseOptions(&job.fuse);
-        return job;
+        of_fuse_options_t fuse{};
+        captureFuseOptions(&fuse);
+        return batch_job_snapshot(inputs,
+            m_format ? m_format->currentIndex() : 0,
+            m_quality ? m_quality->value() : 90,
+            m_cropActive && m_cropW > 0 && m_cropH > 0,
+            m_cropX, m_cropY, m_cropW, m_cropH, fuse);
     }
 
-    QString batchInputSummary(const QStringList& inputs) const {
-        if (inputs.isEmpty()) return QString();
-        const QFileInfo first(inputs.first());
-        if (inputs.size() == 1) {
-            return first.isDir() ? QString("Folder %1").arg(first.fileName()) : first.fileName();
-        }
-        return QString("%1 +%2").arg(first.fileName()).arg(inputs.size() - 1);
-    }
-
-    bool addBatchInputs(const QStringList& inputs) {
+    bool appendBatchInputs(const QStringList& inputs, QString* outError) {
         if (m_batchActive || inputs.isEmpty()) return false;
         BatchJob job = makeBatchJob(inputs);
         if (job.fuse.struct_size != static_cast<uint32_t>(sizeof(job.fuse))) {
-            error(QString("Batch Queue"), QString("Could not initialize fusion parameters."));
+            if (outError) *outError = QString("Could not initialize fusion parameters.");
             return false;
         }
         const QString output = batch_default_output_path(inputs, m_batchOutputDir, job.format, m_batchJobs);
         const QFileInfo outInfo(output);
         if (!QDir().mkpath(outInfo.absolutePath())) {
-            error(QString("Batch Queue"),
-                  QString("Could not create output folder: %1").arg(outInfo.absolutePath()));
+            if (outError) {
+                *outError = QString("Could not create output folder: %1").arg(outInfo.absolutePath());
+            }
             return false;
         }
         job.outputPath = outInfo.absoluteFilePath();
-        job.label = QString("%1 → %2").arg(batchInputSummary(inputs), outInfo.fileName());
+        job.label = QString("%1 → %2").arg(batch_input_summary(inputs), outInfo.fileName());
         m_batchJobs.append(job);
         refreshBatchList();
         return true;
+    }
+
+    bool addBatchInputs(const QStringList& inputs) {
+        QString message;
+        if (appendBatchInputs(inputs, &message)) return true;
+        if (!message.isEmpty()) error(QString("Batch Queue"), message);
+        return false;
     }
 
     bool addCurrentStackToBatch() {
@@ -904,6 +888,18 @@ public:
         if (dir.isEmpty()) return;
         const QString absolute = QDir(dir).absolutePath();
         if (addBatchInputs(QStringList() << absolute)) m_lastOpenDir = absolute;
+    }
+
+    void chooseWatchFolder() {
+        if (!m_watchController) return;
+        const QString start = !m_watchController->folder().isEmpty()
+            ? m_watchController->folder() : m_lastOpenDir;
+        const QString dir = QFileDialog::getExistingDirectory(this, QString("Watch Folder"),
+            start.isEmpty() ? QDir::homePath() : start);
+        if (dir.isEmpty()) return;
+        const QString absolute = QDir(dir).absolutePath();
+        m_watchController->setFolder(absolute);
+        m_lastOpenDir = absolute;
     }
 
     void chooseBatchOutputDir() {
@@ -1373,7 +1369,30 @@ public:
             QCoreApplication::exit(2);
             return true;
         }
-        std::printf("native-gui smoke ok frames=%d source=%u rgba=%u export=ok export_png=ok export_qt=ok project=ok crop=ok reset=ok batch=ok%s\n",
+        WatchSmokeHooks watchHooks;
+        watchHooks.verifyQueued = [this]() {
+            return m_batchJobs.size() == 2
+                && std::all_of(m_batchJobs.begin(), m_batchJobs.end(), [](const BatchJob& job) {
+                       return job.status == BatchJobState::Queued && !job.outputPath.isEmpty()
+                           && !job.inputs.isEmpty(); });
+        };
+        if (settingsCheck) {
+            watchHooks.saveReload = [this]() {
+                saveSettings();
+                m_watchController->setEnabled(false);
+                m_watchController->setFolder(QString());
+                loadSettings();
+            };
+        }
+        QString watchError;
+        const bool watchOk = run_watch_smoke(*m_watchController, paths, watchHooks, &watchError);
+        clearBatchQueue();
+        if (!watchOk) {
+            std::fprintf(stderr, "smoke: watch folder queue failed%s%s\n", watchError.isEmpty() ? "" : ": ", qPrintable(watchError));
+            QCoreApplication::exit(2);
+            return true;
+        }
+        std::printf("native-gui smoke ok frames=%d source=%u rgba=%u export=ok export_png=ok export_qt=ok project=ok crop=ok reset=ok batch=ok watch=ok%s\n",
                     static_cast<int>(state.total_frames),
                     static_cast<unsigned>(sourceChecksum),
                     static_cast<unsigned>(checksum),
@@ -1533,6 +1552,10 @@ private:
             }
         }
         rebuildRecentMenu();
+        const QString watchFolder = settings.value(QString("native-gui/watch_folder"), QString()).toString();
+        const bool watchEnabled = settings.value(QString("native-gui/watch_enabled"), false).toBool();
+        if (m_watchController && !watchFolder.isEmpty()) m_watchController->setFolder(watchFolder);
+        if (m_watchController && watchEnabled && !watchFolder.isEmpty()) m_watchController->setEnabled(true);
     }
 
     void saveSettings() const {
@@ -1552,6 +1575,10 @@ private:
         settings.setValue(QString("ui/last_stack_folder"), m_lastOpenDir);
         settings.setValue(QString("ui/last_image_save_dir"), m_lastSaveDir);
         settings.setValue(QString("native-gui/recent_stacks"), serializeRecentStacks());
+        settings.setValue(QString("native-gui/watch_folder"),
+                          m_watchController ? m_watchController->folder() : QString());
+        settings.setValue(QString("native-gui/watch_enabled"),
+                          m_watchController && m_watchController->isEnabled());
         settings.sync();
     }
 
@@ -1783,7 +1810,7 @@ private:
         QAction* resetAction = new QAction(QString("Reset &Parameters"), this);
         connect(resetAction, &QAction::triggered, this, [this]() { resetParameters(); });
         renderMenu->addAction(resetAction);
-        QAction* batchAction = new QAction(QString("Batch &Queue..."), this);
+        QAction* batchAction = new QAction(QString("Batch / &Watch Queue..."), this);
         connect(batchAction, &QAction::triggered, this, [this]() { openBatchDialog(); });
         renderMenu->addAction(batchAction);
 
@@ -1828,7 +1855,29 @@ private:
         batchCallbacks.defaultOutput = [this]() { resetBatchOutputDir(); };
         batchCallbacks.run = [this]() { startBatch(); };
         batchCallbacks.cancel = [this]() { cancelBatch(); };
+        batchCallbacks.chooseWatchFolder = [this]() { chooseWatchFolder(); };
+        batchCallbacks.clearWatchFolder = [this]() { m_watchController->setFolder(QString()); };
+        batchCallbacks.watchToggled = [this](bool on) { m_watchController->setEnabled(on); };
+        batchCallbacks.scanWatch = [this]() { m_watchController->scanNow(); };
         m_batchDialog->setCallbacks(batchCallbacks);
+        m_watchController = new WatchFolderController(this);
+        m_watchController->setEnqueueHandler([this](const WatchCandidate& candidate) {
+            return appendBatchInputs(candidate.inputs, nullptr);
+        });
+        connect(m_watchController, &WatchFolderController::stateChanged, this, [this]() {
+            if (m_batchDialog && m_watchController) {
+                m_batchDialog->setWatchState(m_watchController->folder(),
+                    m_watchController->isEnabled(), m_watchController->statusText());
+            }
+        });
+        connect(m_watchController, &WatchFolderController::scanCompleted, this,
+                [this](int enqueued, int, const QString& message, bool manual) {
+                    if (!m_statusLabel) return;
+                    if (!message.isEmpty()) m_statusLabel->setText(QString("Watch: ") + message);
+                    else if (enqueued > 0) m_statusLabel->setText(
+                        QString("Watch queued %1 stack(s) — press Run Batch to render").arg(enqueued));
+                    else if (manual) m_statusLabel->setText("Watch scan: no new stacks");
+                });
         updateBatchUi();
     }
 
@@ -1921,6 +1970,7 @@ private:
     BatchQueueDialog* m_batchDialog = nullptr;
     QList<BatchJob> m_batchJobs;
     BatchWorker* m_batchRunner = nullptr;
+    WatchFolderController* m_watchController = nullptr;
     QString m_batchOutputDir;
     bool m_batchActive = false;
 };
