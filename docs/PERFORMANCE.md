@@ -1314,6 +1314,24 @@ unsupported dtypes/layouts keep the Python fallback.
 | StackMFF cached soft blend | 1500 × 2000, 4-frame RGB uint8 | 781.6 ms | 497.8 ms | 1.57× |
 | StackMFF cached soft reconstruct | 1500 × 2000, 4-frame RGB uint8 | 706.2 ms | 482.9 ms | 1.46× |
 
+### Peak-memory reductions
+
+OpenFocus B CPU process peak RSS reported by `tools/bench_default_pipeline.py`,
+8 frames, medians of interleaved runs before
+(commit `f7d81fdb`) and after row-band pyramid buffers (exact output parity:
+`np.array_equal` on 4K uint8/uint16, max diff 0.0):
+
+| Workload | Peak RSS before | Peak RSS after | Peak Δ | Time before → after |
+| --- | ---: | ---: | ---: | ---: |
+| 1600 × 1200 uint8 | 177.7 MiB | 149.2 MiB | −28.5 MiB (−16.0%) | 0.329 → 0.331 s |
+| 1600 × 1200 uint16 | 237.7 MiB | 208.4 MiB | −29.3 MiB (−12.3%) | 0.341 → 0.342 s |
+| 3840 × 2160 uint8 | 665.9 MiB | 438.8 MiB | −227.1 MiB (−34.1%) | 1.173 → 1.140 s |
+| 3840 × 2160 uint16 | 859.0 MiB | 648.7 MiB | −210.3 MiB (−24.5%) | 1.511 → 1.536 s |
+
+A repeated 4K uint16 check measured 920.3 → 693.4 MiB (−226.9 MiB, −24.7%)
+and 1.454 → 1.381 s; timing remains within shared-machine variance and shows
+no consistent regression.
+
 Kernel-level gains do not establish whole-pipeline speedups. Current local
 end-to-end baselines (not before/after comparisons) from
 `tools/bench_default_pipeline.py`, OpenFocus B CPU, one run, no alignment or
@@ -1353,15 +1371,16 @@ Local Windows x64 measurements from the current tree:
 | --- | ---: | ---: |
 | Python wheel (cp313 win_amd64) | 10,888,163 | 10.4 MiB |
 | Source distribution (tar.gz) | 11,774,448 | 11.2 MiB |
-| Standalone pruned native GUI stage | 38,050,827 | 36.3 MiB |
+| Standalone pruned native GUI stage | 38,126,067 | 36.4 MiB |
 
 The standalone native stage duplicates Qt6 Core/Gui/Widgets/Network and plugins
 already shipped with PyQt6. The latest stage (multi-output history, control
 workflow commands, flat PSD export, TIFF calibration metadata, single-instance
-forwarding, processing templates, tiled/rotated watermarks, and smoke race
-fixes) passes the full 3-frame smoke marker set including `outputs=ok psd=ok
-scalebar_meta=ok template=ok annotation_tile=ok settings=ok`, with 15 required
-files present and 6 pruned. The local PyInstaller
+forwarding, processing templates, tiled/rotated watermarks, raster stack
+input/projects/watch, and smoke race fixes) passes the full 3-frame smoke
+marker set including `outputs=ok psd=ok scalebar_meta=ok template=ok
+annotation_tile=ok raster=ok settings=ok`, with 15 required files present and
+6 pruned. The local PyInstaller
 6.22.3 + PyQt6 6.12 probe `_internal` tree measures 85,414,478 → 57,468,349
 bytes (81.46 → 54.81 MiB, 184 → 79 files) after pruning unused Qt modules and
 all Qt `*.qm` translation catalogs (7,022,569 bytes, 99 files); the translation
