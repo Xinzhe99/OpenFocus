@@ -342,6 +342,44 @@ def test_timeseries_to_bgr8_native_matches_fallback(dtype, shape):
     assert np.array_equal(out, fallback)
 
 
+# --- Pyramid pool and coarsest selection ------------------
+
+@pytest.mark.parametrize("dtype", [np.uint16, np.float32])
+@pytest.mark.parametrize("shape,out_shape", [((7, 9), (4, 5)), ((8, 10), (4, 5)), ((7, 9), (3, 4))])
+def test_pyramid_pool_weight_2x2_matches_fallback(monkeypatch, dtype, shape, out_shape):
+    from fusion_methods import _openfocus_pyramid as pyr
+    rng = _rng()
+    prev = (rng.integers(0, 65536, shape, dtype=np.uint16) if dtype == np.uint16
+            else rng.random(shape, dtype=np.float32))
+    native = pyr._pool_weight_2x2(prev, np.empty(out_shape, dtype=np.float32))
+    _disable_native(monkeypatch)
+    fallback = pyr._pool_weight_2x2(prev, np.empty(out_shape, dtype=np.float32))
+    assert np.array_equal(native, fallback)
+
+
+@pytest.mark.parametrize("dtype", [np.uint16, np.float32])
+@pytest.mark.parametrize("first", [True, False])
+def test_pyramid_select_coarsest_matches_fallback(monkeypatch, dtype, first):
+    from fusion_methods import _openfocus_pyramid as pyr
+    rng = _rng()
+    shape = (8, 10)
+    out_shape = (4, 5)
+    fine = rng.integers(0, 65536, shape, dtype=np.uint16) if dtype == np.uint16 else rng.random(shape, dtype=np.float32)
+    coarse = rng.random((*out_shape, 3), dtype=np.float32)
+    coarsest = rng.random((*out_shape, 3), dtype=np.float32)
+    coarsest_w = rng.random(out_shape, dtype=np.float32)
+    if not first:
+        fine = np.full(shape, 32000, dtype=dtype)  # tie path; strict > must not overwrite
+        coarsest_w = rng.random(out_shape, dtype=np.float32)
+    native_coarsest, native_w = coarsest.copy(), coarsest_w.copy()
+    fallback_coarsest, fallback_w = coarsest.copy(), coarsest_w.copy()
+    pyr._select_coarsest(coarse, fine, native_coarsest, native_w, first)
+    _disable_native(monkeypatch)
+    pyr._select_coarsest(coarse, fine, fallback_coarsest, fallback_w, first)
+    assert np.array_equal(native_coarsest, fallback_coarsest)
+    assert np.array_equal(native_w, fallback_w)
+
+
 # --- Exposure normalization and matched strip ------------
 
 @pytest.mark.parametrize("dtype", [np.uint8, np.uint16])

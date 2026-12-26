@@ -689,6 +689,18 @@ def _compute_prefetch_slots(frames, shape, img_resize, source_codes_fn,
 
 def _pool_weight_2x2(prev_weight, dst_weight):
     """Exact 2x2 box average pooling of focus weights (uint16 or float32 -> float32)."""
+    try:
+        from core._native import load_native
+        native = load_native()
+        fn = getattr(native, 'of_pyr_pool_weight_2x2', None) if native is not None else None
+        if (fn is not None and prev_weight.ndim == 2 and dst_weight.ndim == 2
+                and dst_weight.dtype == np.float32 and dst_weight.flags.c_contiguous
+                and prev_weight.dtype in (np.uint16, np.float32)
+                and prev_weight.strides[1] == prev_weight.itemsize):
+            fn(prev_weight, dst_weight, 1)
+            return dst_weight
+    except (ImportError, OSError, RuntimeError, AttributeError, TypeError, ValueError):
+        pass
     ph, pw = prev_weight.shape[:2]
     ch, cw = dst_weight.shape[:2]
     w_f = np.asarray(prev_weight, dtype=np.float32)
@@ -721,6 +733,19 @@ def _select_coarsest(coarse, last_weight, coarsest, coarsest_w, first):
     the coarsest base consistent with fine detail levels without bokeh lift or
     edge halos.
     """
+    try:
+        from core._native import load_native
+        native = load_native()
+        fn = getattr(native, 'of_pyr_select_coarsest', None) if native is not None else None
+        if (fn is not None and coarse.ndim == 3 and coarsest.ndim == 3
+                and coarse.shape == coarsest.shape
+                and coarse.dtype == np.float32 and coarsest.dtype == np.float32
+                and coarsest_w.ndim == 2 and coarsest_w.dtype == np.float32
+                and last_weight.ndim == 2 and last_weight.dtype in (np.uint16, np.float32)):
+            fn(coarse, last_weight, coarsest, coarsest_w, bool(first), 1)
+            return
+    except (ImportError, OSError, RuntimeError, AttributeError, TypeError, ValueError):
+        pass
     ch, cw = coarsest.shape[:2]
     w_c = _pool_weight_2x2(last_weight, np.empty((ch, cw), dtype=np.float32))
     if first:
