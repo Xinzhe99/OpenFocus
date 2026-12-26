@@ -673,6 +673,15 @@ void of_apply_lut_bgra_rows_py(ConstAnyCpuArray src, ConstAnyCpuArray lut, AnyCp
     openfocus::misc::apply_lut_bgra_rows(sv, lv, dv, start, stop);
 }
 
+void of_exposure_matched_rows_py(ConstAnyCpuArray src, AnyCpuArray dst,
+                                 int64_t start, int64_t stop,
+                                 float g0, float g1, float g2) {
+    const auto sv = make_array_view(src);
+    const auto dv = make_array_view(dst);
+    nb::gil_scoped_release release;
+    openfocus::misc::exposure_matched_rows(sv, dv, start, stop, g0, g1, g2);
+}
+
 void of_u16_bgr_rev_to_display_u8_py(ConstAnyCpuArray src, AnyCpuArray dst,
                                      int64_t start, int64_t stop) {
     const auto sv = make_array_view(src);
@@ -763,6 +772,7 @@ void register_misc_bindings(nb::module_& m) {
     m.def("of_apply_lut_bgr_rev_rows", &of_apply_lut_bgr_rev_rows_py);
     m.def("of_apply_lut_exchange_red_blue_rows", &of_apply_lut_exchange_red_blue_rows_py);
     m.def("of_apply_lut_bgra_rows", &of_apply_lut_bgra_rows_py);
+    m.def("of_exposure_matched_rows", &of_exposure_matched_rows_py);
     m.def("of_u16_bgr_rev_to_display_u8", &of_u16_bgr_rev_to_display_u8_py);
 }
 

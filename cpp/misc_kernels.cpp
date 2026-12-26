@@ -4,6 +4,7 @@
 // across the native and pure-NumPy dispatch tiers.
 
 #include "misc_kernels.hpp"
+#include "simd_dispatch.hpp"
 #include "thread_pool.hpp"
 
 #include <algorithm>
@@ -783,6 +784,174 @@ void apply_lut_bgra_rows(const ArrayView& src, const ArrayView& lut, const Array
         apply_lut_bgra_typed<uint16_t>(src, lut, dst, start, stop);
     } else {
         apply_lut_bgra_typed<uint8_t>(src, lut, dst, start, stop);
+    }
+}
+
+namespace {
+
+// Build one channel's exact _matched_strip code map: the exposure normalize
+// order is pre-scale -> gain -> 0..255 clamp -> post-scale -> nearbyint ->
+// destination clamp, while an RGBA alpha channel skips only gain and clamp.
+template <typename T>
+void build_matched_lut_row(T* row, int codes, float gain, bool alpha, bool is_u16) {
+    const float pre = is_u16 ? static_cast<float>(255.0 / 65535.0) : 1.0f;
+    const float post = is_u16 ? static_cast<float>(65535.0 / 255.0) : 1.0f;
+    const float int_max = is_u16 ? 65535.0f : 255.0f;
+    for (int code = 0; code < codes; ++code) {
+        float v = static_cast<float>(code);
+        if (pre != 1.0f) v *= pre;
+        if (!alpha) {
+            v *= gain;
+            v = std::clamp(v, 0.0f, 255.0f);
+        }
+        if (post != 1.0f) v *= post;
+        v = std::nearbyintf(v);
+        row[code] = static_cast<T>(std::clamp(v, 0.0f, int_max));
+    }
+}
+
+template <typename T>
+void apply_matched_lut_rows(const ArrayView& src, const ArrayView& dst,
+                            int64_t start, int64_t stop, const T* lut,
+                            int64_t codes, int64_t channels, bool shared) {
+    const int64_t width = src.shape[1];
+    const int64_t row_elems = width * channels;
+    const auto* sbase = static_cast<const T*>(src.data);
+    auto* dbase = static_cast<T*>(dst.data);
+    for (int64_t y = start; y < stop; ++y) {
+        const T* sr = sbase + y * src.stride[0];
+        T* dr = dbase + y * dst.stride[0];
+        if (shared) {
+            for (int64_t i = 0; i < row_elems; ++i) {
+                dr[i] = lut[static_cast<size_t>(sr[i])];
+            }
+        } else if (channels == 3) {
+            const T* l0 = lut;
+            const T* l1 = lut + codes;
+            const T* l2 = lut + 2 * codes;
+            for (int64_t x = 0; x < width; ++x) {
+                const int64_t off = x * 3;
+                dr[off] = l0[static_cast<size_t>(sr[off])];
+                dr[off + 1] = l1[static_cast<size_t>(sr[off + 1])];
+                dr[off + 2] = l2[static_cast<size_t>(sr[off + 2])];
+            }
+        } else {
+            const T* l0 = lut;
+            const T* l1 = lut + codes;
+            const T* l2 = lut + 2 * codes;
+            const T* la = lut + 3 * codes;
+            for (int64_t x = 0; x < width; ++x) {
+                const int64_t off = x * 4;
+                dr[off] = l0[static_cast<size_t>(sr[off])];
+                dr[off + 1] = l1[static_cast<size_t>(sr[off + 1])];
+                dr[off + 2] = l2[static_cast<size_t>(sr[off + 2])];
+                dr[off + 3] = la[static_cast<size_t>(sr[off + 3])];
+            }
+        }
+    }
+}
+
+template <typename T>
+void matched_lut_rows(const ArrayView& src, const ArrayView& dst,
+                      int64_t start, int64_t stop, float g0, float g1, float g2) {
+    const int64_t channels = src.ndim == 2 ? 1 : src.shape[2];
+    const bool is_u16 = src.itemsize == 2;
+    const int codes = is_u16 ? 65536 : 256;
+    const bool same_gain = (g0 == g1 && g1 == g2);
+    const bool shared = channels == 1 || (channels == 3 && same_gain);
+    const int64_t rows = channels == 4 ? 4 : (shared ? 1 : channels);
+    std::vector<T> lut(static_cast<size_t>(rows * codes));
+    T* base = lut.data();
+    build_matched_lut_row(base, codes, g0, false, is_u16);
+    if (channels == 3 && !shared) {
+        build_matched_lut_row(base + codes, codes, g1, false, is_u16);
+        build_matched_lut_row(base + 2 * codes, codes, g2, false, is_u16);
+    } else if (channels == 4) {
+        if (same_gain) {
+            std::memcpy(base + codes, base, static_cast<size_t>(codes) * sizeof(T));
+            std::memcpy(base + 2 * codes, base, static_cast<size_t>(codes) * sizeof(T));
+        } else {
+            build_matched_lut_row(base + codes, codes, g1, false, is_u16);
+            build_matched_lut_row(base + 2 * codes, codes, g2, false, is_u16);
+        }
+        build_matched_lut_row(base + 3 * codes, codes, 0.0f, true, is_u16);
+    }
+    apply_matched_lut_rows<T>(src, dst, start, stop, base, codes, channels, shared);
+}
+
+bool packed_rows(const ArrayView& v, int64_t channels) {
+    return v.ndim == 2 ? v.stride[1] == 1
+                       : (v.stride[2] == 1 && v.stride[1] == channels);
+}
+
+}  // namespace
+
+void exposure_matched_rows(const ArrayView& src, const ArrayView& dst,
+                           int64_t start, int64_t stop, float g0, float g1, float g2) {
+    if ((src.ndim != 2 && src.ndim != 3) || dst.ndim != src.ndim) {
+        throw std::invalid_argument("exposure matched rows need matching 2D/3D arrays");
+    }
+    for (int i = 0; i < src.ndim; ++i) {
+        if (src.shape[i] != dst.shape[i]) {
+            throw std::invalid_argument("exposure matched rows need matching shapes");
+        }
+    }
+    if (src.itemsize != dst.itemsize || src.is_float != dst.is_float
+            || src.is_signed != dst.is_signed) {
+        throw std::invalid_argument("exposure matched rows need matching dtypes");
+    }
+    const int64_t height = src.shape[0];
+    if (start < 0 || stop < start || stop > height) {
+        throw std::invalid_argument("exposure matched row range is outside the source height");
+    }
+    const int64_t channels = src.ndim == 2 ? 1 : src.shape[2];
+    if (channels <= 0) {
+        throw std::invalid_argument("exposure matched rows need positive channels");
+    }
+    if (!packed_rows(src, channels) || !packed_rows(dst, channels)) {
+        throw std::invalid_argument("exposure matched rows need packed row layouts");
+    }
+    if (height == 0 || src.shape[1] == 0 || start == stop) {
+        return;
+    }
+    if (src.is_float) {
+        if (src.itemsize != 4) {
+            throw std::invalid_argument("float exposure matched rows need float32");
+        }
+        const int64_t row_elems = src.shape[1] * channels;
+        const bool keep_alpha = (src.ndim == 3 && channels == 4);
+        const bool use_simd = !keep_alpha && simd::use_simd() && row_elems >= 8;
+        const auto* sbase = static_cast<const float*>(src.data);
+        auto* dbase = static_cast<float*>(dst.data);
+        for (int64_t y = start; y < stop; ++y) {
+            const float* sr = sbase + y * src.stride[0];
+            float* dr = dbase + y * dst.stride[0];
+            if (use_simd) {
+                simd::exposure_gain_f32_row_avx2(sr, dr, row_elems, g0, 255.0f);
+            } else if (!keep_alpha) {
+                for (int64_t i = 0; i < row_elems; ++i) {
+                    dr[i] = std::clamp(sr[i] * g0, 0.0f, 255.0f);
+                }
+            } else {
+                for (int64_t x = 0; x < src.shape[1]; ++x) {
+                    const int64_t off = x * 4;
+                    dr[off] = std::clamp(sr[off] * g0, 0.0f, 255.0f);
+                    dr[off + 1] = std::clamp(sr[off + 1] * g0, 0.0f, 255.0f);
+                    dr[off + 2] = std::clamp(sr[off + 2] * g0, 0.0f, 255.0f);
+                    dr[off + 3] = sr[off + 3];
+                }
+            }
+        }
+        return;
+    }
+    if (src.is_signed || (src.itemsize != 1 && src.itemsize != 2)
+            || (channels != 1 && channels != 3 && channels != 4)) {
+        throw std::invalid_argument("integer exposure matched rows need u8/u16 1/3/4 channels");
+    }
+    if (src.itemsize == 2) {
+        matched_lut_rows<uint16_t>(src, dst, start, stop, g0, g1, g2);
+    } else {
+        matched_lut_rows<uint8_t>(src, dst, start, stop, g0, g1, g2);
     }
 }
 
