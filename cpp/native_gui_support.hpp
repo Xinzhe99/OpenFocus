@@ -16,6 +16,7 @@
 #include "native_gui_project_guard.hpp"
 #include "native_gui_render_settings.hpp"
 #include "native_gui_scalebar.hpp"
+#include "native_gui_templates.hpp"
 #include "native_gui_theme.hpp"
 
 #include <vector>

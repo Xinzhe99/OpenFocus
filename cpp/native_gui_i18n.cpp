@@ -268,6 +268,21 @@ const QHash<QString, QString>& translations() {
         add("Open Focus Folder", "打开 OpenFocus 文件夹");
         add("Save OpenFocus Project", "保存 OpenFocus 项目");
         add("Open OpenFocus Project", "打开 OpenFocus 项目");
+        add("Save Processing Template...", "保存处理模板...");
+        add("Apply Processing Template...", "应用处理模板...");
+        add("Save Processing Template", "保存处理模板");
+        add("Open Processing Template", "打开处理模板");
+        add("Processing Template", "处理模板");
+        add("Save current processing settings without source paths.",
+            "保存当前处理设置，不包含源路径。");
+        add("Apply processing settings to the loaded stack without replacing sources.",
+            "将处理设置应用到已加载的图像栈，不替换源图。");
+        add("Processing template saved.", "处理模板已保存。");
+        add("Processing template applied.", "处理模板已应用。");
+        add("Invalid template file.", "模板文件无效。");
+        add("Template file is too large.", "模板文件过大。");
+        add("Unsupported template or recipe file.", "不支持的模板或配方文件。");
+        add("Recipe has no project settings.", "配方不包含工程设置。");
         add("Export Output Image", "导出输出图像");
         add("Open Project", "打开项目");
         add("Render failed", "渲染失败");
@@ -754,6 +769,18 @@ const QVector<QPair<QString, QString>>& prefix_translations() {
         {QStringLiteral("Profile not found: "), QString::fromUtf8("未找到配置：")},
         {QStringLiteral("Project source file is missing: "), QString::fromUtf8("项目源文件缺失：")},
         {QStringLiteral("Unsupported image format: "), QString::fromUtf8("不支持的图像格式：")},
+        {QStringLiteral("Unsupported template field: "), QString::fromUtf8("不支持的模板字段：")},
+        {QStringLiteral("Invalid template field: "), QString::fromUtf8("无效的模板字段：")},
+        {QStringLiteral("Unsupported template version: "), QString::fromUtf8("不支持的模板版本：")},
+        {QStringLiteral("Unsupported template fusion method: "), QString::fromUtf8("不支持的模板融合方法：")},
+        {QStringLiteral("Unsupported template alignment method: "), QString::fromUtf8("不支持的模板对齐方法：")},
+        {QStringLiteral("Unsupported template method: "), QString::fromUtf8("不支持的模板方法：")},
+        {QStringLiteral("Unsupported template method parameter: "), QString::fromUtf8("不支持的模板方法参数：")},
+        {QStringLiteral("Unsupported template option: "), QString::fromUtf8("不支持的模板选项：")},
+        {QStringLiteral("Unsupported template registration parameter: "), QString::fromUtf8("不支持的模板配准参数：")},
+        {QStringLiteral("Unsupported template brightness option: "), QString::fromUtf8("不支持的模板亮度选项：")},
+        {QStringLiteral("Could not read template file: "), QString::fromUtf8("无法读取模板文件：")},
+        {QStringLiteral("Could not write template file: "), QString::fromUtf8("无法写入模板文件：")},
         {QStringLiteral("Image format is not supported in this build: "),
          QString::fromUtf8("此构建不支持该图像格式：")},
         {QStringLiteral("Unsupported native GUI fusion method: "),

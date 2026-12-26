@@ -1579,6 +1579,12 @@ ICC/EXIF/XMP 资源以及 PSB 输出。
 `--smoke`/`--shot`/`--help`/`--version` 绕过实例处理；`--control` 启动不转发以保持
 独立；测试可使用 `--no-single-instance` 或 `OPENFOCUS_NATIVE_GUI_NO_SINGLE_INSTANCE=1`
 完全关闭单实例行为。
+原生文件菜单还提供 **保存处理模板...** 与 **应用处理模板...**（Ctrl+Alt+S /
+Ctrl+Alt+O），使用与 Python 兼容的 `.oftemplate` v2 JSON。模板仅保存受支持的原生
+处理设置子集，不包含源路径、色调、比例尺、画笔或水印状态。应用模板会更新当前控件、
+标记工程已修改，并保留已加载的源图；选择器也接受含工程设置的 `.ofproj` 工程或
+`.json` 配方。未知字段、不支持的算法/选项、损坏的 JSON 以及非默认的不支持值会
+显示本地化错误，并保持当前设置不变。
 `openfocus describe` 与 `version` 不需要输入。面向 Agent 的流程见
 [AGENT_CONTROL_SPEC.md](./AGENT_CONTROL_SPEC.md) 和
 `skills/openfocus-control/SKILL.md`；桌面版启动时会自动开启受令牌保护的本地 Agent 通道。

@@ -1232,6 +1232,7 @@ void run_brush_smoke_impl(
         worker.requestCancel();
         worker.wait(30000);
     }
+    QCoreApplication::processEvents();
     if (batchState != static_cast<int>(BatchJobState::Completed) || !QFileInfo::exists(batchPath)) {
         fail_and_restore(QStringLiteral("batch brush overlay export failed: ") + batchMessage);
         return;
