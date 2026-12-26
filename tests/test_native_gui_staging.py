@@ -327,6 +327,14 @@ def test_build_native_gui_cleans_and_prunes_stage(tmp_path, monkeypatch):
         assert "--no-opengl-sw" not in deploy_calls[0]
 
 
+def test_installer_cleans_native_gui_on_upgrade_and_uninstall():
+    iss = (ROOT / "OpenFocus.iss").read_text(encoding="utf-8")
+    install_block = iss.split("[InstallDelete]", 1)[1].split("[UninstallDelete]", 1)[0]
+    uninstall_block = iss.split("[UninstallDelete]", 1)[1].split("[Files]", 1)[0]
+    assert r'Name: "{app}\native-gui"' in install_block
+    assert r'Name: "{app}\native-gui"' in uninstall_block
+
+
 def test_prune_targets_are_not_linked_by_native_gui_target():
     cmake = (ROOT / "CMakeLists.txt").read_text(encoding="utf-8")
     link = re.search(r"target_link_libraries\s*\(\s*openfocus-gui\b(.*?)\)", cmake, re.S)
