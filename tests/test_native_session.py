@@ -700,6 +700,14 @@ def test_session_async_render_parity_vs_of_fuse_tiff_stack(
         out_crop_png = tmp_path / f"session_crop_m{method}_{dtype.__name__}.png"
         assert session_api.of_session_export_output_region_png(
             sess, x, y, crop_w, crop_h, os.fsencode(str(out_crop_png))) == OF_STATUS_OK
+        with Image.open(out_crop_png) as crop_png_image:
+            decoded_crop = np.asarray(crop_png_image)
+        expected_crop = expected[y:y + crop_h, x:x + crop_w]
+        assert decoded_crop.shape == expected_crop.shape
+        if expected.dtype == np.uint16:
+            assert np.array_equal(decoded_crop, (expected_crop >> 8).astype(np.uint8))
+        else:
+            assert np.array_equal(decoded_crop, expected_crop)
         assert session_api.of_session_export_output_region_tiff(
             sess, width - 1, 0, 2, 1, os.fsencode(str(tmp_path / "bad_crop.tif"))
         ) == OF_STATUS_INVALID_ARG

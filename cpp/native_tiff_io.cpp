@@ -1,6 +1,7 @@
 #include "native_tiff_io.hpp"
 
 #include <algorithm>
+#include <array>
 #include <atomic>
 #include <cerrno>
 #include <cstring>
@@ -612,7 +613,8 @@ void write_rgb_tiff_atomic(
     uint32_t width,
     uint32_t height,
     uint16_t bits_per_sample,
-    const std::string& software_tag
+    const std::string& software_tag,
+    size_t row_stride_bytes
 ) {
     if (output_path.empty()) {
         throw std::runtime_error("Output TIFF path is empty");
@@ -624,7 +626,13 @@ void write_rgb_tiff_atomic(
         throw std::runtime_error("Only 8-bit and 16-bit RGB TIFF output are supported");
     }
     const uint64_t itemsize = static_cast<uint64_t>(bits_per_sample / 8u);
-    const uint64_t pixel_bytes = static_cast<uint64_t>(width) * static_cast<uint64_t>(height) * 3u * itemsize;
+    const uint64_t row_bytes64 = static_cast<uint64_t>(width) * 3u * itemsize;
+    const uint64_t pixel_bytes = row_bytes64 * static_cast<uint64_t>(height);
+    if (row_stride_bytes == 0u) {
+        row_stride_bytes = static_cast<size_t>(row_bytes64);
+    } else if (row_stride_bytes < row_bytes64) {
+        throw std::runtime_error("TIFF row stride is smaller than one packed RGB row");
+    }
 
     const std::string software_z = software_tag + '\0';
     const bool use_bigtiff = (pixel_bytes + 4096u > static_cast<uint64_t>(std::numeric_limits<uint32_t>::max()));
@@ -743,7 +751,15 @@ void write_rgb_tiff_atomic(
                 throw std::runtime_error("Cannot create temporary TIFF file: '" + tmp_path.u8string() + "'");
             }
             write_all_stream(out, header.data(), static_cast<uint64_t>(header.size()), output_path);
-            write_all_stream(out, static_cast<const uint8_t*>(rgb_pixels), pixel_bytes, output_path);
+            const auto* pixels = static_cast<const uint8_t*>(rgb_pixels);
+            if (row_stride_bytes == static_cast<size_t>(row_bytes64)) {
+                write_all_stream(out, pixels, pixel_bytes, output_path);
+            } else {
+                for (uint32_t y = 0u; y < height; ++y) {
+                    write_all_stream(out, pixels + static_cast<size_t>(y) * row_stride_bytes,
+                                     row_bytes64, output_path);
+                }
+            }
             out.flush();
             if (!out) {
                 throw std::runtime_error("Failed flushing TIFF output: '" + output_path + "'");
@@ -760,11 +776,19 @@ void write_rgb_tiff_atomic(
 namespace {
 
 uint32_t png_crc_update(uint32_t crc, const uint8_t* data, size_t n) {
-    for (size_t i = 0; i < n; ++i) {
-        crc ^= data[i];
-        for (int k = 0; k < 8; ++k) {
-            crc = (crc & 1u) ? ((crc >> 1) ^ 0xedb88320u) : (crc >> 1);
+    static const std::array<uint32_t, 256> table = [] {
+        std::array<uint32_t, 256> result{};
+        for (uint32_t i = 0u; i < 256u; ++i) {
+            uint32_t c = i;
+            for (int k = 0; k < 8; ++k) {
+                c = (c & 1u) ? ((c >> 1) ^ 0xedb88320u) : (c >> 1);
+            }
+            result[i] = c;
         }
+        return result;
+    }();
+    for (size_t i = 0u; i < n; ++i) {
+        crc = table[(crc ^ data[i]) & 0xffu] ^ (crc >> 8u);
     }
     return crc;
 }
@@ -790,29 +814,32 @@ void png_chunk(std::vector<uint8_t>& out, const char type[4], const uint8_t* dat
     png_u32be(out, crc ^ 0xffffffffu);
 }
 
-void png_zlib_stored(std::vector<uint8_t>& out, const std::vector<uint8_t>& raw) {
-    out.push_back(0x78u);
-    out.push_back(0x01u);
-    size_t pos = 0u, remaining = raw.size();
-    while (remaining > 0u) {
-        const size_t chunk = std::min<size_t>(65535u, remaining);
-        const bool final = (chunk == remaining);
-        out.push_back(final ? 0x01u : 0x00u);
-        out.push_back(static_cast<uint8_t>(chunk & 0xffu));
-        out.push_back(static_cast<uint8_t>((chunk >> 8) & 0xffu));
-        out.push_back(static_cast<uint8_t>(~chunk & 0xffu));
-        out.push_back(static_cast<uint8_t>((~chunk >> 8) & 0xffu));
-        out.insert(out.end(), raw.data() + pos, raw.data() + pos + chunk);
-        pos += chunk;
-        remaining -= chunk;
+void png_write_stream(std::ofstream& out, const uint8_t* data, size_t n, const std::string& label) {
+    if (n == 0u) return;
+    out.write(reinterpret_cast<const char*>(data), static_cast<std::streamsize>(n));
+    if (!out) {
+        throw std::runtime_error("Failed writing PNG output: '" + label + "'");
     }
-    uint32_t a = 1u, b = 0u;
-    for (size_t i = 0; i < raw.size(); ++i) {
-        const uint32_t byte = raw[i];
-        a = (a + byte) % 65521u;
-        b = (b + a) % 65521u;
+}
+
+void png_write_crc(std::ofstream& out, const uint8_t* data, size_t n, uint32_t& crc,
+                   const std::string& label) {
+    png_write_stream(out, data, n, label);
+    crc = png_crc_update(crc, data, n);
+}
+
+void png_adler_update(uint32_t& a, uint32_t& b, const uint8_t* data, size_t n) {
+    while (n > 0u) {
+        const size_t take = std::min<size_t>(n, 5552u);
+        for (size_t i = 0u; i < take; ++i) {
+            a += data[i];
+            b += a;
+        }
+        a %= 65521u;
+        b %= 65521u;
+        data += take;
+        n -= take;
     }
-    png_u32be(out, (b << 16u) | a);
 }
 
 }  // namespace
@@ -822,7 +849,8 @@ void write_rgb_png_atomic(
     const void* rgb_pixels,
     uint32_t width,
     uint32_t height,
-    uint16_t bits_per_sample
+    uint16_t bits_per_sample,
+    size_t row_stride_bytes
 ) {
     if (output_path.empty()) {
         throw std::runtime_error("Output PNG path is empty");
@@ -835,51 +863,28 @@ void write_rgb_png_atomic(
     }
     const size_t itemsize = static_cast<size_t>(bits_per_sample / 8u);
     const uint64_t row_bytes64 = static_cast<uint64_t>(width) * 3u * itemsize;
+    if (row_bytes64 > static_cast<uint64_t>(std::numeric_limits<size_t>::max())) {
+        throw std::runtime_error("Image too large for PNG export");
+    }
+    const size_t row_bytes = static_cast<size_t>(row_bytes64);
+    if (row_stride_bytes == 0u) {
+        row_stride_bytes = row_bytes;
+    } else if (row_stride_bytes < row_bytes) {
+        throw std::runtime_error("PNG row stride is smaller than one packed RGB row");
+    }
+    if (row_bytes64 + 1u > std::numeric_limits<uint64_t>::max() / static_cast<uint64_t>(height)) {
+        throw std::runtime_error("Image too large for PNG export");
+    }
     const uint64_t raw_bytes64 = (row_bytes64 + 1u) * static_cast<uint64_t>(height);
     if (raw_bytes64 > static_cast<uint64_t>(std::numeric_limits<size_t>::max())) {
         throw std::runtime_error("Image too large for PNG export");
     }
-    const size_t row_bytes = static_cast<size_t>(row_bytes64);
-    std::vector<uint8_t> raw(static_cast<size_t>(raw_bytes64));
-    const uint8_t* pixels = static_cast<const uint8_t*>(rgb_pixels);
-    for (uint32_t y = 0u; y < height; ++y) {
-        uint8_t* dst = raw.data() + static_cast<size_t>(y) * (1u + row_bytes);
-        *dst = 0u;
-        const uint8_t* src = pixels + static_cast<size_t>(y) * row_bytes;
-        if (itemsize == 1u) {
-            std::memcpy(dst + 1u, src, row_bytes);
-        } else {
-            uint8_t* row = dst + 1u;
-            for (uint32_t x = 0u; x < width; ++x) {
-                for (uint32_t c = 0u; c < 3u; ++c) {
-                    const size_t at = (static_cast<size_t>(x) * 3u + c) * 2u;
-                    const uint16_t v = static_cast<uint16_t>(src[at] | (static_cast<uint16_t>(src[at + 1u]) << 8));
-                    row[at] = static_cast<uint8_t>(v >> 8);
-                    row[at + 1u] = static_cast<uint8_t>(v & 0xffu);
-                }
-            }
-        }
+    const uint64_t block_count = (raw_bytes64 + 65534u) / 65535u;
+    const uint64_t zlib_bytes64 = 2u + 5u * block_count + raw_bytes64 + 4u;
+    if (zlib_bytes64 > 0x7fffffffu) {
+        throw std::runtime_error("PNG IDAT payload exceeds the PNG 2 GiB chunk limit");
     }
-
-    std::vector<uint8_t> ihdr;
-    png_u32be(ihdr, width);
-    png_u32be(ihdr, height);
-    ihdr.push_back(static_cast<uint8_t>(bits_per_sample));
-    ihdr.push_back(2u);
-    ihdr.push_back(0u);
-    ihdr.push_back(0u);
-    ihdr.push_back(0u);
-
-    std::vector<uint8_t> idat;
-    png_zlib_stored(idat, raw);
-
-    std::vector<uint8_t> png;
-    png.reserve(raw_bytes64 + 256u);
-    const uint8_t signature[8] = {0x89u, 0x50u, 0x4eu, 0x47u, 0x0du, 0x0au, 0x1au, 0x0au};
-    png.insert(png.end(), signature, signature + 8u);
-    png_chunk(png, "IHDR", ihdr.data(), ihdr.size());
-    png_chunk(png, "IDAT", idat.data(), idat.size());
-    png_chunk(png, "IEND", nullptr, 0u);
+    const uint32_t zlib_bytes = static_cast<uint32_t>(zlib_bytes64);
 
     const std::filesystem::path target_path = std::filesystem::u8path(output_path);
     const std::filesystem::path parent = target_path.parent_path();
@@ -896,7 +901,106 @@ void write_rgb_png_atomic(
             if (!out) {
                 throw std::runtime_error("Cannot create temporary PNG file: '" + tmp_path.u8string() + "'");
             }
-            write_all_stream(out, png.data(), static_cast<uint64_t>(png.size()), output_path);
+            const uint8_t signature[8] = {0x89u, 0x50u, 0x4eu, 0x47u, 0x0du, 0x0au, 0x1au, 0x0au};
+            png_write_stream(out, signature, 8u, output_path);
+
+            std::vector<uint8_t> ihdr;
+            png_u32be(ihdr, width);
+            png_u32be(ihdr, height);
+            ihdr.push_back(static_cast<uint8_t>(bits_per_sample));
+            ihdr.push_back(2u);
+            ihdr.push_back(0u);
+            ihdr.push_back(0u);
+            ihdr.push_back(0u);
+            std::vector<uint8_t> ihdr_chunk;
+            png_chunk(ihdr_chunk, "IHDR", ihdr.data(), ihdr.size());
+            png_write_stream(out, ihdr_chunk.data(), ihdr_chunk.size(), output_path);
+
+            const uint8_t idat_length[4] = {
+                static_cast<uint8_t>((zlib_bytes >> 24) & 0xffu),
+                static_cast<uint8_t>((zlib_bytes >> 16) & 0xffu),
+                static_cast<uint8_t>((zlib_bytes >> 8) & 0xffu),
+                static_cast<uint8_t>(zlib_bytes & 0xffu),
+            };
+            png_write_stream(out, idat_length, 4u, output_path);
+            const uint8_t idat_type[4] = {'I', 'D', 'A', 'T'};
+            png_write_stream(out, idat_type, 4u, output_path);
+            uint32_t crc = png_crc_update(0xffffffffu, idat_type, 4u);
+            const uint8_t zlib_header[2] = {0x78u, 0x01u};
+            png_write_crc(out, zlib_header, 2u, crc, output_path);
+
+            uint32_t adler_a = 1u;
+            uint32_t adler_b = 0u;
+            uint64_t emitted = 0u;
+            std::vector<uint8_t> block;
+            block.reserve(65535u);
+            const auto emit_block = [&](bool final_block) {
+                const uint32_t len = static_cast<uint32_t>(block.size());
+                const uint8_t hdr[5] = {
+                    static_cast<uint8_t>(final_block ? 0x01u : 0x00u),
+                    static_cast<uint8_t>(len & 0xffu),
+                    static_cast<uint8_t>((len >> 8) & 0xffu),
+                    static_cast<uint8_t>(~len & 0xffu),
+                    static_cast<uint8_t>((~len >> 8) & 0xffu),
+                };
+                png_write_crc(out, hdr, 5u, crc, output_path);
+                if (!block.empty()) {
+                    png_write_crc(out, block.data(), block.size(), crc, output_path);
+                }
+                png_adler_update(adler_a, adler_b, block.data(), block.size());
+                emitted += static_cast<uint64_t>(block.size());
+                block.clear();
+            };
+
+            const auto* pixels = static_cast<const uint8_t*>(rgb_pixels);
+            std::vector<uint8_t> row(row_bytes + 1u);
+            for (uint32_t y = 0u; y < height; ++y) {
+                row[0] = 0u;
+                const uint8_t* src = pixels + static_cast<size_t>(y) * row_stride_bytes;
+                if (itemsize == 1u) {
+                    std::memcpy(row.data() + 1u, src, row_bytes);
+                } else {
+                    for (size_t at = 0u; at < row_bytes; at += 2u) {
+                        row[at + 1u] = src[at + 1u];
+                        row[at + 2u] = src[at];
+                    }
+                }
+                size_t pos = 0u;
+                while (pos < row.size()) {
+                    const size_t take = std::min<size_t>(65535u - block.size(), row.size() - pos);
+                    block.insert(block.end(), row.data() + pos, row.data() + pos + take);
+                    pos += take;
+                    if (block.size() == 65535u) {
+                        emit_block(emitted + static_cast<uint64_t>(block.size()) == raw_bytes64);
+                    }
+                }
+            }
+            if (!block.empty()) {
+                emit_block(true);
+            }
+            if (emitted != raw_bytes64) {
+                throw std::runtime_error("PNG scanline payload size mismatch");
+            }
+            const uint32_t adler = (adler_b << 16u) | adler_a;
+            const uint8_t adler_bytes[4] = {
+                static_cast<uint8_t>((adler >> 24) & 0xffu),
+                static_cast<uint8_t>((adler >> 16) & 0xffu),
+                static_cast<uint8_t>((adler >> 8) & 0xffu),
+                static_cast<uint8_t>(adler & 0xffu),
+            };
+            png_write_crc(out, adler_bytes, 4u, crc, output_path);
+            const uint32_t crc_final = crc ^ 0xffffffffu;
+            const uint8_t crc_bytes[4] = {
+                static_cast<uint8_t>((crc_final >> 24) & 0xffu),
+                static_cast<uint8_t>((crc_final >> 16) & 0xffu),
+                static_cast<uint8_t>((crc_final >> 8) & 0xffu),
+                static_cast<uint8_t>(crc_final & 0xffu),
+            };
+            png_write_stream(out, crc_bytes, 4u, output_path);
+
+            std::vector<uint8_t> iend_chunk;
+            png_chunk(iend_chunk, "IEND", nullptr, 0u);
+            png_write_stream(out, iend_chunk.data(), iend_chunk.size(), output_path);
             out.flush();
             if (!out) {
                 throw std::runtime_error("Failed flushing PNG output: '" + output_path + "'");
