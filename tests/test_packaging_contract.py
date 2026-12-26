@@ -100,6 +100,20 @@ def test_console_script_is_exposed():
     assert "openfocus" in _project()["scripts"]
 
 
+def test_sdist_keeps_build_sources_but_excludes_heavy_media_and_fixtures():
+    scikit_build = tomllib.loads(PYPROJECT.read_text(encoding="utf-8"))["tool"]["scikit-build"]
+    included = set(scikit_build["sdist"]["include"])
+    excluded = set(scikit_build["sdist"]["exclude"])
+    for required in ("CMakeLists.txt", "cpp/**", "README.md", "LICENSE", "NOTICE",
+                     "docs/THIRD_PARTY_NOTICES.md", "constants.py"):
+        assert required in included, required
+    for heavy in ("assets/launch.mp4", "assets/readme/**", "tests/**", "assets/Examples/**"):
+        assert heavy in excluded, heavy
+    for required in ("assets/OpenFocus.ico", "assets/OpenFocus.png", "weights"):
+        assert not any(pattern == required or pattern.startswith(required + "/")
+                       for pattern in excluded), required
+
+
 
 def test_docs_do_not_advertise_extras():
     """A stale `pip install openfocus[ai]` line sends users to a package

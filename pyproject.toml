@@ -69,6 +69,17 @@ sdist.include = [
     "README.md",
     "docs/THIRD_PARTY_NOTICES.md",
 ]
+sdist.exclude = [
+    "assets/launch.mp4",
+    "assets/readme/**",
+    "assets/Examples/**",
+    "assets/demo_stack_sweep.gif",
+    "assets/demo_stack_frames.png",
+    "assets/comparison_ai_vs_gff.png",
+    "assets/ui.png",
+    "assets/benchmark.png",
+    "tests/**",
+]
 
 [tool.scikit-build.metadata.version]
 provider = "scikit_build_core.metadata.regex"
