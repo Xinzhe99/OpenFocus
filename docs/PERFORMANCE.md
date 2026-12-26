@@ -1360,6 +1360,8 @@ Warm-cache Windows x64 subprocess medians before/after lazy-import changes
 | Normal GUI start → window ready | 1022.2 ms | 948.5 ms | 1.08× |
 | Normal GUI start → event loop | 1119.0 ms | 1030.9 ms | 1.09× |
 | Normal GUI start → window ready (paint-deferred probe) | 673.2 ms | 589.2 ms | 1.14× |
+| Normal GUI start → window ready (lazy managers) | 619.7 ms | 562.6 ms | 1.10× |
+| GUI constructor (lazy managers) | 289.6 ms | 245.6 ms | 1.18× |
 | Show → first paint (paint-deferred probe) | 134.7 ms | 52.6 ms | 2.56× |
 
 Startup gains are measured under shared-machine load; `--version` and full GUI
@@ -1373,16 +1375,17 @@ Local Windows x64 measurements from the current tree:
 | --- | ---: | ---: |
 | Python wheel (cp313 win_amd64) | 10,888,163 | 10.4 MiB |
 | Source distribution (tar.gz) | 11,774,448 | 11.2 MiB |
-| Standalone pruned native GUI stage | 38,153,966 | 36.4 MiB |
+| Standalone pruned native GUI stage | 38,299,296 | 36.5 MiB |
 
 The standalone native stage duplicates Qt6 Core/Gui/Widgets/Network and plugins
 already shipped with PyQt6. The latest stage (multi-output history, control
 workflow commands, flat PSD export, TIFF calibration metadata, single-instance
 forwarding, processing templates, tiled/rotated watermarks, raster stack
-input/projects/watch, output/batch control, Explorer shell-import, and smoke
-race fixes) passes the full 3-frame smoke
+input/projects/watch, output/batch control, Explorer shell-import, output-label
+overlays, and smoke race fixes) passes the full 3-frame smoke
 marker set including `outputs=ok psd=ok scalebar_meta=ok template=ok
-annotation_tile=ok raster=ok settings=ok`, with 15 required files present and
+annotation_tile=ok labels=ok raster=ok settings=ok`, with 15 required files
+present and
 6 pruned. The local PyInstaller
 6.22.3 + PyQt6 6.12 probe `_internal` tree measures 85,414,478 → 57,468,349
 bytes (81.46 → 54.81 MiB, 184 → 79 files) after pruning unused Qt modules and
