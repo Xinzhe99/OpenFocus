@@ -5,12 +5,22 @@
 #include <QStringList>
 #include <functional>
 #include <memory>
+#include <vector>
 
 #include "openfocus_c_api.h"
 
 class QObject;
 
 namespace openfocus::native_gui {
+
+struct ControlOutputInfo {
+    int id = 0;
+    QString label;
+    QString method;
+    int width = 0;
+    int height = 0;
+    int bits_per_sample = 8;
+};
 
 struct ControlSnapshot {
     of_session_t* session = nullptr;
@@ -24,6 +34,8 @@ struct ControlSnapshot {
     int alignIndex = 0;
     bool outputReady = false;
     bool batchActive = false;
+    std::vector<ControlOutputInfo> outputs;
+    int selectedOutput = -1;
 };
 
 class ControlServer {

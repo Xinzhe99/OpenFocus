@@ -309,6 +309,33 @@ const QHash<QString, QString>& translations() {
             "原生 GUI 尚不支持校正、锐化或传感器清理。");
         add("Native GUI does not yet support sensor cleanup or automatic defect repair.",
             "原生 GUI 尚不支持传感器清理或自动缺陷修复。");
+        add("Outputs...", "输出...");
+        add("Outputs", "输出");
+        add("Manage retained outputs, export, and compare outputs.",
+            "管理保留的输出、导出并比较输出。");
+        add("Outputs: %1/%2 · selected %3 · %4 MiB",
+            "输出：%1/%2 · 已选 %3 · %4 MiB");
+        add("Rename...", "重命名...");
+        add("Rename Output", "重命名输出");
+        add("Output name:", "输出名称：");
+        add("Remove", "移除");
+        add("Export Selected...", "导出所选...");
+        add("Export All...", "全部导出...");
+        add("Export All Outputs", "导出全部输出");
+        add("Export failed", "导出失败");
+        add("Close", "关闭");
+        add("Compare outputs (wipe)", "比较输出（擦除）");
+        add("Wipe compare outputs", "擦除比较输出");
+        add("Compare with", "比较对象");
+        add("Orientation", "方向");
+        add("Vertical", "垂直");
+        add("Horizontal", "水平");
+        add("Split %1%", "分隔 %1%");
+        add("Stored outputs keep the toned pixels from when they were rendered; overlays and brush apply at display and export.",
+            "保留的输出会保存渲染时的调色像素；叠加和画笔在显示与导出时应用。");
+        add("Output removed", "输出已移除");
+        add("Output renamed", "输出已重命名");
+        add("Exported %1 output(s) to %2", "已将 %1 个输出导出到 %2");
         add("Reverse frame order", "反转帧顺序");
         add("Frame order", "帧顺序");
         add("Reverse the frame order before alignment and stacking.",

@@ -216,6 +216,8 @@ if(OPENFOCUS_BUILD_NATIVE_GUI)
     cpp/native_gui_canvas.hpp
     cpp/native_gui_control.cpp
     cpp/native_gui_control.hpp
+    cpp/native_gui_outputs.cpp
+    cpp/native_gui_outputs.hpp
     cpp/native_gui_depth.cpp
     cpp/native_gui_depth.hpp
     cpp/native_gui_i18n.cpp

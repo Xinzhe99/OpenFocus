@@ -31,6 +31,11 @@ public:
 
     void setOutputReady(bool ready);
     QImage fullOutputImage();
+    void setStoredOutput(const QImage& image);
+    void setOutputComparison(const QImage& first, const QImage& second, bool enabled,
+                             int orientation, double split);
+    void setOutputComparisonSplit(double split, int orientation);
+    bool outputComparisonActive() const;
     void setOutputDimensions(int width, int height);
     void setFrameCount(int count);
     void setCropRect(const QRect& rect);
@@ -71,6 +76,7 @@ protected:
 
 private:
     bool prepareFrame(int vw, int vh, bool forceSource);
+    bool renderStoredImagesToBuffer(int vw, int vh, bool compare);
     bool renderIntoImpl(int vw, int vh, bool forceSource, QByteArray* out_rgba, quint32* out_checksum);
     void paintMessage(QPainter& painter, const QString& message) const;
     int viewWidth() const;
@@ -92,6 +98,12 @@ private:
     of_session_t* m_session = nullptr;
     bool m_hasOutput = false;
     bool m_wipeEnabled = false;
+    QImage m_storedOutput;
+    QImage m_compareFirst;
+    QImage m_compareSecond;
+    bool m_outputCompare = false;
+    int m_compareOrientation = 0;
+    double m_compareSplit = 0.5;
     bool m_sourcePreview = false;
     int m_outputW = 0;
     int m_outputH = 0;

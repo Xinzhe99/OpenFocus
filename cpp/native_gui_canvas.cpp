@@ -30,6 +30,33 @@ void CanvasWidget::setOutputReady(bool ready) {
     update();
 }
 
+void CanvasWidget::setStoredOutput(const QImage& image) {
+    if (image.isNull()) m_storedOutput = QImage();
+    else m_storedOutput = image.format() == QImage::Format_ARGB32
+        ? image : image.convertToFormat(QImage::Format_ARGB32);
+    update();
+}
+
+void CanvasWidget::setOutputComparison(const QImage& first, const QImage& second, bool enabled,
+                                       int orientation, double split) {
+    m_compareFirst = first.isNull() ? QImage()
+        : (first.format() == QImage::Format_ARGB32 ? first : first.convertToFormat(QImage::Format_ARGB32));
+    m_compareSecond = second.isNull() ? QImage()
+        : (second.format() == QImage::Format_ARGB32 ? second : second.convertToFormat(QImage::Format_ARGB32));
+    m_compareOrientation = orientation == 1 ? 1 : 0;
+    m_compareSplit = std::clamp(split, 0.0, 1.0);
+    m_outputCompare = enabled && !m_compareFirst.isNull() && !m_compareSecond.isNull();
+    update();
+}
+
+void CanvasWidget::setOutputComparisonSplit(double split, int orientation) {
+    m_compareSplit = std::clamp(split, 0.0, 1.0);
+    m_compareOrientation = orientation == 1 ? 1 : 0;
+    if (m_outputCompare) update();
+}
+
+bool CanvasWidget::outputComparisonActive() const { return m_outputCompare; }
+
 QImage CanvasWidget::fullOutputImage() {
     if (!m_session || !m_hasOutput || m_outputW <= 0 || m_outputH <= 0) return {};
     const int w = viewWidth(), h = viewHeight();
@@ -139,7 +166,7 @@ void CanvasWidget::paintEvent(QPaintEvent*) {
         return;
     }
     const bool showOutput = m_hasOutput && !m_sourcePreview && !m_wipeEnabled
-        && m_outputW > 0 && m_outputH > 0;
+        && !m_outputCompare && m_outputW > 0 && m_outputH > 0;
     const QRectF target = showOutput ? outputTargetRect() : QRectF();
     QImage paintedImage;
     const QImage* displayImage = &image;
@@ -380,15 +407,67 @@ bool CanvasWidget::prepareFrame(int vw, int vh, bool forceSource) {
     if (forceSource || m_sourcePreview || !m_hasOutput) {
         rc = of_session_render_source_viewport_bgra(
             m_session, frame, m_buffer.data(), vw, vh, static_cast<int64_t>(vw) * 4, &vp, 0);
+    } else if (m_outputCompare) {
+        return renderStoredImagesToBuffer(vw, vh, true);
     } else if (m_wipeEnabled) {
         const of_wipe_spec_t wp = wipeSpec();
         rc = of_session_render_wipe_viewport_bgra(
             m_session, frame, m_buffer.data(), vw, vh, static_cast<int64_t>(vw) * 4, &vp, &wp, 0);
+    } else if (!m_storedOutput.isNull()) {
+        return renderStoredImagesToBuffer(vw, vh, false);
     } else {
         rc = of_session_render_output_viewport_bgra(
             m_session, m_buffer.data(), vw, vh, static_cast<int64_t>(vw) * 4, &vp, 0);
     }
     if (rc != OF_STATUS_OK) return false;
+    convertToRgba(vw, vh);
+    return true;
+}
+
+bool CanvasWidget::renderStoredImagesToBuffer(int vw, int vh, bool compare) {
+    if (!ensureBuffer(static_cast<size_t>(vw) * static_cast<size_t>(vh) * 4u)) return false;
+    QImage canvas(m_buffer.data(), vw, vh, vw * 4, QImage::Format_ARGB32);
+    const of_viewport_spec_t vp = viewportSpec(vw, vh);
+    canvas.fill(QColor(vp.bg_color.r, vp.bg_color.g, vp.bg_color.b));
+    QPainter painter(&canvas);
+    painter.setRenderHint(QPainter::SmoothPixmapTransform, true);
+    const auto drawOne = [&](const QImage& source) {
+        if (source.isNull()) return;
+        painter.save();
+        painter.translate(-viewOriginX() * m_zoom, -viewOriginY() * m_zoom);
+        painter.scale(m_zoom, m_zoom);
+        painter.drawImage(QPointF(0.0, 0.0), source);
+        painter.restore();
+    };
+    if (!compare) {
+        drawOne(m_storedOutput);
+    } else {
+        const double split = std::clamp(m_compareSplit, 0.0, 1.0);
+        if (m_compareOrientation == 0) {
+            painter.save();
+            painter.setClipRect(QRectF(0.0, 0.0, vw * split, vh));
+            drawOne(m_compareFirst);
+            painter.restore();
+            painter.save();
+            painter.setClipRect(QRectF(vw * split, 0.0, vw * (1.0 - split), vh));
+            drawOne(m_compareSecond);
+            painter.restore();
+        } else {
+            painter.save();
+            painter.setClipRect(QRectF(0.0, 0.0, vw, vh * split));
+            drawOne(m_compareFirst);
+            painter.restore();
+            painter.save();
+            painter.setClipRect(QRectF(0.0, vh * split, vw, vh * (1.0 - split)));
+            drawOne(m_compareSecond);
+            painter.restore();
+        }
+        const QColor accent = openfocus::native_gui::theme_tokens(m_uiTheme).accent;
+        painter.setPen(QPen(accent, 2.0));
+        if (m_compareOrientation == 0) painter.drawLine(QPointF(vw * split, 0.0), QPointF(vw * split, vh));
+        else painter.drawLine(QPointF(0.0, vh * split), QPointF(vw, vh * split));
+    }
+    painter.end();
     convertToRgba(vw, vh);
     return true;
 }

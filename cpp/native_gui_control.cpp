@@ -325,13 +325,33 @@ QJsonObject render_state(const ControlSnapshot& snap) {
     };
 }
 
-int output_count(const ControlSnapshot& snap) { return snap.outputReady ? 1 : 0; }
+int output_count(const ControlSnapshot& snap) {
+    if (!snap.outputs.empty()) return static_cast<int>(snap.outputs.size());
+    return snap.outputReady ? 1 : 0;
+}
 
 QJsonObject output_list(const ControlSnapshot& snap) {
     QJsonArray records;
     of_tiff_info_t info{};
     const bool hasInfo = first_frame_info(snap, &info);
-    if (snap.outputReady) {
+    if (!snap.outputs.empty()) {
+        for (int i = 0; i < static_cast<int>(snap.outputs.size()); ++i) {
+            const ControlOutputInfo& output = snap.outputs[static_cast<size_t>(i)];
+            records.append(QJsonObject{
+                {QStringLiteral("index"), i},
+                {QStringLiteral("id"), output.id},
+                {QStringLiteral("label"), output.label},
+                {QStringLiteral("kind"), QJsonValue::Null},
+                {QStringLiteral("exported"), false},
+                {QStringLiteral("retouchable"), false},
+                {QStringLiteral("export_path"), QJsonValue::Null},
+                {QStringLiteral("shape"),
+                 QJsonArray{static_cast<qint64>(output.height), static_cast<qint64>(output.width), 3}},
+                {QStringLiteral("dtype"),
+                 output.bits_per_sample > 8 ? QStringLiteral("uint16") : QStringLiteral("uint8")},
+            });
+        }
+    } else if (snap.outputReady) {
         records.append(QJsonObject{
             {QStringLiteral("index"), 0},
             {QStringLiteral("label"), QStringLiteral("Fused output")},
@@ -345,9 +365,11 @@ QJsonObject output_list(const ControlSnapshot& snap) {
         });
     }
     const int count = output_count(snap);
+    int selected = snap.selectedOutput;
+    if (selected < 0 || selected >= count) selected = count > 0 ? 0 : -1;
     return QJsonObject{
         {QStringLiteral("count"), count},
-        {QStringLiteral("selected"), count > 0 ? 0 : -1},
+        {QStringLiteral("selected"), selected},
         {QStringLiteral("records"), records},
     };
 }
