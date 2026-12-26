@@ -27,4 +27,24 @@ void of_lut_swap_bgr_u16_cpp(
     int num_threads
 );
 
+void of_raw_bayer_luma_full_prepare(
+    const ArrayView& vis,
+    const ArrayView& chroma_half,
+    const ArrayView& g_full,
+    const ArrayView& lut_g0,
+    const ArrayView& lut_g1,
+    int rr, int rc, int g0r, int g0c, int g1r, int g1c, int br, int bc,
+    double blk_r, double blk_g0, double blk_g1, double blk_b,
+    double white_val, double wb_r, double wb_b, double exp_shift,
+    int num_threads
+);
+
+void of_raw_bayer_luma_full_apply(
+    const ArrayView& g_full,
+    const ArrayView& chroma_full,
+    const ArrayView& srgb_lut,
+    const ArrayView& out,
+    int num_threads
+);
+
 }
