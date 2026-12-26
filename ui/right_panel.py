@@ -856,9 +856,9 @@ def bind_right_panel(window, components: RightPanelComponents) -> None:
         (components.file_list.customContextMenuRequested, window.source_manager.show_source_context_menu),
         (components.file_list.currentRowChanged, window.source_manager.sync_slider_from_list),
         (components.file_list.itemChanged, window.source_manager.on_item_changed),
-        (components.output_list.customContextMenuRequested, window.output_manager.show_output_context_menu),
-        (components.output_list.currentRowChanged, window.output_manager.sync_output_slider_from_list),
-        (components.output_list.currentRowChanged, window.output_manager.display_current_output_row),
+        (components.output_list.customContextMenuRequested, lambda pos: window.output_manager.show_output_context_menu(pos)),
+        (components.output_list.currentRowChanged, lambda row: window.output_manager.sync_output_slider_from_list(row)),
+        (components.output_list.currentRowChanged, lambda row: window.output_manager.display_current_output_row(row)),
     ]
     def _open_command_finder():
         action = getattr(window, "ui_objs", {}).get("action_find_command")
@@ -894,7 +894,7 @@ def bind_right_panel(window, components: RightPanelComponents) -> None:
     window.source_manager.bind_source_actions(components.file_list)
     delete_output_shortcut = QShortcut(QKeySequence(Qt.Key.Key_Delete), components.output_list)
     delete_output_shortcut.setContext(Qt.ShortcutContext.WidgetShortcut)
-    delete_output_shortcut.activated.connect(window.output_manager.delete_selected_output_images)
+    delete_output_shortcut.activated.connect(lambda _checked=False: window.output_manager.delete_selected_output_images())
     components.output_list._delete_output_shortcut = delete_output_shortcut
 
     window.refresh_algorithm_parameters()

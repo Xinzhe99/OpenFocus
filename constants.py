@@ -1,3 +1,5 @@
+
+ACCOUNT_BASE_URL = "https://account.openfocus.top"
 APP_VERSION = "2.2.3"
 OPENFOCUS_WIDE_ALIGNMENT_BACKEND = 'openfocus-wide4d-v7'
 PERSPECTIVE_PLAN_BACKEND = 'opencv-perspective-v1'

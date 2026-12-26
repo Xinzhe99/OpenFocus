@@ -94,7 +94,7 @@ class OutputListWidget(QListWidget):
 
     def changeEvent(self, event) -> None:  # noqa: N802
         super().changeEvent(event)
-        if event.type() in (QEvent.Type.PaletteChange, QEvent.Type.ApplicationPaletteChange):
+        if self.count() and event.type() in (QEvent.Type.PaletteChange, QEvent.Type.ApplicationPaletteChange):
             from controllers.output_manager import OUTPUT_RECORD_ROLE
 
             for row in range(self.count()):

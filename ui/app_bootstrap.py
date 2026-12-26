@@ -21,18 +21,9 @@ from utils import recovery
 from utils.logging_setup import get_logger
 from utils.settings_store import get_settings
 
-_SECONDARY_INSTANCE = False
+from ui.instance_state import is_secondary_instance as is_secondary_instance, set_secondary_instance
+
 NEW_WINDOW_REPLY = b"NEW_WINDOW\n"
-
-
-def is_secondary_instance() -> bool:
-    """Return True when the current desktop process was launched as an independent secondary window."""
-    return bool(_SECONDARY_INSTANCE)
-
-
-def set_secondary_instance(value: bool) -> None:
-    global _SECONDARY_INSTANCE
-    _SECONDARY_INSTANCE = bool(value)
 
 
 def window_is_occupied_or_busy(window) -> bool:

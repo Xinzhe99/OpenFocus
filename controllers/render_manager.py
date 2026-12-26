@@ -41,7 +41,6 @@ from core.algorithms import (
 )
 from locales import trans
 from ui.display_profiles import display_profile_for as display_profile_for
-from ui.qt_image_utils import cv2_to_pixmap as cv2_to_pixmap
 from ui.ui_utils import show_message_box as show_message_box, show_warning_box as show_warning_box
 from utils import recovery as recovery
 from utils.logging_setup import get_logger, log_action as log_action
@@ -53,7 +52,9 @@ logger = get_logger(__name__)
 
 def __getattr__(name):
     """Keep render dependencies importable without loading them at GUI startup."""
-    if name == "RenderProcessWorker":
+    if name == "cv2_to_pixmap":
+        from ui.qt_image_utils import cv2_to_pixmap as dependency
+    elif name == "RenderProcessWorker":
         from ui.workers.render_process import RenderProcessWorker as dependency
     elif name == "ROIRenderOptionsDialog":
         from dialogs import ROIRenderOptionsDialog as dependency

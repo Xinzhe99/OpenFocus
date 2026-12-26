@@ -7,14 +7,13 @@ from unicodedata import category
 from PyQt6 import sip
 from PyQt6.QtCore import QEvent, QSize, Qt, QTimer, QUrl
 from PyQt6.QtGui import QDesktopServices
-from PyQt6.QtNetwork import QNetworkAccessManager, QNetworkReply, QNetworkRequest
 from PyQt6.QtWidgets import (
     QLabel, QSizePolicy, QStatusBar, QStyle, QStyleOption, QStylePainter, QWidget,
 )
 
 from locales import trans
 from ui._qt_builders import make_button, make_hbox
-from utils.account_client import BASE_URL
+from constants import ACCOUNT_BASE_URL as BASE_URL
 from utils.design_tokens import palette
 
 
@@ -107,6 +106,7 @@ class SponsorLink(QLabel):
         super().hideEvent(event)
 
     def _fetch(self):
+        from PyQt6.QtNetwork import QNetworkAccessManager, QNetworkRequest
         if self._reply is not None or self._language is None:
             return
         if self._network is None:
@@ -129,6 +129,7 @@ class SponsorLink(QLabel):
             self._reply.abort()
 
     def _received(self):
+        from PyQt6.QtNetwork import QNetworkReply, QNetworkRequest
         reply, self._reply = self._reply, None
         reply.deleteLater()
         if self._request_language != self._language:

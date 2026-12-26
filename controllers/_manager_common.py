@@ -8,7 +8,6 @@ from time import monotonic
 import PyQt6.QtWidgets as QtWidgets
 
 from ui.ui_utils import style_message_box
-from ui.qt_image_utils import cv2_to_pixmap
 
 
 def refresh_wipe(window) -> None:
@@ -80,6 +79,7 @@ def develop_linear_fast(pixels, metadata, *, should_cancel=None):
 def build_display_pixmap(window, image, *, icc_profile: bytes = b"", apply_icc: bool | None = None):
     """Convert a display image to QPixmap honoring UI ICC preview settings."""
     from ui.display_profiles import display_profile_for
+    from ui.qt_image_utils import cv2_to_pixmap
 
     managed = bool(getattr(window, "enable_ui_icc_preview", True)) if apply_icc is None else bool(apply_icc)
     display_profile = display_profile_for(window) if managed else b""

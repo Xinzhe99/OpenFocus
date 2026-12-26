@@ -197,6 +197,7 @@ from ui.wipe_compare import (
     wipe_fit_pixels as _wipe_fit_pixels,  # noqa: F401
     wipe_fit_pixmap as _wipe_fit_pixmap,  # noqa: F401
 )
+from ui.lazy_managers import LazyManagersMixin
 from ui.workspace_appearance import (
     WorkspaceAppearanceMixin,
     apply_application_appearance as _apply_application_appearance,
@@ -440,6 +441,7 @@ class OpenFocus(
     AccountBridgeMixin,
     ProjectSessionMixin,
     WorkspaceAppearanceMixin,
+    LazyManagersMixin,
     QMainWindow,
 ):
     storage_fallback_notice = pyqtSignal(str, str, str)
@@ -525,14 +527,12 @@ class OpenFocus(
             parent=self)
         self.render_queue.queue_changed.connect(self._refresh_render_queue_badge)
         self.render_queue.all_jobs_finished.connect(self._on_render_queue_all_finished)
-        from ui.app_bootstrap import is_secondary_instance
+        from ui.instance_state import is_secondary_instance
         self._is_secondary_instance = is_secondary_instance()
         self._render_queue_store = RenderQueueStore(
             self.render_queue, user_data_dir() / 'render-queue.json', persist=not self._is_secondary_instance)
 
-        self.output_manager, self.source_manager = _resolve_lazy('OutputManager')(self), _resolve_lazy('SourceManager')(self)
-        self.label_manager, self.export_manager = _resolve_lazy('LabelManager')(self), _resolve_lazy('ExportManager')(self)
-        self.transform_manager = _resolve_lazy('TransformManager')(self)
+        self.source_manager = _resolve_lazy('SourceManager')(self)
         from ui.lazy_usage_analytics import LazyUsageAnalytics
         self.usage_analytics = LazyUsageAnalytics(self)
         analytics_ref = weakref.ref(self.usage_analytics)
