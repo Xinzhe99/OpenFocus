@@ -1,4 +1,5 @@
 #include "native_gui_project_guard.hpp"
+#include "native_gui_labels.hpp"
 
 #include <QJsonArray>
 #include <QJsonValue>
@@ -269,7 +270,8 @@ bool validate_native_project_load(const QJsonObject& root, QString* error) {
         }
     }
     if (!validate_frame_order(root, error)) return false;
-    return validate_settings(root, error);
+    if (!validate_settings(root, error)) return false;
+    return validate_labels_project_guard(root, error);
 }
 
 void apply_native_project_save_defaults(QJsonObject* root, QJsonObject* settings) {

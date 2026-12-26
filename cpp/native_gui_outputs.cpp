@@ -1,6 +1,7 @@
 #include "native_gui_outputs.hpp"
 
 #include "native_gui_annotation.hpp"
+#include "native_gui_labels.hpp"
 #include "native_gui_brush.hpp"
 #include "native_gui_canvas.hpp"
 #include "native_gui_control.hpp"
@@ -81,6 +82,8 @@ QImage composeOverlays(QWidget* parent, QImage image) {
     if (!parent || image.isNull()) return image;
     const BrushSettings brush = brush_snapshot(parent);
     if (brush_active(brush)) image = apply_brush_overlay(std::move(image), brush);
+    const LabelsSettings labels = labels_snapshot(parent);
+    if (labels_active(labels)) image = apply_labels_overlay(std::move(image), labels);
     const AnnotationSettings annotation = annotation_snapshot(parent);
     if (annotation_active(annotation)) image = apply_annotation_overlay(std::move(image), annotation);
     const ScaleBarSettings scalebar = scalebar_snapshot(parent);
@@ -89,7 +92,8 @@ QImage composeOverlays(QWidget* parent, QImage image) {
 }
 
 bool overlaysActive(const QWidget* parent) {
-    return parent && (brush_is_active(parent) || annotation_is_active(parent) || scalebar_is_active(parent));
+    return parent && (brush_is_active(parent) || labels_active(labels_snapshot(parent))
+        || annotation_is_active(parent) || scalebar_is_active(parent));
 }
 
 QString normalizeFormat(QString effective) {

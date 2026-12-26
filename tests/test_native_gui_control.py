@@ -589,6 +589,87 @@ def test_native_gui_control_raster_stack_render_export_and_errors(tmp_path: Path
         with Image.open(styled_path) as styled_image:
             assert styled_image.size == (20, 18)
 
+        # Output-label project compatibility with Python LabelSet/project validation:
+        # native renders labels, saves the same labels_v2 schema, and disables exactly.
+        from utils.label_model import LabelSet
+        from utils.project_file import validate_project
+        label_data = {
+            "version": 2,
+            "labels_v2": [{
+                "label_id": "compat-label",
+                "enabled": True,
+                "target": "output",
+                "target_stack": 1,
+                "format": "Spec {value}",
+                "starting_value": 7,
+                "interval": 1,
+                "x_location": 4,
+                "y_location": 28,
+                "font_size": 14,
+                "font_family": "Arial",
+                "text": "",
+                "range": "All",
+                "frame_ids": None,
+                "output_id": "",
+                "transparent_bg": False,
+                "bg_color": [12, 34, 56],
+                "font_color": [230, 220, 40],
+                "extract_time_from_filename": True,
+            }],
+        }
+        parsed_labels = LabelSet.from_dict(label_data["labels_v2"])
+        assert len(parsed_labels) == 1
+        assert parsed_labels.all()[0].label_id == "compat-label"
+        assert parsed_labels.all()[0].target == "output"
+        assert parsed_labels.for_target("output")
+        label_root = json.loads(json.dumps(saved_root))
+        label_root["labels"] = label_data
+        label_project = tmp_path / "raster_labels.ofproj"
+        label_project.write_text(json.dumps(label_root), encoding="utf-8")
+        project_ok, project_error, _ = validate_project(str(label_project))
+        assert project_ok, project_error
+        assert call("project.open", path=str(label_project), force=True)["loading"] is True
+        assert render_to_done()["shape"] == [64, 48, 3]
+        labelled_path = tmp_path / "raster_labelled.png"
+        assert call("output.export", index=0, path=str(labelled_path))["written"] is True
+        labelled_bytes = labelled_path.read_bytes()
+        assert labelled_bytes != baseline_bytes
+        with Image.open(labelled_path) as labelled_image:
+            with Image.open(exported_path) as baseline_image:
+                assert labelled_image.size == baseline_image.size
+                assert np.any(np.asarray(labelled_image) != np.asarray(baseline_image))
+        saved_labels_project = tmp_path / "raster_labels_saved.ofproj"
+        assert call("project.save", path=str(saved_labels_project))["saved"] is True
+        saved_labels = json.loads(saved_labels_project.read_text(encoding="utf-8"))["labels"]
+        assert saved_labels["version"] == 2
+        assert saved_labels["labels_v2"][0]["target"] == "output"
+        assert saved_labels["labels_v2"][0]["format"] == "Spec {value}"
+        assert saved_labels["labels_v2"][0]["starting_value"] == 7
+        assert LabelSet.from_dict(saved_labels["labels_v2"]).all()[0].config.x_location == 4
+        disabled_root = json.loads(json.dumps(label_root))
+        disabled_root["labels"]["labels_v2"][0]["enabled"] = False
+        disabled_project = tmp_path / "raster_labels_disabled.ofproj"
+        disabled_project.write_text(json.dumps(disabled_root), encoding="utf-8")
+        assert call("project.open", path=str(disabled_project), force=True)["loading"] is True
+        assert render_to_done()["shape"] == [64, 48, 3]
+        disabled_label_path = tmp_path / "raster_labels_disabled.png"
+        assert call("output.export", index=0, path=str(disabled_label_path))["written"] is True
+        assert disabled_label_path.read_bytes() == baseline_bytes
+        macro_root = json.loads(json.dumps(label_root))
+        macro_root["labels"]["labels_v2"][0]["format"] = "{filename}"
+        macro_project = tmp_path / "raster_labels_macro.ofproj"
+        macro_project.write_text(json.dumps(macro_root), encoding="utf-8")
+        with pytest.raises(ControlError) as macro_exc:
+            call("project.open", path=str(macro_project), force=True)
+        assert "macro" in macro_exc.value.message.lower() or "label" in macro_exc.value.message.lower()
+        target_root = json.loads(json.dumps(label_root))
+        target_root["labels"]["labels_v2"][0]["target"] = "registered"
+        target_project = tmp_path / "raster_labels_target.ofproj"
+        target_project.write_text(json.dumps(target_root), encoding="utf-8")
+        with pytest.raises(ControlError) as target_exc:
+            call("project.open", path=str(target_project), force=True)
+        assert "label" in target_exc.value.message.lower()
+
         # Missing and unsupported/malformed raster projects fail closed clearly.
         missing_root = json.loads(json.dumps(saved_root))
         missing_root["sources"][0] = "raster_stack/missing.png"

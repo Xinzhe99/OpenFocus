@@ -115,6 +115,23 @@ const QHash<QString, QString>& translations() {
             "将当前实时预览保留为已应用的水印叠加。");
         add("Native GUI does not support this watermark project configuration.",
             "原生 GUI 不支持此水印项目配置。");
+        add("Labels...", "标签...");
+        add("Reset Labels", "重置标签");
+        add("Labels", "标签");
+        add("Enabled", "启用");
+        add("Format", "格式");
+        add("Starting value", "起始值");
+        add("Interval", "间隔");
+        add("Font family", "字体族");
+        add("Font color", "字体颜色");
+        add("Transparent background", "透明背景");
+        add("Background color", "背景颜色");
+        add("Label text with optional {value} placeholder.", "标签文本，可使用 {value} 占位符。");
+        add("Fallback literal text when Format is empty.", "格式为空时使用的备用文本。");
+        add("Invalid font color; use #rrggbb.", "字体颜色无效；请使用 #rrggbb。");
+        add("Invalid background color; use #rrggbb.", "背景颜色无效；请使用 #rrggbb。");
+        add("Add, edit, remove, enable, and style output text labels.",
+            "添加、编辑、移除、启用输出文本标签并设置样式。");
         add("Scale Bar...", "比例尺...");
         add("Reset Scale Bar", "重置比例尺");
         add("Scale Bar", "比例尺");

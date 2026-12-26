@@ -129,9 +129,13 @@ Native `project.save` / `project.open` support raster and mixed stacks too:
 sources are saved as absolute paths and loaded from absolute or relative
 `sources` + `source_folders` (relative entries resolve against the project
 directory), while excluded frames, render options, ROI, tone, watermark,
-scale-bar, and brush settings are restored; invalid, missing, corrupt, or
+scale-bar, brush, and supported output-label settings are restored; invalid, missing, corrupt, or
 unsupported raster projects fail closed with an error and leave the previous
-stack intact. Watch-folder scanning accepts TIFF/raster files in natural order,
+stack intact. Supported native output labels persist in project root `labels`
+as `{"version":2,"labels_v2":[...]}` with `target:"output"`, `target_stack:1`,
+and `range:"All"`; unsupported targets, ranges, per-output IDs, non-empty
+`frame_ids`, non-`{value}` macros, unknown fields, and malformed numbers or
+colors fail closed. Watch-folder scanning accepts TIFF/raster files in natural order,
 groups flat files and child stack folders, ignores derived `*_fused` outputs,
 settle-time, hidden, temp, and symlink entries, and renders watched raster jobs
 through the batch worker.
@@ -147,7 +151,8 @@ when idle, and `render.result` merges completed metadata with the selected
 output record. `output.select` changes the current stored output;
 `output.display` selects and displays an output and returns `{displayed:true}`;
 `output.export` writes the selected or indexed output through the normal
-native writer. `output.delete` removes the indexed stored output with fallback
+native writer; active output labels compose before watermark and scale-bar
+overlays, while disabled or empty labels preserve exact baseline bytes. `output.delete` removes the indexed stored output with fallback
 selection (`min(index, count-2)` after removal) and returns
 `{deleted:true,index}`; native outputs have no protected/exported flag, so
 `force` is accepted as a parity no-op, and deleting the last stored output is

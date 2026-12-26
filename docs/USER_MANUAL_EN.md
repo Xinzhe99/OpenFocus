@@ -2129,8 +2129,8 @@ silently dropping them; `native_gui_tone`/`native_gui_brush` settings are
 native-only and are ignored by the PyQt desktop.
 Native GUI export also offers **PSD** (Ctrl+E, Outputs export, export-all, and
 batch snapshots): a flat 8-bit RGB Adobe PSD v1 with one visible merged layer
-and PackBits/RLE layer and merged composite data. Active brush, watermark, and
-scale-bar overlays are composed before writing; invalid/grayscale outputs are
+and PackBits/RLE layer and merged composite data. Active brush, label, watermark,
+and scale-bar overlays are composed before writing; invalid/grayscale outputs are
 rejected. This native subset intentionally omits the Python exporter's
 multi-layer winner masks, per-layer feathered masks, ICC/EXIF/XMP resources,
 and PSB output.
@@ -2161,6 +2161,21 @@ sparse/standard/dense density, modeled on the Python watermark layout. Single
 mode with default angle 0 keeps existing bytes and legacy QSettings defaults;
 font families, custom positions, EXIF macros, copyright prefix/suffix, and
 source/registered scopes remain unsupported and are rejected fail-closed.
+Native output labels are available from **Render → Labels...** and support the
+bounded output-target subset of Python `labels_v2`: ordered labels with enable,
+literal text or `{value}` (the output value is `starting_value`), output-pixel
+X/Y and font size, font family, font color, transparent or solid background
+color, starting value, and interval. The dialog edits labels in a list with
+Add/Remove, previews them live on the canvas, and applies or cancels as a group.
+Labels are drawn before watermark and scale-bar overlays in previews, selected
+and all exports, output history, and batch jobs; disabled labels or labels with
+empty text leave exact baseline export bytes unchanged. Preferences persist
+under QSettings `native-gui/labels`, and projects save/load Python-compatible
+root `labels` `{"version":2,"labels_v2":[...]}`. Labels targeting input or
+registered stacks, non-All frame ranges, per-output `output_id`, non-empty
+`frame_ids`, EXIF/filename or other macros besides `{value}`, unknown fields,
+and malformed numbers or colors are rejected fail-closed instead of being
+silently changed.
 The native **Open...** / drag-drop / control `stack.load` paths accept TIFF,
 PNG, JPEG, BMP, and (when the Qt runtime provides its WebP image plugin) WebP
 stacks with 8-bit RGB or grayscale input, plus exact 16-bit RGB/grayscale
@@ -2173,7 +2188,7 @@ runtime supplies PNG/JPEG/BMP; WebP and TIFF plugins may be absent). Raster
 stacks use the in-memory `of_session_set_stack_rgb` path without temp TIFF
 files and work with render/export/exclusions/batch jobs. Native projects save
 and reload raster stacks as well as TIFF stacks, preserving exclusions, render
-options, ROI crop, watermark, scale-bar, brush, and tone settings; absolute and
+options, ROI crop, watermark, scale-bar, brush, output-label, and tone settings; absolute and
 relative source paths resolve from `sources`/`source_folders`, and invalid,
 missing, corrupt, or unsupported projects fail closed. The watch folder accepts
 TIFF and raster stacks (flat files or child stack folders) in natural order,

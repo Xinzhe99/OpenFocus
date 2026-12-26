@@ -236,6 +236,8 @@ if(OPENFOCUS_BUILD_NATIVE_GUI)
     cpp/native_gui_rasters.hpp
     cpp/native_gui_render_settings.cpp
     cpp/native_gui_render_settings.hpp
+    cpp/native_gui_labels.cpp
+    cpp/native_gui_labels.hpp
     cpp/native_gui_scalebar.cpp
     cpp/native_gui_scalebar.hpp
     cpp/native_gui_templates.cpp
