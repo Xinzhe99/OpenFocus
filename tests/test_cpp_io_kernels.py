@@ -246,3 +246,108 @@ def test_xtrans_luma_proxy_matches_python_fallback_bit_exact(monkeypatch, out_dt
         require_memory_fn=lambda _n: None,
     )
     np.testing.assert_array_equal(native_luma, ref_luma)
+
+
+def _psd_score_reference(src, reference, lap):
+    diff = np.abs(src.astype(np.int16) - reference.astype(np.int16)).astype(np.uint8)
+    score = (diff[..., 0].astype(np.float32) + diff[..., 1] + diff[..., 2]) * np.float32(1.0 / 3.0)
+    capped = np.minimum(np.abs(lap), np.float32(64.0))
+    return score - np.float32(0.05) * capped
+
+
+def test_psd_score_rows_matches_reference_bit_exact():
+    mod = _require_io_kernels()
+    rng = np.random.default_rng(73)
+    for shape in ((1, 1), (3, 4), (37, 53), (257, 13)):
+        h, w = shape
+        src = rng.integers(0, 256, (h, w, 3), dtype=np.uint8)
+        ref = rng.integers(0, 256, (h, w, 3), dtype=np.uint8)
+        lap = rng.uniform(-200.0, 200.0, (h, w)).astype(np.float32)
+        if h == 3 and w == 4:
+            lap[0, :] = [0.0, -0.0, 64.0, -64.0]
+            lap[1, :] = [65.0, np.inf, -np.inf, np.nan]
+        out = np.empty((h, w), dtype=np.float32)
+        mod.of_io_psd_score_rows(src, ref, lap, out)
+        expected = _psd_score_reference(src, ref, lap)
+        assert np.array_equal(out, expected, equal_nan=True)
+
+    # Strided row/column slices must not need a contiguous copy.
+    base = rng.integers(0, 256, (30, 80, 3), dtype=np.uint8)
+    src = base[::2, 1::2]
+    ref = base[::-2, ::-2]
+    lap = rng.uniform(-100.0, 100.0, (30, 80)).astype(np.float32)[::2, 1::2]
+    out = np.empty((15, 80), dtype=np.float32)[:, ::2]
+    mod.of_io_psd_score_rows(src, ref, lap, out)
+    assert np.array_equal(out, _psd_score_reference(src, ref, lap), equal_nan=True)
+
+
+@pytest.mark.parametrize("winner_dtype", [np.int16, np.int32])
+def test_psd_winner_update_matches_reference_bit_exact(winner_dtype):
+    mod = _require_io_kernels()
+    rng = np.random.default_rng(91 + np.dtype(winner_dtype).itemsize)
+    for shape in ((1, 1), (3, 4), (37, 53)):
+        h, w = shape
+        score = rng.normal(0.0, 2.0, (h, w)).astype(np.float32)
+        score[0, 0], score[-1, -1] = np.nan, np.inf
+        base_best = rng.normal(0.0, 2.0, (h, w)).astype(np.float32)
+        base_best[0, 0] = np.inf
+        best = base_best.copy()
+        winner = np.zeros((h, w), dtype=winner_dtype)
+        mod.of_io_psd_winner_update(score, best, winner, 7)
+        expected_best = base_best.copy()
+        expected_winner = np.zeros((h, w), dtype=winner_dtype)
+        better = score < expected_best
+        expected_best[better] = score[better]
+        expected_winner[better] = 7
+        assert np.array_equal(best, expected_best)
+        assert np.array_equal(winner, expected_winner)
+
+    # Non-contiguous target views preserve strict-< tie handling in place.
+    score = rng.normal(0.0, 2.0, (30, 40)).astype(np.float32)
+    score[1, 1] = score[0, 0]
+    best_base = np.full((60, 80), np.inf, dtype=np.float32)
+    winner_base = np.zeros((60, 80), dtype=winner_dtype)
+    mod.of_io_psd_winner_update(score, best_base[::2, 1::2], winner_base[::2, 1::2], 3)
+    expected_best = np.full((30, 40), np.inf, dtype=np.float32)
+    expected_winner = np.zeros((30, 40), dtype=winner_dtype)
+    better = score < expected_best
+    expected_best[better] = score[better]
+    expected_winner[better] = 3
+    assert np.array_equal(best_base[::2, 1::2], expected_best)
+    assert np.array_equal(winner_base[::2, 1::2], expected_winner)
+
+
+def test_psd_fallback_winner_map_matches_python_scoring_and_merges(monkeypatch):
+    mod = _require_io_kernels()
+    assert hasattr(mod, "of_io_psd_score_rows") and hasattr(mod, "of_io_psd_winner_update")
+    rng = np.random.default_rng(199)
+    h, w = 131, 157
+    result = rng.integers(0, 256, (h, w, 3), dtype=np.uint8)
+    frames = [rng.integers(0, 256, (h - 5, w - 7, 3), dtype=np.uint8) for _ in range(4)]
+    valid = rng.integers(0, 2, (h - 5, w - 7), dtype=np.uint8).astype(bool)
+    offsets = [(i, i * 2) for i in range(len(frames))]
+    kwargs = dict(frame_loader=lambda i: frames[i], offsets=offsets,
+                  valid_masks=[valid] * len(frames), compute_valid_flags=[False] * len(frames),
+                  max_work_edge=80)
+    native = psd_export._compute_winner_map(result, len(frames), **kwargs)
+    native_score = psd_export._frame_work_score(
+        result[:90, :110], frames[0], valid, 0, 0, 110, 90, 110, 90)
+    with monkeypatch.context() as patch:
+        patch.setattr(psd_export, "_native_psd_score", lambda: None)
+        patch.setattr(psd_export, "_native_psd_update", lambda: None)
+        fallback = psd_export._compute_winner_map(result, len(frames), **kwargs)
+        fallback_score = psd_export._frame_work_score(
+            result[:90, :110], frames[0], valid, 0, 0, 110, 90, 110, 90)
+    assert np.array_equal(native, fallback)
+    assert np.array_equal(native_score, fallback_score)
+
+    calls = []
+
+    def cancelled():
+        calls.append(None)
+        return len(calls) > 1
+
+    with pytest.raises(ValueError, match="cancelled"):
+        psd_export._compute_winner_map(result, len(frames), cancelled=cancelled,
+                                       frame_loader=lambda i: frames[i], offsets=offsets)
+    assert len(calls) > 1

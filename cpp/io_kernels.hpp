@@ -16,6 +16,13 @@ int64_t packbits_decode(const ArrayView& src, const ArrayView& dst);
 int32_t png_scanline_opaque(const ArrayView& buf, int64_t offset, int64_t row_bytes,
                             int64_t row_idx, int64_t bpp, int64_t sample_bytes);
 
+// PSD fallback contribution winner score: BGR absdiff channels are averaged in
+// float32, then the capped absolute Laplacian is weighted by 0.05.
+void psd_score_rows(const ArrayView& src, const ArrayView& reference,
+                    const ArrayView& lap, const ArrayView& out);
+void psd_winner_update(const ArrayView& score, const ArrayView& best,
+                       const ArrayView& winner, int64_t frame_index);
+
 std::vector<std::uint8_t> packbits_encode(const ArrayView& src);
 
 std::pair<std::vector<std::uint8_t>, std::vector<std::uint8_t>> packbits_encode_rows(
