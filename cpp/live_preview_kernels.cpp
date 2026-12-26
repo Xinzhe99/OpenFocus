@@ -9,6 +9,7 @@
 // unit only reads inputs and writes caller-provided buffers.
 
 #include "live_preview_kernels.hpp"
+#include "thread_pool.hpp"
 
 #include <algorithm>
 #include <cmath>
@@ -499,6 +500,74 @@ void gather_normalized_detail_band(const LpView& fine, const LpView& coarse, con
             });
         });
     });
+}
+
+void raw_preview_gamma_bgr(const LpView& src_rgb, const LpView& dst_bgr,
+                           float inv_gamma, float toe_slope, int num_threads) {
+    require_ndim(src_rgb, 3, "src_rgb");
+    require_ndim(dst_bgr, 3, "dst_bgr");
+    require_kind<kF32>(src_rgb, "src_rgb");
+    require_kind<kU8>(dst_bgr, "dst_bgr");
+    const int64_t height = src_rgb.shape[0];
+    const int64_t width = src_rgb.shape[1];
+    if (src_rgb.shape[2] != 3 || dst_bgr.shape[2] != 3
+            || dst_bgr.shape[0] != height || dst_bgr.shape[1] != width) {
+        throw std::invalid_argument("raw preview gamma buffers must both be (H, W, 3)");
+    }
+    if (height == 0 || width == 0) {
+        return;
+    }
+    const auto* sbase = static_cast<const float*>(src_rgb.data);
+    auto* dbase = static_cast<std::uint8_t*>(dst_bgr.data);
+    const int64_t ss0 = src_rgb.stride[0];
+    const int64_t ss1 = src_rgb.stride[1];
+    const int64_t ss2 = src_rgb.stride[2];
+    const int64_t ds0 = dst_bgr.stride[0];
+    const int64_t ds1 = dst_bgr.stride[1];
+    const int64_t ds2 = dst_bgr.stride[2];
+    const bool toe = toe_slope > 0.0f;
+    const float threshold = static_cast<float>(0.0031308);
+    auto run_rows = [&](int64_t y0, int64_t y1) {
+        for (int64_t y = y0; y < y1; ++y) {
+            const float* srow = sbase + y * ss0;
+            std::uint8_t* drow = dbase + y * ds0;
+            for (int64_t x = 0; x < width; ++x) {
+                const float* pixel = srow + x * ss1;
+                std::uint8_t* dest = drow + x * ds1;
+                const float values[3] = {
+                    pixel[2 * ss2], pixel[ss2], pixel[0],
+                };
+                for (int c = 0; c < 3; ++c) {
+                    const float value = values[c];
+                    float encoded;
+                    if (toe) {
+                        const bool low = value <= threshold;
+                        const float linear = toe_slope * value;
+                        encoded = std::pow(value, inv_gamma);
+                        encoded *= static_cast<float>(1.055);
+                        encoded -= static_cast<float>(0.055);
+                        if (low) {
+                            encoded = linear;
+                        }
+                    } else {
+                        encoded = std::pow(value, inv_gamma);
+                    }
+                    if (encoded < 0.0f) {
+                        encoded = 0.0f;
+                    } else if (encoded > 1.0f) {
+                        encoded = 1.0f;
+                    }
+                    encoded *= static_cast<float>(255.0);
+                    dest[c * ds2] = static_cast<std::uint8_t>(std::nearbyintf(encoded));
+                }
+            }
+        }
+    };
+    if (height >= 64) {
+        openfocus::parallel_bands(height, 64, num_threads, run_rows);
+    } else {
+        run_rows(0, height);
+    }
 }
 
 }  // namespace openfocus::lp

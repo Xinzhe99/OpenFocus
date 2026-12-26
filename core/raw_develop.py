@@ -670,6 +670,14 @@ def _render_from_linear_entry(entry: _LinearPreviewEntry, cfg: RawDevelopSetting
     np.clip(out, 0.0, 1.0, out=out)
     gamma_pow, toe_slope = _COLOR_SPACE_GAMMA.get(cfg.output_color, (2.4, 12.92))
     inv_gamma = np.float32(1.0 / gamma_pow)
+    from core._native import load_native
+    native = load_native()
+    gamma_fn = getattr(native, "of_lp_raw_preview_gamma_bgr", None) if native is not None else None
+    if (gamma_fn is not None and out.dtype == np.float32 and out.ndim == 3 and out.shape[2] == 3
+            and out.flags.c_contiguous):
+        result = np.empty(out.shape, dtype=np.uint8)
+        gamma_fn(out, result, float(inv_gamma), float(toe_slope), 0)
+        return result
     if toe_slope > 0.0:
         low = out <= np.float32(0.0031308)
         linear_part = np.float32(toe_slope) * out[low]
