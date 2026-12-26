@@ -466,7 +466,7 @@ public:
         }
         root.insert(QString("source_transforms"), QJsonArray());
         root.insert(QString("unrecoverable_source_changes"), QJsonArray());
-        store_tone_project_settings(m_session.get(), &settings); store_annotation_project_settings(this, &settings); store_scalebar_project_settings(this, &settings); store_brush_project_settings(this, &settings);
+        store_tone_project_settings(m_session.get(), &settings); store_annotation_project_settings(this, &settings); store_scalebar_project_settings(this, &settings); store_brush_project_settings(this, &settings); apply_native_project_save_defaults(&root, &settings);
         root.insert(QString("settings"), settings);
         QSaveFile file(QFileInfo(path).absoluteFilePath());
         if (!file.open(QIODevice::WriteOnly | QIODevice::Text)) {
@@ -511,6 +511,7 @@ public:
     }
 
     bool loadV4ProjectFrom(const QJsonObject& root, const QString& path) {
+        QString guardError; if (!validate_native_project_load(root, &guardError)) { error(QString("Open Project"), guardError); return false; }
         const QJsonValue versionValue = root.value(QString("openfocus_project"));
         const double versionDouble = versionValue.toDouble(-1.0);
         const int version = static_cast<int>(versionDouble);

@@ -221,6 +221,8 @@ if(OPENFOCUS_BUILD_NATIVE_GUI)
     cpp/native_gui_i18n.hpp
     cpp/native_gui_profiles.cpp
     cpp/native_gui_profiles.hpp
+    cpp/native_gui_project_guard.cpp
+    cpp/native_gui_project_guard.hpp
     cpp/native_gui_scalebar.cpp
     cpp/native_gui_scalebar.hpp
     cpp/native_gui_tone.cpp
@@ -254,6 +256,13 @@ if(OPENFOCUS_BUILD_NATIVE_GUI)
     )
     target_sources(openfocus-gui PRIVATE "${_openfocus_gui_rc}")
   endif()
+  add_executable(
+    openfocus-gui-project-guard-test
+    cpp/native_gui_project_guard_test.cpp
+    cpp/native_gui_project_guard.cpp
+    cpp/native_gui_project_guard.hpp
+  )
+  target_link_libraries(openfocus-gui-project-guard-test PRIVATE Qt6::Core)
 endif()
 
 if(MSVC)
