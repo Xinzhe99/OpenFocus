@@ -686,6 +686,32 @@ def _proxy_gamma_exp(source, cfg):
     return gamma_a, gamma_b, float(2.0 ** cfg.exposure_ev) if abs(cfg.exposure_ev) > 1e-6 else 1.0
 
 
+def _mono_luma_proxy(
+    mono: np.ndarray, black_val: float, white_val: float, exp_shift: float,
+    gamma_a: float, gamma_b: float, out_dtype,
+) -> np.ndarray:
+    """Rec.601 monochrome RAW proxy luma; native full-res path with NumPy fallback."""
+    out_dtype = np.dtype(out_dtype)
+    lut = _luma_lut(0, 65535, gamma_a, gamma_b, 1.0, out_dtype.str)
+    if (mono.dtype == np.uint16 and mono.ndim == 2 and mono.shape[0] > 0 and mono.shape[1] > 0
+            and out_dtype in (np.dtype(np.uint8), np.dtype(np.uint16))
+            and (mono.shape[0] <= 1 or mono.strides[0] != 0)
+            and (mono.shape[1] <= 1 or mono.strides[1] != 0)):
+        scale = exp_shift / max(1.0, white_val - black_val)
+        if (math.isfinite(black_val) and math.isfinite(white_val) and math.isfinite(exp_shift)
+                and math.isfinite(float(np.float32(scale)))):
+            from core._native import load_native
+            native = load_native()
+            fn = getattr(native, "of_io_mono_luma_full", None) if native is not None else None
+            if fn is not None:
+                out = np.empty(mono.shape, dtype=out_dtype)
+                fn(mono, lut, out, float(black_val), float(white_val), float(exp_shift), 0)
+                return out
+    linear = np.clip((mono.astype(np.float32) - np.float32(black_val))
+                     * np.float32(exp_shift / max(1.0, white_val - black_val)), 0.0, 1.0)
+    return lut[np.rint(linear * np.float32(65535.0)).astype(np.uint16)]
+
+
 def _xtrans_colors(raw) -> Optional[np.ndarray]:
     """Channel indices (0=R, 1=G, 2=B) of a 6x6 X-Trans pattern, or None."""
     try:
@@ -849,11 +875,8 @@ def _decode_raw_proxy(
                     pre_h, pre_w = (out_w, out_h) if orientation in (5, 6, 7, 8) else (out_h, out_w)
                     mono = vis if pre_w > (int(sizes.width) // 2) else vis[::2, ::2]
                     require_memory(mono.size * 4)
-                    linear = np.clip((mono.astype(np.float32) - np.float32(black_val))
-                                     * np.float32(exp_shift / max(1.0, white_val - black_val)), 0.0, 1.0)
-                    mono = _luma_lut(0, 65535, gamma_a, gamma_b, 1.0, out_dtype.str)[
-                        np.rint(linear * np.float32(65535.0)).astype(np.uint16)]
-                    del linear
+                    mono = _mono_luma_proxy(
+                        mono, black_val, white_val, exp_shift, gamma_a, gamma_b, out_dtype)
                     if (mono.shape[0], mono.shape[1]) != (pre_h, pre_w):
                         mono = cv2.resize(mono, (pre_w, pre_h), interpolation=cv2.INTER_AREA)
                     if orientation != 1:

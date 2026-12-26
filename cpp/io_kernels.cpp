@@ -307,6 +307,22 @@ void xtrans_luma_half_typed(const std::uint16_t* vis, int64_t stride_y, int64_t 
 }
 
 
+template <typename OutT>
+void mono_luma_full_typed(const std::uint16_t* vis, int64_t stride_y, int64_t stride_x,
+                          int64_t height, int64_t width, float black, float scale,
+                          const OutT* lut, OutT* out, int num_threads) {
+    parallel_bands(height, 64, num_threads, [&](int64_t y0, int64_t y1) {
+        for (int64_t y = y0; y < y1; ++y) {
+            const std::uint16_t* row = vis + y * stride_y;
+            OutT* orow = out + y * width;
+            for (int64_t x = 0; x < width; ++x) {
+                const float v = (static_cast<float>(row[x * stride_x]) - black) * scale;
+                orow[x] = lut[round_u16_idx(v)];
+            }
+        }
+    });
+}
+
 }  // namespace
 
 void tiff_postprocess_inplace(const ArrayView& arr,
@@ -835,6 +851,49 @@ void xtrans_luma_half(
         xtrans_luma_half_typed<std::uint16_t>(
             vptr, sy, sx, gh, gw, cmap, blk, sc,
             static_cast<const std::uint16_t*>(lptr), static_cast<std::uint16_t*>(optr), num_threads);
+    }
+}
+
+void mono_luma_full(
+        const ArrayView& vis, double black_val, double white_val, double exp_shift,
+        const ArrayView& srgb_lut, const ArrayView& out, int num_threads) {
+    if (vis.ndim != 2 || out.ndim != 2 || srgb_lut.ndim != 1 || srgb_lut.shape[0] < 65536
+            || vis.shape[0] != out.shape[0] || vis.shape[1] != out.shape[1]) {
+        throw std::invalid_argument("invalid inputs for of_io_mono_luma_full");
+    }
+    if (vis.itemsize != 2 || vis.is_float || vis.is_signed) {
+        throw std::invalid_argument("of_io_mono_luma_full expects uint16 vis");
+    }
+    const int64_t height = out.shape[0];
+    const int64_t width = out.shape[1];
+    if (height <= 0 || width <= 0) {
+        return;
+    }
+    if (width > 1 && vis.stride[1] == 0) {
+        throw std::invalid_argument("of_io_mono_luma_full requires non-zero column stride");
+    }
+    const bool lut_u8 = srgb_lut.itemsize == 1 && !srgb_lut.is_float && !srgb_lut.is_signed;
+    const bool lut_u16 = srgb_lut.itemsize == 2 && !srgb_lut.is_float && !srgb_lut.is_signed;
+    const bool out_u8 = out.itemsize == 1 && !out.is_float && !out.is_signed;
+    const bool out_u16 = out.itemsize == 2 && !out.is_float && !out.is_signed;
+    if (!((lut_u8 && out_u8) || (lut_u16 && out_u16))) {
+        throw std::invalid_argument("of_io_mono_luma_full supports matching uint8 or uint16 lut/out");
+    }
+    const float black = static_cast<float>(black_val);
+    const float scale = static_cast<float>(exp_shift / std::max(1.0, white_val - black_val));
+    const auto* vptr = static_cast<const std::uint16_t*>(vis.data);
+    const int64_t sy = vis.stride[0];
+    const int64_t sx = vis.stride[1];
+    if (out_u8) {
+        mono_luma_full_typed<std::uint8_t>(
+            vptr, sy, sx, height, width, black, scale,
+            static_cast<const std::uint8_t*>(srgb_lut.data),
+            static_cast<std::uint8_t*>(out.data), num_threads);
+    } else {
+        mono_luma_full_typed<std::uint16_t>(
+            vptr, sy, sx, height, width, black, scale,
+            static_cast<const std::uint16_t*>(srgb_lut.data),
+            static_cast<std::uint16_t*>(out.data), num_threads);
     }
 }
 

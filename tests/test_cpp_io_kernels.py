@@ -306,6 +306,32 @@ def test_xtrans_luma_proxy_matches_python_fallback_bit_exact(monkeypatch, out_dt
     np.testing.assert_array_equal(native_luma, ref_luma)
 
 
+@pytest.mark.parametrize("out_dtype", [np.uint8, np.uint16])
+@pytest.mark.parametrize("strided", [False, True])
+def test_mono_luma_proxy_matches_python_fallback_bit_exact(monkeypatch, out_dtype, strided):
+    mod = _require_io_kernels()
+    if not hasattr(mod, "of_io_mono_luma_full"):
+        pytest.skip("Native C++17 monochrome RAW luma kernel not built")
+    rng = np.random.default_rng(505)
+    if strided:
+        full = rng.integers(0, 65536, (133, 169), dtype=np.uint16)
+        vis = full[1::2, 2::2]
+    else:
+        vis = rng.integers(0, 65536, (66, 84), dtype=np.uint16)
+    thresholds = np.array(
+        [0, 1, 511, 512, 513, 4096, 8192, 15199, 15200, 15201, 65535], dtype=np.uint16,
+    )
+    vis[0, :thresholds.size] = thresholds
+    kwargs = dict(
+        black_val=512.0, white_val=15200.0, exp_shift=1.25,
+        gamma_a=2.4, gamma_b=12.92, out_dtype=out_dtype,
+    )
+    native = raw_proxy._mono_luma_proxy(vis, **kwargs)
+    monkeypatch.setattr(_native, "load_native", lambda: None)
+    fallback = raw_proxy._mono_luma_proxy(vis, **kwargs)
+    np.testing.assert_array_equal(native, fallback)
+
+
 def _psd_score_reference(src, reference, lap):
     diff = np.abs(src.astype(np.int16) - reference.astype(np.int16)).astype(np.uint8)
     score = (diff[..., 0].astype(np.float32) + diff[..., 1] + diff[..., 2]) * np.float32(1.0 / 3.0)

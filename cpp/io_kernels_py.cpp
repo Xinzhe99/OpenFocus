@@ -25,6 +25,8 @@ using ConstU8Array1D =
         nb::ndarray<const std::uint8_t, nb::ndim<1>, nb::device::cpu>;
 using ConstU8Array2D =
         nb::ndarray<const std::uint8_t, nb::ndim<2>, nb::device::cpu>;
+using ConstU16Array2D =
+        nb::ndarray<const std::uint16_t, nb::ndim<2>, nb::device::cpu>;
 using ContigArray = nb::ndarray<nb::device::cpu, nb::c_contig>;
 
 template <typename NDArray>
@@ -170,6 +172,16 @@ void of_io_bayer_bgr_half_py(
                        lut_view, out_view, num_threads);
 }
 
+void of_io_mono_luma_full_py(
+        ConstU16Array2D vis, ContigArray srgb_lut, ContigArray out,
+        double black_val, double white_val, double exp_shift, int num_threads) {
+    const ArrayView vis_view = make_view(vis);
+    const ArrayView lut_view = make_view(srgb_lut);
+    const ArrayView out_view = make_view(out);
+    nb::gil_scoped_release release;
+    io::mono_luma_full(vis_view, black_val, white_val, exp_shift, lut_view, out_view, num_threads);
+}
+
 void of_io_xtrans_luma_half_py(
         nb::ndarray<const std::uint16_t, nb::ndim<2>, nb::device::cpu> vis,
         nb::ndarray<const std::uint8_t, nb::ndim<2>, nb::c_contig, nb::device::cpu> colors_6x6,
@@ -220,6 +232,10 @@ void register_io_kernels(nb::module_& m) {
           nb::arg("blk_r"), nb::arg("blk_g0"), nb::arg("blk_g1"), nb::arg("blk_b"),
           nb::arg("white_val"), nb::arg("wb_r"), nb::arg("wb_b"), nb::arg("exp_shift"),
           nb::arg("srgb_lut"), nb::arg("out"), nb::arg("num_threads") = 0);
+    m.def("of_io_mono_luma_full", &of_io_mono_luma_full_py,
+          nb::arg("vis"), nb::arg("srgb_lut"), nb::arg("out"),
+          nb::arg("black_val"), nb::arg("white_val"), nb::arg("exp_shift"),
+          nb::arg("num_threads") = 0);
     m.def("of_io_xtrans_luma_half", &of_io_xtrans_luma_half_py,
           nb::arg("vis"), nb::arg("colors_6x6"),
           nb::arg("blk_r"), nb::arg("blk_g"), nb::arg("blk_b"),
