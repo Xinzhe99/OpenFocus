@@ -1325,6 +1325,25 @@ exposure matching, output encoded in memory:
 | 1600 × 1200 × 8 uint16 | 0.352 s | 223.8 MiB | none reported |
 | 3840 × 2160 × 8 uint16 | 1.300 s | 845.0 MiB | none reported |
 
+## Python CLI startup
+
+Warm-cache Windows x64 subprocess medians before/after lazy-import changes
+(interleaved runs; help output byte-identical):
+
+| Command | Before | After | Speedup |
+| --- | ---: | ---: | ---: |
+| `main.py retouch --help` | 902.9 ms | 484.9 ms | 1.86× |
+| `main.py preview --help` | 595.8 ms | 416.4 ms | 1.43× |
+| `main.py recipe --help` | 395.5 ms | 292.2 ms | 1.35× |
+| `main.py doctor --help` | 319.3 ms | 287.1 ms | 1.11× |
+| `main.py --help` | 361.5 ms | 328.2 ms | 1.10× |
+| `main.py inspect --help` | 315.3 ms | 295.8 ms | 1.07× |
+| `main.py gui --native-gui` | 302.0 ms | 288.4 ms | 1.05× |
+| Normal GUI start → window ready | 968.1 ms | 950.8 ms | 1.02× |
+
+Startup gains are measured under shared-machine load; `--version` and full GUI
+startup are dominated by interpreter/Qt import costs and remain noisy.
+
 ## Package artifacts
 
 Local Windows x64 measurements from the current tree:
@@ -1333,13 +1352,18 @@ Local Windows x64 measurements from the current tree:
 | --- | ---: | ---: |
 | Python wheel (cp313 win_amd64) | 10,888,163 | 10.4 MiB |
 | Source distribution (tar.gz) | 11,774,448 | 11.2 MiB |
-| Standalone pruned native GUI stage | 37,848,549 | 36.1 MiB |
+| Standalone pruned native GUI stage | 38,011,917 | 36.3 MiB |
 
 The standalone native stage duplicates Qt6 Core/Gui/Widgets/Network and plugins
 already shipped with PyQt6. The latest stage (multi-output history, control
-workflow commands, flat PSD export, and TIFF calibration metadata) passes the
-full 3-frame smoke marker set including `outputs=ok psd=ok scalebar_meta=ok
-settings=ok`, with 15 required files present and 6 pruned. Release staging now
+workflow commands, flat PSD export, TIFF calibration metadata, single-instance
+forwarding, processing templates, and smoke race fixes) passes the full 3-frame
+smoke marker set including `outputs=ok psd=ok scalebar_meta=ok template=ok
+settings=ok`, with 15 required files present and 6 pruned. The local PyInstaller
+6.22.3 + PyQt6 6.12 probe `_internal` tree measures 85,414,478 → 57,468,349
+bytes (81.46 → 54.81 MiB, 184 → 79 files) after pruning unused Qt modules and
+all Qt `*.qm` translation catalogs (7,022,569 bytes, 99 files); the translation
+rule adds 2,202,336 bytes over the prior locale filter. Release staging now
 places the native executable
 inside the bundled PyQt6/Qt6 runtime instead; the removed duplicate Qt payload
 is 29,564,336 bytes (28.19 MiB), with an expected local-equivalent net saving
