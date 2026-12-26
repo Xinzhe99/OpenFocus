@@ -21,6 +21,8 @@ using ConstU8ContigArray =
         nb::ndarray<const std::uint8_t, nb::ndim<1>, nb::c_contig, nb::device::cpu>;
 using U8ContigArray =
         nb::ndarray<std::uint8_t, nb::ndim<1>, nb::c_contig, nb::device::cpu>;
+using ConstU8Array1D =
+        nb::ndarray<const std::uint8_t, nb::ndim<1>, nb::device::cpu>;
 using ConstU8Array2D =
         nb::ndarray<const std::uint8_t, nb::ndim<2>, nb::device::cpu>;
 using ContigArray = nb::ndarray<nb::device::cpu, nb::c_contig>;
@@ -102,6 +104,13 @@ std::tuple<nb::bytes, nb::bytes> of_io_packbits_encode_rows_py(
     return {to_nb_bytes(counts), to_nb_bytes(packed)};
 }
 
+int32_t of_io_png_scanline_opaque_py(ConstU8Array1D buf, int64_t offset, int64_t row_bytes,
+                                     int64_t row_idx, int64_t bpp, int64_t sample_bytes) {
+    const ArrayView buf_view = make_view(buf);
+    nb::gil_scoped_release release;
+    return io::png_scanline_opaque(buf_view, offset, row_bytes, row_idx, bpp, sample_bytes);
+}
+
 int64_t of_io_packbits_decode_py(ConstU8ContigArray src, U8ContigArray dst) {
     const ArrayView src_view = make_view(src);
     const ArrayView dst_view = make_view(dst);
@@ -168,6 +177,9 @@ void register_io_kernels(nb::module_& m) {
           nb::arg("src"), nb::arg("count_bytes"));
     m.def("of_io_packbits_decode", &of_io_packbits_decode_py,
           nb::arg("src"), nb::arg("dst"));
+    m.def("of_io_png_scanline_opaque", &of_io_png_scanline_opaque_py,
+          nb::arg("buf"), nb::arg("offset"), nb::arg("row_bytes"),
+          nb::arg("row_idx"), nb::arg("bpp"), nb::arg("sample_bytes"));
     m.def("of_io_bayer_luma_half", &of_io_bayer_luma_half_py,
           nb::arg("vis"), nb::arg("rr"), nb::arg("rc"),
           nb::arg("g0r"), nb::arg("g0c"), nb::arg("g1r"), nb::arg("g1c"),
