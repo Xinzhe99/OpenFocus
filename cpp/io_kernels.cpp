@@ -343,18 +343,17 @@ void tiff_postprocess_inplace(const ArrayView& arr,
     }
 }
 
-std::vector<std::uint8_t> packbits_encode(const ArrayView& src) {
-    const std::uint8_t* sp = static_cast<const std::uint8_t*>(src.data);
-    const int64_t n = src.shape[0];
-    std::vector<std::uint8_t> out;
+namespace {
+
+void packbits_encode_into(const std::uint8_t* sp, int64_t n, std::vector<std::uint8_t>& out) {
     if (n <= 0) {
-        return out;
+        return;
     }
-    out.reserve(static_cast<size_t>(n + n / 128 + 2));
+    out.reserve(out.size() + static_cast<size_t>(n + n / 128 + 2));
     if (n == 1) {
         out.push_back(0u);
         out.push_back(sp[0]);
-        return out;
+        return;
     }
     auto emit_literals = [&](int64_t start, int64_t stop) {
         for (int64_t pos = start; pos < stop; pos += 128) {
@@ -397,7 +396,62 @@ std::vector<std::uint8_t> packbits_encode(const ArrayView& src) {
     if (literal_start < n) {
         emit_literals(literal_start, n);
     }
+}
+
+}  // namespace
+
+std::vector<std::uint8_t> packbits_encode(const ArrayView& src) {
+    const std::uint8_t* sp = static_cast<const std::uint8_t*>(src.data);
+    std::vector<std::uint8_t> out;
+    packbits_encode_into(sp, src.shape[0], out);
     return out;
+}
+
+std::pair<std::vector<std::uint8_t>, std::vector<std::uint8_t>> packbits_encode_rows(
+    const ArrayView& src,
+    int32_t count_bytes
+) {
+    if (src.ndim != 2) {
+        throw std::invalid_argument("packbits_encode_rows expects a 2D array");
+    }
+    if (count_bytes != 2 && count_bytes != 4) {
+        throw std::invalid_argument("packbits_encode_rows count_bytes must be 2 or 4");
+    }
+    const int64_t height = src.shape[0];
+    const int64_t width = src.shape[1];
+    const int64_t row_stride = src.stride[0];
+    const std::uint8_t* base = static_cast<const std::uint8_t*>(src.data);
+    std::vector<std::uint8_t> counts;
+    std::vector<std::uint8_t> packed;
+    if (height <= 0) {
+        return {std::move(counts), std::move(packed)};
+    }
+    if (width <= 0) {
+        counts.assign(static_cast<size_t>(height) * static_cast<size_t>(count_bytes), 0u);
+        return {std::move(counts), std::move(packed)};
+    }
+    if (src.stride[1] != 1) {
+        throw std::invalid_argument("packbits_encode_rows requires contiguous rows");
+    }
+    counts.reserve(static_cast<size_t>(height) * static_cast<size_t>(count_bytes));
+    packed.reserve(static_cast<size_t>(height) * static_cast<size_t>(width + width / 128 + 2));
+    std::vector<std::uint8_t> row_out;
+    for (int64_t y = 0; y < height; ++y) {
+        row_out.clear();
+        packbits_encode_into(base + y * row_stride, width, row_out);
+        const uint64_t encoded_len = row_out.size();
+        if (count_bytes == 2 && encoded_len > 0xFFFFu) {
+            throw std::overflow_error("PackBits row encoded length exceeds uint16 count");
+        }
+        if (count_bytes == 4 && encoded_len > 0xFFFFFFFFu) {
+            throw std::overflow_error("PackBits row encoded length exceeds uint32 count");
+        }
+        for (int shift = count_bytes - 1; shift >= 0; --shift) {
+            counts.push_back(static_cast<std::uint8_t>((encoded_len >> (8 * shift)) & 0xFFu));
+        }
+        packed.insert(packed.end(), row_out.begin(), row_out.end());
+    }
+    return {std::move(counts), std::move(packed)};
 }
 
 int64_t packbits_decode(const ArrayView& src, const ArrayView& dst) {

@@ -3,6 +3,7 @@
 #include "openfocus_ab.hpp"
 
 #include <cstdint>
+#include <utility>
 #include <vector>
 
 namespace openfocus::io {
@@ -13,6 +14,11 @@ void tiff_postprocess_inplace(const ArrayView& arr, bool byteswap,
 int64_t packbits_decode(const ArrayView& src, const ArrayView& dst);
 
 std::vector<std::uint8_t> packbits_encode(const ArrayView& src);
+
+std::pair<std::vector<std::uint8_t>, std::vector<std::uint8_t>> packbits_encode_rows(
+    const ArrayView& src,
+    int32_t count_bytes
+);
 
 void bayer_luma_half(
     const ArrayView& vis,

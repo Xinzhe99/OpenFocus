@@ -3,9 +3,11 @@
 #include "io_kernels.hpp"
 
 #include <nanobind/ndarray.h>
+#include <nanobind/stl/tuple.h>
 
 #include <cstdint>
 #include <stdexcept>
+#include <tuple>
 #include <vector>
 
 namespace openfocus {
@@ -19,6 +21,8 @@ using ConstU8ContigArray =
         nb::ndarray<const std::uint8_t, nb::ndim<1>, nb::c_contig, nb::device::cpu>;
 using U8ContigArray =
         nb::ndarray<std::uint8_t, nb::ndim<1>, nb::c_contig, nb::device::cpu>;
+using ConstU8Contig2DArray =
+        nb::ndarray<const std::uint8_t, nb::ndim<2>, nb::c_contig, nb::device::cpu>;
 using ContigArray = nb::ndarray<nb::device::cpu, nb::c_contig>;
 
 template <typename NDArray>
@@ -65,6 +69,13 @@ void of_io_tiff_postprocess_inplace_py(ContigArray arr, bool byteswap, bool unpr
     io::tiff_postprocess_inplace(view, byteswap, unpredict_hdiff, swap_rb, num_threads);
 }
 
+nb::bytes to_nb_bytes(const std::vector<std::uint8_t>& bytes) {
+    if (bytes.empty()) {
+        return nb::bytes("", 0);
+    }
+    return nb::bytes(reinterpret_cast<const char*>(bytes.data()), bytes.size());
+}
+
 nb::bytes of_io_packbits_encode_py(ConstU8ContigArray src) {
     const ArrayView src_view = make_view(src);
     std::vector<std::uint8_t> out;
@@ -72,10 +83,23 @@ nb::bytes of_io_packbits_encode_py(ConstU8ContigArray src) {
         nb::gil_scoped_release release;
         out = io::packbits_encode(src_view);
     }
-    if (out.empty()) {
-        return nb::bytes("", 0);
+    return to_nb_bytes(out);
+}
+
+std::tuple<nb::bytes, nb::bytes> of_io_packbits_encode_rows_py(
+    ConstU8Contig2DArray src,
+    int32_t count_bytes
+) {
+    const ArrayView src_view = make_view(src);
+    std::vector<std::uint8_t> counts;
+    std::vector<std::uint8_t> packed;
+    {
+        nb::gil_scoped_release release;
+        auto result = io::packbits_encode_rows(src_view, count_bytes);
+        counts = std::move(result.first);
+        packed = std::move(result.second);
     }
-    return nb::bytes(reinterpret_cast<const char*>(out.data()), out.size());
+    return {to_nb_bytes(counts), to_nb_bytes(packed)};
 }
 
 int64_t of_io_packbits_decode_py(ConstU8ContigArray src, U8ContigArray dst) {
@@ -140,6 +164,8 @@ void register_io_kernels(nb::module_& m) {
           nb::arg("num_threads") = 0);
     m.def("of_io_packbits_encode", &of_io_packbits_encode_py,
           nb::arg("src"));
+    m.def("of_io_packbits_encode_rows", &of_io_packbits_encode_rows_py,
+          nb::arg("src"), nb::arg("count_bytes"));
     m.def("of_io_packbits_decode", &of_io_packbits_decode_py,
           nb::arg("src"), nb::arg("dst"));
     m.def("of_io_bayer_luma_half", &of_io_bayer_luma_half_py,

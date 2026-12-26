@@ -77,6 +77,26 @@ def test_packbits_decode_roundtrip_and_edge_cases():
         assert psd_export.packbits_encode(raw) == encoded
         assert psd_export.packbits_decode(encoded, expected_length=len(raw)) == raw
 
+    # Whole-strip encoder: big-endian row counts + concatenated rows match the reference.
+    strip_rows = np.stack([
+        np.zeros(777, dtype=np.uint8),
+        np.arange(777, dtype=np.uint8) & 0xFF,
+        np.repeat(np.arange(60, dtype=np.uint8), 13)[:777],
+        rng.integers(0, 256, size=777, dtype=np.uint8),
+    ])
+    for count_bytes, count_dtype in ((2, ">u2"), (4, ">u4")):
+        counts, packed = mod.of_io_packbits_encode_rows(strip_rows, count_bytes)
+        ref_rows = [psd_export._packbits_encode_numpy(row.tobytes()) for row in strip_rows]
+        ref_counts = np.array([len(row) for row in ref_rows], dtype=count_dtype).tobytes()
+        ref_packed = b"".join(ref_rows)
+        assert bytes(counts) == ref_counts
+        assert bytes(packed) == ref_packed
+        assert psd_export._encode_rle_strip(strip_rows, count_dtype=count_dtype) == (
+            ref_counts, ref_packed)
+    empty_counts, empty_packed = mod.of_io_packbits_encode_rows(
+        np.empty((0, 8), dtype=np.uint8), 2)
+    assert bytes(empty_counts) == b"" and bytes(empty_packed) == b""
+
     # Header 128 is a PackBits no-op; must skip cleanly without corrupting output.
     stream = np.frombuffer(bytes([128, 1, 10, 20, 128, 254, 77]), dtype=np.uint8)
     dst = np.empty(16, dtype=np.uint8)
