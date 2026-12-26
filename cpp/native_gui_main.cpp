@@ -1404,7 +1404,7 @@ public:
         run_i18n_smoke_or_exit(this, QFileInfo(paths.at(0)).absoluteFilePath() + QString(".gui-smoke-i18n.ini")); if (!run_render_settings_smoke_or_exit(m_renderSettings, QFileInfo(projectPath).absoluteFilePath() + QString(".render-settings-smoke.ini"), [this]() { of_fuse_options_t opts{}; captureFuseOptions(&opts); return opts; })) return true;
         if (!run_template_smoke_or_exit(TemplateControls{m_method, m_radius, m_feather, m_smoothing, m_align, m_exposure, m_threads, m_renderSettings}, QFileInfo(paths.at(0)).absoluteFilePath() + QString(".gui-smoke-template"))) return true;
         if (!run_theme_smoke_or_exit(this, QFileInfo(paths.at(0)).absoluteFilePath() + QString(".gui-smoke-theme.ini"))) return true;
-        std::printf("native-gui smoke ok frames=%d source=%u rgba=%u export=ok export_png=ok export_qt=ok project=ok render=ok crop=ok reset=ok batch=ok watch=ok depth=ok profiles=ok tone=ok i18n=ok annotation=ok theme=ok exclude=ok scalebar=ok scalebar_meta=ok outputs=ok psd=ok template=ok brush=ok%s\n",
+        std::printf("native-gui smoke ok frames=%d source=%u rgba=%u export=ok export_png=ok export_qt=ok project=ok render=ok crop=ok reset=ok batch=ok watch=ok depth=ok profiles=ok tone=ok i18n=ok annotation=ok annotation_tile=ok theme=ok exclude=ok scalebar=ok scalebar_meta=ok outputs=ok psd=ok template=ok brush=ok%s\n",
                     static_cast<int>(state.total_frames),
                     static_cast<unsigned>(sourceChecksum),
                     static_cast<unsigned>(checksum),

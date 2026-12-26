@@ -487,6 +487,7 @@ def test_native_gui_template_smoke_json_is_python_compatible(tmp_path: Path):
     )
     assert result.returncode == 0, result.stderr.decode("utf-8", "replace")
     assert b"template=ok" in result.stdout
+    assert b"annotation=ok annotation_tile=ok" in result.stdout
     assert template_path.is_file()
     settings = load_template(str(template_path))
     assert settings["fusion_method"] == "openfocus_b"

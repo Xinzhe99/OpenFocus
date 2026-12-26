@@ -78,6 +78,14 @@ const QHash<QString, QString>& translations() {
         add("Reset Text Watermark", "重置文字水印");
         add("Text Watermark", "文字水印");
         add("Enable text watermark", "启用文字水印");
+        add("Mode", "模式");
+        add("Single", "单个");
+        add("Tiled", "平铺");
+        add("Density", "密度");
+        add("Sparse", "稀疏");
+        add("Standard", "标准");
+        add("Dense", "密集");
+        add("Angle", "角度");
         add("Text", "文本");
         add("Watermark text", "水印文本");
         add("Position", "位置");

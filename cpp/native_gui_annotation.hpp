@@ -15,9 +15,10 @@ struct of_session_t;
 namespace openfocus::native_gui {
 
 // GUI-side text watermark/caption overlay applied after session rendering.
-// It intentionally implements the single-position output subset of the PyQt
-// watermark feature; complex project labels and tiled/multi-scope watermarks
-// remain unsupported and are rejected during project loading.
+// It implements the output-target subset of the PyQt watermark feature:
+// single-position (legacy default) and tiled modes with angle and density.
+// Font families, custom positions, EXIF macros, labels and source/registered
+// scopes remain unsupported and are rejected during project loading.
 struct AnnotationSettings {
     bool enabled = false;
     QString text;
@@ -25,6 +26,9 @@ struct AnnotationSettings {
     double opacity = 0.28;
     double sizePercent = 3.5;
     QString color = QStringLiteral("white");
+    QString mode = QStringLiteral("single");
+    double angle = 0.0;
+    QString density = QStringLiteral("standard");
 };
 
 AnnotationSettings default_annotation_settings();

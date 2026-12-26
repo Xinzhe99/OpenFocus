@@ -1585,6 +1585,10 @@ Ctrl+Alt+O），使用与 Python 兼容的 `.oftemplate` v2 JSON。模板仅保�
 标记工程已修改，并保留已加载的源图；选择器也接受含工程设置的 `.ofproj` 工程或
 `.json` 配方。未知字段、不支持的算法/选项、损坏的 JSON 以及非默认的不支持值会
 显示本地化错误，并保持当前设置不变。
+原生文字水印默认沿用原有的单点模式，并新增 **平铺** 模式、−60..60° 旋转角度以及
+稀疏/标准/密集密度，布局规则参考 Python 水印。默认角度 0 的单点模式保持原有输出
+字节与旧版 QSettings 默认值；字体族、自定义位置、EXIF 宏、版权前后缀以及源图/配准
+作用域仍不支持，并会以失败关闭方式拒绝。
 `openfocus describe` 与 `version` 不需要输入。面向 Agent 的流程见
 [AGENT_CONTROL_SPEC.md](./AGENT_CONTROL_SPEC.md) 和
 `skills/openfocus-control/SKILL.md`；桌面版启动时会自动开启受令牌保护的本地 Agent 通道。
