@@ -26,12 +26,12 @@ before being added, so pruning never breaks
   is always kept, QtDBus is kept on Linux (xdg-desktop-portal) and macOS
   (linked at load time by ``QtGui.framework`` via ``@rpath/QtDBus``), and
   pruned on Windows.
-* Qt translation catalogs are kept only for the core/widget catalog prefixes
-  ``qt_*.qm`` and ``qtbase_*.qm`` in the languages OpenFocus ships (its 12
-  locales plus the regional Qt variants ``zh_CN``/``zh_TW``/``pt_BR`` and any
-  other ``pt``/``zh`` variant); catalogs for unused Qt modules
-  (``qt_help_*``, ``qtwebsockets_*``, ``qtdeclarative_*``, ``qtmultimedia_*``,
-  and similar) are always pruned.
+* OpenFocus translates its own UI through ``locales`` and never installs a
+  ``QTranslator``; Qt standard dialogs intentionally remain English. Every
+  ``*.qm`` catalog under a Qt ``translations`` directory is therefore dead
+  weight and pruned on every platform.
+* The shared native Qt6 GUI staged into ``PyQt6/Qt6/bin`` (its executable,
+  ``qt.conf`` and stage manifest) and its QtNetwork plugins are never pruned.
 * ``scipy``, ``dtcwt``, ``six``, ``numba``, and ``llvmlite`` are excluded
   from every PyInstaller build: the runtime surface is pure C++17/NumPy.
   Any stray package tree or ``.dist-info`` metadata directory that an
@@ -81,18 +81,12 @@ WINDOWS_ONLY_REMOVALS = frozenset({
     "onnxruntime.dll",       # unused standalone DLL; pybind11_state embeds/loads DirectML directly
 })
 
-# Lowercased locale codes of the languages OpenFocus ships. A translation
-# catalog is kept when its trailing locale token (or language_region token)
-# is listed; regional variants of a shipped language survive with it.
-SUPPORTED_QM_LOCALES = frozenset({
-    "en", "zh", "zh_cn", "zh_tw", "de", "fr", "es", "ja", "ko",
-    "ru", "pt", "pt_br", "it", "nl", "pl",
+# Files staged by tools/build_native_gui.py into the shared PyQt6/Qt6/bin
+# runtime; the Python launcher and installer shortcut execute this layout.
+PROTECTED_NATIVE_GUI_FILENAMES = frozenset({
+    "openfocus-gui.exe", "openfocus-gui", "qt.conf",
+    "native-gui-stage-manifest.json",
 })
-
-# Lowercased catalog prefixes whose Qt translations OpenFocus loads. The app
-# is pure QWidget/QPainter, so only the qt/qtbase core and widget catalogs are
-# used; catalogs such as qt_help_* or qtwebsockets_* are dead weight.
-SUPPORTED_QM_PREFIXES = frozenset({"qt", "qtbase"})
 
 # Lowercased basename prefixes of Qt libraries and PyQt6 bindings for modules
 # OpenFocus never imports. A leading "lib" and any version/extension suffix
@@ -273,26 +267,6 @@ def _is_numba_runtime_dir(name: str) -> bool:
             and lower.startswith(NUMBA_RUNTIME_DIST_INFO_PREFIXES))
 
 
-def _qm_locale_supported(name: str) -> bool:
-    """True when a ``*.qm`` catalog is a shipped qt/qtbase translation."""
-    segments = name[:-3].split("_")
-    if len(segments) < 2:
-        # No locale token at all: cannot classify, keep conservatively.
-        return True
-    for locale_len in (2, 1):
-        if len(segments) <= locale_len:
-            continue
-        prefix = "_".join(segments[:-locale_len]).lower()
-        if prefix not in SUPPORTED_QM_PREFIXES:
-            continue
-        locale_segments = segments[-locale_len:]
-        locale = "_".join(locale_segments).lower()
-        if locale in SUPPORTED_QM_LOCALES:
-            return True
-        if locale_len == 2 and locale_segments[0].lower() in SUPPORTED_QM_LOCALES:
-            return True
-    return False
-
 
 def _is_stray_dev_file(name: str, relative: Path, patterns) -> bool:
     lower = name.lower()
@@ -341,11 +315,11 @@ def collect_removals(root: Path, platform: str):
             path = current / name
             relative = path.relative_to(root)
             lower = name.lower()
+            if lower in PROTECTED_NATIVE_GUI_FILENAMES:
+                continue
             if platform == "windows" and lower in WINDOWS_ONLY_REMOVALS:
                 category = "windows-only"
             elif lower.endswith(".qm") and "translations" in relative.parts[:-1]:
-                if _qm_locale_supported(name):
-                    continue
                 category = "qt-translations"
             else:
                 stem = _library_stem(name)
