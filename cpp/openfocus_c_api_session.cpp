@@ -39,6 +39,22 @@ void copy_cstr_bounded(char* dst, size_t dst_size, const std::string& src) noexc
     dst[copy_len] = '\0';
 }
 
+void fill_c_fuse_options(
+    const openfocus::session::FuseOptions& opts,
+    of_fuse_options_t* out_opts
+) noexcept {
+    std::memset(out_opts, 0, sizeof(of_fuse_options_t));
+    out_opts->struct_size = static_cast<uint32_t>(sizeof(of_fuse_options_t));
+    out_opts->method = opts.method;
+    out_opts->radius = opts.radius;
+    out_opts->feather = opts.feather;
+    out_opts->smoothing = opts.smoothing;
+    out_opts->num_threads = opts.num_threads;
+    out_opts->flags = opts.flags;
+    out_opts->align_mode = opts.align_mode;
+    out_opts->reserved_v11 = 0u;
+}
+
 void fill_render_state(
     const openfocus::session::RenderSnapshot& snap,
     of_session_render_state_t* out_state
@@ -313,6 +329,69 @@ OF_API of_status_t of_session_export_output_png(
         return OF_STATUS_OK;
     } catch (...) {
         return translate_current_exception(/*runtime_is_io=*/true);
+    }
+}
+
+OF_API of_status_t of_session_save_project(
+    const of_session_t* session,
+    const char* output_path
+) {
+    clear_last_error();
+    if (session == nullptr) {
+        set_last_error("of_session_save_project: session must not be NULL");
+        return OF_STATUS_INVALID_ARG;
+    }
+    if (output_path == nullptr || output_path[0] == '\0') {
+        set_last_error("of_session_save_project: output_path must be a non-empty string");
+        return OF_STATUS_INVALID_ARG;
+    }
+    try {
+        session->impl.save_project(std::string(output_path));
+        return OF_STATUS_OK;
+    } catch (...) {
+        return translate_current_exception(/*runtime_is_io=*/true);
+    }
+}
+
+OF_API of_status_t of_session_load_project(
+    of_session_t* session,
+    const char* input_path
+) {
+    clear_last_error();
+    if (session == nullptr) {
+        set_last_error("of_session_load_project: session must not be NULL");
+        return OF_STATUS_INVALID_ARG;
+    }
+    if (input_path == nullptr || input_path[0] == '\0') {
+        set_last_error("of_session_load_project: input_path must be a non-empty string");
+        return OF_STATUS_INVALID_ARG;
+    }
+    try {
+        session->impl.load_project(std::string(input_path));
+        return OF_STATUS_OK;
+    } catch (...) {
+        return translate_current_exception(/*runtime_is_io=*/true);
+    }
+}
+
+OF_API of_status_t of_session_get_options(
+    const of_session_t* session,
+    of_fuse_options_t* out_opts
+) {
+    clear_last_error();
+    if (session == nullptr) {
+        set_last_error("of_session_get_options: session must not be NULL");
+        return OF_STATUS_INVALID_ARG;
+    }
+    if (out_opts == nullptr) {
+        set_last_error("of_session_get_options: out_opts must not be NULL");
+        return OF_STATUS_INVALID_ARG;
+    }
+    try {
+        fill_c_fuse_options(session->impl.project_options(), out_opts);
+        return OF_STATUS_OK;
+    } catch (...) {
+        return translate_current_exception(/*runtime_is_io=*/false);
     }
 }
 

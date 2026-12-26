@@ -624,6 +624,33 @@ OF_API of_status_t of_session_export_output_png(
     const char* output_path
 );
 
+/*
+ * Atomically saves the session's loaded stack paths and current render options
+ * (defaults before first render, or last started render options) to a project file.
+ */
+OF_API of_status_t of_session_save_project(
+    const of_session_t* session,
+    const char* output_path
+);
+
+/*
+ * Loads stack paths and render options from a project file, replacing the session's
+ * loaded stack and options. Invalid or missing project files leave session state intact.
+ */
+OF_API of_status_t of_session_load_project(
+    of_session_t* session,
+    const char* input_path
+);
+
+/*
+ * Populates *out_opts with the session's current render options.
+ * The returned struct_size is always sizeof(of_fuse_options_t).
+ */
+OF_API of_status_t of_session_get_options(
+    const of_session_t* session,
+    of_fuse_options_t* out_opts
+);
+
 /* -------------------------------------------------------------------------- */
 /* Zero-SDK OpenCL GPU Discovery (added in C ABI 1.3.0)                       */
 /* -------------------------------------------------------------------------- */

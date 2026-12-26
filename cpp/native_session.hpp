@@ -184,6 +184,15 @@ public:
     void export_output_tiff(const std::string& output_path) const;
     void export_output_png(const std::string& output_path) const;
 
+    // Atomically saves the loaded stack paths and current render options to a project file.
+    void save_project(const std::string& output_path) const;
+
+    // Loads stack paths and render options from a project file, replacing session state.
+    void load_project(const std::string& input_path);
+
+    // Returns the current render options (defaults before first render; restored by load_project).
+    FuseOptions project_options() const;
+
     // Diagnostic helper returning current persistent DisplayPyramid cache memory in bytes.
     size_t pyramid_cache_bytes() const noexcept;
 
@@ -232,6 +241,7 @@ private:
     uint32_t stack_width_ = 0;
     uint32_t stack_height_ = 0;
     uint16_t stack_bps_ = 0;
+    FuseOptions project_options_{};
 
     RenderState state_ = RenderState::Idle;
     int32_t current_frame_ = 0;
