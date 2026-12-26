@@ -44,6 +44,10 @@ void bayer_bgr_half(
     double white_val, double wb_r, double wb_b, double exp_shift,
     const ArrayView& srgb_lut, const ArrayView& out, int num_threads);
 
+void mono_luma_full(
+    const ArrayView& vis, double black_val, double white_val, double exp_shift,
+    const ArrayView& srgb_lut, const ArrayView& out, int num_threads);
+
 void xtrans_luma_half(
     const ArrayView& vis, const ArrayView& colors_6x6,
     double blk_r, double blk_g, double blk_b,
