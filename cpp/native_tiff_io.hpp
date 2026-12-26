@@ -2,6 +2,7 @@
 
 #include "async_pipeline.hpp"
 
+#include <cstddef>
 #include <cstdint>
 #include <string>
 #include <vector>
@@ -48,24 +49,29 @@ bool is_streamable_rgb_tiff(const TiffImageInfo& info, std::string* reason = nul
 
 // Atomically writes a baseline uncompressed chunky RGB 8-bit or 16-bit TIFF
 // (classic TIFF below 4 GiB, BigTIFF above) by writing to a sibling temp file
-// and replacing ``output_path``. Throws std::runtime_error on failure.
+// and replacing ``output_path``. ``row_stride_bytes`` is 0 for tightly packed
+// rows or a positive source row stride in bytes. Throws std::runtime_error on failure.
 void write_rgb_tiff_atomic(
     const std::string& output_path,
     const void* rgb_pixels,
     uint32_t width,
     uint32_t height,
     uint16_t bits_per_sample,
-    const std::string& software_tag = "OpenFocus"
+    const std::string& software_tag = "OpenFocus",
+    size_t row_stride_bytes = 0
 );
 
 // Atomically writes a baseline RGB PNG (8-bit or 16-bit, no filter) to a sibling
-// temp file and replaces ``output_path``. Throws std::runtime_error on failure.
+// temp file and replaces ``output_path`` using bounded streaming buffers.
+// ``row_stride_bytes`` is 0 for tightly packed rows or a positive source row
+// stride in bytes. Throws std::runtime_error on failure.
 void write_rgb_png_atomic(
     const std::string& output_path,
     const void* rgb_pixels,
     uint32_t width,
     uint32_t height,
-    uint16_t bits_per_sample
+    uint16_t bits_per_sample,
+    size_t row_stride_bytes = 0
 );
 
 // Atomically writes UTF-8 text to a sibling temp file and replaces ``output_path``.

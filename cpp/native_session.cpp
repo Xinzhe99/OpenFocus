@@ -1553,27 +1553,21 @@ void NativeSession::export_output_region(
         throw std::invalid_argument("output region exceeds completed output bounds");
     }
     const size_t bytes_per_pixel = out->bits_per_sample == 16u ? 6u : 3u;
-    const size_t dst_row_bytes = static_cast<size_t>(width) * bytes_per_pixel;
     const size_t src_stride = out->row_stride_bytes != 0u
         ? out->row_stride_bytes : static_cast<size_t>(out->width) * bytes_per_pixel;
-    std::vector<uint8_t> cropped(static_cast<size_t>(height) * dst_row_bytes);
-    for (int32_t row = 0; row < height; ++row) {
-        const uint8_t* src = out->data.get()
-            + static_cast<size_t>(y + row) * src_stride
-            + static_cast<size_t>(x) * bytes_per_pixel;
-        std::memcpy(cropped.data() + static_cast<size_t>(row) * dst_row_bytes,
-                    src, dst_row_bytes);
-    }
+    const uint8_t* first_pixel = out->data.get()
+        + static_cast<size_t>(y) * src_stride
+        + static_cast<size_t>(x) * bytes_per_pixel;
     try {
         if (as_png) {
             openfocus::native_cli::write_rgb_png_atomic(
-                output_path, cropped.data(), static_cast<uint32_t>(width),
-                static_cast<uint32_t>(height), out->bits_per_sample);
+                output_path, first_pixel, static_cast<uint32_t>(width),
+                static_cast<uint32_t>(height), out->bits_per_sample, src_stride);
         } else {
             const std::string sw_tag = std::string("OpenFocus ") + OPENFOCUS_NATIVE_VERSION;
             openfocus::native_cli::write_rgb_tiff_atomic(
-                output_path, cropped.data(), static_cast<uint32_t>(width),
-                static_cast<uint32_t>(height), out->bits_per_sample, sw_tag);
+                output_path, first_pixel, static_cast<uint32_t>(width),
+                static_cast<uint32_t>(height), out->bits_per_sample, sw_tag, src_stride);
         }
     } catch (const std::runtime_error& exc) {
         throw IoError(exc.what());

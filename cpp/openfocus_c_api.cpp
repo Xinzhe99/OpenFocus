@@ -332,30 +332,14 @@ OF_API of_status_t of_image_buffer_write_tiff(
         }
 
         const std::string sw_tag = std::string("OpenFocus ") + OPENFOCUS_NATIVE_VERSION;
-        const void* pixel_ptr = image->data;
-        std::vector<uint8_t> packed;
-        if (image->row_stride_bytes != row_bytes) {
-            const uint64_t total_bytes64 = row_bytes64 * static_cast<uint64_t>(image->height);
-            if (total_bytes64 > std::numeric_limits<size_t>::max()) {
-                throw std::bad_alloc();
-            }
-            packed.resize(static_cast<size_t>(total_bytes64));
-            for (uint32_t y = 0; y < image->height; ++y) {
-                std::memcpy(
-                    packed.data() + static_cast<size_t>(y) * row_bytes,
-                    image->data + static_cast<size_t>(y) * image->row_stride_bytes,
-                    row_bytes);
-            }
-            pixel_ptr = packed.data();
-        }
-
         openfocus::native_cli::write_rgb_tiff_atomic(
             std::string(output_path),
-            pixel_ptr,
+            image->data,
             image->width,
             image->height,
             static_cast<uint16_t>(image->bits_per_sample),
-            sw_tag);
+            sw_tag,
+            image->row_stride_bytes);
         return OF_STATUS_OK;
     } catch (...) {
         return translate_current_exception(/*runtime_is_io=*/true);
