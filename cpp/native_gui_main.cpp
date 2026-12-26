@@ -75,6 +75,7 @@
 #include "native_gui_batch.hpp"
 #include "native_gui_canvas.hpp"
 #include "native_gui_control.hpp"
+#include "native_gui_outputs.hpp"
 #include "native_gui_depth.hpp"
 #include "native_gui_profiles.hpp"
 #include "native_gui_support.hpp"
@@ -183,6 +184,7 @@ public:
         m_wipeBox->setEnabled(count > 0);
         m_stackList->setEnabled(count > 0);
         m_outputReady = false;
+        if (m_outputs) m_outputs->clear();
         m_reportedState = -1;
         m_progress->setRange(0, 0);
         m_progress->setValue(0);
@@ -210,6 +212,7 @@ public:
         s.frameCount = m_frameCount; s.renderId = m_renderId; s.outputReady = m_outputReady; s.batchActive = m_batchActive;
         s.outputWidth = m_canvas ? m_canvas->outputWidth() : 0; s.outputHeight = m_canvas ? m_canvas->outputHeight() : 0;
         s.methodIndex = m_method ? m_method->currentIndex() : 1; s.alignIndex = m_align ? m_align->currentIndex() : 0;
+        if (m_outputs) m_outputs->fillControlSnapshot(&s);
         return s;
     }
 
@@ -284,6 +287,7 @@ public:
             return false;
         }
         ++m_renderId;
+        if (m_outputs) m_outputs->beginRender(opts);
         m_outputReady = false;
         m_canvas->setOutputReady(false);
         m_reportedState = -1;
@@ -340,6 +344,7 @@ public:
             m_reportedState = state.state;
             m_progress->setValue(std::max(1, state.total_frames));
             m_outputReady = true;
+            if (m_outputs) m_outputs->recordCompleted(m_canvas->outputWidth(), m_canvas->outputHeight());
             m_canvas->setOutputReady(true);
             m_canvas->fitToWindow(); refresh_depth_map(this); refresh_tone_controls(this);
             m_startButton->setEnabled(m_frameCount >= 2);
@@ -796,67 +801,12 @@ public:
 
     bool exportTo(const QString& path) {
         if (!m_session || !m_outputReady) return false;
-        const QString absolute = QFileInfo(path).absoluteFilePath();
-        const QString suffix = QFileInfo(absolute).suffix().toLower();
-        const QString effective = suffix.isEmpty()
-            ? (m_format && m_format->currentIndex() == 1 ? QString("png")
-               : m_format && m_format->currentIndex() == 2 ? QString("jpg")
-               : m_format && m_format->currentIndex() == 3 ? QString("bmp")
-               : m_format && m_format->currentIndex() == 4 ? QString("webp") : QString("tif"))
-            : suffix;
-        if (!annotation_is_active(this) && !scalebar_is_active(this) && !brush_is_active(this) && (effective == QString("tif") || effective == QString("tiff") || effective == QString("png"))) {
-            const QByteArray utf8 = absolute.toUtf8();
-            const bool cropped = m_cropActive && m_cropW > 0 && m_cropH > 0;
-            const of_status_t rc = effective == QString("png")
-                ? (cropped
-                    ? of_session_export_output_region_png(m_session.get(), m_cropX, m_cropY, m_cropW, m_cropH, utf8.constData())
-                    : of_session_export_output_png(m_session.get(), utf8.constData()))
-                : (cropped
-                    ? of_session_export_output_region_tiff(m_session.get(), m_cropX, m_cropY, m_cropW, m_cropH, utf8.constData())
-                    : of_session_export_output_tiff(m_session.get(), utf8.constData()));
-            if (rc != OF_STATUS_OK) {
-                error(QString("Export failed"), QString::fromUtf8(of_last_error_message()));
-                return false;
-            }
-            set_localized_text(m_statusLabel, QString("Exported %1").arg(QFileInfo(absolute).fileName()));
-            return true;
-        }
-        QString format;
-        if (effective == QString("jpg") || effective == QString("jpeg")) format = QString("jpeg");
-        else if (effective == QString("bmp") || effective == QString("webp") || effective == QString("tif") || effective == QString("tiff") || effective == QString("png")) format = (effective == QString("tiff")) ? QString("tif") : effective;
-        else {
-            error(QString("Export failed"), QString("Unsupported image format: %1").arg(effective));
-            return false;
-        }
-        const QImage image = m_canvas->fullOutputImage();
-        if (image.isNull()) {
-            error(QString("Export failed"), QString("Could not render the full-resolution output image."));
-            return false;
-        }
-        if (annotation_is_active(this) || scalebar_is_active(this) || brush_is_active(this)) {
-            if (!write_annotated_image(apply_scalebar_overlay(apply_annotation_overlay(apply_brush_overlay(std::move(image), brush_snapshot(this)), annotation_snapshot(this)), scalebar_snapshot(this)), absolute, format, m_quality ? m_quality->value() : 90)) { error(QString("Export failed"), QString("Could not write annotated output image.")); return false; } set_localized_text(m_statusLabel, QString("Exported %1").arg(QFileInfo(absolute).fileName())); return true;
-        }
-        if (!QImageWriter::supportedImageFormats().contains(format.toUtf8())) {
-            error(QString("Export failed"), QString("Image format is not supported in this build: %1").arg(format));
-            return false;
-        }
-        QSaveFile file(absolute);
-        if (!file.open(QIODevice::WriteOnly)) {
-            error(QString("Export failed"), file.errorString());
-            return false;
-        }
-        QImageWriter writer(&file, format.toUtf8());
-        writer.setQuality(m_quality ? m_quality->value() : 90);
-        if (!writer.write(image)) {
-            error(QString("Export failed"), writer.errorString());
-            return false;
-        }
-        if (!file.commit()) {
-            error(QString("Export failed"), file.errorString());
-            return false;
-        }
-        set_localized_text(m_statusLabel, QString("Exported %1").arg(QFileInfo(absolute).fileName()));
-        return true;
+        QString exportError;
+        if (m_outputs && m_outputs->exportSelected(path, m_format ? m_format->currentIndex() : 0,
+                m_quality ? m_quality->value() : 90, m_cropActive, m_cropX, m_cropY, m_cropW, m_cropH,
+                &exportError)) return true;
+        if (!exportError.isEmpty()) error(QString("Export failed"), exportError);
+        return false;
     }
 
     BatchJob makeBatchJob(const QStringList& inputs, const QList<int>& excludedFrames = QList<int>()) const {
@@ -1329,6 +1279,9 @@ public:
                 return true;
             }
         }
+        auto outputsRenderVariant = [this](int method, int radius) { m_method->setCurrentIndex(method); m_radius->setValue(radius); if (!startRender()) return false; of_session_render_state_t s{}; if (of_session_wait_render(m_session.get(), -1, &s) != OF_STATUS_OK || s.state != OF_SESSION_STATE_COMPLETED) return false; pollState(); return true; };
+        if (!run_outputs_smoke_or_exit(m_outputs, outputsRenderVariant, QFileInfo(paths.at(0)).absoluteFilePath() + QString(".gui-smoke-outputs"))) return true;
+        m_method->setCurrentIndex(1); m_radius->setValue(8);
         if (!run_annotation_smoke_or_exit(this, [this](const QString& path) { return exportTo(path); }, QFileInfo(paths.at(0)).absoluteFilePath() + QString(".gui-smoke-annotation"))) return true;
         if (!run_scalebar_smoke_or_exit(this, [this](const QString& path) { return exportTo(path); }, QFileInfo(paths.at(0)).absoluteFilePath() + QString(".gui-smoke-scalebar"), paths)) return true;
         if (!run_brush_smoke_or_exit(this, [this](const QString& path) { return exportTo(path); }, QFileInfo(paths.at(0)).absoluteFilePath() + QString(".gui-smoke-brush"), paths)) return true;
@@ -1420,7 +1373,7 @@ public:
         if (!run_tone_smoke_or_exit(m_session.get(), QFileInfo(paths.at(0)).absoluteFilePath() + QString(".gui-smoke-tone.png"))) return true;
         run_i18n_smoke_or_exit(this, QFileInfo(paths.at(0)).absoluteFilePath() + QString(".gui-smoke-i18n.ini")); if (!run_render_settings_smoke_or_exit(m_renderSettings, QFileInfo(projectPath).absoluteFilePath() + QString(".render-settings-smoke.ini"), [this]() { of_fuse_options_t opts{}; captureFuseOptions(&opts); return opts; })) return true;
         if (!run_theme_smoke_or_exit(this, QFileInfo(paths.at(0)).absoluteFilePath() + QString(".gui-smoke-theme.ini"))) return true;
-        std::printf("native-gui smoke ok frames=%d source=%u rgba=%u export=ok export_png=ok export_qt=ok project=ok render=ok crop=ok reset=ok batch=ok watch=ok depth=ok profiles=ok tone=ok i18n=ok annotation=ok theme=ok exclude=ok scalebar=ok brush=ok%s\n",
+        std::printf("native-gui smoke ok frames=%d source=%u rgba=%u export=ok export_png=ok export_qt=ok project=ok render=ok crop=ok reset=ok batch=ok watch=ok depth=ok profiles=ok tone=ok i18n=ok annotation=ok theme=ok exclude=ok scalebar=ok outputs=ok brush=ok%s\n",
                     static_cast<int>(state.total_frames),
                     static_cast<unsigned>(sourceChecksum),
                     static_cast<unsigned>(checksum),
@@ -1767,6 +1720,15 @@ private:
         root->addWidget(side);
         root->addWidget(m_canvas, 1);
         setCentralWidget(central);
+        m_outputs = new OutputController(m_session.get(), m_canvas, this, OutputController::Callbacks{
+            [this](const QString& text) { if (m_statusLabel) set_localized_text(m_statusLabel, text); },
+            [this]() { exportImage(); },
+            [this](const QString& folder, QString* exportError) {
+                return m_outputs->exportAll(folder, m_format ? m_format->currentIndex() : 0,
+                    m_quality ? m_quality->value() : 90, m_cropActive, m_cropX, m_cropY, m_cropW, m_cropH,
+                    exportError);
+            },
+        });
         m_profiles = new ProfileController(m_settingsFile, ProfileControls{m_method, m_radius, m_feather, m_smoothing, m_align, m_exposure, m_threads, m_format, m_quality}, this);
 
         QMenu* fileMenu = menuBar()->addMenu(QString("&File"));
@@ -1836,7 +1798,7 @@ private:
         QAction* batchAction = new QAction(QString("Batch / &Watch Queue..."), this);
         connect(batchAction, &QAction::triggered, this, [this]() { openBatchDialog(); });
         renderMenu->addAction(batchAction);
-        install_tone_controls(m_session.get(), this, renderMenu); install_annotation_controls(this, renderMenu); install_scalebar_controls(this, renderMenu); install_brush_controls(this, renderMenu);
+        install_tone_controls(m_session.get(), this, renderMenu); install_annotation_controls(this, renderMenu); install_scalebar_controls(this, renderMenu); install_brush_controls(this, renderMenu); m_outputs->addToMenu(renderMenu);
 
         QShortcut* openKeys = new QShortcut(QKeySequence("Ctrl+O"), this);
         connect(openKeys, &QShortcut::activated, this, [this]() { openFiles(); });
@@ -1956,6 +1918,7 @@ private:
     BatchWorker* m_batchRunner = nullptr;
     WatchFolderController* m_watchController = nullptr;
     ProfileController* m_profiles = nullptr;
+    OutputController* m_outputs = nullptr;
     QString m_batchOutputDir;
     bool m_batchActive = false;
 };

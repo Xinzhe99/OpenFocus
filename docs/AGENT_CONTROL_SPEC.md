@@ -94,9 +94,11 @@ commands `ping`, `app.info`, `app.state`, `stack.frames`, `render.state`,
 `output.list`, and `batch.state`, plus `app.quit` (`{force}`; closes the
 window after the reply). `app.info.control.commands` lists only those
 supported commands. Native status values map the loaded stack, excluded
-frames, selected method/alignment, session render progress/state, fused
-output presence, and batch activity; option/view/context/dialog sub-objects
-are empty or null because the native frontend does not expose them yet.
+frames, selected method/alignment, session render progress/state, retained
+fused outputs, and batch activity; `output.list` reports the bounded native
+output store and its selected index (each record includes an `id` and the
+stored snapshot shape/dtype). Option/view/context/dialog sub-objects are
+empty or null because the native frontend does not expose them yet.
 Other documented commands return a structured `unsupported` error with a
 `Supported commands` hint; commands outside the protocol return `not_found`.
 `openfocus gui --native-gui --control` and `--socket NAME` wait for discovery
