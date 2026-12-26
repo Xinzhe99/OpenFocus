@@ -338,7 +338,7 @@ class WorkspaceAppearanceMixin:
             self.spin_depth_smooth.setToolTip(trans.t("label_depth_smoothing_hint"))
         self._refresh_update_indicator()
         self._refresh_status_sponsor()
-        for target in (getattr(self, "update_banner", None), getattr(self, "accelerator_banner", None),
+        for target in (getattr(self, "update_banner", None),
                        peek_lazy_attr(self, "gallery_controller", "_gallery_controller")):
             if target is not None:
                 target.retranslate()

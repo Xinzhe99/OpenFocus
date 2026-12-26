@@ -11,7 +11,7 @@ from constants import app_display_version
 from dialogs.account import _AccountJob
 from locales import trans
 from ui._qt_builders import set_confirmation_button_order
-from ui.accelerator_setup import InlineBanner
+from ui.inline_banner import InlineBanner
 from utils.client_config import ClientConfigClient
 from utils.feature_telemetry import set_remote_telemetry_enabled
 from utils.settings_store import get_settings

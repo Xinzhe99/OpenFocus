@@ -108,16 +108,31 @@ class EnvironmentInfoDialog(QDialog):
 
         info_lines.extend(("-" * 60, "StackMFF / AI inference"))
         try:
-            import onnxruntime
+            import importlib.util
             from fusion_methods import neural_runtime
 
-            available["onnxruntime"] = True
+            has_native = importlib.util.find_spec("core._openfocus_native") is not None
+            ort_version = None
+            try:
+                import onnxruntime
+                ort_version = getattr(onnxruntime, "__version__", None)
+            except (ImportError, OSError):
+                ort_version = None
+
+            if not has_native and ort_version is None:
+                raise ImportError("Built-in native StackMFF engine and ONNX Runtime are unavailable")
+
+            available["stackmff"] = True
             kind = neural_runtime.admitted_kind(ensure_neural_device_kind())
             unadmitted = neural_runtime.unadmitted_accelerator()
             available["device"] = neural_runtime.display_name(kind) if neural_runtime.is_accelerator(kind) else "CPU"
-            info_lines.append(f"  ✓ {trans.t('env_installed').format(onnxruntime.__version__)}")
+            if has_native:
+                info_lines.append("  ✓ Built-in native engine (C++17 / OpenCL 1.2)")
+            if ort_version is not None:
+                info_lines.append(f"  ✓ ONNX Runtime: {trans.t('env_installed').format(ort_version)}")
             diagnostics = neural_runtime.device_diagnostics()
-            info_lines.append("  Registered runtime providers: " + ", ".join(diagnostics["providers"]))
+            if diagnostics["providers"]:
+                info_lines.append("  Registered runtime providers: " + ", ".join(diagnostics["providers"]))
             if native := diagnostics.get("eligible_native", ()):
                 info_lines.append("  Managed engines: " + ", ".join(neural_runtime.display_name(k) for k in native))
             for index, name, _vendor, _memory in diagnostics["hardware"]:
@@ -144,7 +159,7 @@ class EnvironmentInfoDialog(QDialog):
                 info_lines.append(f"  ✓ {trans.t('env_cpu_mode')}")
             info_lines.append("  " + trans.t("msg_gpu_accel_hint"))
         except Exception as exc:
-            available["onnxruntime"] = False
+            available["stackmff"] = False
             info_lines.extend((
                 f"  {trans.t('env_not_installed')}: {exc}",
                 f"  ✗ {trans.t('env_stackmff_unavailable')}",
@@ -172,7 +187,7 @@ class EnvironmentInfoDialog(QDialog):
             ("OpenFocus A/B/C / Guided Filter / GFG-FGF", core, gpu_desc),
             ("DCT", core, gpu_desc),
             ("DTCWT", core, gpu_desc),
-            ("StackMFF V1/V2/V3", core and available.get("onnxruntime", False), available.get("device", "CPU")),
+            ("StackMFF V1/V2/V3/V4", core and available.get("stackmff", False), available.get("device", "CPU")),
         )
         summary = [trans.t("env_fusion_alg")]
         summary.extend(f"{name}: {device if ready else trans.t('env_not_installed')}" for name, ready, device in methods)

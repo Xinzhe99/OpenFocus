@@ -6,7 +6,7 @@ import sys
 
 
 def fast_ai_fusion_available() -> bool:
-    """Return True if ONNX Runtime is importable without loading numpy/MFF."""
+    """Return True if the built-in native StackMFF engine or ONNX Runtime is importable without loading numpy/MFF."""
     module = sys.modules.get("core.multi_focus_fusion")
     if module is not None:
         # The module may be mid-import (partially initialized); fall through to the
@@ -15,7 +15,10 @@ def fast_ai_fusion_available() -> bool:
         if callable(fn):
             return bool(fn())
     try:
-        return importlib.util.find_spec("onnxruntime") is not None
+        return (
+            importlib.util.find_spec("core._openfocus_native") is not None
+            or importlib.util.find_spec("onnxruntime") is not None
+        )
     except (ImportError, ValueError):
         return False
 
@@ -62,7 +65,7 @@ def _short_render_device_name(report: str) -> str:
             device = device.removeprefix('OpenCL: ')
         else:
             backend, sep, model = device.partition(' (')
-            if sep and model.endswith(')') and backend in ('DirectML', 'CUDA', 'ROCm', 'OpenVINO GPU', 'CoreML'):
+            if sep and model.endswith(')') and backend in ('OpenCL Native', 'DirectML', 'CUDA', 'ROCm', 'OpenVINO GPU', 'CoreML'):
                 device = model[:-1]
         if device not in names:
             names.append(device)

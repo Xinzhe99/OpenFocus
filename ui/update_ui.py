@@ -321,8 +321,6 @@ class UpdateUIMixin:
                 if name == "_roi_preview_workers":
                     worker.next_request = None
                 cancel(worker.request_cancel)
-        if (accel := getattr(self, "accelerator_banner", None)) is not None and accel.installing():
-            cancel(accel.shutdown_running)
         try:
             from dialogs.depthmap import _ORPHAN_WORKERS
             for worker in tuple(_ORPHAN_WORKERS):
