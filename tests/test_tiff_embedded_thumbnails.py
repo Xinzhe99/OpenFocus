@@ -137,3 +137,12 @@ def test_modestly_mismatched_pages_are_not_misclassified_as_thumbnails(tmp_path)
         assert [index for index, _ in iter_tiff_source_pages(tif.pages)] == [0, 1]
     assert _source_indices(path) == [0, 1]
     assert len(sources.scan_source(str(path))) == 2
+
+
+def test_tiny_untagged_ifd1_thumbnail_does_not_degrade_display_preview(tmp_path):
+    path = tmp_path / 'camera_hi_res.tif'
+    _write_tiff(path, [(_image(800, 1200).astype(np.uint16) * 257, {}),
+                       (_image(107, 160, seed=1), {})])
+    frame, = sources.scan_source(str(path), header_only=True)
+    preview = sources.ensure_display_preview(frame)
+    assert max(preview.shape[:2]) >= 512

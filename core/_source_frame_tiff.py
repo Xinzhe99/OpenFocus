@@ -261,9 +261,11 @@ def _matching_tiff_previews(page, following, should_cancel):
     from itertools import chain
     from core import source_frames as _sf
     orientation = _tiff_orientation(page)
+    min_untagged_edge = min(512, max(page.imagewidth, page.imagelength) // 2)
     for c in chain(page.pages or (), following):
         _sf._check_preview_cancel(should_cancel)
         if (is_tiff_auxiliary_page(c, page, page_index=1) and not getattr(c, 'is_mask', False)
+                and (getattr(c, 'is_reduced', False) or max(c.imagewidth, c.imagelength) >= min_untagged_edge)
                 and 0 < c.imagewidth <= page.imagewidth and 0 < c.imagelength <= page.imagelength
                 and abs(c.imagewidth * page.imagelength - c.imagelength * page.imagewidth) <= max(page.imagewidth, page.imagelength)
                 and c.samplesperpixel == page.samplesperpixel and c.photometric == page.photometric
