@@ -498,6 +498,8 @@ QString OutputController::buildLabel(const of_fuse_options_t& opts, int id) cons
 void OutputController::beginRender(const of_fuse_options_t& opts) {
     m_pendingOpts = opts;
     m_pendingValid = true;
+    m_liveId = -1;
+    applyCanvas();
 }
 
 bool OutputController::recordCompleted(int width, int height) {
@@ -743,12 +745,19 @@ bool OutputController::exportEntryImage(const Entry& entry, const QString& path,
 bool OutputController::exportSelected(const QString& path, int formatIndex, int quality,
                                       bool cropActive, int cropX, int cropY, int cropW, int cropH,
                                       QString* error) {
+    return exportAt(selectedIndexInternal(), path, formatIndex, quality, cropActive,
+                    cropX, cropY, cropW, cropH, error);
+}
+
+bool OutputController::exportAt(int index, const QString& path, int formatIndex, int quality,
+                                bool cropActive, int cropX, int cropY, int cropW, int cropH,
+                                QString* error) {
     if (error) error->clear();
-    const Entry* entry = selectedEntry();
-    if (!entry) {
-        if (error) *error = QStringLiteral("Render a stack before exporting.");
+    if (index < 0 || index >= static_cast<int>(m_outputs.size())) {
+        if (error) *error = QStringLiteral("No output at index %1").arg(index);
         return false;
     }
+    const Entry* entry = &m_outputs[static_cast<size_t>(index)];
     const QString absolute = QFileInfo(path).absoluteFilePath();
     const QString suffix = QFileInfo(absolute).suffix().toLower();
     const QString effective = suffix.isEmpty() ? formatFromIndex(formatIndex) : suffix;

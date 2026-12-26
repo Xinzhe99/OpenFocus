@@ -75,6 +75,9 @@ public:
     bool exportSelected(const QString& path, int formatIndex, int quality,
                         bool cropActive, int cropX, int cropY, int cropW, int cropH,
                         QString* error);
+    bool exportAt(int index, const QString& path, int formatIndex, int quality,
+                  bool cropActive, int cropX, int cropY, int cropW, int cropH,
+                  QString* error);
     bool exportAll(const QString& folder, int formatIndex, int quality,
                    bool cropActive, int cropX, int cropY, int cropW, int cropH,
                    QString* error);
