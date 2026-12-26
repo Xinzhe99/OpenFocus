@@ -99,6 +99,11 @@ void CanvasWidget::setAnnotationSettings(
     m_annotation = openfocus::native_gui::normalized_annotation_settings(settings);
     update();
 }
+void CanvasWidget::setScaleBarSettings(
+        const openfocus::native_gui::ScaleBarSettings& settings) {
+    m_scalebar = openfocus::native_gui::normalized_scalebar_settings(settings);
+    update();
+}
 void CanvasWidget::paintEvent(QPaintEvent*) {
     QPainter painter(this);
     const openfocus::native_gui::ThemeTokens tokens = openfocus::native_gui::theme_tokens(m_uiTheme);
@@ -120,10 +125,23 @@ void CanvasWidget::paintEvent(QPaintEvent*) {
     }
     painter.drawImage(QPoint(0, 0), image);
     if (m_hasOutput && !m_sourcePreview && !m_wipeEnabled
-            && openfocus::native_gui::annotation_active(m_annotation)) {
+            && (openfocus::native_gui::annotation_active(m_annotation)
+                || openfocus::native_gui::scalebar_active(m_scalebar))) {
         const QRectF region = m_cropActive ? QRectF(m_crop) : QRectF(0, 0, m_outputW, m_outputH);
         const QRectF target(sourceToCanvas(region.topLeft()), sourceToCanvas(region.bottomRight()));
-        openfocus::native_gui::paint_annotation_overlay(painter, target, m_annotation);
+        if (openfocus::native_gui::annotation_active(m_annotation)) {
+            openfocus::native_gui::paint_annotation_overlay(painter, target, m_annotation);
+        }
+        if (openfocus::native_gui::scalebar_active(m_scalebar) && target.width() > 0.0
+                && target.height() > 0.0 && viewWidth() > 0 && viewHeight() > 0) {
+            const double scale = std::min(target.width() / viewWidth(), target.height() / viewHeight());
+            if (scale > 0.0) {
+                openfocus::native_gui::ScaleBarSettings preview = m_scalebar;
+                preview.umPerPixel /= scale;
+                if (preview.fontSize > 0.0) preview.fontSize *= scale;
+                openfocus::native_gui::paint_scalebar_overlay(painter, target, preview, &image);
+            }
+        }
     }
     if (m_cropSelecting && !m_selection.isNull() && !m_selection.isEmpty()) {
         const QRectF overlay(sourceToCanvas(m_selection.topLeft()),

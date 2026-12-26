@@ -15,6 +15,7 @@ class QListWidget;
 class QPushButton;
 
 #include "native_gui_annotation.hpp"
+#include "native_gui_scalebar.hpp"
 #include "openfocus_c_api.h"
 
 namespace openfocus::native_gui {
@@ -43,6 +44,7 @@ struct BatchJob {
     of_fuse_options_t fuse{};
     of_tone_settings_t tone{};
     AnnotationSettings annotation;
+    ScaleBarSettings scalebar;
     BatchJobState status = BatchJobState::Queued;
     QString message;
     double elapsedMs = 0.0;
@@ -71,7 +73,8 @@ BatchJob batch_job_snapshot(
     int cropH,
     const of_fuse_options_t& fuse,
     const of_tone_settings_t& tone = of_tone_settings_t{},
-    const AnnotationSettings& annotation = AnnotationSettings{});
+    const AnnotationSettings& annotation = AnnotationSettings{},
+    const ScaleBarSettings& scalebar = ScaleBarSettings{});
 
 QString batch_input_summary(const QStringList& inputs);
 
