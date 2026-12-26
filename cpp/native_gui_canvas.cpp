@@ -89,7 +89,11 @@ void CanvasWidget::setWipeEnabled(bool on) { m_wipeEnabled = on; update(); }
 void CanvasWidget::setWipeFrame(int frame) { m_wipeFrame = frame; update(); }
 void CanvasWidget::setWipeSplit(double split) { m_wipeSplit = std::clamp(split, 0.0, 1.0); update(); }
 void CanvasWidget::setWipeOrientation(int orientation) { m_orientation = orientation; update(); }
-void CanvasWidget::setTheme(bool dark) { m_darkTheme = dark; }
+void CanvasWidget::setUiTheme(openfocus::native_gui::ResolvedTheme theme) {
+    m_uiTheme = theme;
+    update();
+}
+openfocus::native_gui::ResolvedTheme CanvasWidget::uiTheme() const { return m_uiTheme; }
 void CanvasWidget::setAnnotationSettings(
         const openfocus::native_gui::AnnotationSettings& settings) {
     m_annotation = openfocus::native_gui::normalized_annotation_settings(settings);
@@ -97,7 +101,8 @@ void CanvasWidget::setAnnotationSettings(
 }
 void CanvasWidget::paintEvent(QPaintEvent*) {
     QPainter painter(this);
-    painter.fillRect(rect(), QColor(18, 20, 24));
+    const openfocus::native_gui::ThemeTokens tokens = openfocus::native_gui::theme_tokens(m_uiTheme);
+    painter.fillRect(rect(), tokens.canvas);
     const int vw = width(), vh = height();
     if (!m_session || m_frameCount <= 0 || vw <= 0 || vh <= 0) {
         paintMessage(painter, QString("Open a stack to preview"));
@@ -123,8 +128,10 @@ void CanvasWidget::paintEvent(QPaintEvent*) {
     if (m_cropSelecting && !m_selection.isNull() && !m_selection.isEmpty()) {
         const QRectF overlay(sourceToCanvas(m_selection.topLeft()),
                              sourceToCanvas(m_selection.bottomRight()));
-        painter.fillRect(overlay, QColor(47, 128, 237, 64));
-        painter.setPen(QPen(QColor(47, 128, 237), 2));
+        QColor accent = tokens.accent;
+        accent.setAlpha(64);
+        painter.fillRect(overlay, accent);
+        painter.setPen(QPen(tokens.accent, 2));
         painter.setBrush(Qt::NoBrush);
         painter.drawRect(overlay);
     }
@@ -294,7 +301,7 @@ bool CanvasWidget::renderIntoImpl(int vw, int vh, bool forceSource, QByteArray* 
 }
 
 void CanvasWidget::paintMessage(QPainter& painter, const QString& message) const {
-    painter.setPen(QColor(125, 132, 145));
+    painter.setPen(openfocus::native_gui::theme_tokens(m_uiTheme).canvasText);
     painter.drawText(rect(), Qt::AlignCenter, openfocus::native_gui::translate_text(message));
 }
 
@@ -349,10 +356,11 @@ of_viewport_spec_t CanvasWidget::viewportSpec(int vw, int vh) const {
     vp.src_x = viewOriginX();
     vp.src_y = viewOriginY();
     vp.zoom = m_zoom;
-    of_bgra_color_t bg{};
-    if (m_darkTheme) bg = of_bgra_color_t{24, 20, 18, 255};
-    else bg = of_bgra_color_t{245, 247, 250, 255};
-    vp.bg_color = bg;
+    const QColor background = openfocus::native_gui::theme_tokens(m_uiTheme).canvas;
+    vp.bg_color = of_bgra_color_t{
+        static_cast<uint8_t>(background.blue()),
+        static_cast<uint8_t>(background.green()),
+        static_cast<uint8_t>(background.red()), 255};
     return vp;
 }
 
@@ -363,7 +371,9 @@ of_wipe_spec_t CanvasWidget::wipeSpec() const {
     wp.peek = OF_WIPE_PEEK_NONE;
     wp.divider_thickness = 2;
     wp.split_pos = m_wipeSplit;
-    wp.divider_color = {0xED, 0x80, 0x2F, 255};
+    const QColor accent = openfocus::native_gui::theme_tokens(m_uiTheme).accent;
+    wp.divider_color = {static_cast<uint8_t>(accent.blue()), static_cast<uint8_t>(accent.green()),
+        static_cast<uint8_t>(accent.red()), 255};
     return wp;
 }
 

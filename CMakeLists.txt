@@ -217,6 +217,8 @@ if(OPENFOCUS_BUILD_NATIVE_GUI)
     cpp/native_gui_profiles.hpp
     cpp/native_gui_tone.cpp
     cpp/native_gui_tone.hpp
+    cpp/native_gui_theme.cpp
+    cpp/native_gui_theme.hpp
     cpp/native_gui_support.hpp
     cpp/native_gui_watch.cpp
     cpp/native_gui_watch.hpp

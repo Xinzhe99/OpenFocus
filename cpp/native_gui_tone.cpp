@@ -161,7 +161,7 @@ public:
             QString("toneSharpen"), QString("Global unsharp strength percent (0-200), matching output sharpen."));
         layout->addLayout(form);
         m_status = new QLabel(this);
-        m_status->setStyleSheet(QString("color:#8b93a5;"));
+        m_status->setObjectName(QString("mutedLabel"));
         layout->addWidget(m_status);
 
         QHBoxLayout* buttons = new QHBoxLayout();

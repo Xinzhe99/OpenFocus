@@ -69,7 +69,7 @@ DepthMapDialog::DepthMapDialog(
     m_preview->setAlignment(Qt::AlignCenter);
     m_preview->setMinimumSize(480, 320);
     m_preview->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Expanding);
-    m_preview->setStyleSheet(QString("background:#111317; border:1px solid #2a2f38; color:#8b93a5;"));
+    m_preview->setObjectName(QString("depthPreview"));
     m_preview->setToolTip(QString("Turbo-colorized OpenFocus B depth map."));
     layout->addWidget(m_preview, 1);
 

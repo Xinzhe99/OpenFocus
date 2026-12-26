@@ -278,7 +278,7 @@ void ProfileController::ensureDialog() {
     connect(m_list, &QListWidget::itemDoubleClicked, this,
             [this](QListWidgetItem*) { applySelectedProfile(); });
     m_countLabel = new QLabel(m_dialog);
-    m_countLabel->setStyleSheet("color:#8b93a5;");
+    m_countLabel->setObjectName(QString("mutedLabel"));
     layout->addWidget(m_countLabel);
     auto* buttons = new QHBoxLayout();
     QPushButton* saveButton = new QPushButton(QString("Save Current..."), m_dialog);
