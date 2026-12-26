@@ -4,7 +4,6 @@ import glob
 import json
 import os
 import platform
-import plistlib
 import re
 import shlex
 import shutil
@@ -13,7 +12,6 @@ import struct
 import subprocess
 import sys
 import tempfile
-import zipfile
 from typing import Callable, Optional
 
 from utils.logging_setup import get_logger
@@ -152,6 +150,7 @@ def find_staged_bundle(staging_root: str) -> str:
 
 def _valid_macos_bundle(bundle: str) -> bool:
     """Check the declared executable, its mode, and native Mach-O architecture."""
+    import plistlib
     try:
         with open(os.path.join(bundle, "Contents", "Info.plist"), "rb") as stream:
             name = plistlib.load(stream)["CFBundleExecutable"]
@@ -243,6 +242,7 @@ def _validate_symlink(root: str, target: str, link: str, message: str) -> None:
 def extract_zip(zip_path: str, dest_root: str, on_progress: Optional[Callable[[int, int], None]] = None,
                 should_cancel: Optional[Callable[[], bool]] = None) -> None:
     """Extract in bounded blocks, preserving Unix modes and safe bundle links."""
+    import zipfile
     os.makedirs(dest_root, exist_ok=True)
     root = os.path.realpath(dest_root)
     with zipfile.ZipFile(zip_path) as archive:

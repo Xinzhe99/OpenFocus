@@ -533,8 +533,8 @@ class OpenFocus(
         self.output_manager, self.source_manager = _resolve_lazy('OutputManager')(self), _resolve_lazy('SourceManager')(self)
         self.label_manager, self.export_manager = _resolve_lazy('LabelManager')(self), _resolve_lazy('ExportManager')(self)
         self.transform_manager = _resolve_lazy('TransformManager')(self)
-        from ui.usage_analytics import UsageAnalytics
-        self.usage_analytics = UsageAnalytics(self)
+        from ui.lazy_usage_analytics import LazyUsageAnalytics
+        self.usage_analytics = LazyUsageAnalytics(self)
         analytics_ref = weakref.ref(self.usage_analytics)
         QTimer.singleShot(1500, lambda: (a := analytics_ref()) is not None and not sip.isdeleted(a) and a.start())
         QTimer.singleShot(2000, lambda: (a := analytics_ref()) is not None and not sip.isdeleted(a) and a.start_heartbeat())
@@ -577,6 +577,7 @@ class OpenFocus(
         self._right_splitter_restored = restore_window_layout(self)
         if getattr(self, "restore_last_stack", False):
             QTimer.singleShot(1500, lambda: not getattr(self, "_shutting_down", False) and self.source_manager.restore_last_stack())
+        self._context_help_manager.install()
 
     def showEvent(self, event):  # noqa: N802
         super().showEvent(event)
@@ -708,7 +709,7 @@ class OpenFocus(
             combo.currentIndexChanged.connect(lambda *_: self._mark_project_setting_changed())
 
         from ui.context_help import ContextHelpManager
-        self._context_help_manager = ContextHelpManager(self)
+        self._context_help_manager = ContextHelpManager(self, install=False)
         if getattr(self, "btn_context_help", None) is not None:
             self._context_help_manager.attach_beacon(self.btn_context_help)
             self._mount_context_help_beacon()
@@ -1744,8 +1745,6 @@ class OpenFocus(
                 label.update()
         if (wipe := getattr(self, "wipe_widget", None)) is not None and self.wipe_active:
             wipe.update()
-
-
 
     def rotate_stack(self, rotation_code):
         self.transform_manager.rotate_stack(rotation_code)

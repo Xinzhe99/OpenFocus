@@ -8,8 +8,6 @@ from PyQt6.QtWidgets import QApplication
 from utils.account_client import AccountClient
 from utils.app_paths import user_data_dir
 from utils.logging_setup import get_logger
-from utils.report_client import ReportClient, automatic_snapshot, revoke_automatic
-from utils.reporting import retry_reports
 from utils.settings_store import (
     REPORTS_AUTO_SEND_KEY, REPORTS_CHOICE_KEY, automatic_reports_allowed, get_settings,
 )
@@ -22,6 +20,7 @@ class _ShutdownReport(QObject):
 
     def __init__(self, account, auto_send, account_only, *, opted_out):
         super().__init__()
+        from utils.report_client import automatic_snapshot
         self.account, self.auto_send, self.account_only, self.opted_out = account, auto_send, account_only, opted_out
         self.cancel = threading.Event()
         self.deadline = time.monotonic() + 5.0
@@ -33,6 +32,8 @@ class _ShutdownReport(QObject):
 
     def _run(self):
         try:
+            from utils.report_client import ReportClient, revoke_automatic
+            from utils.reporting import retry_reports
             reports_dir = user_data_dir() / 'reports'
             if self.opted_out:
                 revoke_automatic(reports_dir)
