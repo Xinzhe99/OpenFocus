@@ -58,10 +58,7 @@ def is_ai_fusion_available() -> bool:
     global _STACKMFF_AVAILABLE_CACHE
     if _STACKMFF_AVAILABLE_CACHE is None:
         try:
-            _STACKMFF_AVAILABLE_CACHE = (
-                importlib.util.find_spec('core._openfocus_native') is not None
-                or importlib.util.find_spec('onnxruntime') is not None
-            )
+            _STACKMFF_AVAILABLE_CACHE = any(importlib.util.find_spec(m) is not None for m in ('core._openfocus_native', 'onnxruntime'))
         except (ImportError, ValueError):
             _STACKMFF_AVAILABLE_CACHE = False
     return _STACKMFF_AVAILABLE_CACHE
@@ -441,9 +438,7 @@ class MultiFocusFusion:
 
     def _validate_ai_environment(self) -> None:
         if not is_ai_fusion_available():
-            raise RuntimeError(
-                f"{self.descriptor.display_name} fusion requires the built-in native StackMFF extension or ONNX Runtime."
-            )
+            raise RuntimeError(f"{self.descriptor.display_name} fusion requires the built-in native StackMFF extension or ONNX Runtime.")
 
     def fuse(self, input_source: Union[str, List[np.ndarray]], img_resize: Optional[Tuple[int, int]] = None,
              should_cancel=None, progress_callback=None, *, cpu_fallback_callback=None, **kwargs) -> np.ndarray:
