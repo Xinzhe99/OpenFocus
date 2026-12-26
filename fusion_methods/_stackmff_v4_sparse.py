@@ -99,7 +99,7 @@ def select_tile_active_frames(frames, tiles, model_path, use_gpu, mode='soft', s
         from fusion_methods import stackmffv4
         preview_h, preview_w = _preview_dims(height, width)
         preview = _preview_luma(frames, preview_h, preview_w, should_cancel)
-        sigma = (0.0 if str(mode).lower() == 'hard' else stackmffv4.SOFT_SIGMA) + max(0.0, float(smoothing or 0.0))
+        sigma = 0.0 if str(mode).lower() == 'hard' else stackmffv4.SOFT_SIGMA
         preview_probs = stackmffv4.model_probabilities(preview, model_path, use_gpu, sigma,
                                                        should_cancel, thread_count, resource_preference)
     probs = np.asarray(preview_probs)
@@ -233,8 +233,18 @@ def fuse_tiled_stackmffv4_sparse(self, imgs, img_dir, height, width, channels, b
                 if tile_focus is None or np.asarray(tile_focus).shape != (tile_h, tile_w):
                     raise RuntimeError('Sparse V4 fusion returned no matching focus positions for a tile')
                 local = np.asarray(tile_focus)
-                local = np.rint(local).astype(np.intp) if local.dtype.kind == 'f' else local.astype(np.intp)
-                tile_focus = np.asarray(active)[np.clip(local, 0, len(active) - 1)]
+                active_arr = np.asarray(active, dtype=np.float32)
+                if local.dtype.kind == 'f' and not hard_pick:
+                    clamped = np.clip(local, 0.0, float(len(active) - 1))
+                    lo = np.floor(clamped).astype(np.intp)
+                    hi = np.minimum(lo + 1, len(active) - 1)
+                    frac = (clamped - lo).astype(np.float32)
+                    contiguous = (active_arr[hi] - active_arr[lo]) == 1.0
+                    nearest = active_arr[np.clip(np.rint(clamped).astype(np.intp), 0, len(active) - 1)]
+                    tile_focus = np.where(contiguous, active_arr[lo] + frac, nearest)
+                else:
+                    idx = np.rint(local).astype(np.intp) if local.dtype.kind == 'f' else local.astype(np.intp)
+                    tile_focus = active_arr[np.clip(idx, 0, len(active) - 1)]
             with profile.stage('accumulate'):
                 weight2d = self._compute_tile_weights(x0, y0, x1, y1, tile_w, tile_h, width, height, overlap)
                 self._accumulate_tile_blend(acc, weight, x0, y0, tile_h, tile_w, fused_tile, weight2d, channels,

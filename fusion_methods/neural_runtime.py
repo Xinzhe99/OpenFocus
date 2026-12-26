@@ -41,6 +41,8 @@ def runtime_state() -> RuntimeState:
 def reset_runtime_state() -> None:
     """Atomically reset all mutable neural runtime state."""
     _STATE.reset(finish_traced=_finish_traced_session)
+    from fusion_methods._stackmff_focus_cache import clear_focus_cache
+    clear_focus_cache()
 
 
 def native_startup_bytes(kind):

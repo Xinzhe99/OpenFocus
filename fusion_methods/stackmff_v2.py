@@ -83,7 +83,7 @@ def _smooth_depth(depth, smoothing):
     return smoothed
 
 
-def _whole_depth(frames, model, device, threads, should_cancel, smoothing=0.0):
+def _whole_depth(frames, model, device, threads, should_cancel, smoothing=0.0, raw_focus_callback=None):
     from fusion_methods.neural_runtime import logits
 
     planes = common.stage_planes(frames, PAD_ALIGN, should_cancel, threads=threads)
@@ -96,7 +96,10 @@ def _whole_depth(frames, model, device, threads, should_cancel, smoothing=0.0):
     depth -= lo
     depth /= hi - lo + 1e-8
     h, w = frames[0].shape[:2]
-    depth = _smooth_depth(depth[:h, :w], smoothing)
+    raw_depth = depth[:h, :w]
+    if raw_focus_callback is not None:
+        raw_focus_callback(raw_depth)
+    depth = _smooth_depth(raw_depth, smoothing)
     index = np.clip(np.rint(depth * (n - 1)), 0, n - 1).astype(np.int64)
     return depth, index
 
@@ -237,14 +240,14 @@ def infer(frames, model_path, use_gpu, should_cancel=None, execution_plan=None,
 
 def _infer_under_lease(frames, model_path, use_gpu, should_cancel=None, execution_plan=None,
                        thread_count=None, resource_preference=RESOURCE_PREFERENCE_DEFAULT,
-                       smoothing=0.0):
+                       smoothing=0.0, raw_focus_callback=None):
     common.cancel(should_cancel)
     out_dtype = np.float32 if any(f.dtype == np.uint16 for f in frames) else fuse_output_dtype(frames)
     model, device, plan = _prepare_inference(
         frames, model_path, use_gpu, thread_count=thread_count,
         resource_preference=resource_preference, execution_plan=execution_plan)
     depth, index = _whole_depth(frames, model, device, plan.native_threads, should_cancel,
-                                smoothing=smoothing)
+                                smoothing=smoothing, raw_focus_callback=raw_focus_callback)
     fused = _sample(frames, index, should_cancel, dtype=out_dtype, round_uint8=out_dtype is np.uint8)
     return fused, depth, index
 
@@ -253,22 +256,24 @@ def stackmffv2_impl(input_source, img_resize, model_path, use_gpu, should_cancel
                     progress_callback=None, thread_count=None, resource_preference=RESOURCE_PREFERENCE_DEFAULT,
                     execution_plan=None, tile_size=None, tile_overlap=TILE_OVERLAP,
                     exposure_gains=None, source_all_uint8=None, focus_callback=None,
-                    tile_grid_callback=None, smoothing=0.0, **kwargs):
+                    tile_grid_callback=None, smoothing=0.0, raw_focus_callback=None, **kwargs):
     """Whole-stack fusion; the caller may already hold the heavy-job lease."""
     if tile_size is not None:
         with common.neural_lease(execution_plan, should_cancel):
             common.cancel(should_cancel)
             from fusion_methods.stackmff_v2_tiled import _tiled_fusion_under_lease
+            extra = {'raw_focus_callback': raw_focus_callback} if raw_focus_callback is not None else {}
             return _tiled_fusion_under_lease(
                 input_source, img_resize, model_path, use_gpu, should_cancel, execution_plan,
                 thread_count, resource_preference, tile_size, tile_overlap, progress_callback,
                 exposure_gains, source_all_uint8, focus_callback, tile_grid_callback,
-                smoothing=smoothing)
+                smoothing=smoothing, **extra)
 
     def _fuse(frames):
+        extra = {'raw_focus_callback': raw_focus_callback} if raw_focus_callback is not None else {}
         fused, _depth, index = _infer_under_lease(
             frames, model_path, use_gpu, should_cancel=should_cancel, execution_plan=execution_plan,
-            thread_count=thread_count, resource_preference=resource_preference, smoothing=smoothing)
+            thread_count=thread_count, resource_preference=resource_preference, smoothing=smoothing, **extra)
         if focus_callback is not None:
             focus_callback(index, len(frames) - 1)
         return fused

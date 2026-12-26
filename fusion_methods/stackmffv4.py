@@ -21,11 +21,11 @@ def _forward_probabilities(batch_input, model, device, sigma, should_cancel, thr
 
 
 def _effective_sigma(mode, smoothing=0.0):
-    return (0.0 if normalize_mode(mode) == 'hard' else SOFT_SIGMA) + max(0.0, float(smoothing or 0.0))
+    return 0.0 if normalize_mode(mode) == 'hard' else SOFT_SIGMA
 
 
 def _probabilities(batch_input, model, device, mode, should_cancel=None, threads=1, smoothing=0.0):
-    return _forward_probabilities(batch_input, model, device, _effective_sigma(mode, smoothing), should_cancel, threads)
+    return _forward_probabilities(batch_input, model, device, _effective_sigma(mode), should_cancel, threads)
 
 
 def _prepare_inference(frames, model_path, use_gpu, thread_count=None,
@@ -44,28 +44,37 @@ def _stackmffv4_batch_impl(tiles_list, model_path, use_gpu, mode='soft', should_
                            focus_callback=None, *, tile_plan=None, smoothing=0.0):
     from fusion_methods import neural_runtime
 
+    smooth_val = max(0.0, float(smoothing or 0.0))
+
     def _try_direct(frames, model, device, resolved_mode, plan, profile):
         if not neural_runtime.can_use_v4_gpu_direct(model, device):
             return None
-        sigma = _effective_sigma(resolved_mode, smoothing)
+        sigma = _effective_sigma(resolved_mode)
         with profile.stage('v4_gpu_direct'):
             direct = neural_runtime.fuse_v4_native(
                 frames, model, device, resolved_mode, sigma, should_cancel,
-                want_focus=focus_callback is not None, threads=plan.native_threads,
+                want_focus=(focus_callback is not None or smooth_val > 0.0), threads=plan.native_threads,
             )
         if direct is None:
             return None
         fused, focus_map = direct
+        if smooth_val > 0.0 and focus_map is not None:
+            from fusion_methods._stackmff_focus_cache import reconstruct_from_focus_map, smooth_focus_map
+            smoothed = smooth_focus_map(focus_map, smooth_val, normalized=False, n_frames=len(frames))
+            fused, focus_map = reconstruct_from_focus_map(
+                frames, smoothed, resolved_mode, normalized=False, should_cancel=should_cancel, output_float32=True)
         if focus_callback is not None and focus_map is not None:
             focus_callback(focus_map, len(frames) - 1)
         return fused
 
+    blend = (_blend_tile if smooth_val <= 0.0 else
+             lambda p, f, md, sc, fc, *, threads=1: _blend_tile(p, f, md, sc, fc, threads=threads, smoothing=smooth_val))
     return common.attention_batch_fuse(
         tiles_list, model_path, use_gpu, mode, should_cancel, thread_count,
         resource_preference, execution_plan, focus_callback, tile_plan,
         _validate_tiles, normalize_mode, _prepare_inference, _stage_gray,
-        lambda b, m, d, md, sc, t: _probabilities(b, m, d, md, sc, t, smoothing=smoothing),
-        _blend_tile, direct_fn=_try_direct,
+        lambda b, m, d, md, sc, t: _probabilities(b, m, d, md, sc, t),
+        blend, direct_fn=_try_direct,
     )
 
 

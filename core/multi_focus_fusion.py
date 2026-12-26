@@ -915,11 +915,14 @@ class MultiFocusFusion:
             kwargs['device_epilogue'] = device_epilogue_plan
         self.last_route = route
         log_action('fusion.route', **route.to_dict())
-        if self.algorithm == 'stackmffv2' and tiling:
-            result = self._fuse_stackmffv2(
-                tile_source, tile_resize, should_cancel=should_cancel, progress_callback=progress_callback,
-                tile_size=self.tile_block_size, tile_overlap=self.tile_overlap,
-                exposure_gains=exposure_gains_ if deferred_exposure else None, source_all_uint8=source_all_uint8, **kwargs)
+        if spec.neural and spec.depth is not None and spec.depth.render_attached:
+            from fusion_methods._stackmff_focus_cache import dispatch_stackmff_with_focus_cache
+            result = dispatch_stackmff_with_focus_cache(
+                self, spec, tile_source=tile_source, tile_resize=tile_resize, input_source=input_source,
+                img_resize=img_resize, tiling=tiling, exposure_gains=exposure_gains_, deferred_exposure=deferred_exposure,
+                source_all_uint8=source_all_uint8, first=first, h=h, w=w, count=count, mask_regions=mask_regions,
+                reuse_only=reuse_only, streaming_sources=streaming_sources, should_cancel=should_cancel,
+                progress_callback=progress_callback, live_preview=live_preview, kwargs=kwargs)
         elif tiling and (tile_resize is None or self.algorithm not in ('openfocus_b', 'openfocus_c')):
             kws = dict(kwargs)
             algorithm_block = kws.pop('block_size', 8 if is_dct else None)
@@ -1017,7 +1020,7 @@ class MultiFocusFusion:
         return stackmff_impl(input_source, img_resize, *head, **tail)
 
     def _fuse_stackmffv2(self, input_source, img_resize=None, model_path=None, should_cancel=None, progress_callback=None, *,
-                         smoothing=0.0, **kwargs):
+                         smoothing=0.0, _raw_focus_callback=None, **kwargs):
         from fusion_methods.stackmff_v2 import DEFAULT_WEIGHTS, stackmffv2_impl
         head, tail = self._neural_kwargs(model_path, DEFAULT_WEIGHTS, should_cancel, progress_callback, kwargs)
         return stackmffv2_impl(
@@ -1025,7 +1028,7 @@ class MultiFocusFusion:
             tile_overlap=kwargs.get('tile_overlap', self.tile_overlap),
             exposure_gains=kwargs.get('exposure_gains'), source_all_uint8=kwargs.get('source_all_uint8'),
             focus_callback=kwargs.get('focus_callback'), tile_grid_callback=self._record_tile_grid,
-            smoothing=smoothing, **tail)
+            smoothing=smoothing, raw_focus_callback=_raw_focus_callback, **tail)
 
     def set_algorithm(self, algorithm: str):
         self._ensure_supported_algorithm(algorithm)

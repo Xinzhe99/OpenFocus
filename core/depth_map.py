@@ -363,6 +363,8 @@ def _measure_stackmffv2(images, progress, should_cancel, model_path=None, use_gp
 
 def _measure_neural_tiled(images, progress, should_cancel, execution_plan, mode,
                           normalize_mode, soft_sigma, model_probs_fn, *, smoothing=0.0, **extra):
+    from fusion_methods._stackmff_focus_cache import smooth_focus_map
+
     mode = normalize_mode(mode)
     h, w = images[0].shape[:2]
     n = len(images)
@@ -370,7 +372,7 @@ def _measure_neural_tiled(images, progress, should_cancel, execution_plan, mode,
     overlap, coords = _neural_depth_tiles(images, tile_size)
     indices = np.arange(n, dtype=np.float32)[:, None, None]
     extra_sigma = max(0.0, float(smoothing or 0.0))
-    sigma = (0.0 if mode == "hard" else soft_sigma) + extra_sigma
+    sigma = 0.0 if mode == "hard" else soft_sigma
 
     def measure(crops):
         probabilities = model_probs_fn(
@@ -382,6 +384,8 @@ def _measure_neural_tiled(images, progress, should_cancel, execution_plan, mode,
     _tick(progress, 0, len(coords), should_cancel)
     if len(coords) == 1:
         result = measure(images)
+        if extra_sigma > 0.0:
+            result = smooth_focus_map(result, extra_sigma, normalized=False, n_frames=n)
         _tick(progress, 1, 1, should_cancel)
         return np.clip(result, 0, n - 1).astype(np.float32)
     acc, wsum = np.zeros((h, w), np.float32), np.zeros((h, w), np.float32)
@@ -394,6 +398,8 @@ def _measure_neural_tiled(images, progress, should_cancel, execution_plan, mode,
         _tick(progress, done + 1, len(coords), should_cancel)
     wsum[wsum == 0] = 1.0
     result = np.clip(acc / wsum, 0, n - 1).astype(np.float32)
+    if extra_sigma > 0.0:
+        result = smooth_focus_map(result, extra_sigma, normalized=False, n_frames=n)
     _tick(None, len(coords), len(coords), should_cancel)
     return result
 
