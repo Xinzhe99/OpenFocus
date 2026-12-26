@@ -366,12 +366,16 @@ def _is_text_editor_focused() -> bool:
 class ContextHelpManager(QObject):
     """Coordinates draggable '?', click-pick mode, and app-wide Hold-H help."""
 
-    def __init__(self, main_window: QWidget):
+    def __init__(self, main_window: QWidget, *, install: bool = True):
         super().__init__(main_window)
         self.main_window = main_window
         self._mode, self._cursor_active, self._suppress_release = "idle", False, False
         self._beacon: Optional["ContextHelpBeacon"] = None
         self._overlays: dict[int, _HelpTargetOverlay] = {}
+        if install:
+            self.install()
+
+    def install(self) -> None:
         if (app := QApplication.instance()) is not None:
             app.installEventFilter(self)
 
