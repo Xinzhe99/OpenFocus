@@ -18,6 +18,42 @@ Package presence alone does not verify GPU execution.
 
 Stable desktop builds and GPU variants share [runtime_resources.json](../packaging/runtime_resources.json), collected by the PyInstaller hook. It lists runtime icons and SVGs, the support dialog's Alipay and PayPal images, the six demo frames, the twelve user manuals and linked documentation, licenses, and three ONNX models. Update the manifest when runtime resources change; keep paths relative to the bundle root. The release jobs verify bundled resource hashes against the source and upload packaging reports for all three desktop builds.
 
+## Native Qt6 GUI
+
+The optional native Qt6 frontend is built separately from the Python desktop
+package. It links the zero-Python C++ core and Qt6 Core/Gui/Widgets only:
+
+```bash
+cmake -S . -B .tmp/build-gui -G "Ninja" \
+  -DCMAKE_BUILD_TYPE=Release \
+  -DOPENFOCUS_BUILD_NATIVE_GUI=ON \
+  -DOPENFOCUS_BUILD_PYTHON=OFF \
+  -DOPENFOCUS_BUILD_NATIVE_CLI=OFF \
+  -DOPENFOCUS_BUILD_C_API_SHARED=OFF \
+  -DCMAKE_PREFIX_PATH=<Qt6-prefix>
+cmake --build .tmp/build-gui --target openfocus-gui
+```
+
+On Windows with Qt6's MinGW kit, use the matching MinGW compiler; newer
+unrelated MinGW GCC versions can fail to link the Qt entry-point library.
+Deploy or stage the executable with `tools/build_native_gui.py`, which runs
+`windeployqt`, prunes unused Qt modules/plugins, writes a stage manifest, and
+supports `--clean`:
+
+```bash
+python tools/build_native_gui.py \
+  --qt-prefix <Qt6-prefix> \
+  --build-dir .tmp/build-gui-package \
+  --stage-dir .tmp/native-gui-stage \
+  --generator "MinGW Makefiles" --clean
+```
+
+Set `QT_QPA_PLATFORM_PLUGIN_PATH=<stage>/platforms` and `QT_PLUGIN_PATH=<stage>`
+when running the staged executable offscreen for smoke checks. The `--smoke`
+and `--shot` command modes return nonzero when their checks fail; provide a
+stack large enough for scale-bar and overlay checks. Feature coverage and
+known subset limits are listed in [FEATURE_MAP.md](FEATURE_MAP.md).
+
 ## macOS desktop package
 
 After building `OpenFocus.app`, run
