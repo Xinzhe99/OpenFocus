@@ -96,6 +96,16 @@ QString batch_input_summary(const QStringList& inputs) {
     return QString("%1 +%2").arg(first.fileName()).arg(inputs.size() - 1);
 }
 
+bool batch_jobs_queued(const QList<BatchJob>& jobs, int expectedCount) {
+    if (jobs.size() != expectedCount) return false;
+    for (const BatchJob& job : jobs) {
+        if (job.status != BatchJobState::Queued || job.outputPath.isEmpty() || job.inputs.isEmpty()) {
+            return false;
+        }
+    }
+    return true;
+}
+
 namespace {
 
 using ProgressFn = std::function<void(int, int, const QString&)>;

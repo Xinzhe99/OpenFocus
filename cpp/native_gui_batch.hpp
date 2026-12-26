@@ -70,6 +70,8 @@ BatchJob batch_job_snapshot(
 
 QString batch_input_summary(const QStringList& inputs);
 
+bool batch_jobs_queued(const QList<BatchJob>& jobs, int expectedCount);
+
 class BatchWorker final : public QThread {
     Q_OBJECT
 public:
