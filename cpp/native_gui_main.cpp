@@ -442,7 +442,7 @@ public:
         }
         m_canvas->setFrameCount(count);
         m_canvas->setOutputReady(false);
-        if (count > 0) m_canvas->fitToWindow();
+        if (count > 0 && m_canvas->isVisible()) m_canvas->fitToWindow();
         m_canvas->setWipeEnabled(m_wipeBox->isChecked());
         m_canvas->setWipeFrame(0);
         m_wipeFrameSlider->setRange(0, std::max(0, count - 1));
@@ -720,7 +720,14 @@ public:
         openPaths(paths);
     }
 
-    void openDropped(const QStringList& paths) { openPaths(paths); }
+    bool openDropped(const QStringList& paths) {
+        if (paths.size() == 1 && paths.first().endsWith(QString(".ofproj"), Qt::CaseInsensitive)) {
+            if (!loadProjectFrom(paths.first())) return false;
+            m_lastOpenDir = QFileInfo(paths.first()).absolutePath();
+            return true;
+        }
+        return openPaths(paths);
+    }
 
     void stackSelectionChanged(int row) {
         if (row < 0 || row >= m_frameCount) return;
@@ -848,7 +855,7 @@ public:
         QFile::remove(outPng);
         const QString projectPath = QFileInfo(paths.at(0)).absoluteFilePath() + ".gui-smoke.ofproj";
         if (!saveProjectTo(projectPath)) { QCoreApplication::exit(2); return true; }
-        if (!loadProjectFrom(projectPath)) { QCoreApplication::exit(2); return true; }
+        if (!openDropped(QStringList() << projectPath)) { QCoreApplication::exit(2); return true; }
         QFile::remove(projectPath);
         std::printf("native-gui smoke ok frames=%d source=%u rgba=%u export=ok export_png=ok project=ok reset=ok%s\n",
                     static_cast<int>(state.total_frames),
@@ -1347,7 +1354,15 @@ int main(int argc, char** argv) {
     MainWindow window(native_gui_settings_file());
     const QStringList args = QCoreApplication::arguments();
     if (window.runSmoke(args) || window.runShot(args)) return 0;
+    QStringList inputs;
+    for (int i = 1; i < args.size(); ++i) {
+        if (!args.at(i).startsWith(QString("-"))) inputs.append(args.at(i));
+    }
     window.show();
+    if (!inputs.isEmpty()) {
+        QCoreApplication::processEvents();
+        window.openDropped(inputs);
+    }
     return app.exec();
 }
 
