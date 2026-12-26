@@ -54,6 +54,29 @@ def test_packbits_decode_roundtrip_and_edge_cases():
         encoded = psd_export.packbits_encode(payload)
         decoded = psd_export.packbits_decode(encoded, expected_length=len(payload))
         assert decoded == payload
+    # C++ encoder must match the NumPy reference byte-for-byte and round-trip.
+    edge_cases = (
+        b"",
+        b"\x00",
+        b"\x7f\x80",
+        b"\xaa" * 3,
+        b"\xaa" * 127,
+        b"\xaa" * 128,
+        b"\xaa" * 129,
+        b"\xaa" * 130,
+        b"\xaa" * 256,
+        b"\xaa" * 258,
+        b"\x01\x02" + b"\xbb" * 130,
+        bytes(i & 0xFF for i in range(513)),
+        rng.integers(0, 256, size=4096, dtype=np.uint8).tobytes(),
+    )
+    for raw in edge_cases:
+        arr = np.frombuffer(raw, dtype=np.uint8)
+        encoded = bytes(mod.of_io_packbits_encode(arr))
+        assert encoded == psd_export._packbits_encode_numpy(raw)
+        assert psd_export.packbits_encode(raw) == encoded
+        assert psd_export.packbits_decode(encoded, expected_length=len(raw)) == raw
+
     # Header 128 is a PackBits no-op; must skip cleanly without corrupting output.
     stream = np.frombuffer(bytes([128, 1, 10, 20, 128, 254, 77]), dtype=np.uint8)
     dst = np.empty(16, dtype=np.uint8)
