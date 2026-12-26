@@ -17,6 +17,7 @@ class QPushButton;
 #include "native_gui_annotation.hpp"
 #include "native_gui_brush.hpp"
 #include "native_gui_exclude.hpp"
+#include "native_gui_labels.hpp"
 #include "native_gui_scalebar.hpp"
 #include "openfocus_c_api.h"
 
@@ -48,6 +49,7 @@ struct BatchJob {
     AnnotationSettings annotation;
     ScaleBarSettings scalebar;
     BrushSettings brush;
+    LabelsSettings labels;
     QList<int> excludedFrames;
     BatchJobState status = BatchJobState::Queued;
     QString message;
@@ -80,7 +82,8 @@ BatchJob batch_job_snapshot(
     const AnnotationSettings& annotation = AnnotationSettings{},
     const ScaleBarSettings& scalebar = ScaleBarSettings{},
     const BrushSettings& brush = BrushSettings{},
-    const QList<int>& excludedFrames = QList<int>());
+    const QList<int>& excludedFrames = QList<int>(),
+    const LabelsSettings& labels = LabelsSettings{});
 
 QString batch_input_summary(const QStringList& inputs);
 

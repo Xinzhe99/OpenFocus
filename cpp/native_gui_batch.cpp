@@ -80,7 +80,8 @@ BatchJob batch_job_snapshot(
     const AnnotationSettings& annotation,
     const ScaleBarSettings& scalebar,
     const BrushSettings& brush,
-    const QList<int>& excludedFrames) {
+    const QList<int>& excludedFrames,
+    const LabelsSettings& labels) {
     BatchJob job;
     job.inputs = inputs;
     job.format = format;
@@ -95,6 +96,7 @@ BatchJob batch_job_snapshot(
     job.annotation = annotation;
     job.scalebar = scalebar;
     job.brush = brush;
+    job.labels = labels;
     job.excludedFrames = excludedFrames;
     return job;
 }
@@ -247,7 +249,8 @@ BatchJobState runBatchJob(
     }
     const QByteArray utf8Path = absolute.toUtf8();
     if (!annotation_active(job.annotation) && !scalebar_active(job.scalebar)
-            && !brush_active(job.brush) && (job.format == 0 || job.format == 1)) {
+            && !brush_active(job.brush) && !labels_active(job.labels)
+            && (job.format == 0 || job.format == 1)) {
         const of_status_t rc = job.format == 1
             ? (cropped
                 ? of_session_export_output_region_png(
@@ -291,7 +294,7 @@ BatchJobState runBatchJob(
         return fail(QString("Could not render the full-resolution output image."));
     }
     if (annotation_active(job.annotation) || scalebar_active(job.scalebar)
-            || brush_active(job.brush) || job.format == 5) {
+            || brush_active(job.brush) || labels_active(job.labels) || job.format == 5) {
         QString outFormat;
         switch (job.format) {
             case 0: outFormat = QString("tif"); break;
@@ -303,7 +306,9 @@ BatchJobState runBatchJob(
             default: return fail(QString("Unsupported batch export format."));
         }
         if (!write_annotated_image(apply_scalebar_overlay(
-                apply_annotation_overlay(apply_brush_overlay(image, job.brush), job.annotation),
+                apply_annotation_overlay(
+                    apply_labels_overlay(apply_brush_overlay(image, job.brush), job.labels),
+                    job.annotation),
                 job.scalebar), absolute, outFormat, job.quality)) {
             *elapsedMs = timer.elapsed();
             return fail(QString("Could not write annotated output image."));

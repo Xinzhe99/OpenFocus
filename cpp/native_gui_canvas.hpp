@@ -13,6 +13,7 @@
 
 #include "native_gui_annotation.hpp"
 #include "native_gui_brush.hpp"
+#include "native_gui_labels.hpp"
 #include "native_gui_scalebar.hpp"
 #include "native_gui_theme.hpp"
 #include "openfocus_c_api.h"
@@ -54,6 +55,7 @@ public:
     void setUiTheme(openfocus::native_gui::ResolvedTheme theme);
     openfocus::native_gui::ResolvedTheme uiTheme() const;
     void setAnnotationSettings(const openfocus::native_gui::AnnotationSettings& settings);
+    void setLabelsSettings(const openfocus::native_gui::LabelsSettings& settings);
     void setScaleBarSettings(const openfocus::native_gui::ScaleBarSettings& settings);
     void setBrushSettings(const openfocus::native_gui::BrushSettings& settings);
     void setBrushMode(bool on);
@@ -124,6 +126,7 @@ private:
     openfocus::native_gui::ResolvedTheme m_uiTheme = openfocus::native_gui::ResolvedTheme::Dark;
     QPointF m_dragAnchor;
     openfocus::native_gui::AnnotationSettings m_annotation;
+    openfocus::native_gui::LabelsSettings m_labels;
     openfocus::native_gui::ScaleBarSettings m_scalebar;
     openfocus::native_gui::BrushSettings m_brush;
     bool m_brushMode = false;

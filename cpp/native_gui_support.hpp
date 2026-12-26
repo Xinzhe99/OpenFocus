@@ -13,6 +13,7 @@
 #include "native_gui_brush.hpp"
 #include "native_gui_exclude.hpp"
 #include "native_gui_i18n.hpp"
+#include "native_gui_labels.hpp"
 #include "native_gui_project_guard.hpp"
 #include "native_gui_render_settings.hpp"
 #include "native_gui_scalebar.hpp"
