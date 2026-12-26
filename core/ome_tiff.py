@@ -263,6 +263,7 @@ def inspect_ome_tiff(path, should_cancel=None):
 
 def load_ome_group(tif, group, scale_factor, should_cancel=None, *, z_slice=None):
     """Decode only one Z group (or optional ``(lo, hi)`` Z slice), one admitted page at a time."""
+    from core._source_frame_tiff import is_tiff_auxiliary_page
     from core.frame_storage import store_frame
     from core.image_loader import (_downscale_page, _orient_tiff_pixels, _read_stored_tiff_page,
                                    _stored_tiff_layout, _tiff_page_profile)
@@ -272,6 +273,7 @@ def load_ome_group(tif, group, scale_factor, should_cancel=None, *, z_slice=None
     profile = None if series.samples == 3 else b''
     orientation, group_name = None, group.name
     all_indices = list(group.indices())
+    primary = tif.pages[all_indices[0]] if all_indices else None
     if z_slice is not None:
         z_lo, z_hi = max(0, int(z_slice[0])), min(len(all_indices), int(z_slice[1]))
         z_pairs = [(z, all_indices[z]) for z in range(z_lo, z_hi)]
@@ -280,7 +282,7 @@ def load_ome_group(tif, group, scale_factor, should_cancel=None, *, z_slice=None
     for z, index in z_pairs:
         _check_cancel(should_cancel)
         page = tif.pages[index]
-        if (page.is_reduced or page.imagedepth != 1 or page.dtype != series.dtype or
+        if (is_tiff_auxiliary_page(page, primary, page_index=index) or page.imagedepth != 1 or page.dtype != series.dtype or
                 page.samplesperpixel != series.samples or
                 (page.imagewidth, page.imagelength) != (series.width, series.height) or
                 int(page.photometric) not in ((0, 1) if series.samples == 1 else (2,))):

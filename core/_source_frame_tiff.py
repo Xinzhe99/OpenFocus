@@ -15,6 +15,73 @@ def _tiff_orientation(page):
     return int(tag.value) if tag is not None else 1
 
 
+def _tiff_tag_int(page, code, name=None):
+    tags = getattr(page, 'tags', None)
+    if tags is None:
+        return None
+    tag = None
+    try:
+        tag = tags.get(code)
+    except (AttributeError, KeyError, TypeError, ValueError):
+        tag = None
+    if tag is None and name is not None:
+        try:
+            tag = tags.get(name)
+        except (AttributeError, KeyError, TypeError, ValueError):
+            tag = None
+    if tag is None:
+        return None
+    value = getattr(tag, 'value', tag)
+    if isinstance(value, (tuple, list)):
+        value = value[0] if value else None
+    try:
+        return int(value)
+    except (TypeError, ValueError):
+        return None
+
+
+def is_tiff_auxiliary_page(page, primary_page=None, *, page_index=0) -> bool:
+    """Whether a TIFF page is a thumbnail, mask, or reduced overview rather than a source frame."""
+    if getattr(page, 'is_reduced', False) or getattr(page, 'is_mask', False):
+        return True
+    if _tiff_tag_int(page, 255, 'SubfileType') == 2:
+        return True
+    if primary_page is None or page_index <= 0:
+        return False
+    try:
+        cw = int(getattr(page, 'imagewidth', 0) or 0)
+        ch = int(getattr(page, 'imagelength', 0) or 0)
+        pw = int(getattr(primary_page, 'imagewidth', 0) or 0)
+        ph = int(getattr(primary_page, 'imagelength', 0) or 0)
+    except (TypeError, ValueError):
+        return False
+    if not (0 < cw < pw and 0 < ch < ph):
+        return False
+    try:
+        compression = int(getattr(page, 'compression', 0) or 0)
+    except (TypeError, ValueError):
+        compression = 0
+    if compression == 6:
+        return True
+    if max(cw, ch) <= 512 and cw * 4 <= pw and ch * 4 <= ph:
+        return True
+    if (cw * 2 <= pw and ch * 2 <= ph
+            and abs(cw * ph - ch * pw) <= max(pw, ph) * 2):
+        return True
+    return False
+
+
+def iter_tiff_source_pages(pages):
+    """Yield ``(index, page)`` for source frames, skipping auxiliary TIFF pages."""
+    primary = None
+    for index, page in enumerate(pages):
+        if is_tiff_auxiliary_page(page, primary, page_index=index):
+            continue
+        if primary is None:
+            primary = page
+        yield index, page
+
+
 def _opencv_tiff_orientation_applied(page, image) -> bool:
     """Whether OpenCV already returned EXIF-oriented TIFF pixels."""
     if _tiff_orientation(page) in (5, 6, 7, 8) and page.imagewidth != page.imagelength:
@@ -196,7 +263,8 @@ def _matching_tiff_previews(page, following, should_cancel):
     orientation = _tiff_orientation(page)
     for c in chain(page.pages or (), following):
         _sf._check_preview_cancel(should_cancel)
-        if (c.is_reduced and not c.is_mask and 0 < c.imagewidth <= page.imagewidth and 0 < c.imagelength <= page.imagelength
+        if (is_tiff_auxiliary_page(c, page, page_index=1) and not getattr(c, 'is_mask', False)
+                and 0 < c.imagewidth <= page.imagewidth and 0 < c.imagelength <= page.imagelength
                 and abs(c.imagewidth * page.imagelength - c.imagelength * page.imagewidth) <= max(page.imagewidth, page.imagelength)
                 and c.samplesperpixel == page.samplesperpixel and c.photometric == page.photometric
                 and ('Orientation' not in c.tags or _tiff_orientation(c) == orientation)):
@@ -220,6 +288,7 @@ def _tiff_scan_entries(pages, page_index, header_only, should_cancel):
     if (selected is not None and not selected) or (selected is None and page_index is not None and page_index < -1):
         return
     last_selected, entries = (max(selected) if selected is not None else page_index), enumerate(pages)
+    primary = None
 
     def next_entry():
         _sf._check_preview_cancel(should_cancel)
@@ -228,12 +297,16 @@ def _tiff_scan_entries(pages, page_index, header_only, should_cancel):
     while entry is not None:
         index, page = entry
         include = index in selected if selected is not None else page_index in (None, -1, index)
-        if include and not getattr(page, 'is_reduced', False):
+        auxiliary = is_tiff_auxiliary_page(page, primary, page_index=index)
+        if not auxiliary and primary is None:
+            primary = page
+        if include and not auxiliary:
             following = []
             if not header_only:
                 entry = next_entry()
-                while entry is not None and getattr(entry[1], 'is_reduced', False):
-                    following.append(entry[1])
+                while entry is not None and is_tiff_auxiliary_page(entry[1], primary, page_index=entry[0]):
+                    if not getattr(entry[1], 'is_mask', False):
+                        following.append(entry[1])
                     entry = next_entry()
             yield index, page, following
             if index == last_selected or page_index == -1:

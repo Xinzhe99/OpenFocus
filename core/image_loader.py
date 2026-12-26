@@ -120,7 +120,8 @@ def is_raw_source(path):
 
 
 def tiff_source_pages(tif):
-    return ((i, page) for i, page in enumerate(tif.pages) if not getattr(page, 'is_reduced', False))
+    from core._source_frame_tiff import iter_tiff_source_pages
+    return iter_tiff_source_pages(tif.pages)
 
 
 def _get_tiff_page(tif, page=None):

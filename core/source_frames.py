@@ -1359,5 +1359,5 @@ from core._source_frame_tiff import (  # noqa: E402, F401
     _full_tiff_preview_page, _matching_tiff_previews, _opencv_tiff_preview,
     _opencv_tiff_preview_bytes, _prefer_eager_opencv_lzw, _record_scan_metadata, _scan_tiff,
     _tiff_embedded_preview, _tiff_orientation, _tiff_preview, _tiff_scan_entries,
-    _tiff_segment_budget, _validate_tiff_alpha,
+    _tiff_segment_budget, _validate_tiff_alpha, is_tiff_auxiliary_page, iter_tiff_source_pages,
 )
