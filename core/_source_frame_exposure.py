@@ -78,10 +78,13 @@ class _ExposureGain:
             if self.target is not None and _uses_exposure_table(image.shape, image.dtype):
                 _match_through_table(image, self.gain, destination, should_cancel)
             else:
-                adjust = _matched_strip if self.target is not None else apply_exposure_gain
                 for y in range(0, image.shape[0], 128):
                     _sf._check_resolution_cancel(should_cancel)
-                    destination[y:y + 128] = adjust(image[y:y + 128], self.gain)
+                    band = slice(y, y + 128)
+                    if self.target is not None:
+                        _matched_strip(image[band], self.gain, out=destination[band])
+                    else:
+                        apply_exposure_gain(image[band], self.gain, out=destination[band])
         return output
 
     def can_preview(self, is_display, linear_metadata):
@@ -112,7 +115,7 @@ def exposure_frames(frames, gains, should_cancel=None, *, normalize=False):
     return result
 
 
-def _matched_strip(strip, gain):
+def _matched_strip(strip, gain, *, out=None):
     from utils.image_utils import apply_exposure_gain, normalize_fuse_input, quantize_fuse_output
     native = None
     try:
@@ -122,24 +125,34 @@ def _matched_strip(strip, gain):
         pass
     if native is not None and hasattr(native, "of_exposure_normalize_gain") and strip.flags.c_contiguous and strip.dtype in (np.uint8, np.uint16):
         gains = gain if isinstance(gain, tuple) else (gain, gain, gain)
-        adjusted = np.empty(strip.shape, dtype=strip.dtype)
+        direct = (out is not None and out.shape == strip.shape and out.dtype == strip.dtype
+                  and out.flags.c_contiguous)
+        adjusted = out if direct else np.empty(strip.shape, dtype=strip.dtype)
         is_16 = strip.dtype == np.uint16
         native.of_exposure_normalize_gain(
             strip, adjusted, *map(float, gains),
              (255.0 / 65535.0) if is_16 else 1.0,
              255.0, (65535.0 / 255.0) if is_16 else 1.0, True, 0)
+        if out is not None and adjusted is not out:
+            np.copyto(out, adjusted)
+            return out
         return adjusted
     if strip.dtype == np.uint8:
         # Truncating a gain just below one darkens every nonzero sample.
         adjusted = apply_exposure_gain(strip.astype(np.float32), gain, copy=False)
         np.rint(adjusted, out=adjusted)
-        return adjusted.astype(np.uint8)
-    if strip.dtype == np.uint16:
+        adjusted = adjusted.astype(np.uint8)
+    elif strip.dtype == np.uint16:
         normalized, _ = normalize_fuse_input([strip])
         adjusted = apply_exposure_gain(normalized[0], gain)
         del normalized
-        return quantize_fuse_output(adjusted, True)
-    return apply_exposure_gain(strip, gain)
+        adjusted = quantize_fuse_output(adjusted, True)
+    else:
+        adjusted = apply_exposure_gain(strip, gain)
+    if out is not None:
+        np.copyto(out, adjusted)
+        return out
+    return adjusted
 
 
 _EXPOSURE_TABLE_MIN_RATIO = 4
