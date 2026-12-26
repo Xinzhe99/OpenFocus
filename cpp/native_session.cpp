@@ -195,7 +195,9 @@ void fuse_openfocus_b_tiff_ring(
     int n_threads,
     const std::function<bool()>& is_cancelled,
     const std::function<void(int, int, const char*)>& on_progress,
-    uint8_t* out_bytes
+    uint8_t* out_bytes,
+    std::vector<uint16_t>* captured_depth,
+    uint16_t* captured_scale
 ) {
     const size_t count = specs.size();
     if (count < 2u || count > 65536u) {
@@ -556,6 +558,11 @@ void fuse_openfocus_b_tiff_ring(
         openfocus::of_output_codes_parallel_cpp(
             acc_view, out_view, true, false, static_cast<float>(255.0 / 65535.0), n_threads);
     }
+
+    if (captured_depth != nullptr && captured_scale != nullptr) {
+        *captured_scale = static_cast<uint16_t>(step * static_cast<int64_t>(count - 1u));
+        *captured_depth = std::move(full_depth);
+    }
 }
 
 std::shared_ptr<const openfocus::canvas::DisplayPyramid> build_rgb_pyramid(
@@ -722,7 +729,10 @@ OutputBuffer fuse_tiff_stack_specs(
     uint16_t bits_per_sample,
     const FuseOptions& opts,
     const std::function<bool()>& is_cancelled,
-    const std::function<void(int, int, const char*)>& on_progress
+    const std::function<void(int, int, const char*)>& on_progress,
+    std::vector<uint16_t>* depth_codes,
+    uint16_t* depth_scale,
+    uint32_t* depth_frame_count
 ) {
     validate_fuse_options(opts);
     const size_t count = specs.size();
@@ -765,6 +775,10 @@ OutputBuffer fuse_tiff_stack_specs(
     std::vector<float> gains(count * 3u, 1.0f);
     const float dummy_wtab[1] = {0.0f};
     const void* wtab = dummy_wtab;
+    std::vector<uint16_t> captured_depth;
+    uint16_t captured_depth_scale = 0u;
+    const bool want_depth_capture = depth_codes != nullptr && depth_scale != nullptr
+        && depth_frame_count != nullptr;
 
     const bool want_exposure = (opts.flags & kSupportedFuseFlags) != 0u;
     const bool exposure_rgb = (opts.flags & kFuseFlagMatchExposureRgb) != 0u;
@@ -899,7 +913,14 @@ OutputBuffer fuse_tiff_stack_specs(
             specs, itemsize, h, w, minv.data(), gains.data(), wtab,
             any_non_identity_warp, any_non_unit_gain,
             opts.radius, opts.smoothing, opts.feather,
-            n_threads, is_cancelled, on_progress, pixel_storage.get());
+            n_threads, is_cancelled, on_progress, pixel_storage.get(),
+            want_depth_capture ? &captured_depth : nullptr,
+            want_depth_capture ? &captured_depth_scale : nullptr);
+        if (want_depth_capture && !captured_depth.empty()) {
+            *depth_codes = std::move(captured_depth);
+            *depth_scale = captured_depth_scale;
+            *depth_frame_count = static_cast<uint32_t>(count);
+        }
     }
 
     if (check_cancelled(is_cancelled)) {
@@ -1022,6 +1043,7 @@ void NativeSession::set_stack_paths(const std::vector<std::string>& raw_paths) {
     final_elapsed_ms_ = 0.0;
 
     output_buffer_.reset();
+    depth_map_.reset();
     ++output_generation_;
     const uint64_t gen = output_generation_;
     {
@@ -1077,6 +1099,8 @@ void NativeSession::start_render_async(const FuseOptions& opts) {
         const uint16_t bps = stack_bps_;
 
         output_buffer_.reset();
+        depth_map_.reset();
+        const bool capture_depth = depth_capture_;
         ++output_generation_;
         const uint64_t gen = output_generation_;
         {
@@ -1104,7 +1128,8 @@ void NativeSession::start_render_async(const FuseOptions& opts) {
                 width,
                 height,
                 bps,
-                opts);
+                opts,
+                capture_depth);
         } catch (...) {
             std::lock_guard<std::mutex> rlock(mutex_);
             render_active_ = false;
@@ -1123,7 +1148,8 @@ void NativeSession::run_render_worker(
     uint32_t width,
     uint32_t height,
     uint16_t bps,
-    FuseOptions opts
+    FuseOptions opts,
+    bool capture_depth
 ) noexcept {
     const auto is_cancelled = [this]() -> bool {
         return cancel_requested_.load(std::memory_order_acquire);
@@ -1138,8 +1164,14 @@ void NativeSession::run_render_worker(
     };
 
     try {
+        std::vector<uint16_t> depth_codes;
+        uint16_t depth_scale = 0u;
+        uint32_t depth_frame_count = 0u;
         OutputBuffer out = fuse_tiff_stack_specs(
-            specs, width, height, bps, opts, is_cancelled, on_progress);
+            specs, width, height, bps, opts, is_cancelled, on_progress,
+            capture_depth ? &depth_codes : nullptr,
+            capture_depth ? &depth_scale : nullptr,
+            capture_depth ? &depth_frame_count : nullptr);
         auto shared_out = std::make_shared<OutputBuffer>(std::move(out));
 
         std::lock_guard<std::mutex> lock(mutex_);
@@ -1155,6 +1187,17 @@ void NativeSession::run_render_worker(
             return;
         }
 
+        if (capture_depth && depth_capture_ && !depth_codes.empty() && depth_scale != 0u) {
+            auto depth = std::make_shared<DepthMap>();
+            depth->width = width;
+            depth->height = height;
+            depth->frame_count = depth_frame_count;
+            depth->scale = depth_scale;
+            depth->codes = std::move(depth_codes);
+            depth_map_ = std::move(depth);
+        } else {
+            depth_map_.reset();
+        }
         output_buffer_ = std::move(shared_out);
         ++output_generation_;
         const uint64_t gen = output_generation_;

@@ -44,6 +44,7 @@ C_API_SOURCES = (
     "cpp/native_openfocus_align.cpp",
     "cpp/native_session.hpp",
     "cpp/native_session.cpp",
+    "cpp/native_session_depth.cpp",
 )
 
 EXPECTED_EXPORTED_SYMBOLS = frozenset({
@@ -90,6 +91,12 @@ EXPECTED_EXPORTED_SYMBOLS = frozenset({
     "of_session_save_project",
     "of_session_load_project",
     "of_session_get_options",
+    "of_session_set_depth_capture",
+    "of_session_get_depth_capture",
+    "of_session_get_depth_info",
+    "of_session_copy_depth_normalized",
+    "of_session_render_depth_bgra",
+    "of_session_export_depth_png",
     "of_gpu_opencl_available",
     "of_gpu_device_count",
     "of_gpu_get_device_info",
@@ -763,7 +770,7 @@ int main(int argc, char** argv) {
     if (api_ver == NULL || eng_ver == NULL || simd == NULL) {
         return 3;
     }
-    if (strcmp(api_ver, "1.3.0") != 0) {
+    if (strcmp(api_ver, "1.4.0") != 0) {
         fprintf(stderr, "unexpected api version: %s\n", api_ver);
         return 4;
     }
@@ -995,7 +1002,7 @@ int main(int argc, char** argv) {
 
 
 def test_version_capabilities_and_cancel_token(c_api: ctypes.CDLL):
-    assert c_api.of_c_api_version().decode("utf-8") == "1.3.0"
+    assert c_api.of_c_api_version().decode("utf-8") == "1.4.0"
     assert c_api.of_engine_version().decode("utf-8") == APP_VERSION
     assert c_api.of_simd_isa_name().decode("utf-8") in {"AVX-512", "AVX2", "NEON", "Scalar"}
 

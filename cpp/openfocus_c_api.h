@@ -13,7 +13,7 @@
 #include <stdint.h>
 
 #define OF_C_API_VERSION_MAJOR 1
-#define OF_C_API_VERSION_MINOR 3
+#define OF_C_API_VERSION_MINOR 4
 #define OF_C_API_VERSION_PATCH 0
 
 #if defined(_WIN32) || defined(__CYGWIN__)
@@ -689,6 +689,80 @@ OF_API of_status_t of_session_load_project(
 OF_API of_status_t of_session_get_options(
     const of_session_t* session,
     of_fuse_options_t* out_opts
+);
+
+/* -------------------------------------------------------------------------- */
+/* Depth Map Capture, Preview, and Export (added in C ABI 1.4.0)              */
+/* -------------------------------------------------------------------------- */
+
+typedef struct of_depth_info_t {
+    uint32_t struct_size;       /* Populated with sizeof(of_depth_info_t) */
+    int32_t available;          /* 1 when a completed depth map is retained, else 0 */
+    int32_t width;              /* Depth map width in pixels (0 when unavailable) */
+    int32_t height;             /* Depth map height in pixels (0 when unavailable) */
+    int32_t frame_count;        /* Source frame count; value * (frame_count - 1) = frame index */
+    uint32_t reserved;          /* Reserved padding (always 0) */
+} of_depth_info_t;
+
+/*
+ * Enables or disables OpenFocus B depth-map retention for subsequent renders.
+ * Disabled by default; normal renders retain no depth memory. Disabling releases
+ * any retained depth map immediately. OpenFocus A/C do not produce depth maps.
+ */
+OF_API of_status_t of_session_set_depth_capture(
+    of_session_t* session,
+    int32_t enabled
+);
+
+/*
+ * Populates *out_enabled with 1 when depth capture is enabled, else 0.
+ */
+OF_API of_status_t of_session_get_depth_capture(
+    const of_session_t* session,
+    int32_t* out_enabled
+);
+
+/*
+ * Populates *out_info with retained depth-map availability and dimensions.
+ * Always succeeds for a valid session/out_info, with available == 0 when no
+ * depth map is currently retained.
+ */
+OF_API of_status_t of_session_get_depth_info(
+    const of_session_t* session,
+    of_depth_info_t* out_info
+);
+
+/*
+ * Copies row-major float32 normalized focus positions in [0, 1] (width * height
+ * values) into caller-owned out_values. `count` must be at least width * height.
+ * Returns OF_STATUS_UNSUPPORTED when no depth map is available.
+ */
+OF_API of_status_t of_session_copy_depth_normalized(
+    const of_session_t* session,
+    float* out_values,
+    int64_t count
+);
+
+/*
+ * Renders the full-resolution turbo-colorized depth map (matching
+ * utils/colormap.py Turbo) into caller-owned BGRA32 (4 bytes/pixel).
+ * out_stride_bytes == 0 uses tightly packed (width * 4).
+ * Returns OF_STATUS_UNSUPPORTED when no depth map is available.
+ */
+OF_API of_status_t of_session_render_depth_bgra(
+    const of_session_t* session,
+    uint8_t* out_bgra,
+    int64_t out_stride_bytes,
+    int32_t num_threads
+);
+
+/*
+ * Atomically exports the full-resolution turbo-colorized depth map as an 8-bit
+ * RGB PNG. Returns OF_STATUS_UNSUPPORTED when no depth map is available.
+ */
+OF_API of_status_t of_session_export_depth_png(
+    const of_session_t* session,
+    const char* output_path
 );
 
 /* -------------------------------------------------------------------------- */
