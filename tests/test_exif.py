@@ -538,6 +538,43 @@ def test_portrait_jpeg_uses_registration_resizer_before_rotation(tmp_path, fallb
     np.testing.assert_array_equal(actual, decode_image(path, scale_factor=0.5))
 
 
+def _numpy_orientation(image, orientation):
+    transforms = {
+        2: lambda a: a[:, ::-1],
+        3: lambda a: np.rot90(a, 2),
+        4: lambda a: a[::-1, :],
+        5: lambda a: np.rot90(a[:, ::-1], 1),
+        6: lambda a: np.rot90(a, -1),
+        7: lambda a: np.rot90(a[::-1, :], 1),
+        8: lambda a: np.rot90(a, 1),
+    }
+    return np.ascontiguousarray(transforms[orientation](image))
+
+
+@pytest.mark.parametrize("orientation", [2, 3, 4, 5, 6, 7, 8])
+@pytest.mark.parametrize("dtype", [np.uint8, np.uint16])
+@pytest.mark.parametrize("shape", [(17, 23), (17, 23, 1), (17, 23, 3), (17, 23, 4)])
+def test_apply_orientation_value_matches_numpy_bit_exact(dtype, shape, orientation):
+    rng = np.random.default_rng(1009)
+    image = rng.integers(0, np.iinfo(dtype).max + 1, shape, dtype=dtype)
+    actual = image_loader._apply_orientation_value(image, orientation)
+    expected = _numpy_orientation(image, orientation)
+    assert actual.dtype == expected.dtype and actual.shape == expected.shape
+    assert actual.tobytes() == expected.tobytes()
+
+
+@pytest.mark.parametrize("orientation", [2, 3, 5])
+def test_apply_orientation_value_view_and_fallback_parity(orientation):
+    rng = np.random.default_rng(1013)
+    base = rng.integers(0, 65536, (40, 50, 3), dtype=np.uint16)
+    view = base[::2, ::2]
+    expected_view = _numpy_orientation(view, orientation)
+    assert image_loader._apply_orientation_value(view, orientation).tobytes() == expected_view.tobytes()
+    floats = np.ascontiguousarray(base.astype(np.float32))
+    expected_float = _numpy_orientation(floats, orientation)
+    assert image_loader._apply_orientation_value(floats, orientation).tobytes() == expected_float.tobytes()
+
+
 @pytest.mark.parametrize("orientation", range(1, 9))
 def test_decode_image_applies_orientation_exactly_once(tmp_path, orientation):
     path = str(tmp_path / f"o{orientation}.jpg")

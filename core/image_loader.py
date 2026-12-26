@@ -1043,10 +1043,11 @@ def _quarter_turn(image, turns):
     return np.rot90(image, turns)
 
 
+_exif_cv2_ok = lambda a: isinstance(a, np.ndarray) and a.size > 0 and a.dtype in (np.uint8, np.uint16) and (a.ndim == 2 or (a.ndim == 3 and a.shape[2] in (3, 4)))
 _EXIF_TRANSFORMS = {
-    2: lambda a: a[:, ::-1], 3: lambda a: np.rot90(a, 2), 4: lambda a: a[::-1, :],
-    5: lambda a: np.rot90(a[:, ::-1], 1), 6: lambda a: _quarter_turn(a, -1),
-    7: lambda a: np.rot90(a[::-1, :], 1), 8: lambda a: _quarter_turn(a, 1),
+    2: lambda a: cv2.flip(a, 1) if _exif_cv2_ok(a) else a[:, ::-1], 3: lambda a: cv2.rotate(a, cv2.ROTATE_180) if _exif_cv2_ok(a) else np.rot90(a, 2),
+    5: lambda a: cv2.transpose(a) if _exif_cv2_ok(a) else np.rot90(a[:, ::-1], 1),
+    4: lambda a: a[::-1, :], 6: lambda a: _quarter_turn(a, -1), 7: lambda a: np.rot90(a[::-1, :], 1), 8: lambda a: _quarter_turn(a, 1),
 }
 
 
