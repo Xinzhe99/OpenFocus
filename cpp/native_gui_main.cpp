@@ -131,6 +131,18 @@ public:
         update();
     }
 
+    void zoomBy(double factor) {
+        if (!m_session || m_frameCount <= 0 || m_outputW <= 0 || m_outputH <= 0) return;
+        if (width() <= 0 || height() <= 0 || !(factor > 0.0) || !std::isfinite(factor)) return;
+        const double centerX = m_srcX + width() / (2.0 * m_zoom);
+        const double centerY = m_srcY + height() / (2.0 * m_zoom);
+        m_zoom = std::clamp(m_zoom * factor, 0.05, 64.0);
+        m_srcX = centerX - width() / (2.0 * m_zoom);
+        m_srcY = centerY - height() / (2.0 * m_zoom);
+        clampView();
+        update();
+    }
+
     bool renderInto(int vw, int vh, QByteArray* out_rgba, quint32* out_checksum) {
         return renderIntoImpl(vw, vh, false, out_rgba, out_checksum);
     }
@@ -1121,6 +1133,21 @@ private:
         fileMenu->addAction(quitAction);
 
         QMenu* viewMenu = menuBar()->addMenu(QString("&View"));
+        QAction* sourceAction = new QAction(QString("Show &Source Frame"), this);
+        sourceAction->setCheckable(true);
+        connect(sourceAction, &QAction::toggled, sourcePreview, &QCheckBox::setChecked);
+        connect(sourcePreview, &QCheckBox::toggled, sourceAction, &QAction::setChecked);
+        viewMenu->addAction(sourceAction);
+        QAction* fitAction = new QAction(QString("&Fit to Window"), this);
+        connect(fitAction, &QAction::triggered, this, [this]() { m_canvas->fitToWindow(); });
+        viewMenu->addAction(fitAction);
+        QAction* zoomInAction = new QAction(QString("Zoom &In"), this);
+        connect(zoomInAction, &QAction::triggered, this, [this]() { m_canvas->zoomBy(1.25); });
+        viewMenu->addAction(zoomInAction);
+        QAction* zoomOutAction = new QAction(QString("Zoom &Out"), this);
+        connect(zoomOutAction, &QAction::triggered, this, [this]() { m_canvas->zoomBy(0.8); });
+        viewMenu->addAction(zoomOutAction);
+        viewMenu->addSeparator();
         QAction* themeAction = new QAction(QString("Toggle &Theme"), this);
         connect(themeAction, &QAction::triggered, this, [this]() { toggleTheme(); });
         viewMenu->addAction(themeAction);
@@ -1148,6 +1175,12 @@ private:
         connect(exportKeys, &QShortcut::activated, this, [this]() { exportImage(); });
         QShortcut* themeKeys = new QShortcut(QKeySequence("Ctrl+T"), this);
         connect(themeKeys, &QShortcut::activated, this, [this]() { toggleTheme(); });
+        QShortcut* fitKeys = new QShortcut(QKeySequence("Ctrl+0"), this);
+        connect(fitKeys, &QShortcut::activated, this, [this]() { m_canvas->fitToWindow(); });
+        QShortcut* zoomInKeys = new QShortcut(QKeySequence("Ctrl+="), this);
+        connect(zoomInKeys, &QShortcut::activated, this, [this]() { m_canvas->zoomBy(1.25); });
+        QShortcut* zoomOutKeys = new QShortcut(QKeySequence("Ctrl+-"), this);
+        connect(zoomOutKeys, &QShortcut::activated, this, [this]() { m_canvas->zoomBy(0.8); });
         QShortcut* wipeKeys = new QShortcut(QKeySequence("Ctrl+W"), this);
         connect(wipeKeys, &QShortcut::activated, this, [this]() { toggleWipe(); });
 
