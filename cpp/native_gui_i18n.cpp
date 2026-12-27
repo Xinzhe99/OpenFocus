@@ -584,6 +584,55 @@ const QHash<QString, QString>& translations() {
     return map;
 }
 
+struct CatalogRow {
+    const char* english;
+    const char* ja;
+    const char* ko;
+    const char* fr;
+    const char* de;
+    const char* es;
+};
+
+const CatalogRow kCatalogRows[] = {
+#include "native_gui_i18n_catalog.inc"
+};
+
+enum class ResolvedLanguage {
+    English,
+    Chinese,
+    Japanese,
+    Korean,
+    French,
+    German,
+    Spanish,
+};
+
+const CatalogRow* catalog_row(const QString& english) {
+    static const QHash<QString, const CatalogRow*> rows = [] {
+        QHash<QString, const CatalogRow*> out;
+        for (const CatalogRow& row : kCatalogRows) {
+            out.insert(QString::fromUtf8(row.english), &row);
+        }
+        return out;
+    }();
+    const auto found = rows.constFind(english);
+    return found == rows.constEnd() ? nullptr : found.value();
+}
+
+const char* catalog_translation(const CatalogRow& row, ResolvedLanguage language) {
+    switch (language) {
+        case ResolvedLanguage::Japanese: return row.ja;
+        case ResolvedLanguage::Korean: return row.ko;
+        case ResolvedLanguage::French: return row.fr;
+        case ResolvedLanguage::German: return row.de;
+        case ResolvedLanguage::Spanish: return row.es;
+        case ResolvedLanguage::Chinese:
+        case ResolvedLanguage::English:
+            break;
+    }
+    return nullptr;
+}
+
 QString strip_mnemonic(const QString& text, bool* hasMnemonic, QChar* mnemonic) {
     QString out;
     out.reserve(text.size());
@@ -859,12 +908,14 @@ const QVector<QPair<QString, QString>>& prefix_translations() {
     return prefixes;
 }
 
+constexpr int kLanguageCount = 8;
+
 bool g_installed = false;
-bool g_resolved_chinese = false;
+ResolvedLanguage g_resolved_language = ResolvedLanguage::English;
 UiLanguage g_selection = UiLanguage::System;
 QString g_settings_file;
 QPointer<QMenu> g_language_menu;
-QPointer<QAction> g_actions[3];
+QPointer<QAction> g_actions[kLanguageCount];
 QPointer<QObject> g_controller;
 
 UiLanguage language_from_name(const QString& name) {
@@ -874,6 +925,26 @@ UiLanguage language_from_name(const QString& name) {
         normalized == QStringLiteral("简体中文")) {
         return UiLanguage::Chinese;
     }
+    if (normalized == QStringLiteral("japanese") || normalized == QStringLiteral("ja") ||
+        normalized == QStringLiteral("日本語")) {
+        return UiLanguage::Japanese;
+    }
+    if (normalized == QStringLiteral("korean") || normalized == QStringLiteral("ko") ||
+        normalized == QStringLiteral("한국어")) {
+        return UiLanguage::Korean;
+    }
+    if (normalized == QStringLiteral("french") || normalized == QStringLiteral("fr") ||
+        normalized == QStringLiteral("français") || normalized == QStringLiteral("francais")) {
+        return UiLanguage::French;
+    }
+    if (normalized == QStringLiteral("german") || normalized == QStringLiteral("de") ||
+        normalized == QStringLiteral("deutsch")) {
+        return UiLanguage::German;
+    }
+    if (normalized == QStringLiteral("spanish") || normalized == QStringLiteral("es") ||
+        normalized == QStringLiteral("español") || normalized == QStringLiteral("espanol")) {
+        return UiLanguage::Spanish;
+    }
     return UiLanguage::System;
 }
 
@@ -881,6 +952,11 @@ QString language_to_name(UiLanguage language) {
     switch (language) {
         case UiLanguage::English: return QStringLiteral("english");
         case UiLanguage::Chinese: return QStringLiteral("chinese");
+        case UiLanguage::Japanese: return QStringLiteral("japanese");
+        case UiLanguage::Korean: return QStringLiteral("korean");
+        case UiLanguage::French: return QStringLiteral("french");
+        case UiLanguage::German: return QStringLiteral("german");
+        case UiLanguage::Spanish: return QStringLiteral("spanish");
         case UiLanguage::System: break;
     }
     return QStringLiteral("system");
@@ -905,10 +981,26 @@ void write_language_setting(const QString& settingsFile, UiLanguage language) {
     settings->sync();
 }
 
-bool resolve_chinese(UiLanguage selection, const QLocale& locale) {
-    if (selection == UiLanguage::English) return false;
-    if (selection == UiLanguage::Chinese) return true;
-    return locale.language() == QLocale::Chinese;
+ResolvedLanguage resolve_language(UiLanguage selection, const QLocale& locale) {
+    switch (selection) {
+        case UiLanguage::English: return ResolvedLanguage::English;
+        case UiLanguage::Chinese: return ResolvedLanguage::Chinese;
+        case UiLanguage::Japanese: return ResolvedLanguage::Japanese;
+        case UiLanguage::Korean: return ResolvedLanguage::Korean;
+        case UiLanguage::French: return ResolvedLanguage::French;
+        case UiLanguage::German: return ResolvedLanguage::German;
+        case UiLanguage::Spanish: return ResolvedLanguage::Spanish;
+        case UiLanguage::System: break;
+    }
+    switch (locale.language()) {
+        case QLocale::Chinese: return ResolvedLanguage::Chinese;
+        case QLocale::Japanese: return ResolvedLanguage::Japanese;
+        case QLocale::Korean: return ResolvedLanguage::Korean;
+        case QLocale::French: return ResolvedLanguage::French;
+        case QLocale::German: return ResolvedLanguage::German;
+        case QLocale::Spanish: return ResolvedLanguage::Spanish;
+        default: return ResolvedLanguage::English;
+    }
 }
 
 QString sync_property_key(const char* role, const char* suffix) {
@@ -1027,12 +1119,12 @@ public:
 
 void apply_language_selection(UiLanguage selection, bool persist, const QString& settingsOverride) {
     g_selection = selection;
-    g_resolved_chinese = resolve_chinese(selection, QLocale::system());
+    g_resolved_language = resolve_language(selection, QLocale::system());
     if (persist) {
         write_language_setting(settingsOverride.isEmpty() ? g_settings_file : settingsOverride,
                                selection);
     }
-    for (int i = 0; i < 3; ++i) {
+    for (int i = 0; i < kLanguageCount; ++i) {
         if (!g_actions[i]) continue;
         const QSignalBlocker blocker(g_actions[i]);
         g_actions[i]->setChecked(g_actions[i]->data().toInt() == static_cast<int>(selection));
@@ -1078,21 +1170,41 @@ bool run_i18n_smoke(QWidget* window, const QString& tempSettingsFile, QString* e
             return fail(QStringLiteral("translation table contains an empty key or value"));
         }
     }
-    if (resolve_chinese(UiLanguage::System, QLocale(QStringLiteral("zh_CN"))) != true ||
-        resolve_chinese(UiLanguage::System, QLocale(QStringLiteral("zh_TW"))) != true ||
-        resolve_chinese(UiLanguage::System, QLocale(QStringLiteral("en_US"))) != false ||
-        resolve_chinese(UiLanguage::System, QLocale(QStringLiteral("fr_FR"))) != false ||
-        resolve_chinese(UiLanguage::English, QLocale(QStringLiteral("zh_CN"))) != false ||
-        resolve_chinese(UiLanguage::Chinese, QLocale(QStringLiteral("en_US"))) != true) {
-        return fail(QStringLiteral("System language resolution is incorrect"));
+    const struct {
+        UiLanguage selection;
+        const char* locale;
+        ResolvedLanguage expected;
+    } resolutionCases[] = {
+        {UiLanguage::System, "zh_CN", ResolvedLanguage::Chinese},
+        {UiLanguage::System, "zh_TW", ResolvedLanguage::Chinese},
+        {UiLanguage::System, "ja_JP", ResolvedLanguage::Japanese},
+        {UiLanguage::System, "ko_KR", ResolvedLanguage::Korean},
+        {UiLanguage::System, "fr_FR", ResolvedLanguage::French},
+        {UiLanguage::System, "de_DE", ResolvedLanguage::German},
+        {UiLanguage::System, "es_ES", ResolvedLanguage::Spanish},
+        {UiLanguage::System, "en_US", ResolvedLanguage::English},
+        {UiLanguage::System, "ru_RU", ResolvedLanguage::English},
+        {UiLanguage::English, "zh_CN", ResolvedLanguage::English},
+        {UiLanguage::Chinese, "en_US", ResolvedLanguage::Chinese},
+        {UiLanguage::Japanese, "en_US", ResolvedLanguage::Japanese},
+        {UiLanguage::Korean, "en_US", ResolvedLanguage::Korean},
+        {UiLanguage::French, "en_US", ResolvedLanguage::French},
+        {UiLanguage::German, "en_US", ResolvedLanguage::German},
+        {UiLanguage::Spanish, "en_US", ResolvedLanguage::Spanish},
+    };
+    for (const auto& item : resolutionCases) {
+        if (resolve_language(item.selection, QLocale(QString::fromLatin1(item.locale))) !=
+            item.expected) {
+            return fail(QStringLiteral("System language resolution is incorrect"));
+        }
     }
 
     if (!window || !g_installed) return fail(QStringLiteral("language controls were not installed"));
     const QMenu* languageMenu = window->findChild<QMenu*>(QStringLiteral("nativeGuiLanguageMenu"));
-    if (!languageMenu || languageMenu->actions().size() < 3) {
+    if (!languageMenu || languageMenu->actions().size() < kLanguageCount) {
         return fail(QStringLiteral("View language submenu is missing or incomplete"));
     }
-    if (!g_language_menu || g_language_menu->actions().size() < 3) {
+    if (!g_language_menu || g_language_menu->actions().size() < kLanguageCount) {
         return fail(QStringLiteral("language menu controller is not attached"));
     }
 
@@ -1108,6 +1220,16 @@ bool run_i18n_smoke(QWidget* window, const QString& tempSettingsFile, QString* e
     write_language_setting(tempSettingsFile, UiLanguage::System);
     if (read_language_setting(tempSettingsFile) != UiLanguage::System) {
         return fail(QStringLiteral("System language setting did not persist"));
+    }
+    const UiLanguage catalogLanguages[] = {
+        UiLanguage::Japanese, UiLanguage::Korean, UiLanguage::French,
+        UiLanguage::German, UiLanguage::Spanish,
+    };
+    for (UiLanguage language : catalogLanguages) {
+        write_language_setting(tempSettingsFile, language);
+        if (read_language_setting(tempSettingsFile) != language) {
+            return fail(QStringLiteral("catalog language setting did not persist"));
+        }
     }
     {
         auto settings = make_settings(tempSettingsFile);
@@ -1159,6 +1281,65 @@ bool run_i18n_smoke(QWidget* window, const QString& tempSettingsFile, QString* e
         return fail(QStringLiteral("English fallback for missing translations is broken"));
     }
 
+    const struct {
+        UiLanguage selection;
+        const char* fileText;
+        const char* languageText;
+    } catalogCases[] = {
+        {UiLanguage::Japanese, "ファイル", "言語"},
+        {UiLanguage::Korean, "파일", "언어"},
+        {UiLanguage::French, "Fichier", "Langue"},
+        {UiLanguage::German, "Datei", "Sprache"},
+        {UiLanguage::Spanish, "Archivo", "Idioma"},
+    };
+    for (const auto& item : catalogCases) {
+        apply_language_selection(item.selection, false, QString());
+        if (translate_text(QStringLiteral("File")) != QString::fromUtf8(item.fileText) ||
+            translate_text(QStringLiteral("Language")) != QString::fromUtf8(item.languageText)) {
+            apply_language_selection(original, false, QString());
+            return fail(QStringLiteral("catalog translation lookup mismatch"));
+        }
+        if (translate_text(QStringLiteral("__untranslated_fallback_sentinel__")) !=
+            QStringLiteral("__untranslated_fallback_sentinel__")) {
+            apply_language_selection(original, false, QString());
+            return fail(QStringLiteral("English fallback for missing catalog translations is broken"));
+        }
+        QStringList catalogTexts;
+        collect_ui_texts(window, &catalogTexts);
+        if (catalogTexts.size() != englishTexts.size()) {
+            apply_language_selection(original, false, QString());
+            return fail(QStringLiteral("UI text inventory changed size after catalog translation"));
+        }
+        int nonEmptyCatalog = 0;
+        int catalogChanged = 0;
+        for (int i = 0; i < catalogTexts.size(); ++i) {
+            if (!catalogTexts.at(i).isEmpty()) ++nonEmptyCatalog;
+            if (!englishTexts.at(i).isEmpty() && catalogTexts.at(i).isEmpty()) {
+                apply_language_selection(original, false, QString());
+                return fail(QStringLiteral("a visible UI string became empty after catalog translation"));
+            }
+            if (englishTexts.at(i) != catalogTexts.at(i)) ++catalogChanged;
+        }
+        if (nonEmptyEnglish != nonEmptyCatalog || catalogChanged < 1) {
+            apply_language_selection(original, false, QString());
+            return fail(QStringLiteral("catalog translation did not update visible UI strings"));
+        }
+        const QString catalogMenuTitle = g_language_menu ? g_language_menu->title() : QString();
+        if (catalogMenuTitle.isEmpty() || catalogMenuTitle == englishMenuTitle ||
+            catalogMenuTitle != QString::fromUtf8(item.languageText)) {
+            apply_language_selection(original, false, QString());
+            return fail(QStringLiteral("language menu title did not retranslate for catalog language"));
+        }
+    }
+    apply_language_selection(UiLanguage::English, false, QString());
+    QStringList restoredTexts;
+    collect_ui_texts(window, &restoredTexts);
+    if (restoredTexts != englishTexts ||
+        (g_language_menu ? g_language_menu->title() : QString()) != englishMenuTitle) {
+        apply_language_selection(original, false, QString());
+        return fail(QStringLiteral("switching back to English did not restore UI strings"));
+    }
+
     apply_language_selection(original, false, QString());
     QFile::remove(tempSettingsFile);
     return true;
@@ -1167,10 +1348,18 @@ bool run_i18n_smoke(QWidget* window, const QString& tempSettingsFile, QString* e
 }  // namespace
 
 QString translate_text(const QString& english) {
-    if (english.isEmpty() || !g_resolved_chinese) return english;
+    if (english.isEmpty() || g_resolved_language == ResolvedLanguage::English) return english;
     bool hasMnemonic = false;
     QChar mnemonic;
     const QString key = strip_mnemonic(english, &hasMnemonic, &mnemonic);
+    if (g_resolved_language != ResolvedLanguage::Chinese) {
+        if (const CatalogRow* row = catalog_row(key)) {
+            if (const char* text = catalog_translation(*row, g_resolved_language)) {
+                if (*text) return apply_mnemonic(QString::fromUtf8(text), hasMnemonic, mnemonic);
+            }
+        }
+        return english;
+    }
     const auto& table = translations();
     const auto found = table.constFind(key);
     if (found != table.constEnd()) {
@@ -1221,7 +1410,7 @@ void install_language_controls(QWidget* parent, QMenu* viewMenu, const QString& 
     g_installed = true;
     g_settings_file = settingsFile;
     g_selection = read_language_setting(settingsFile);
-    g_resolved_chinese = resolve_chinese(g_selection, QLocale::system());
+    g_resolved_language = resolve_language(g_selection, QLocale::system());
 
     QMenu* languageMenu = viewMenu->addMenu(QStringLiteral("Language"));
     languageMenu->setObjectName(QStringLiteral("nativeGuiLanguageMenu"));
@@ -1235,8 +1424,13 @@ void install_language_controls(QWidget* parent, QMenu* viewMenu, const QString& 
         {UiLanguage::System, "System"},
         {UiLanguage::English, "English"},
         {UiLanguage::Chinese, "简体中文"},
+        {UiLanguage::Japanese, "日本語"},
+        {UiLanguage::Korean, "한국어"},
+        {UiLanguage::French, "Français"},
+        {UiLanguage::German, "Deutsch"},
+        {UiLanguage::Spanish, "Español"},
     };
-    for (int i = 0; i < 3; ++i) {
+    for (int i = 0; i < kLanguageCount; ++i) {
         QAction* action = languageMenu->addAction(QString::fromUtf8(items[i].label));
         action->setCheckable(true);
         action->setActionGroup(group);

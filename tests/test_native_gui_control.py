@@ -477,6 +477,27 @@ def test_native_gui_control_ui_actions_and_dialog_windows(tmp_path: Path):
                 break
             time.sleep(0.03)
         assert any("Save Processing Template" in action["text"] for action in actions)
+        japanese = next(action for action in actions if action["text"] == "日本語")
+        assert call("ui.trigger", key=japanese["key"]) == {"scheduled": True}
+        deadline = time.monotonic() + 5
+        while time.monotonic() < deadline:
+            actions = call("ui.actions")["actions"]
+            if any(action["menu"] == "View / 言語" for action in actions):
+                break
+            time.sleep(0.03)
+        assert any(action["text"] == "処理テンプレートを保存…" for action in actions)
+        assert any(action["text"] == "English" and action["menu"] == "View / 言語"
+                   for action in actions)
+        assert any(action["text"] == "&Start Render" for action in actions)
+        english = next(action for action in actions if action["text"] == "English")
+        assert call("ui.trigger", key=english["key"]) == {"scheduled": True}
+        deadline = time.monotonic() + 5
+        while time.monotonic() < deadline:
+            actions = call("ui.actions")["actions"]
+            if any("Save Processing Template" in action["text"] for action in actions):
+                break
+            time.sleep(0.03)
+        assert any("Save Processing Template" in action["text"] for action in actions)
         assert [action["key"] for action in actions] == [
             action["key"] for action in initial_actions]
         keys = [action["key"] for action in actions]
