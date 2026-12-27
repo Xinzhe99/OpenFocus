@@ -457,9 +457,9 @@ def test_native_gui_control_ui_actions_and_dialog_windows(tmp_path: Path):
         info = call("app.info")
         commands = set(info["control"]["commands"])
         assert {"ui.actions", "ui.trigger", "dialog.list", "dialog.close",
-                "ui.tree", "ui.find", "ui.context"} <= commands
+                "ui.tree", "ui.find", "ui.context", "ui.click"} <= commands
         assert "dialog.open" not in commands
-        assert "ui.click" not in commands
+        assert "ui.set" not in commands
         assert call("dialog.list") == {"dialogs": []}
 
         initial_actions = call("ui.actions")["actions"]
@@ -637,8 +637,8 @@ def test_native_gui_control_ui_tree_find_and_context(tmp_path: Path):
         call = lambda cmd, **args: require_ok(request(cmd, args or None, timeout=10, discovery=payload))
 
         commands = set(call("app.info")["control"]["commands"])
-        assert {"ui.tree", "ui.find", "ui.context"} <= commands
-        assert "ui.click" not in commands
+        assert {"ui.tree", "ui.find", "ui.context", "ui.click"} <= commands
+        assert "ui.set" not in commands
         english = next(action for action in call("ui.actions")["actions"]
                        if action["text"] == "English")
         assert call("ui.trigger", key=english["key"]) == {"scheduled": True}
@@ -763,6 +763,106 @@ def test_native_gui_control_ui_tree_find_and_context(tmp_path: Path):
                 break
             time.sleep(0.03)
         assert context["roots"] == ["main"]
+        assert call("app.quit", force=True)["quitting"] is True
+        assert process.wait(timeout=10) == 0
+    finally:
+        if process.poll() is None:
+            process.terminate()
+            try:
+                process.wait(timeout=5)
+            except subprocess.TimeoutExpired:
+                process.kill()
+                process.wait(timeout=5)
+        if process.stderr:
+            process.stderr.close()
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="native control integration is currently validated on Windows")
+def test_native_gui_control_ui_click(tmp_path: Path):
+    executable = _native_executable()
+    discovery = tmp_path / "control-click.json"
+    socket_name = f"OpenFocus-control-click-{os.getpid()}-{uuid.uuid4().hex[:8]}"
+    env = _single_instance_env(executable, tmp_path, discovery)
+    process = subprocess.Popen(
+        [str(executable), "--control", "--socket", socket_name],
+        env=env, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE,
+    )
+
+    def wait_for(predicate, timeout: float = 10.0):
+        deadline = time.monotonic() + timeout
+        current = None
+        while time.monotonic() < deadline:
+            current = predicate()
+            if current:
+                return current
+            time.sleep(0.03)
+        raise AssertionError(f"condition not reached; last value: {current}")
+
+    try:
+        payload = _wait_for_discovery(discovery, socket_name, process)
+        call = lambda cmd, **args: require_ok(request(cmd, args or None, timeout=10, discovery=payload))
+
+        commands = set(call("app.info")["control"]["commands"])
+        assert {"ui.actions", "ui.trigger", "ui.tree", "ui.find", "ui.click"} <= commands
+        assert {"ui.set", "ui.grab", "ui.focus", "ui.mouse", "ui.key", "ui.type"}.isdisjoint(commands)
+        with pytest.raises(ControlError) as set_unsupported:
+            call("ui.set", path="main", value=True)
+        assert set_unsupported.value.code == "unsupported"
+
+        english = next(action for action in call("ui.actions")["actions"]
+                       if action["text"] == "English")
+        assert call("ui.click", key=english["key"]) == {"scheduled": True}
+        wait_for(lambda: any("Save Processing Template" in action["text"]
+                             for action in call("ui.actions")["actions"]))
+
+        checkbox = call("ui.find", text="show source", **{"class": "QCheckBox"})["matches"]
+        assert len(checkbox) == 1
+        checkbox_path = checkbox[0]["path"]
+        assert checkbox[0]["enabled"] is True and checkbox[0]["visible"] is True
+        assert checkbox[0]["checkable"] is True and checkbox[0]["checked"] is False
+
+        assert call("ui.click", path=checkbox_path) == {"scheduled": True}
+        assert wait_for(lambda: call("ui.find", text="show source")["matches"][0]["checked"])
+        assert call("ui.click", path=checkbox_path, **{"async": True}) == {"scheduled": True}
+        wait_for(lambda: not call("ui.find", text="show source")["matches"][0]["checked"])
+
+        labels = call("ui.find", window="main", **{"class": "QLabel"})["matches"]
+        assert labels
+        with pytest.raises(ControlError) as bad_class:
+            call("ui.click", path=labels[0]["path"])
+        assert bad_class.value.code == "invalid_argument"
+        render_button = call("ui.find", text="render", **{"class": "QPushButton"})["matches"]
+        assert len(render_button) == 1 and render_button[0]["enabled"] is False
+        with pytest.raises(ControlError) as disabled_button:
+            call("ui.click", path=render_button[0]["path"])
+        assert disabled_button.value.code == "busy"
+        with pytest.raises(ControlError) as missing_path:
+            call("ui.click", path="main/doesNotExist")
+        assert missing_path.value.code == "not_found"
+        with pytest.raises(ControlError) as missing_action:
+            call("ui.click", key="no_such_action_key")
+        assert missing_action.value.code == "not_found"
+
+        for bad_args in (
+            {},
+            {"path": checkbox_path, "key": english["key"]},
+            {"path": None},
+            {"path": 5},
+            {"path": " "},
+            {"path": "main//child"},
+            {"path": "main/"},
+            {"path": "/main"},
+            {"path": "main/" + "/".join(["x"] * 64)},
+            {"path": "x" * 4097},
+            {"path": checkbox_path, "async": False},
+            {"path": checkbox_path, "async": "yes"},
+            {"key": 7},
+            {"key": " "},
+        ):
+            with pytest.raises(ControlError) as invalid:
+                call("ui.click", **bad_args)
+            assert invalid.value.code == "invalid_argument", bad_args
+
         assert call("app.quit", force=True)["quitting"] is True
         assert process.wait(timeout=10) == 0
     finally:
