@@ -26,6 +26,31 @@ struct JpegHeaderScan {
 ScanStatus scan_jpeg_fd(int fd, uint64_t file_size, bool want_exif, bool want_icc,
                         JpegHeaderScan& out);
 
+struct PngHeaderScan {
+    uint32_t width = 0;
+    uint32_t height = 0;
+    uint8_t bit_depth = 0;
+    uint8_t color_type = 0;
+    uint8_t orientation = 1;
+    bool has_exif = false;
+    std::vector<uint8_t> exif;  // "Exif\0\0" + eXIf payload
+    bool has_icc = false;
+    std::vector<uint8_t> icc_chunk;  // raw iCCP chunk payload (name + method + zlib data)
+};
+
+// Scans the PNG signature/IHDR and pre-IDAT chunks of an opaque 8/16-bit
+// grayscale or RGB PNG. Returns Unsupported for alpha/palette/tRNS/APNG,
+// malformed/truncated headers, oversize EXIF, or multiple iCCP chunks so
+// Python can re-scan or fall back.
+ScanStatus scan_png_fd(int fd, uint64_t file_size, bool want_exif, bool want_icc,
+                       PngHeaderScan& out);
+
+enum class DngStatus : int { No = 0, Yes = 1, Fallback = 2 };
+
+// Checks IFD0 of a classic TIFF for DNGVersion (tag 50706). Fallback means the
+// caller should defer to tifffile (BigTIFF or an empty/oversized IFD0).
+DngStatus scan_dng_tiff_fd(int fd, uint64_t file_size);
+
 struct TiffHeaderScan {
     bool big_endian = false;
     uint32_t width = 0;

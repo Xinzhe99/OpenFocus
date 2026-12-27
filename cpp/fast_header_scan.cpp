@@ -343,6 +343,264 @@ ScanStatus scan_jpeg(const FdReader& reader, uint64_t file_size, bool want_exif,
     return ScanStatus::Ok;
 }
 
+// --- PNG -------------------------------------------------------------------
+
+constexpr uint64_t kPngExifLimit = 16u * 1024u * 1024u;
+constexpr uint64_t kPngIccpLimit = 4u * 1024u * 1024u;
+constexpr uint64_t kPngTailScanBytes = 8192u;
+constexpr uint8_t kPngSignature[8] = {0x89u, 'P', 'N', 'G', '\r', '\n', 0x1Au, '\n'};
+constexpr uint8_t kPngExifPrefix[6] = {'E', 'x', 'i', 'f', 0, 0};
+constexpr uint8_t kPngIendChunk[12] = {
+    0, 0, 0, 0, 'I', 'E', 'N', 'D', 0xAEu, 0x42u, 0x60u, 0x82u,
+};
+
+uint32_t png_crc32_update(uint32_t crc, const uint8_t* data, size_t len) noexcept {
+    crc = ~crc;
+    for (size_t i = 0u; i < len; ++i) {
+        crc ^= data[i];
+        for (int bit = 0; bit < 8; ++bit) {
+            crc = (crc >> 1) ^ (0xEDB88320u & (0u - (crc & 1u)));
+        }
+    }
+    return ~crc;
+}
+
+bool find_png_tail_exif(const std::vector<uint8_t>& tail, std::vector<uint8_t>& payload_out) {
+    if (tail.size() < 12u
+            || std::memcmp(tail.data() + tail.size() - 12u, kPngIendChunk, 12u) != 0) {
+        return false;
+    }
+    const uint64_t end_limit = tail.size() - 12u;
+    uint64_t search_end = end_limit;
+    while (search_end >= 8u) {
+        bool found = false;
+        uint64_t idx = 0u;
+        for (uint64_t i = search_end - 4u;; --i) {
+            if (tail[static_cast<size_t>(i)] == 'e'
+                    && tail[static_cast<size_t>(i + 1u)] == 'X'
+                    && tail[static_cast<size_t>(i + 2u)] == 'I'
+                    && tail[static_cast<size_t>(i + 3u)] == 'f') {
+                found = true;
+                idx = i;
+                break;
+            }
+            if (i == 4u) {
+                break;
+            }
+        }
+        if (!found) {
+            return false;
+        }
+        const uint32_t chunk_len = read_u32(tail.data() + static_cast<size_t>(idx - 4u), true);
+        const uint64_t payload_start = idx + 4u;
+        const uint64_t payload_end = payload_start + static_cast<uint64_t>(chunk_len);
+        if (payload_end + 4u <= end_limit) {
+            const uint32_t expected = read_u32(tail.data() + static_cast<size_t>(payload_end), true);
+            const uint32_t crc = png_crc32_update(
+                png_crc32_update(0u, reinterpret_cast<const uint8_t*>("eXIf"), 4u),
+                tail.data() + static_cast<size_t>(payload_start), static_cast<size_t>(chunk_len));
+            if (crc == expected) {
+                uint64_t pos = payload_end + 4u;
+                while (pos < end_limit && pos + 8u <= end_limit) {
+                    const uint32_t nxt_len = read_u32(tail.data() + static_cast<size_t>(pos), true);
+                    pos += 12u + static_cast<uint64_t>(nxt_len);
+                }
+                if (pos == end_limit) {
+                    payload_out.assign(
+                        tail.begin() + static_cast<std::ptrdiff_t>(payload_start),
+                        tail.begin() + static_cast<std::ptrdiff_t>(payload_end));
+                    return true;
+                }
+            }
+        }
+        search_end = idx;
+    }
+    return false;
+}
+
+ScanStatus scan_png(const FdReader& reader, uint64_t file_size, bool want_exif, bool want_icc,
+                    PngHeaderScan& out) {
+    if (file_size < 33u) {
+        return ScanStatus::Unsupported;
+    }
+    std::vector<uint8_t> buf(static_cast<size_t>(std::min<uint64_t>(8192u, file_size)));
+    ScanStatus status = reader.read_exact(0u, buf.data(), buf.size());
+    if (status != ScanStatus::Ok) {
+        return status;
+    }
+    if (buf.size() < 33u || std::memcmp(buf.data(), kPngSignature, 8u) != 0) {
+        return ScanStatus::Unsupported;
+    }
+    if (read_u32(buf.data() + 8u, true) != 13u || std::memcmp(buf.data() + 12u, "IHDR", 4u) != 0) {
+        return ScanStatus::Unsupported;
+    }
+    const uint32_t raw_w = read_u32(buf.data() + 16u, true);
+    const uint32_t raw_h = read_u32(buf.data() + 20u, true);
+    const uint8_t bit_depth = buf[24u];
+    const uint8_t color_type = buf[25u];
+    const uint8_t comp = buf[26u];
+    const uint8_t flt_m = buf[27u];
+    const uint8_t interlace = buf[28u];
+    if (raw_w == 0u || raw_h == 0u || (bit_depth != 8u && bit_depth != 16u)
+            || (color_type != 0u && color_type != 2u) || comp != 0u || flt_m != 0u
+            || (interlace != 0u && interlace != 1u)) {
+        return ScanStatus::Unsupported;
+    }
+
+    auto read_cached = [&](uint64_t offset, uint64_t length, uint8_t* dst) -> ScanStatus {
+        if (length == 0u) {
+            return ScanStatus::Ok;
+        }
+        if (offset <= buf.size() && length <= buf.size() - offset) {
+            std::memcpy(dst, buf.data() + static_cast<size_t>(offset), static_cast<size_t>(length));
+            return ScanStatus::Ok;
+        }
+        return reader.read_exact(offset, dst, static_cast<size_t>(length));
+    };
+
+    uint64_t file_off = 33u;
+    bool saw_idat = false;
+    uint64_t idat_next_off = 0u;
+    uint8_t orientation = 1u;
+    bool exif_payload_set = false;
+    std::vector<uint8_t> exif;
+    bool has_icc = false;
+    std::vector<uint8_t> icc_chunk;
+    while (file_off <= file_size && file_size - file_off >= 8u) {
+        uint8_t hdr[8];
+        if (read_cached(file_off, 8u, hdr) != ScanStatus::Ok) {
+            return ScanStatus::Unsupported;
+        }
+        const uint32_t length = read_u32(hdr, true);
+        const uint64_t data_off = file_off + 8u;
+        const uint64_t next_off = data_off + static_cast<uint64_t>(length) + 4u;
+        if (next_off > file_size) {
+            return ScanStatus::Unsupported;
+        }
+        if (std::memcmp(hdr + 4u, "IDAT", 4u) == 0) {
+            saw_idat = true;
+            idat_next_off = next_off;
+            break;
+        }
+        if (std::memcmp(hdr + 4u, "tRNS", 4u) == 0
+                || std::memcmp(hdr + 4u, "acTL", 4u) == 0
+                || std::memcmp(hdr + 4u, "IEND", 4u) == 0) {
+            return ScanStatus::Unsupported;
+        }
+        if (std::memcmp(hdr + 4u, "eXIf", 4u) == 0) {
+            if (static_cast<uint64_t>(length) > kPngExifLimit) {
+                return ScanStatus::Unsupported;  // Python raises SourceExifTooLarge
+            }
+            std::vector<uint8_t> payload(static_cast<size_t>(length));
+            if (read_cached(data_off, static_cast<uint64_t>(length), payload.data())
+                    != ScanStatus::Ok) {
+                return ScanStatus::Unsupported;
+            }
+            std::vector<uint8_t> prefixed;
+            prefixed.reserve(payload.size() + 6u);
+            prefixed.insert(prefixed.end(), kPngExifPrefix, kPngExifPrefix + 6u);
+            prefixed.insert(prefixed.end(), payload.begin(), payload.end());
+            orientation = parse_jpeg_orientation(prefixed.data(), prefixed.size()).orientation;
+            if (want_exif && !exif_payload_set) {
+                exif = std::move(prefixed);
+                exif_payload_set = true;
+            }
+        } else if (std::memcmp(hdr + 4u, "iCCP", 4u) == 0 && want_icc) {
+            if (static_cast<uint64_t>(length) > kPngIccpLimit || has_icc) {
+                return ScanStatus::Unsupported;  // Python re-scan handles these
+            }
+            std::vector<uint8_t> chunk(static_cast<size_t>(length));
+            if (read_cached(data_off, static_cast<uint64_t>(length), chunk.data())
+                    != ScanStatus::Ok) {
+                return ScanStatus::Unsupported;
+            }
+            icc_chunk = std::move(chunk);
+            has_icc = true;
+        }
+        file_off = next_off;
+    }
+    if (!saw_idat) {
+        return ScanStatus::Unsupported;
+    }
+    if (!exif_payload_set && orientation == 1u && idat_next_off < file_size - 12u) {
+        uint64_t tail_start = idat_next_off;
+        if (file_size > kPngTailScanBytes && file_size - kPngTailScanBytes > tail_start) {
+            tail_start = file_size - kPngTailScanBytes;
+        }
+        std::vector<uint8_t> tail(static_cast<size_t>(file_size - tail_start));
+        if (reader.read_exact(tail_start, tail.data(), tail.size()) != ScanStatus::Ok) {
+            return ScanStatus::Unsupported;
+        }
+        std::vector<uint8_t> tail_payload;
+        if (find_png_tail_exif(tail, tail_payload)) {
+            std::vector<uint8_t> prefixed;
+            prefixed.reserve(tail_payload.size() + 6u);
+            prefixed.insert(prefixed.end(), kPngExifPrefix, kPngExifPrefix + 6u);
+            prefixed.insert(prefixed.end(), tail_payload.begin(), tail_payload.end());
+            orientation = parse_jpeg_orientation(prefixed.data(), prefixed.size()).orientation;
+            if (want_exif) {
+                exif = std::move(prefixed);
+                exif_payload_set = true;
+            }
+        }
+    }
+
+    out.width = raw_w;
+    out.height = raw_h;
+    out.bit_depth = bit_depth;
+    out.color_type = color_type;
+    out.orientation = orientation;
+    out.has_exif = exif_payload_set;
+    out.exif = std::move(exif);
+    out.has_icc = has_icc;
+    out.icc_chunk = std::move(icc_chunk);
+    return ScanStatus::Ok;
+}
+
+DngStatus scan_dng_tiff(const FdReader& reader, uint64_t file_size) {
+    if (file_size < 8u) {
+        return DngStatus::No;
+    }
+    uint8_t hdr[8];
+    if (reader.read_exact(0u, hdr, 8u) != ScanStatus::Ok) {
+        return DngStatus::No;
+    }
+    bool be = false;
+    if (hdr[0] == 'I' && hdr[1] == 'I') {
+        be = false;
+    } else if (hdr[0] == 'M' && hdr[1] == 'M') {
+        be = true;
+    } else {
+        return DngStatus::No;
+    }
+    if (read_u16(hdr + 2u, be) != 42u) {
+        return DngStatus::Fallback;
+    }
+    const uint32_t ifd_off = read_u32(hdr + 4u, be);
+    if (ifd_off < 8u) {
+        return DngStatus::No;
+    }
+    uint8_t cnt[2];
+    if (reader.read_exact(static_cast<uint64_t>(ifd_off), cnt, 2u) != ScanStatus::Ok) {
+        return DngStatus::No;
+    }
+    const uint32_t n_entries = read_u16(cnt, be);
+    if (n_entries == 0u || n_entries > 256u) {
+        return DngStatus::Fallback;
+    }
+    std::vector<uint8_t> entries(static_cast<size_t>(n_entries) * 12u);
+    if (reader.read_exact(static_cast<uint64_t>(ifd_off) + 2u, entries.data(), entries.size())
+            != ScanStatus::Ok) {
+        return DngStatus::No;
+    }
+    for (uint32_t i = 0u; i < n_entries; ++i) {
+        if (read_u16(entries.data() + static_cast<size_t>(i) * 12u, be) == 50706u) {
+            return DngStatus::Yes;
+        }
+    }
+    return DngStatus::No;
+}
+
 // --- TIFF -------------------------------------------------------------------
 
 struct RawTag {
@@ -825,6 +1083,17 @@ ScanStatus scan_jpeg_fd(int fd, uint64_t file_size, bool want_exif, bool want_ic
                         JpegHeaderScan& out) {
     const FdReader reader{fd};
     return scan_jpeg(reader, file_size, want_exif, want_icc, out);
+}
+
+ScanStatus scan_png_fd(int fd, uint64_t file_size, bool want_exif, bool want_icc,
+                       PngHeaderScan& out) {
+    const FdReader reader{fd};
+    return scan_png(reader, file_size, want_exif, want_icc, out);
+}
+
+DngStatus scan_dng_tiff_fd(int fd, uint64_t file_size) {
+    const FdReader reader{fd};
+    return scan_dng_tiff(reader, file_size);
 }
 
 ScanStatus scan_tiff_fd(int fd, uint64_t file_size, bool want_metadata, bool want_icc,

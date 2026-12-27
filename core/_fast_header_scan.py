@@ -27,14 +27,17 @@ _NATIVE_UNAVAILABLE = object()
 
 
 def _native_header_module():
-    """Return ``core._openfocus_native`` when both fast header scanners are exported."""
+    """Return ``core._openfocus_native`` when all fast header scanners are exported."""
     try:
         from core._native import load_native
         module = load_native()
     except (ImportError, OSError):
         return None
-    if module is None or not callable(getattr(module, "of_fast_scan_jpeg_header", None)) \
-            or not callable(getattr(module, "of_fast_scan_tiff_header", None)):
+    names = (
+        "of_fast_scan_jpeg_header", "of_fast_scan_tiff_header",
+        "of_fast_scan_png_header", "of_fast_is_dng_tiff",
+    )
+    if module is None or not all(callable(getattr(module, name, None)) for name in names):
         return None
     return module
 
@@ -633,12 +636,22 @@ def _scan_tiff_header_python(path: str, scale: float, should_cancel, metadata_ou
     return [frame], stamp
 
 
-def fast_is_dng_tiff(path: str):
-    """Fast IFD0 check for DNGVersion (tag 50706) on classic TIFFs.
+def _native_dng_tiff(path: str):
+    """Run the C++ IFD0 DNGVersion check over an open source descriptor."""
+    module = _native_header_module()
+    if module is None:
+        return _NATIVE_UNAVAILABLE
+    try:
+        with open(path, "rb") as stream:
+            st = os.fstat(stream.fileno())
+            return module.of_fast_is_dng_tiff(stream.fileno(), st.st_size)
+    except OSError:
+        return False
+    except (TypeError, ValueError, RuntimeError, OverflowError, IndexError):
+        return _NATIVE_UNAVAILABLE
 
-    Returns ``True`` / ``False`` when definitively determined, or ``None`` to
-    fall back to ``tifffile`` (e.g., BigTIFF, SubIFDs, or malformed headers).
-    """
+
+def _fast_is_dng_tiff_python(path: str):
     try:
         with open(path, "rb") as stream:
             hdr = stream.read(8)
@@ -673,6 +686,18 @@ def fast_is_dng_tiff(path: str):
             return False
     except OSError:
         return False
+
+
+def fast_is_dng_tiff(path: str):
+    """Fast IFD0 check for DNGVersion (tag 50706) on classic TIFFs.
+
+    Returns ``True`` / ``False`` when definitively determined, or ``None`` to
+    fall back to ``tifffile`` (e.g., BigTIFF, SubIFDs, or malformed headers).
+    """
+    native = _native_dng_tiff(path)
+    if native is not _NATIVE_UNAVAILABLE:
+        return native
+    return _fast_is_dng_tiff_python(path)
 
 
 _PNG_IEND_CHUNK = b"\x00\x00\x00\x00IEND\xae\x42\x60\x82"
@@ -714,12 +739,109 @@ def _find_png_tail_exif(stream, file_size: int, idat_next_off: int, buf: bytes, 
     return None
 
 
+def _decompress_png_iccp(chunk_data: bytes) -> bytes | None:
+    """Validate and inflate an ``iCCP`` chunk payload, returning ``None`` on fallback."""
+    nul = chunk_data.find(b"\x00")
+    if nul < 0 or nul + 2 > len(chunk_data) or chunk_data[nul + 1] != 0:
+        return None
+    decomp = zlib.decompressobj()
+    try:
+        icc_raw = decomp.decompress(chunk_data[nul + 2:], 4 * 1024 * 1024 + 1)
+    except zlib.error:
+        return None
+    if decomp.unconsumed_tail or not decomp.eof or len(icc_raw) > 4 * 1024 * 1024:
+        return None
+    return icc_raw
+
+
+def _native_png_scan(path: str, metadata_out, profiles_out):
+    """Run the C++ PNG header scan over the already-open source descriptor."""
+    module = _native_header_module()
+    if module is None:
+        return _NATIVE_UNAVAILABLE
+    try:
+        with open(path, "rb") as stream:
+            st = os.fstat(stream.fileno())
+            file_size = st.st_size
+            stamp = (file_size, st.st_mtime_ns)
+            result = module.of_fast_scan_png_header(
+                stream.fileno(), file_size, metadata_out is not None,
+                metadata_out is not None or profiles_out is not None,
+            )
+            if result is None:
+                return None
+            (raw_w, raw_h, bit_depth, color_type, orientation, has_exif, exif_payload,
+             has_icc, icc_chunk) = result
+            st2 = os.fstat(stream.fileno())
+            if (st2.st_size, st2.st_mtime_ns) != stamp:
+                raise OSError(f"Source changed while reading its preview: {path}")
+    except OSError:
+        raise
+    except (TypeError, ValueError, RuntimeError, OverflowError, IndexError):
+        return _NATIVE_UNAVAILABLE
+    return (
+        stamp, raw_w, raw_h, bit_depth, color_type, orientation,
+        has_exif, bytes(exif_payload), has_icc, bytes(icc_chunk),
+    )
+
+
+def _complete_png_scan(path, raw_w, raw_h, bit_depth, color_type, orientation, stamp, scale,
+                       should_cancel, metadata_out, profiles_out, exif_payload, icc_chunk):
+    from core.image_loader import _display_profile
+    from core.source_frames import (
+        _check_preview_cancel, _make_source_frame, _orient_dims, _record_scan_metadata,
+    )
+    icc_raw = b""
+    if icc_chunk is not None:
+        icc_raw = _decompress_png_iccp(icc_chunk)
+        if icc_raw is None:
+            return None
+    exif_bytes = b""
+    if metadata_out is not None and exif_payload is not None:
+        parsed_exif = _sanitize_exif_payload(path, exif_payload)
+        if parsed_exif is None:
+            return None
+        exif_bytes = parsed_exif
+    profile = _display_profile(path, icc_raw, False) if (metadata_out is not None or profiles_out is not None) else b""
+    if metadata_out is not None:
+        _record_scan_metadata(metadata_out, profiles_out, exif_bytes, profile)
+    elif profiles_out is not None:
+        profiles_out.append(profile)
+
+    width, height = _orient_dims(raw_w, raw_h, orientation)
+    _check_preview_cancel(should_cancel)
+    frame = _make_source_frame(
+        path, 0, height, width, 3, np.dtype(np.uint8 if bit_depth == 8 else np.uint16), None, stamp, scale, orientation,
+        grayscale=(color_type == 0),
+    )
+    return [frame], stamp
+
+
 def fast_scan_png_header(path: str, scale: float, should_cancel, metadata_out, profiles_out):
     """Single-open header scan for opaque 8/16-bit grayscale or RGB PNGs.
 
     Returns ``(frames, stamp)`` or ``None`` to fall back to Pillow for alpha,
     palette, ``tRNS``, APNG, exotic bit depths, or malformed headers.
     """
+    from core.source_frames import _check_preview_cancel
+    _check_preview_cancel(should_cancel)
+    native = _native_png_scan(path, metadata_out, profiles_out)
+    if native is not _NATIVE_UNAVAILABLE:
+        if native is None:
+            return _scan_png_header_python(path, scale, should_cancel, metadata_out, profiles_out)
+        (stamp, raw_w, raw_h, bit_depth, color_type, orientation,
+         has_exif, exif_payload, has_icc, icc_chunk) = native
+        return _complete_png_scan(
+            path, raw_w, raw_h, bit_depth, color_type, orientation, stamp, scale,
+            should_cancel, metadata_out, profiles_out,
+            exif_payload if has_exif else None,
+            icc_chunk if has_icc else None,
+        )
+    return _scan_png_header_python(path, scale, should_cancel, metadata_out, profiles_out)
+
+
+def _scan_png_header_python(path: str, scale: float, should_cancel, metadata_out, profiles_out):
+    """Pure-Python PNG header scan fallback (used when native is absent or unsupported)."""
     from core.image_loader import _EXIF_SNAPSHOT_LIMIT, _display_profile
     from core.source_frames import (
         _check_preview_cancel, _make_source_frame, _orient_dims, _record_scan_metadata,
@@ -787,15 +909,8 @@ def fast_scan_png_header(path: str, scale: float, should_cancel, metadata_out, p
                     chunk_data = _read_exact(data_off, length)
                     if chunk_data is None:
                         return None
-                    nul = chunk_data.find(b"\x00")
-                    if nul < 0 or nul + 2 > len(chunk_data) or chunk_data[nul + 1] != 0:
-                        return None
-                    decomp = zlib.decompressobj()
-                    try:
-                        icc_raw = decomp.decompress(chunk_data[nul + 2:], 4 * 1024 * 1024 + 1)
-                    except zlib.error:
-                        return None
-                    if decomp.unconsumed_tail or not decomp.eof or len(icc_raw) > 4 * 1024 * 1024:
+                    icc_raw = _decompress_png_iccp(chunk_data)
+                    if icc_raw is None:
                         return None
                 file_off = next_off
                 if file_off - buf_start >= len(buf) and file_off < file_size:
