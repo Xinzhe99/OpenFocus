@@ -20,6 +20,10 @@ except ImportError:
 import tifffile
 
 from core.resource_policy import require_memory
+from utils._dng_opcodes import (
+    OPCODE_LIST1_TAG, OPCODE_LIST2_TAG, OPCODE_LIST3_TAG,
+    apply_gain_maps_bgr_u16, validate_and_extract_opcodes,
+)
 from utils.file_modes import atomic_temp_write
 from utils.logging_setup import get_logger
 
@@ -36,9 +40,11 @@ _DNG_PROFILE_TYPES = {
     50707: 'B', 50708: 's', 50721: '2i', 50722: '2i', 50723: '2i', 50724: '2i', 50725: '2i', 50726: '2i',
     50727: '2I', 50728: '2I', 50730: '2i', 50778: 'H', 50779: 'H', 50879: 'H', 50931: 's', 50932: 's',
     50934: 's', 50936: 's', 50937: 'I', 50938: 'f', 50939: 'f', 50940: 'f', 50941: 'I', 50942: 's',
-    50964: '2i', 50965: '2i', 50981: 'I', 50982: 'f', 51107: 'I', 51108: 'I', 51109: '2i', 51110: 'H',
+    50964: '2i', 50965: '2i', 50981: 'I', 50982: 'f', 51107: 'I', 51108: 'I', 51109: '2i', 51110: 'I',
 }
 _DNG_TYPE_NUMBERS = {'B': 1, 's': 2, '2i': 10, '2I': 5, 'H': 3, 'I': 4, 'f': 11}
+_DNG_PROFILE_FLEX_INT = frozenset((50941, 51107, 51108, 51110))
+_OPCODE_TAGS = (OPCODE_LIST1_TAG, OPCODE_LIST2_TAG, OPCODE_LIST3_TAG)
 _DNG_ILLUMINANT_CCT = {
     1: 5500.0, 2: 4200.0, 3: 2850.0, 4: 5500.0, 9: 5500.0, 10: 6500.0, 11: 7500.0, 12: 6500.0,
     13: 5000.0, 14: 4200.0, 15: 3450.0, 17: 2850.0, 18: 3200.0, 19: 5500.0, 20: 5500.0, 21: 6500.0,
@@ -68,6 +74,14 @@ class _DirectLinearDNGInfo:
     is_memmappable: bool
     dataoffsets: tuple
     byteorder: str
+
+
+@dataclass(frozen=True)
+class _DngGainContext:
+    gain_maps: tuple
+    active_area: tuple | None
+    cfa_pattern: np.ndarray | None
+    orientation: int
 
 
 def _ensure(cond, msg):
@@ -338,8 +352,8 @@ def _extract_direct_linear_info(tif, root_page, raw_page):
     )
 
 
-def _read_linear_dng_header_from_tif(tif):
-    """Read DNG calibration metadata and optional direct-read info from open TiffFile."""
+def _read_linear_dng_header_with_context(tif):
+    """Read DNG calibration metadata, direct-read info, and GainMap context."""
     top_pages = list(tif.pages)
     _ensure(top_pages, "Empty DNG file")
     full_top = [p for p in top_pages if not getattr(p, 'is_reduced', False)]
@@ -377,8 +391,8 @@ def _read_linear_dng_header_from_tif(tif):
     unsupported = {
         50831: 'as-shot ICC profile', 50832: 'as-shot pre-profile matrix',
         50833: 'current ICC profile', 50834: 'current pre-profile matrix',
-        51008: 'raw processing opcode list', 51009: 'raw processing opcode list', 51022: 'raw processing opcode list',
     }
+    gain_maps = validate_and_extract_opcodes(pages)
     for directory in pages:
         for code, description in unsupported.items():
             _ensure(code not in directory.tags, f"Unsupported DNG: {description} (tag {code})")
@@ -391,21 +405,24 @@ def _read_linear_dng_header_from_tif(tif):
     for code, dtype in _DNG_PROFILE_TYPES.items():
         if (tag := tags.get(code)) is None:
             continue
-        _ensure(int(tag.dtype) == _DNG_TYPE_NUMBERS[dtype], f"Unsupported DNG profile tag {code} datatype")
+        accepted = ('I', 'H') if code in _DNG_PROFILE_FLEX_INT else (dtype,)
+        actual_dtype = next((item for item in accepted
+                             if int(tag.dtype) == _DNG_TYPE_NUMBERS[item]), None)
+        _ensure(actual_dtype is not None, f"Unsupported DNG profile tag {code} datatype")
         value = tag.value
         if isinstance(value, np.ndarray):
             value = tuple(value.reshape(-1).tolist())
         elif isinstance(value, (list, tuple, bytes, bytearray)):
             value = tuple(value)
-        _ensure(dtype != 'f' or np.isfinite(np.asarray(value)).all(), f"Invalid DNG profile tag {code}")
-        if dtype in ('2i', '2I'):
+        _ensure(actual_dtype != 'f' or np.isfinite(np.asarray(value)).all(), f"Invalid DNG profile tag {code}")
+        if actual_dtype in ('2i', '2I'):
             values = np.asarray(value).reshape(-1)
             _ensure(values.size == tag.count * 2 and not np.any(values[1::2] <= 0),
                     f"Invalid DNG profile rational tag {code}")
         _ensure(code not in (50721, 50722, 50723, 50724, 50725, 50726, 50964, 50965) or tag.count == 9,
                 f"Invalid DNG profile matrix tag {code}")
         _ensure(code not in (50727, 50728) or tag.count == 3, f"Invalid DNG profile color tag {code}")
-        profile.append((code, dtype, tag.count, value))
+        profile.append((code, actual_dtype, tag.count, value))
     _ensure((50722 in tags) == (50779 in tags), "Incomplete DNG second illuminant profile")
     for dims_code, data_codes in ((50937, (50938, 50939)), (50981, (50982,))):
         if dims_code in tags:
@@ -479,7 +496,46 @@ def _read_linear_dng_header_from_tif(tif):
     )
     metadata = LinearDNGMetadata(tuple(map(tuple, matrix)), tuple(neutral), make_val, model_val, () if simple else tuple(profile))
     _validate_metadata(metadata)
-    return metadata, _extract_direct_linear_info(tif, page, raw_page)
+    def _int_values(dng_tag):
+        value = dng_tag.value
+        if isinstance(value, (bytes, bytearray)):
+            return tuple(int(v) for v in value)
+        return tuple(int(v) for v in np.asarray(value).reshape(-1).tolist())
+
+    active_tag = raw_page.tags.get(50829) or tags.get(50829)
+    active_area = None
+    if active_tag is not None:
+        values = _int_values(active_tag)
+        if len(values) == 4 and values[2] > values[0] and values[3] > values[1]:
+            active_area = values
+    cfa_pattern = None
+    orient_tag = raw_page.tags.get(274) or tags.get(274)
+    orientation = 0
+    if orient_tag is not None:
+        try:
+            orientation = int(orient_tag.value)
+        except (TypeError, ValueError):
+            orientation = 0
+        if orientation not in range(1, 9):
+            orientation = 0
+    if direct_info := _extract_direct_linear_info(tif, page, raw_page):
+        orientation = direct_info.orientation
+    if raw_page.photometric.value == 32803:
+        dims_tag = raw_page.tags.get(33421) or tags.get(33421)
+        pattern_tag = raw_page.tags.get(33422) or tags.get(33422)
+        if dims_tag is not None and pattern_tag is not None:
+            dims = _int_values(dims_tag)
+            values = _int_values(pattern_tag)
+            if dims == (2, 2) and len(values) == 4:
+                cfa_pattern = np.asarray(values, dtype=np.uint8).reshape(2, 2)
+    context = _DngGainContext(tuple(gain_maps), active_area, cfa_pattern, orientation)
+    return metadata, direct_info, context
+
+
+def _read_linear_dng_header_from_tif(tif):
+    """Read DNG calibration metadata and optional direct-read info from open TiffFile."""
+    metadata, direct_info, _context = _read_linear_dng_header_with_context(tif)
+    return metadata, direct_info
 
 
 def _linear_dng_calibration(path):
@@ -549,17 +605,17 @@ def _load_linear_dng_direct(path, scale_factor, before_decode, should_cancel):
     try:
         with open(path, 'rb') as stream:
             if stream.read(4) not in _TIFF_SIGNATURES:
-                return None, None, False
+                return None, None, False, None
     except OSError:
-        return None, None, False
+        return None, None, False, None
     with tifffile.TiffFile(path) as tif:
         if not tif.is_dng:
             if os.path.splitext(os.fspath(path))[1].lower() == '.dng':
                 raise ValueError("Invalid DNG: DNGVersion tag is missing or unreadable")
-            return None, None, False
-        dng_metadata, direct_info = _read_linear_dng_header_from_tif(tif)
+            return None, None, False, None
+        dng_metadata, direct_info, opcode_context = _read_linear_dng_header_with_context(tif)
         if direct_info is None:
-            return dng_metadata, None, True
+            return dng_metadata, None, True, opcode_context
         from core.resource_policy import raw_decode_bytes
         if before_decode is not None:
             before_decode(direct_info.width, direct_info.height)
@@ -577,11 +633,11 @@ def _load_linear_dng_direct(path, scale_factor, before_decode, should_cancel):
         raw_page = next((p for p in (list(tif.pages) + [c for tp in tif.pages for c in (tp.pages or ())])
                          if int(p.offset) == direct_info.page_offset), None)
         if raw_page is None:
-            return dng_metadata, None, True
+            return dng_metadata, None, True, opcode_context
         try:
             arr = raw_page.asarray()
         except (ImportError, OSError, ValueError, RuntimeError, tifffile.TiffFileError, struct.error):
-            return dng_metadata, None, True
+            return dng_metadata, None, True, opcode_context
     _check_cancel(should_cancel, lambda: _check_develop_cancel(should_cancel))
     if arr.dtype != np.uint16 or not arr.dtype.isnative or not arr.flags.c_contiguous or not arr.flags.writeable:
         arr = np.ascontiguousarray(arr, dtype=np.uint16)
@@ -594,19 +650,25 @@ def _load_linear_dng_direct(path, scale_factor, before_decode, should_cancel):
         arr, is_bgr = _apply_lut_bands(arr, _build_linear_lut(direct_info.black, direct_info.white), is_bgr)
     if arr.ndim == 2:
         arr, is_bgr = cv2.cvtColor(arr, cv2.COLOR_GRAY2BGR), True
+    if opcode_context is not None and opcode_context.gain_maps:
+        arr = apply_gain_maps_bgr_u16(
+            arr, opcode_context.gain_maps, active_area=opcode_context.active_area,
+            cfa_pattern=opcode_context.cfa_pattern, orientation=1,
+            is_bgr=is_bgr, should_cancel=should_cancel)
     if direct_info.orientation != 1:
         from core.image_loader import _apply_orientation_value
         arr = _apply_orientation_value(arr, direct_info.orientation)
     if scale_factor != 1 and (arr.shape[1], arr.shape[0]) != target_size:
         arr = cv2.resize(arr, target_size, interpolation=cv2.INTER_AREA)
-    return dng_metadata, (arr if is_bgr else _to_bgr_u16(arr)), True
+    return dng_metadata, (arr if is_bgr else _to_bgr_u16(arr)), True, opcode_context
 
 
 def load_linear_raw(path, scale_factor=1.0, *, before_decode=None, develop_settings=None,
                     should_cancel=None, use_implicit_default=False):
     """Decode an oriented RAW into black-corrected, camera-linear BGR."""
     _ensure(math.isfinite(scale_factor) and 0 < scale_factor <= 1, "scale_factor must be in (0, 1]")
-    dng_metadata, direct_bgr, is_dng = _load_linear_dng_direct(path, scale_factor, before_decode, should_cancel)
+    dng_metadata, direct_bgr, is_dng, opcode_context = _load_linear_dng_direct(
+        path, scale_factor, before_decode, should_cancel)
     if direct_bgr is not None:
         return direct_bgr, dng_metadata
     _ensure(is_dng or os.path.splitext(os.fspath(path))[1].lower() != '.dng',
@@ -625,6 +687,8 @@ def load_linear_raw(path, scale_factor=1.0, *, before_decode=None, develop_setti
                 raw, opened_path, unpacked, _retain):
             from core.resource_policy import raw_decode_bytes, raw_sensor_shape
             sizes = raw.sizes
+            rawpy_orientation = ((1, 2, 4, 3, 5, 8, 6, 7)[int(sizes.flip)]
+                                 if 0 <= int(sizes.flip) < 8 else 1)
             height, width = raw_sensor_shape(sizes)
             aspect = float(sizes.pixel_aspect)
             if before_decode is not None:
@@ -699,6 +763,13 @@ def load_linear_raw(path, scale_factor=1.0, *, before_decode=None, develop_setti
     if white != 65535:
         rgb, is_bgr = _apply_lut_bands(rgb, _build_linear_lut(0.0, white), is_bgr, should_cancel)
     _check_develop_cancel(should_cancel)
+    if opcode_context is not None and opcode_context.gain_maps:
+        orientation = (opcode_context.orientation
+                       if opcode_context.orientation in range(1, 9) else rawpy_orientation)
+        rgb = apply_gain_maps_bgr_u16(
+            rgb, opcode_context.gain_maps, active_area=opcode_context.active_area,
+            cfa_pattern=opcode_context.cfa_pattern, orientation=orientation,
+            is_bgr=is_bgr, should_cancel=should_cancel)
     if need_resize:
         rgb = cv2.resize(rgb, (resize_width, resize_height), interpolation=cv2.INTER_AREA)
     return (rgb if is_bgr else _to_bgr_u16(rgb)), metadata
