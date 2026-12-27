@@ -331,6 +331,12 @@ jobs:
           path: ${{ runner.temp }}/windows-packaging-report.json
           if-no-files-found: error
 
+      - name: Check Windows packaging size budget
+        shell: pwsh
+        run: |
+          python tools/packaging_budget.py --platform windows-x64 --report "$env:RUNNER_TEMP/windows-packaging-report.json"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
       - name: Stage Windows assets around GitHub's 2 GiB limit
         shell: pwsh
         run: |
@@ -611,6 +617,9 @@ jobs:
           path: ${{ runner.temp }}/macos-packaging-report.json
           if-no-files-found: error
 
+      - name: Check macOS packaging size budget
+        run: python tools/packaging_budget.py --platform ${{ matrix.platform }} --report "$RUNNER_TEMP/macos-packaging-report.json"
+
       - uses: actions/upload-artifact@v5
         with:
           name: OpenFocus-${{ matrix.platform }}
@@ -751,6 +760,8 @@ jobs:
           name: packaging-report-linux
           path: ${{ runner.temp }}/linux-packaging-report.json
           if-no-files-found: error
+      - name: Check Linux packaging size budget
+        run: python tools/packaging_budget.py --platform linux-x86_64 --report "$RUNNER_TEMP/linux-packaging-report.json"
       - uses: actions/upload-artifact@v5
         with:
           name: OpenFocus-linux
