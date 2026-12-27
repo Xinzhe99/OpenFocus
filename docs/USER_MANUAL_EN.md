@@ -2170,6 +2170,19 @@ Tags use IFD0 `ResolutionUnit=3` (cm) with `XResolution`/`YResolution =
 Tags apply to selected/all TIFF exports, cropped/region exports, overlay-annotated
 TIFF and batch TIFF jobs; PNG and other formats are unchanged, and a disabled/0
 calibration preserves exact baseline TIFF bytes and tags.
+Batch output names can optionally use a template in the **Batch / Watch Queue**
+dialog: enter tokens such as `[FIRST_FILE]_[METHOD]_[PARAMS]` in **Output
+filename template**; the field previews an example and **Reset template**
+returns to default naming. Supported tokens are `[SOURCE_FILE_NAME]`,
+`[FIRST_FILE]`, `[LAST_FILE]`, `[FOLDER]`, `[METHOD]`, `[ALIGN]`, `[FRAMES]`,
+`[DATE]`, `[TIME]`, `[WIDTH]`, `[HEIGHT]`, `[RADIUS]`, `[SMOOTHING]`, and
+`[PARAMS]`; unknown tokens expand to empty. Resulting stems replace illegal or
+control characters, collapse separator runs, trim leading/trailing separators,
+are limited to 180 characters, and rename Windows reserved device names with a
+`_file` suffix. An empty template keeps the exact existing `<stem>_fused`
+naming, and duplicate output names receive `_2`, `_3`, and so on; the template
+applies to newly queued stack, folder, and watch-folder jobs and persists in
+settings.
 Native output labels are available from **Render → Labels...** and support the
 bounded output-target subset of Python `labels_v2`: ordered labels with enable,
 literal text or `{value}` (the output value is `starting_value`), output-pixel

@@ -1,12 +1,17 @@
 #include "native_gui_batch.hpp"
 
+#include "native_gui_filename_template.hpp"
 #include "native_gui_rasters.hpp"
 #include "native_gui_support.hpp"
 
 #include <QCheckBox>
+#include <QDateTime>
 #include <QDir>
 #include <QElapsedTimer>
+#include <QFile>
 #include <QFileInfo>
+#include <QImageReader>
+#include <QLineEdit>
 #include <QFontMetrics>
 #include <QHBoxLayout>
 #include <QImage>
@@ -22,6 +27,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdint>
+#include <cstdio>
 #include <functional>
 #include <limits>
 #include <new>
@@ -41,11 +47,88 @@ QString batch_format_suffix(int format) {
     }
 }
 
+namespace {
+
+QString batch_method_token(int method) {
+    switch (method) {
+        case 0: return QStringLiteral("openfocus_a");
+        case 1: return QStringLiteral("openfocus_b");
+        case 2: return QStringLiteral("openfocus_c");
+        default: return QStringLiteral("openfocus_b");
+    }
+}
+
+QString batch_align_token(int alignMode) {
+    switch (alignMode) {
+        case 1: return QStringLiteral("ecc");
+        case 2: return QStringLiteral("openfocus");
+        default: return QStringLiteral("none");
+    }
+}
+
+FilenameTemplateContext batch_filename_context(
+        const QStringList& inputs,
+        const of_fuse_options_t& fuse,
+        const QList<int>& excludedFrames) {
+    FilenameTemplateContext context;
+    QStringList resolved;
+    QString error;
+    if (!resolve_stack_frames(inputs, &resolved, &error) || resolved.isEmpty()) {
+        resolved = inputs;
+    }
+    QStringList included;
+    if (!included_paths_for_exclusions(resolved, excludedFrames, &included, &error)
+            || included.isEmpty()) {
+        included = resolved;
+    }
+    context.sourceFiles = included;
+    if (!inputs.isEmpty()) {
+        const QFileInfo firstInput(inputs.first());
+        context.folder = firstInput.isDir() ? firstInput.fileName()
+                                             : firstInput.dir().dirName();
+    }
+    if (context.folder.isEmpty() && !included.isEmpty()) {
+        context.folder = QFileInfo(included.first()).dir().dirName();
+    }
+    context.frames = static_cast<int>(included.size());
+    context.method = batch_method_token(fuse.method);
+    context.align = batch_align_token(fuse.align_mode);
+    context.radius = fuse.radius;
+    context.hasRadius = fuse.radius > 0;
+    context.smoothing = fuse.smoothing;
+    context.hasSmoothing = fuse.struct_size != 0u || fuse.smoothing != 0.0;
+    if (!included.isEmpty()) {
+        const QString firstPath = included.first();
+        const QString suffix = QFileInfo(firstPath).suffix().toLower();
+        if (suffix == QStringLiteral("tif") || suffix == QStringLiteral("tiff")) {
+            of_tiff_info_t info{};
+            const QByteArray utf8 = QFileInfo(firstPath).absoluteFilePath().toUtf8();
+            if (of_inspect_tiff(utf8.constData(), &info) == OF_STATUS_OK) {
+                context.width = static_cast<int>(info.width);
+                context.height = static_cast<int>(info.height);
+            }
+        } else {
+            QImageReader reader(firstPath);
+            const QSize size = reader.size();
+            if (size.isValid()) {
+                context.width = size.width();
+                context.height = size.height();
+            }
+        }
+    }
+    return context;
+}
+
+}  // namespace
+
 QString batch_default_output_path(
     const QStringList& inputs,
     const QString& outputDir,
     int format,
-    const QList<BatchJob>& pending) {
+    const QList<BatchJob>& pending,
+    const QString& filenameTemplate,
+    const of_fuse_options_t& fuse,
+    const QList<int>& excludedFrames) {
     if (inputs.isEmpty()) return {};
     const QFileInfo first(inputs.first());
     const QString base = first.isDir() ? first.fileName() : first.completeBaseName();
@@ -60,9 +143,15 @@ QString batch_default_output_path(
         }
         return false;
     };
-    QString candidate = host.filePath(QString("%1_fused.%2").arg(stem, ext));
+    const QString fallbackStem = QStringLiteral("%1_fused").arg(stem);
+    const QString stemBase = filenameTemplate.trimmed().isEmpty()
+        ? fallbackStem
+        : format_output_filename(filenameTemplate,
+                                batch_filename_context(inputs, fuse, excludedFrames),
+                                fallbackStem);
+    QString candidate = host.filePath(QString("%1.%2").arg(stemBase, ext));
     for (int suffix = 2; taken(candidate); ++suffix) {
-        candidate = host.filePath(QString("%1_fused_%2.%3").arg(stem).arg(suffix).arg(ext));
+        candidate = host.filePath(QString("%1_%2.%3").arg(stemBase).arg(suffix).arg(ext));
     }
     return candidate;
 }
@@ -83,7 +172,8 @@ BatchJob batch_job_snapshot(
     const BrushSettings& brush,
     const QList<int>& excludedFrames,
     const LabelsSettings& labels,
-    double outputCalibrationUmPerPixel) {
+    double outputCalibrationUmPerPixel,
+    const QString& filenameTemplate) {
     BatchJob job;
     job.inputs = inputs;
     job.format = format;
@@ -99,6 +189,7 @@ BatchJob batch_job_snapshot(
     job.scalebar = scalebar;
     job.brush = brush;
     job.labels = labels;
+    job.filenameTemplate = filenameTemplate;
     job.outputCalibrationUmPerPixel = std::isfinite(outputCalibrationUmPerPixel)
             && outputCalibrationUmPerPixel >= 1e-4 && outputCalibrationUmPerPixel <= 1e3
         ? outputCalibrationUmPerPixel : 0.0;
@@ -113,6 +204,125 @@ QString batch_input_summary(const QStringList& inputs) {
         return first.isDir() ? QString("Folder %1").arg(first.fileName()) : first.fileName();
     }
     return QString("%1 +%2").arg(first.fileName()).arg(inputs.size() - 1);
+}
+
+bool run_batch_filename_smoke_or_exit(
+        const QStringList& inputs,
+        const QString& basePath) {
+    auto fail = [&](const QString& message) {
+        std::fprintf(stderr, "smoke: batch filename failed: %s\n", message.toUtf8().constData());
+        QCoreApplication::exit(2);
+        return false;
+    };
+    if (inputs.isEmpty()) return fail(QStringLiteral("inputs unavailable"));
+    const QString dir = basePath + QStringLiteral(".dir");
+    QDir(dir).removeRecursively();
+    if (!QDir().mkpath(dir)) return fail(QStringLiteral("cannot create smoke directory"));
+
+    FilenameTemplateContext context;
+    context.sourceFiles = {QStringLiteral("/tmp/IMG_0001.JPG"), QStringLiteral("/tmp/IMG_0015.JPG")};
+    context.folder = QStringLiteral("/tmp/Specimen_01");
+    context.method = QStringLiteral("openfocus_b");
+    context.align = QStringLiteral("ecc");
+    context.frames = 15;
+    context.date = QStringLiteral("20261015");
+    context.time = QStringLiteral("120000");
+    context.width = 4000;
+    context.height = 3000;
+    context.radius = 8;
+    context.hasRadius = true;
+    context.smoothing = 4.0;
+    context.hasSmoothing = true;
+    if (format_output_filename(QStringLiteral("[FIRST_FILE]_[LAST_FILE]_[FRAMES]_[WIDTH]x[HEIGHT].png"),
+                               context, QStringLiteral("fb"))
+                != QStringLiteral("IMG_0001_IMG_0015_15_4000x3000")
+            || format_output_filename(
+                   QStringLiteral("[DATE]_[TIME]_[METHOD]_[ALIGN]_[FOLDER]_[RADIUS]_[SMOOTHING]_[PARAMS]"),
+                   context, QStringLiteral("fb"))
+                != QStringLiteral("20261015_120000_openfocus_b_ecc_Specimen_01_8_4_R8_S4")
+            || format_output_filename(QStringLiteral("A[UNKNOWN]B"), context, QStringLiteral("fb"))
+                != QStringLiteral("AB")
+            || format_output_filename(QStringLiteral("  ...?  "), context, QStringLiteral("fb"))
+                != QStringLiteral("fb")) {
+        return fail(QStringLiteral("token expansion or unknown-token handling mismatch"));
+    }
+    if (sanitize_filename_component(QStringLiteral("a<>:\"/\\\\|?*b..c__d--e - f. "))
+                != QStringLiteral("a_b_c_d-e - f")
+            || sanitize_filename_component(QStringLiteral(" CON ")) != QStringLiteral("CON_file")
+            || sanitize_filename_component(QStringLiteral("NUL")) != QStringLiteral("NUL_file")
+            || sanitize_filename_component(QStringLiteral("COM7")) != QStringLiteral("COM7_file")
+            || sanitize_filename_component(QStringLiteral("LPT9")) != QStringLiteral("LPT9_file")
+            || sanitize_filename_component(QString(200, QLatin1Char('a'))).size() != 180) {
+        return fail(QStringLiteral("sanitization or Windows reserved-name handling mismatch"));
+    }
+
+    const QString stem = QFileInfo(inputs.first()).completeBaseName();
+    const QString defaultPath = batch_default_output_path(inputs, dir, 0, QList<BatchJob>{});
+    if (QFileInfo(defaultPath).fileName() != QStringLiteral("%1_fused.tif").arg(stem)) {
+        return fail(QStringLiteral("empty template changed default _fused naming"));
+    }
+    BatchJob collisionSeed;
+    collisionSeed.outputPath = defaultPath;
+    const QString collisionPath = batch_default_output_path(
+        inputs, dir, 0, QList<BatchJob>() << collisionSeed);
+    if (QFileInfo(collisionPath).fileName() != QStringLiteral("%1_fused_2.tif").arg(stem)) {
+        return fail(QStringLiteral("default collision suffix mismatch"));
+    }
+
+    of_fuse_options_t fuse{};
+    if (of_fuse_options_init_defaults(&fuse) != OF_STATUS_OK) {
+        return fail(QStringLiteral("fuse defaults failed"));
+    }
+    fuse.method = 1;
+    fuse.radius = 8;
+    fuse.smoothing = 4.0;
+    fuse.align_mode = 0;
+    const QString tpl = QStringLiteral("[FRAMES]_[METHOD]_[PARAMS]_[WIDTH]x[HEIGHT]");
+    const FilenameTemplateContext inputContext = batch_filename_context(inputs, fuse, QList<int>());
+    if (inputContext.frames != inputs.size() || inputContext.width <= 0 || inputContext.height <= 0) {
+        return fail(QStringLiteral("batch template context inputs/chunks unavailable"));
+    }
+    const QString expectedStem = QStringLiteral("%1_openfocus_b_R8_S4_%2x%3")
+        .arg(inputContext.frames).arg(inputContext.width).arg(inputContext.height);
+    const QString customPath = batch_default_output_path(
+        inputs, dir, 0, QList<BatchJob>{}, tpl, fuse);
+    if (QFileInfo(customPath).fileName() != expectedStem + QStringLiteral(".tif")) {
+        return fail(QStringLiteral("custom template path mismatch: %1")
+                        .arg(QFileInfo(customPath).fileName()));
+    }
+    BatchJob pendingJob;
+    pendingJob.outputPath = customPath;
+    const QString customCollision = batch_default_output_path(
+        inputs, dir, 0, QList<BatchJob>() << pendingJob, tpl, fuse);
+    if (QFileInfo(customCollision).fileName() != expectedStem + QStringLiteral("_2.tif")) {
+        return fail(QStringLiteral("custom template collision suffix mismatch"));
+    }
+
+    BatchJob job = batch_job_snapshot(
+        inputs, 0, 90, false, 0, 0, 0, 0, fuse, of_tone_settings_t{},
+        default_annotation_settings(), default_scalebar_settings(), BrushSettings{},
+        QList<int>(), default_labels_settings(), 0.0, tpl);
+    job.outputPath = customPath;
+    if (job.filenameTemplate != tpl) return fail(QStringLiteral("batch snapshot template did not roundtrip"));
+    int batchState = -1;
+    BatchWorker worker(QList<BatchJob>() << job);
+    QObject::connect(&worker, &BatchWorker::jobFinished, QCoreApplication::instance(),
+                     [&batchState](int, int state, const QString&, double) { batchState = state; });
+    worker.start();
+    QElapsedTimer timer;
+    timer.start();
+    while (worker.isRunning() && timer.elapsed() < 30000) QCoreApplication::processEvents();
+    worker.wait(1000);
+    if (worker.isRunning()) {
+        worker.requestCancel();
+        worker.wait(30000);
+    }
+    QCoreApplication::processEvents();
+    const bool batchOk = batchState == static_cast<int>(BatchJobState::Completed)
+        && QFileInfo::exists(customPath);
+    QDir(dir).removeRecursively();
+    if (!batchOk) return fail(QStringLiteral("templated batch output was not written"));
+    return true;
 }
 
 bool batch_jobs_queued(const QList<BatchJob>& jobs, int expectedCount) {
@@ -512,6 +722,31 @@ BatchQueueDialog::BatchQueueDialog(QWidget* parent) : QDialog(parent) {
     outputRow->addWidget(m_defaultOutputButton);
     outputRow->addStretch(1);
     layout->addLayout(outputRow);
+    auto* templateRow = new QHBoxLayout();
+    templateRow->addWidget(new QLabel(translate_text(QStringLiteral("Output filename template")), this));
+    m_templateEdit = new QLineEdit(this);
+    m_templateEdit->setObjectName(QStringLiteral("batchFilenameTemplate"));
+    m_templateEdit->setPlaceholderText(filename_template_default());
+    m_templateEdit->setToolTip(translate_text(QStringLiteral(
+        "Optional template for newly queued output names; empty keeps the existing <stem>_fused naming. "
+        "Tokens: [SOURCE_FILE_NAME] [FIRST_FILE] [LAST_FILE] [FOLDER] [METHOD] [ALIGN] [FRAMES] "
+        "[DATE] [TIME] [WIDTH] [HEIGHT] [RADIUS] [SMOOTHING] [PARAMS].")));
+    connect(m_templateEdit, &QLineEdit::textChanged, this, [this](const QString& text) {
+        if (m_templateEdit->property("of_syncing").toBool()) return;
+        if (m_callbacks.filenameTemplateChanged) m_callbacks.filenameTemplateChanged(text);
+    });
+    templateRow->addWidget(m_templateEdit, 1);
+    m_templateResetButton = new QPushButton(translate_text(QStringLiteral("Reset template")), this);
+    m_templateResetButton->setToolTip(translate_text(QStringLiteral(
+        "Clear the template and restore default <stem>_fused output naming.")));
+    connect(m_templateResetButton, &QPushButton::clicked, this, [this]() {
+        if (m_callbacks.resetFilenameTemplate) m_callbacks.resetFilenameTemplate();
+    });
+    templateRow->addWidget(m_templateResetButton);
+    layout->addLayout(templateRow);
+    m_templatePreview = new QLabel(this);
+    m_templatePreview->setObjectName(QStringLiteral("mutedLabel"));
+    layout->addWidget(m_templatePreview);
     auto* runRow = new QHBoxLayout();
     m_runButton = new QPushButton(QString("Run Batch"), this);
     m_runButton->setObjectName(QString("primary"));
@@ -585,6 +820,17 @@ void BatchQueueDialog::updateState(
     m_defaultOutputButton->setEnabled(!active);
     m_runButton->setEnabled(!active && !jobs.isEmpty());
     m_cancelButton->setEnabled(active);
+}
+
+void BatchQueueDialog::setFilenameTemplate(const QString& filenameTemplate, const QString& preview) {
+    if (!m_templateEdit) return;
+    m_templateEdit->setProperty("of_syncing", true);
+    const QSignalBlocker blocker(m_templateEdit);
+    if (m_templateEdit->text() != filenameTemplate) m_templateEdit->setText(filenameTemplate);
+    m_templateEdit->setProperty("of_syncing", false);
+    set_localized_text(m_templatePreview,
+        translate_text(QStringLiteral("Example:")) + QStringLiteral(" ") + preview);
+    m_templateResetButton->setEnabled(!filenameTemplate.trimmed().isEmpty());
 }
 
 void BatchQueueDialog::setCancelEnabled(bool enabled) { m_cancelButton->setEnabled(enabled); }
