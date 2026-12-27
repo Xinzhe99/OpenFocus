@@ -212,6 +212,32 @@ def test_tiff_loader_end_to_end_matches_reference(tmp_path, spec):
     np.testing.assert_array_equal(loaded, expected_bgr)
 
 
+@pytest.mark.parametrize("spec", [
+    {"dtype": np.uint8, "byteorder": "<", "compression": "packbits", "predictor": 1},
+    {"dtype": np.uint16, "byteorder": "<", "compression": "deflate", "predictor": 2},
+    {"dtype": np.uint16, "byteorder": ">", "compression": "lzw", "predictor": 2},
+])
+def test_tiff_loader_without_native_uses_tifffile_fallback(tmp_path, monkeypatch, spec):
+    from core import _native
+    rng = np.random.default_rng(107)
+    h, w = 520, 520  # >= _PARALLEL_STRIP_MIN_PIXELS so the parallel strip path runs
+    limit = 256 if spec["dtype"] == np.uint8 else 65536
+    rgb = rng.integers(0, limit, (h, w, 3), dtype=spec["dtype"])
+    path = tmp_path / "fallback.tif"
+    tifffile.imwrite(
+        str(path), rgb,
+        photometric="rgb",
+        byteorder=spec["byteorder"],
+        compression=spec["compression"],
+        predictor=spec["predictor"],
+        rowsperstrip=64,
+    )
+    monkeypatch.setattr(_native, "load_native", lambda: None)
+    with tifffile.TiffFile(str(path)) as tif:
+        page = tif.pages[0]
+        np.testing.assert_array_equal(image_loader._decode_strips_parallel(page, 4), page.asarray())
+    np.testing.assert_array_equal(image_loader.decode_image(str(path)), rgb[:, :, ::-1])
+
 @pytest.mark.parametrize("out_dtype", [np.uint8, np.uint16])
 @pytest.mark.parametrize("layout", [
     ((0, 0), (0, 1), (1, 0), (1, 1)),  # RGGB
