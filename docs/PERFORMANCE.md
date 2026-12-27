@@ -1327,10 +1327,16 @@ OpenFocus B CPU process peak RSS reported by `tools/bench_default_pipeline.py`,
 | 1600 × 1200 uint16 | 237.7 MiB | 208.4 MiB | −29.3 MiB (−12.3%) | 0.341 → 0.342 s |
 | 3840 × 2160 uint8 | 665.9 MiB | 438.8 MiB | −227.1 MiB (−34.1%) | 1.173 → 1.140 s |
 | 3840 × 2160 uint16 | 859.0 MiB | 648.7 MiB | −210.3 MiB (−24.5%) | 1.511 → 1.536 s |
+| OpenFocus C 1600 × 1200 uint8 | 183.7 MiB | 159.9 MiB | −23.8 MiB (−13.0%) | 0.404 → 0.344 s |
+| OpenFocus C 1600 × 1200 uint16 | 227.1 MiB | 196.7 MiB | −30.4 MiB (−13.4%) | 0.458 → 0.432 s (noisy) |
+| OpenFocus C 3840 × 2160 uint8 | 599.8 MiB | 429.0 MiB | −170.8 MiB (−28.5%) | 1.032 → 0.990 s |
+| OpenFocus C 3840 × 2160 uint16 | 659.9 MiB | 489.1 MiB | −170.8 MiB (−25.9%) | 1.366 → 1.287 s |
 
 A repeated 4K uint16 check measured 920.3 → 693.4 MiB (−226.9 MiB, −24.7%)
 and 1.454 → 1.381 s; timing remains within shared-machine variance and shows
-no consistent regression.
+no consistent regression. OpenFocus C rows use the same row-band/fused
+upsample-finalize scheme with contiguous uint16 input/output reuse; small-stack
+baseline output comparison was bit-exact (max diff 0) for A/C uint8/uint16.
 
 Kernel-level gains do not establish whole-pipeline speedups. Current local
 end-to-end baselines (not before/after comparisons) from
@@ -1375,17 +1381,17 @@ Local Windows x64 measurements from the current tree:
 | --- | ---: | ---: |
 | Python wheel (cp313 win_amd64) | 10,888,163 | 10.4 MiB |
 | Source distribution (tar.gz) | 11,774,448 | 11.2 MiB |
-| Standalone pruned native GUI stage | 38,299,296 | 36.5 MiB |
+| Standalone pruned native GUI stage | 38,332,528 | 36.6 MiB |
 
 The standalone native stage duplicates Qt6 Core/Gui/Widgets/Network and plugins
 already shipped with PyQt6. The latest stage (multi-output history, control
 workflow commands, flat PSD export, TIFF calibration metadata, single-instance
 forwarding, processing templates, tiled/rotated watermarks, raster stack
 input/projects/watch, output/batch control, Explorer shell-import, output-label
-overlays, and smoke race fixes) passes the full 3-frame smoke
-marker set including `outputs=ok psd=ok scalebar_meta=ok template=ok
-annotation_tile=ok labels=ok raster=ok settings=ok`, with 15 required files
-present and
+overlays, TIFF calibration metadata export, and smoke race fixes) passes the
+full 3-frame smoke marker set including `outputs=ok psd=ok scalebar_meta=ok
+tiff_cal=ok template=ok annotation_tile=ok labels=ok raster=ok settings=ok`,
+with 15 required files present and
 6 pruned. The local PyInstaller
 6.22.3 + PyQt6 6.12 probe `_internal` tree measures 85,414,478 → 57,468,349
 bytes (81.46 → 54.81 MiB, 184 → 79 files) after pruning unused Qt modules and
