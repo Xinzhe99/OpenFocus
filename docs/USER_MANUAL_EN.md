@@ -2168,9 +2168,16 @@ mode also supports **Custom** position with normalized X/Y coordinates
 and `custom_y * (height - stamp_h)`, plus an optional **Font family** field
 (empty uses the Qt default font; missing families fall back through Qt).
 Single mode with default angle 0 and empty font family keeps existing bytes
-and legacy QSettings defaults. EXIF macros, copyright prefix/suffix, and
-source/registered scopes remain unsupported and are rejected fail-closed,
-including out-of-range custom coordinates and unknown project fields.
+and legacy QSettings defaults. Single mode supports a bounded EXIF/file macro
+subset (`{value}`, `{filename}`, `{date}`, `{date_compact}`, `{time}`,
+`{time_short}`, `{time_ms}`, `{datetime}`, `{camera}`, `{lens}`, `{aperture}`,
+`{shutter}`, `{iso}`, `{focal_length}`, `{method}`, `{frames}`) expanded from
+the first included stack frame's TIFF/EXIF tags, a filename timestamp subset,
+the included frame count, and the fusion method, with empty values falling back
+to the literal token. Tiled-mode macros, wrong-case token spellings, copyright
+prefix/suffix, and source/registered scopes remain unsupported and are rejected
+fail-closed, including out-of-range custom coordinates and unknown project
+fields.
 Native TIFF exports carry output microscopy calibration when a positive plausible
 value (1e-4..1e3 µm/px) is known: an enabled or disabled scale-bar calibration
 (manual or filled by **From metadata**) takes precedence, otherwise the first

@@ -133,10 +133,15 @@ directory), while excluded frames, render options, ROI, tone, watermark,
 scale-bar, brush, and supported output-label settings are restored; invalid, missing, corrupt, or
 unsupported raster projects fail closed with an error and leave the previous
 stack intact. Native watermark settings support custom single-mode positions
-(normalized custom_x/custom_y in 0..1) and optional font_family, persisting
-them in native-gui/annotation QSettings JSON and openfocus_project
-settings.watermark; unsupported scopes, EXIF macros, out-of-range coordinates,
-and unknown fields fail closed. Native batch jobs queued from the UI or watch folder use the optional QSettings `native-gui/batch_filename_template` subset (`core/filename_template.py` tokens, sanitization, default empty `<stem>_fused` naming, `_2` collision suffixes); the control channel exposes `batch.state`/`batch.cancel` but no batch-template mutation command, so template changes are performed in the Batch / Watch Queue dialog. Supported native output labels persist in project root `labels`
+(normalized custom_x/custom_y in 0..1), optional font_family, and a bounded
+single-mode EXIF/file macro subset (`{value}`, `{filename}`, `{date}`,
+`{date_compact}`, `{time}`, `{time_short}`, `{time_ms}`, `{datetime}`,
+`{camera}`, `{lens}`, `{aperture}`, `{shutter}`, `{iso}`, `{focal_length}`,
+`{method}`, `{frames}`) resolved from the first included stack frame's TIFF/EXIF
+tags, filename timestamp subset, frame count, and fusion method display name;
+persisting them in native-gui/annotation QSettings JSON and openfocus_project
+settings.watermark. Unsupported scopes, tiled-mode macros, wrong-case token
+spellings, out-of-range coordinates, and unknown fields fail closed. Native batch jobs queued from the UI or watch folder use the optional QSettings `native-gui/batch_filename_template` subset (`core/filename_template.py` tokens, sanitization, default empty `<stem>_fused` naming, `_2` collision suffixes); the control channel exposes `batch.state`/`batch.cancel` but no batch-template mutation command, so template changes are performed in the Batch / Watch Queue dialog. Supported native output labels persist in project root `labels`
 as `{"version":2,"labels_v2":[...]}` with `target:"output"`, `target_stack:1`,
 and `range:"All"`; unsupported targets, ranges, per-output IDs, non-empty
 `frame_ids`, non-`{value}` macros, unknown fields, and malformed numbers or

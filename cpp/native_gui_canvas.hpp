@@ -56,6 +56,7 @@ public:
     void setUiTheme(openfocus::native_gui::ResolvedTheme theme);
     openfocus::native_gui::ResolvedTheme uiTheme() const;
     void setAnnotationSettings(const openfocus::native_gui::AnnotationSettings& settings);
+    void setAnnotationMacroContext(const openfocus::native_gui::AnnotationMacroContext& context);
     void setLabelsSettings(const openfocus::native_gui::LabelsSettings& settings);
     void setScaleBarSettings(const openfocus::native_gui::ScaleBarSettings& settings);
     void setBrushSettings(const openfocus::native_gui::BrushSettings& settings);
@@ -130,6 +131,7 @@ private:
     openfocus::native_gui::ResolvedTheme m_uiTheme = openfocus::native_gui::ResolvedTheme::Dark;
     QPointF m_dragAnchor;
     openfocus::native_gui::AnnotationSettings m_annotation;
+    openfocus::native_gui::AnnotationMacroContext m_annotationContext;
     openfocus::native_gui::LabelsSettings m_labels;
     openfocus::native_gui::ScaleBarSettings m_scalebar;
     openfocus::native_gui::BrushSettings m_brush;

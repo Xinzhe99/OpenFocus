@@ -1,5 +1,8 @@
 #include "native_gui_annotation.hpp"
 
+#include "native_gui_annotation_macros.hpp"
+#include "native_gui_exclude.hpp"
+
 #include "native_gui_batch.hpp"
 #include "native_gui_canvas.hpp"
 #include "native_gui_i18n.hpp"
@@ -11,6 +14,7 @@
 #include <QColor>
 #include <QComboBox>
 #include <QCoreApplication>
+#include <QDate>
 #include <QDialog>
 #include <QDoubleSpinBox>
 #include <QFile>
@@ -19,6 +23,7 @@
 #include <QFontMetricsF>
 #include <QFormLayout>
 #include <QHBoxLayout>
+#include <QHash>
 #include <QImageReader>
 #include <QImageWriter>
 #include <QJsonArray>
@@ -28,6 +33,8 @@
 #include <QLabel>
 #include <QLineEdit>
 #include <QMenu>
+#include <QRegularExpression>
+#include <QTime>
 #include <QPainter>
 #include <QPainterPath>
 #include <QPen>
@@ -45,8 +52,10 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstdint>
 #include <cstdio>
 #include <cstdlib>
+#include <cstring>
 #include <limits>
 #include <utility>
 
@@ -130,21 +139,6 @@ bool allowed_watermark_key(const QString& key) {
         || key == QStringLiteral("outputs");
 }
 
-bool has_exif_macro(const QString& text) {
-    static const QStringList tokens = {
-        QStringLiteral("{value}"), QStringLiteral("{filename}"), QStringLiteral("{date}"),
-        QStringLiteral("{date_compact}"), QStringLiteral("{time}"), QStringLiteral("{time_short}"),
-        QStringLiteral("{time_ms}"), QStringLiteral("{datetime}"), QStringLiteral("{camera}"),
-        QStringLiteral("{lens}"), QStringLiteral("{aperture}"), QStringLiteral("{shutter}"),
-        QStringLiteral("{iso}"), QStringLiteral("{focal_length}"), QStringLiteral("{method}"),
-        QStringLiteral("{frames}"),
-    };
-    for (const QString& token : tokens) {
-        if (text.contains(token, Qt::CaseInsensitive)) return true;
-    }
-    return false;
-}
-
 bool parse_double_value(const QJsonValue& value, double* out) {
     if (!value.isDouble()) return false;
     const double number = value.toDouble();
@@ -167,10 +161,12 @@ QString last_error_text() {
     return message == nullptr ? QString() : QString::fromUtf8(message);
 }
 
-void apply_to_canvas(QWidget* parent, const AnnotationSettings& settings) {
+void apply_to_canvas(QWidget* parent, const AnnotationSettings& settings,
+                     const AnnotationMacroContext* context = nullptr) {
     if (!parent) return;
     if (auto* canvas = parent->findChild<::CanvasWidget*>()) {
         canvas->setAnnotationSettings(settings);
+        if (context) canvas->setAnnotationMacroContext(*context);
         canvas->update();
     }
 }
@@ -258,6 +254,9 @@ AnnotationSettings preference_from_json(const QJsonObject& object, bool* valid) 
         }
         out.density = object.value(QStringLiteral("density")).toString();
     }
+    if (!annotation_macro_text_supported(out.text, out.mode)) {
+        return default_annotation_settings();
+    }
     if (object.contains(QStringLiteral("font_family"))) {
         const QJsonValue value = object.value(QStringLiteral("font_family"));
         if (!value.isString() && !value.isNull()) return default_annotation_settings();
@@ -294,8 +293,7 @@ bool parse_active_style(const QJsonObject& style, AnnotationSettings* out, bool*
     if (!textValue.isString()) return false;
     parsed.text = textValue.toString();
     if (parsed.text.trimmed().isEmpty() || parsed.text.size() > kMaxAnnotationText
-            || has_control_chars(parsed.text) || has_exif_macro(parsed.text)) {
-        if (unsupported && has_exif_macro(parsed.text)) *unsupported = true;
+            || has_control_chars(parsed.text)) {
         return false;
     }
     const QJsonValue modeValue = style.value(QStringLiteral("mode"));
@@ -303,6 +301,10 @@ bool parse_active_style(const QJsonObject& style, AnnotationSettings* out, bool*
     if (!modeValue.isUndefined() && !modeValue.isString()) return false;
     if (!valid_mode(parsed.mode)) {
         if (unsupported) *unsupported = true;
+        return false;
+    }
+    if (!annotation_macro_text_supported(parsed.text, parsed.mode)) {
+        if (unsupported && annotation_text_has_macro_like_token(parsed.text)) *unsupported = true;
         return false;
     }
     if (style.contains(QStringLiteral("font_family"))) {
@@ -459,7 +461,7 @@ bool parse_watermark_project(const QJsonObject& watermark, AnnotationSettings* o
     draft.enabled = false;
     draft.text = watermark.value(QStringLiteral("text")).toString();
     if (draft.text.size() > kMaxAnnotationText) draft.text = draft.text.left(kMaxAnnotationText);
-    if (has_control_chars(draft.text) || has_exif_macro(draft.text)) draft.text.clear();
+    if (has_control_chars(draft.text)) draft.text.clear();
     if (watermark.contains(QStringLiteral("position"))) {
         if (!watermark.value(QStringLiteral("position")).isString()) return false;
         draft.position = watermark.value(QStringLiteral("position")).toString();
@@ -499,6 +501,7 @@ bool parse_watermark_project(const QJsonObject& watermark, AnnotationSettings* o
         const QString density = watermark.value(QStringLiteral("density")).toString();
         if (valid_density(density)) draft.density = density;
     }
+    if (!annotation_macro_text_supported(draft.text, draft.mode)) draft.text.clear();
     double opacity = 0.28;
     if (parse_double_value(watermark.value(QStringLiteral("opacity")), &opacity)) {
         draft.opacity = std::clamp(opacity, kMinAnnotationOpacity, kMaxAnnotationOpacity);
@@ -595,6 +598,7 @@ bool annotation_active(const AnnotationSettings& settings) {
     return settings.enabled && !settings.text.trimmed().isEmpty()
         && valid_position(settings.position) && valid_color(settings.color)
         && valid_mode(settings.mode) && valid_density(settings.density)
+        && annotation_macro_text_supported(settings.text, settings.mode)
         && std::isfinite(settings.angle) && settings.angle >= kMinAnnotationAngle
         && settings.angle <= kMaxAnnotationAngle
         && valid_font_family(settings.fontFamily)
@@ -1164,7 +1168,7 @@ public:
     explicit AnnotationController(QWidget* parent)
         : QObject(parent), m_parent(parent) {
         g_controller = this;
-        apply_to_canvas(m_parent, m_applied);
+        apply_to_canvas(m_parent, m_applied, &m_context);
     }
 
     ~AnnotationController() override {
@@ -1172,6 +1176,11 @@ public:
     }
 
     AnnotationSettings settings() const { return m_applied; }
+    AnnotationMacroContext macroContext() const { return m_context; }
+    void setMacroContext(const AnnotationMacroContext& context) {
+        m_context = context;
+        apply_to_canvas(m_parent, m_applied, &m_context);
+    }
 
     void addToMenu(QMenu* menu) {
         if (!menu) return;
@@ -1190,7 +1199,7 @@ public:
 
     void setSettings(const AnnotationSettings& settings) {
         m_applied = canonical_applied(settings);
-        apply_to_canvas(m_parent, m_applied);
+        apply_to_canvas(m_parent, m_applied, &m_context);
         updateResetAction();
         if (m_dialog && m_dialog->isVisible()) {
             static_cast<AnnotationDialog*>(m_dialog.data())->syncFrom(m_applied);
@@ -1217,12 +1226,12 @@ public:
 
 private:
     void preview(const AnnotationSettings& settings) {
-        apply_to_canvas(m_parent, normalized_annotation_settings(settings));
+        apply_to_canvas(m_parent, normalized_annotation_settings(settings), &m_context);
     }
 
     void commit(const AnnotationSettings& settings) {
         m_applied = canonical_applied(settings);
-        apply_to_canvas(m_parent, m_applied);
+        apply_to_canvas(m_parent, m_applied, &m_context);
         updateResetAction();
     }
 
@@ -1234,6 +1243,7 @@ private:
 
     QWidget* m_parent = nullptr;
     AnnotationSettings m_applied;
+    AnnotationMacroContext m_context;
     QPointer<QDialog> m_dialog;
     QAction* m_resetAction = nullptr;
 };
@@ -1256,6 +1266,15 @@ AnnotationSettings annotation_snapshot(const QWidget* parent) {
     return controller ? controller->settings() : default_annotation_settings();
 }
 
+AnnotationMacroContext annotation_macro_context(const QWidget* parent) {
+    const AnnotationController* controller = active_controller(parent);
+    return controller ? controller->macroContext() : AnnotationMacroContext{};
+}
+
+AnnotationSettings annotation_resolved_snapshot(const QWidget* parent) {
+    return resolved_annotation_settings(annotation_snapshot(parent), annotation_macro_context(parent));
+}
+
 bool annotation_is_active(const QWidget* parent) {
     return annotation_active(annotation_snapshot(parent));
 }
@@ -1265,6 +1284,16 @@ void set_annotation_settings(QWidget* parent, const AnnotationSettings& settings
         controller->setSettings(settings);
     } else {
         apply_to_canvas(parent, canonical_applied(settings));
+    }
+}
+
+void set_annotation_macro_context(QWidget* parent, const AnnotationMacroContext& context) {
+    if (AnnotationController* controller = active_controller(parent)) {
+        controller->setMacroContext(context);
+    } else if (parent) {
+        if (auto* canvas = parent->findChild<::CanvasWidget*>()) {
+            canvas->setAnnotationMacroContext(context);
+        }
     }
 }
 
@@ -1670,6 +1699,123 @@ void run_annotation_smoke_impl(
         fail(QStringLiteral("custom/font watermark project configuration was rejected"));
         set_annotation_settings(parent, original);
         return;
+    }
+
+    {
+        AnnotationMacroContext synthetic;
+        synthetic.filename = QStringLiteral("IMG_20260102_030405.tif");
+        synthetic.method = QStringLiteral("OpenFocus B");
+        synthetic.frames = 3;
+        synthetic.value = 1;
+        synthetic.date = QStringLiteral("2024-05-06 07:08:09");
+        synthetic.time = QStringLiteral("07:08:09");
+        synthetic.timeMs = QStringLiteral("07:08:09.123");
+        synthetic.datetime = QStringLiteral("2024-05-06 07:08:09");
+        synthetic.camera = QStringLiteral("TestCam Model 5");
+        synthetic.lens = QStringLiteral("Lens 50mm");
+        synthetic.aperture = QStringLiteral("f/2.8");
+        synthetic.shutter = QStringLiteral("1/125s");
+        synthetic.iso = QStringLiteral("ISO 100");
+        synthetic.focalLength = QStringLiteral("50mm");
+        const QList<QPair<QString, QString>> expected = {
+            {QStringLiteral("{filename}"), QStringLiteral("IMG_20260102_030405.tif")},
+            {QStringLiteral("{date}"), QStringLiteral("2024-05-06 07:08:09")},
+            {QStringLiteral("{date_compact}"), QStringLiteral("20240506")},
+            {QStringLiteral("{time}"), QStringLiteral("07:08:09")},
+            {QStringLiteral("{time_short}"), QStringLiteral("07:08")},
+            {QStringLiteral("{time_ms}"), QStringLiteral("07:08:09.123")},
+            {QStringLiteral("{datetime}"), QStringLiteral("2024-05-06 07:08:09")},
+            {QStringLiteral("{camera}"), QStringLiteral("TestCam Model 5")},
+            {QStringLiteral("{lens}"), QStringLiteral("Lens 50mm")},
+            {QStringLiteral("{aperture}"), QStringLiteral("f/2.8")},
+            {QStringLiteral("{shutter}"), QStringLiteral("1/125s")},
+            {QStringLiteral("{iso}"), QStringLiteral("ISO 100")},
+            {QStringLiteral("{focal_length}"), QStringLiteral("50mm")},
+            {QStringLiteral("{method}"), QStringLiteral("OpenFocus B")},
+            {QStringLiteral("{frames}"), QStringLiteral("3")},
+            {QStringLiteral("{value}"), QStringLiteral("1")},
+        };
+        AnnotationSettings macroTemplate = test;
+        for (const auto& entry : expected) {
+            macroTemplate.text = entry.first;
+            const AnnotationSettings expanded = resolved_annotation_settings(macroTemplate, synthetic);
+            if (expanded.text != entry.second) {
+                fail(QStringLiteral("watermark macro expansion mismatch for ") + entry.first);
+                set_annotation_settings(parent, original);
+                return;
+            }
+        }
+        if (annotation_macro_text_supported(QStringLiteral("{filename}"), QStringLiteral("tiled"))
+                || !annotation_macro_text_supported(QStringLiteral("{filename} {frames}"), QStringLiteral("single"))
+                || annotation_macro_text_supported(QStringLiteral("{FILENAME}"), QStringLiteral("single"))) {
+            fail(QStringLiteral("watermark macro mode/case validation mismatch"));
+            set_annotation_settings(parent, original);
+            return;
+        }
+        const AnnotationMacroContext liveContext = annotation_macro_context(parent);
+        if (liveContext.filename.isEmpty() || liveContext.frames <= 0) {
+            fail(QStringLiteral("watermark macro stack context unavailable"));
+            set_annotation_settings(parent, original);
+            return;
+        }
+        AnnotationSettings macro = test;
+        macro.text = QStringLiteral("{filename} F{frames} {method} V{value}");
+        set_annotation_settings(parent, macro);
+        const AnnotationSettings resolvedMacro = annotation_resolved_snapshot(parent);
+        if (resolvedMacro.text == macro.text
+                || !resolvedMacro.text.contains(QStringLiteral("F%1").arg(liveContext.frames))) {
+            fail(QStringLiteral("watermark macro did not resolve from current stack"));
+            set_annotation_settings(parent, original);
+            return;
+        }
+        QJsonObject macroProject;
+        store_annotation_project_settings(parent, &macroProject);
+        const QJsonObject macroWatermark = macroProject.value(QStringLiteral("watermark")).toObject();
+        set_annotation_settings(parent, default_annotation_settings());
+        if (!restore_annotation_project_settings(parent, macroWatermark)
+                || !same_annotation_settings(annotation_snapshot(parent), canonical_applied(macro))) {
+            fail(QStringLiteral("single watermark macro project did not roundtrip"));
+            set_annotation_settings(parent, original);
+            return;
+        }
+        const QString macroPng = basePath + QStringLiteral(".macro.png");
+        safe_remove(macroPng);
+        if (!exportFn(macroPng)) {
+            fail(QStringLiteral("macro watermark export failed"));
+            set_annotation_settings(parent, original);
+            return;
+        }
+        if (read_file_bytes(macroPng) == baselineBytes.at(0)) {
+            fail(QStringLiteral("macro watermark did not change output pixels"));
+            set_annotation_settings(parent, original);
+            return;
+        }
+        safe_remove(macroPng);
+        QJsonObject singleMacro = macroWatermark;
+        singleMacro.insert(QStringLiteral("mode"), QStringLiteral("tiled"));
+        if (singleMacro.value(QStringLiteral("output")).isObject()) {
+            QJsonObject output = singleMacro.value(QStringLiteral("output")).toObject();
+            output.insert(QStringLiteral("mode"), QStringLiteral("tiled"));
+            singleMacro.insert(QStringLiteral("output"), output);
+        }
+        set_annotation_settings(parent, default_annotation_settings());
+        if (restore_annotation_project_settings(parent, singleMacro)) {
+            fail(QStringLiteral("tiled watermark macro project was accepted"));
+            set_annotation_settings(parent, original);
+            return;
+        }
+        QJsonObject wrongCase = macroWatermark;
+        if (wrongCase.value(QStringLiteral("output")).isObject()) {
+            QJsonObject output = wrongCase.value(QStringLiteral("output")).toObject();
+            output.insert(QStringLiteral("text"), QStringLiteral("{FILENAME}"));
+            wrongCase.insert(QStringLiteral("output"), output);
+        }
+        set_annotation_settings(parent, default_annotation_settings());
+        if (restore_annotation_project_settings(parent, wrongCase)) {
+            fail(QStringLiteral("wrong-case watermark macro project was accepted"));
+            set_annotation_settings(parent, original);
+            return;
+        }
     }
 
     set_annotation_settings(parent, original);

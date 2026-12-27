@@ -84,7 +84,7 @@ QImage composeOverlays(QWidget* parent, QImage image) {
     if (brush_active(brush)) image = apply_brush_overlay(std::move(image), brush);
     const LabelsSettings labels = labels_snapshot(parent);
     if (labels_active(labels)) image = apply_labels_overlay(std::move(image), labels);
-    const AnnotationSettings annotation = annotation_snapshot(parent);
+    const AnnotationSettings annotation = annotation_resolved_snapshot(parent);
     if (annotation_active(annotation)) image = apply_annotation_overlay(std::move(image), annotation);
     const ScaleBarSettings scalebar = scalebar_snapshot(parent);
     if (scalebar_active(scalebar)) image = apply_scalebar_overlay(std::move(image), scalebar);
