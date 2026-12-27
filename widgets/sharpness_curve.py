@@ -12,8 +12,6 @@ from PyQt6.QtGui import QColor, QPainter, QPen, QPolygonF
 from PyQt6.QtWidgets import QInputDialog, QMenu, QWidget
 
 from locales import trans
-from ui.file_dialogs import FileDialog
-from utils.file_modes import apply_destination_mode
 from utils.settings_store import get_last_dialog_dir, set_last_dialog_dir
 from ui.ui_utils import show_error_box
 
@@ -137,6 +135,7 @@ class SharpnessCurveWidget(QWidget):
     def _export_csv(self) -> None:
         values, rows, sources = self._values, self._rows, self._sources
         cutoff, percent = self._cutoff(), self._threshold_percent
+        from ui.file_dialogs import FileDialog
         default_dir = get_last_dialog_dir() or os.path.expanduser("~")
         path, _ = FileDialog.getSaveFileName(
             self, trans.t("sharpness_export_csv"), os.path.join(default_dir, "sharpness.csv"), trans.t("sharpness_csv_filter"),
@@ -158,6 +157,7 @@ class SharpnessCurveWidget(QWidget):
                 for idx, (row, value) in enumerate(zip(rows, values)):
                     name, frame_id = sources[idx] if sources is not None else ("", "")
                     writer.writerow((row + 1, name, frame_id, value, percent, int(value < cutoff)))
+            from utils.file_modes import apply_destination_mode
             apply_destination_mode(tmp_path, target_path)
             os.replace(tmp_path, target_path)
             tmp_path = None

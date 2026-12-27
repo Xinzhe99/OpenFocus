@@ -11,7 +11,6 @@ from ui._main_hooks import (
     show_warning_box,
 )
 from ui._qt_builders import add_actions
-from ui.file_dialogs import FileDialog
 from utils.settings_store import get_last_dialog_dir, set_last_dialog_dir
 
 
@@ -27,6 +26,7 @@ class ProjectSessionMixin:
             show_warning_box(self, trans.t("msg_error"), trans.t("new_window_launch_failed"))
 
     def open_project_dialog(self) -> None:
+        from ui.file_dialogs import FileDialog
         from utils.project_file import PROJECT_SUFFIX
         if not self._confirm_discard_project_changes("msg_discard_unsaved_project"):
             return
@@ -116,6 +116,7 @@ class ProjectSessionMixin:
         dialog.exec()
 
     def save_project_dialog(self, save_as: bool = False) -> None:
+        from ui.file_dialogs import FileDialog
         from utils.project_file import PROJECT_SUFFIX, save_project, suggest_project_path
         target = getattr(self, "project_path", None)
         if save_as or not target:
@@ -147,6 +148,7 @@ class ProjectSessionMixin:
             show_warning_box(self, trans.t("msg_error"), trans.t("msg_project_save_failed").format(err=err))
 
     def save_template_dialog(self) -> None:
+        from ui.file_dialogs import FileDialog
         from utils.project_file import TEMPLATE_SUFFIX, save_template
         path, _ = FileDialog.getSaveFileName(
             self, trans.t("menu_save_template"), get_last_dialog_dir(), f"OpenFocus Template (*{TEMPLATE_SUFFIX})")
@@ -162,6 +164,7 @@ class ProjectSessionMixin:
             show_warning_box(self, trans.t("msg_error"), str(exc))
 
     def open_template_dialog(self) -> None:
+        from ui.file_dialogs import FileDialog
         from utils.project_file import TEMPLATE_SUFFIX, apply_template, load_template
         path, _ = FileDialog.getOpenFileName(
             self, trans.t("menu_open_template"), get_last_dialog_dir(),

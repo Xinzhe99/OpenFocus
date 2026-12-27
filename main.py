@@ -208,7 +208,7 @@ install_qt_bridges()
 from ui.ui_utils import (  # noqa: E402, F401
     ask_confirmation, show_error_box, show_message_box, show_warning_box, style_message_box,
 )
-from utils import get_default_font, recovery, resource_path  # noqa: E402, F401
+from utils import get_default_font, resource_path  # noqa: E402, F401
 from utils.output_sharpen import DEFAULT_SHARPEN_STRENGTH, validate_sharpen_strength
 from utils.settings_store import (
     bind_magnifier_settings, bind_wipe_divider_settings, get_saved_language,
@@ -944,6 +944,7 @@ class OpenFocus(
         before = watermark.capture_state(self)
         watermark.restore_state(self, saved)
         if watermark.capture_state(self) != before:
+            from utils import recovery
             try:
                 recovery.write_snapshot(self)
             except Exception:

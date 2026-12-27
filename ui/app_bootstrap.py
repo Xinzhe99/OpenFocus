@@ -17,7 +17,6 @@ from ui.qt_runtime import install_qt_bridges
 install_qt_bridges()
 from locales import trans
 from ui._main_hooks import peek_lazy_attr, raise_and_focus, show_warning_box
-from utils import recovery
 from utils.logging_setup import get_logger
 from utils.settings_store import get_settings
 
@@ -198,6 +197,7 @@ def launch_desktop_window(
     shell_request,
 ) -> int:
     """Create and wire the main window, run recovery/startup hooks, and enter the Qt event loop."""
+    from utils import recovery
     log = get_logger("main")
     is_secondary = single_server is None
     set_secondary_instance(is_secondary)
