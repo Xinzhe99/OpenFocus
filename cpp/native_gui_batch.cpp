@@ -20,6 +20,7 @@
 #include <QVBoxLayout>
 
 #include <algorithm>
+#include <cmath>
 #include <cstdint>
 #include <functional>
 #include <limits>
@@ -81,7 +82,8 @@ BatchJob batch_job_snapshot(
     const ScaleBarSettings& scalebar,
     const BrushSettings& brush,
     const QList<int>& excludedFrames,
-    const LabelsSettings& labels) {
+    const LabelsSettings& labels,
+    double outputCalibrationUmPerPixel) {
     BatchJob job;
     job.inputs = inputs;
     job.format = format;
@@ -97,6 +99,9 @@ BatchJob batch_job_snapshot(
     job.scalebar = scalebar;
     job.brush = brush;
     job.labels = labels;
+    job.outputCalibrationUmPerPixel = std::isfinite(outputCalibrationUmPerPixel)
+            && outputCalibrationUmPerPixel >= 1e-4 && outputCalibrationUmPerPixel <= 1e3
+        ? outputCalibrationUmPerPixel : 0.0;
     job.excludedFrames = excludedFrames;
     return job;
 }
@@ -240,6 +245,10 @@ BatchJobState runBatchJob(
         *elapsedMs = timer.elapsed();
         return fail(QString::fromUtf8(of_last_error_message()));
     }
+    if (of_session_set_output_calibration_um(session, job.outputCalibrationUmPerPixel) != OF_STATUS_OK) {
+        *elapsedMs = timer.elapsed();
+        return fail(QString::fromUtf8(of_last_error_message()));
+    }
     if (progress) progress(state.total_frames, state.total_frames, QString("Exporting"));
     const QString absolute = QFileInfo(job.outputPath).absoluteFilePath();
     if (!QDir().mkpath(QFileInfo(absolute).absolutePath())) {
@@ -309,7 +318,8 @@ BatchJobState runBatchJob(
                 apply_annotation_overlay(
                     apply_labels_overlay(apply_brush_overlay(image, job.brush), job.labels),
                     job.annotation),
-                job.scalebar), absolute, outFormat, job.quality)) {
+                job.scalebar), absolute, outFormat, job.quality,
+                job.outputCalibrationUmPerPixel)) {
             *elapsedMs = timer.elapsed();
             return fail(QString("Could not write annotated output image."));
         }

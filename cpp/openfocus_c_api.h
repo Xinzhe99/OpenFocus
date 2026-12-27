@@ -13,7 +13,7 @@
 #include <stdint.h>
 
 #define OF_C_API_VERSION_MAJOR 1
-#define OF_C_API_VERSION_MINOR 8
+#define OF_C_API_VERSION_MINOR 9
 #define OF_C_API_VERSION_PATCH 0
 
 #if defined(_WIN32) || defined(__CYGWIN__)
@@ -708,6 +708,24 @@ OF_API of_status_t of_session_export_output_region_png(
     int32_t width,
     int32_t height,
     const char* output_path
+);
+
+/*
+ * Sets/gets the microscopy output calibration (µm/px) attached to subsequent
+ * native TIFF exports (full and region; additive since C ABI 1.9.0).
+ * 0.0 (the default) disables calibration tags and preserves exact existing
+ * TIFF bytes; positive values must be within 1e-4..1e3 µm/px and are written
+ * as IFD0 ResolutionUnit=3 (cm) with XResolution/YResolution = 1e4 / um_per_px.
+ * PNG and non-TIFF exports are unaffected.
+ */
+OF_API of_status_t of_session_set_output_calibration_um(
+    of_session_t* session,
+    double um_per_px
+);
+
+OF_API of_status_t of_session_get_output_calibration_um(
+    const of_session_t* session,
+    double* out_um_per_px
 );
 
 /*

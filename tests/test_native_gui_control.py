@@ -908,6 +908,151 @@ def test_native_gui_shell_import_direct_forward_and_rejections(tmp_path: Path):
             first.stderr.close()
 
 
+@pytest.mark.skipif(sys.platform != "win32", reason="native control integration is currently validated on Windows")
+def test_native_gui_control_tiff_calibration_export(tmp_path: Path):
+    from utils.scalebar import detect_px_size_um
+
+    executable = _native_executable()
+    uncal_stack = tmp_path / "uncal"
+    cal_stack = tmp_path / "cal"
+    uncal_stack.mkdir()
+    cal_stack.mkdir()
+    yy, xx = np.mgrid[0:48, 0:64]
+    for index in range(2):
+        rgb = np.stack([
+            (60 + xx * 3 + index * 35) % 256,
+            (30 + yy * 5 + index * 25) % 256,
+            (100 + (xx + yy) * 2 + index * 40) % 256,
+        ], axis=-1).astype(np.uint8)
+        tifffile.imwrite(uncal_stack / f"u{index}.tif", rgb, photometric="rgb")
+        tifffile.imwrite(cal_stack / f"c{index}.tif", rgb, photometric="rgb",
+                         resolution=(5000, 1), resolutionunit=3)
+
+    discovery = tmp_path / "control-cal.json"
+    socket_name = f"OpenFocus-control-cal-{os.getpid()}-{uuid.uuid4().hex[:8]}"
+    env = _single_instance_env(executable, tmp_path, discovery)
+    process = subprocess.Popen(
+        [str(executable), "--control", "--socket", socket_name],
+        env=env, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE,
+    )
+    try:
+        payload = _wait_for_discovery(discovery, socket_name, process)
+        call = lambda cmd, **args: require_ok(request(cmd, args or None, timeout=12, discovery=payload))
+
+        def render_to_done() -> None:
+            assert call("render.start")["started"] is True
+            deadline = time.monotonic() + 20
+            while time.monotonic() < deadline:
+                state = call("render.state")
+                if state["state"] in ("done", "cancelled", "error") and not state["busy"]:
+                    assert state["state"] == "done", state
+                    return
+                time.sleep(0.02)
+            raise AssertionError("render timed out")
+
+        def write_project(name: str, root: dict) -> Path:
+            path = tmp_path / name
+            path.write_text(json.dumps(root), encoding="utf-8")
+            return path
+
+        def export_tif(name: str, **extra) -> Path:
+            path = tmp_path / name
+            assert call("output.export", index=0, path=str(path), **extra)["written"] is True
+            return path
+
+        def open_project(path: Path) -> None:
+            assert call("project.open", path=str(path), force=True)["loading"] is True
+
+        # First-frame metadata fallback: no scale-bar calibration, calibrated TIFF source.
+        assert call("stack.load", folder=str(cal_stack))["loading"] is True
+        render_to_done()
+        source_path = export_tif("from_source.tif")
+        assert detect_px_size_um(str(source_path)) == pytest.approx(2.0, rel=1e-5)
+        cal_project = tmp_path / "cal_base.ofproj"
+        assert call("project.save", path=str(cal_project))["saved"] is True
+        cal_root = json.loads(cal_project.read_text(encoding="utf-8"))
+        cal_root["settings"]["scale_bar_enabled"] = False
+        cal_root["settings"]["scale_um_per_px_manual"] = 0.25
+
+        # Disabled scale-bar manual calibration still tags fast/region TIFF exports.
+        manual_root = json.loads(json.dumps(cal_root))
+        manual_root["roi_selection"] = {"active": True, "size": [64, 48], "rect": [4, 5, 20, 18]}
+        open_project(write_project("manual_fast.ofproj", manual_root))
+        render_to_done()
+        fast_path = export_tif("manual_fast.tif")
+        assert detect_px_size_um(str(fast_path)) == pytest.approx(0.25, rel=1e-5)
+        with Image.open(fast_path) as fast_image:
+            assert fast_image.size == (20, 18)
+        fast_png = tmp_path / "manual_fast.png"
+        assert call("output.export", index=0, path=str(fast_png))["written"] is True
+        assert detect_px_size_um(str(fast_png)) is None
+        assert not any(tag in fast_png.read_bytes()[:8] for tag in (b"II*", b"MM"))
+
+        # Overlay-annotated path (enabled label) plus ROI crop carries calibration tags.
+        overlay_root = json.loads(json.dumps(manual_root))
+        overlay_root["labels"] = {"version": 2, "labels_v2": [{
+            "label_id": "cal-label", "enabled": True, "target": "output", "target_stack": 1,
+            "format": "Cal {value}", "starting_value": 3, "interval": 1,
+            "x_location": 3, "y_location": 18, "font_size": 10, "font_family": "Arial",
+            "text": "", "range": "All", "frame_ids": None, "output_id": "",
+            "transparent_bg": False, "bg_color": [10, 20, 30], "font_color": [240, 220, 30],
+            "extract_time_from_filename": True,
+        }]}
+        open_project(write_project("manual_overlay.ofproj", overlay_root))
+        render_to_done()
+        overlay_path = export_tif("manual_overlay.tif")
+        assert detect_px_size_um(str(overlay_path)) == pytest.approx(0.25, rel=1e-5)
+        assert overlay_path.read_bytes() != fast_path.read_bytes()
+        with Image.open(overlay_path) as overlay_image:
+            assert overlay_image.size == (20, 18)
+        assert detect_px_size_um(str(fast_png)) is None
+
+        # Uncalibrated source: disabled calibration preserves exact TIFF bytes/tags.
+        assert call("stack.load", folder=str(uncal_stack))["loading"] is True
+        render_to_done()
+        uncal_project = tmp_path / "uncal_base.ofproj"
+        assert call("project.save", path=str(uncal_project))["saved"] is True
+        uncal_root = json.loads(uncal_project.read_text(encoding="utf-8"))
+        uncal_root["settings"]["scale_bar_enabled"] = False
+        uncal_root["settings"]["scale_um_per_px_manual"] = 0.0
+        uncal_clean = write_project("uncal_clean.ofproj", uncal_root)
+        open_project(uncal_clean)
+        render_to_done()
+        off_tif = export_tif("uncal_off.tif")
+        assert detect_px_size_um(str(off_tif)) is None
+        off_bytes = off_tif.read_bytes()
+        open_project(uncal_clean)
+        render_to_done()
+        off2_path = export_tif("uncal_off2.tif")
+        assert off2_path.read_bytes() == off_bytes
+        assert detect_px_size_um(str(off2_path)) is None
+        on_root = json.loads(json.dumps(uncal_root))
+        on_root["settings"]["scale_um_per_px_manual"] = 0.5
+        open_project(write_project("uncal_on.ofproj", on_root))
+        render_to_done()
+        on_path = export_tif("uncal_on.tif")
+        assert detect_px_size_um(str(on_path)) == pytest.approx(0.5, rel=1e-5)
+        assert on_path.read_bytes() != off_bytes
+        open_project(uncal_clean)
+        render_to_done()
+        off3_path = export_tif("uncal_off3.tif")
+        assert off3_path.read_bytes() == off_bytes
+        assert detect_px_size_um(str(off3_path)) is None
+
+        assert call("app.quit", force=True)["quitting"] is True
+        assert process.wait(timeout=10) == 0
+    finally:
+        if process.poll() is None:
+            process.terminate()
+            try:
+                process.wait(timeout=5)
+            except subprocess.TimeoutExpired:
+                process.kill()
+                process.wait(timeout=5)
+        if process.stderr:
+            process.stderr.close()
+
+
 def test_native_gui_template_smoke_json_is_python_compatible(tmp_path: Path):
     from utils.project_file import load_template
 

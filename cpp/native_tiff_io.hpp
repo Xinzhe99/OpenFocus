@@ -58,7 +58,8 @@ void write_rgb_tiff_atomic(
     uint32_t height,
     uint16_t bits_per_sample,
     const std::string& software_tag = "OpenFocus",
-    size_t row_stride_bytes = 0
+    size_t row_stride_bytes = 0,
+    double calibration_um_per_px = 0.0
 );
 
 // Atomically writes a baseline RGB PNG (8-bit or 16-bit, no filter) to a sibling

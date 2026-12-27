@@ -2161,6 +2161,15 @@ sparse/standard/dense density, modeled on the Python watermark layout. Single
 mode with default angle 0 keeps existing bytes and legacy QSettings defaults;
 font families, custom positions, EXIF macros, copyright prefix/suffix, and
 source/registered scopes remain unsupported and are rejected fail-closed.
+Native TIFF exports carry output microscopy calibration when a positive plausible
+value (1e-4..1e3 µm/px) is known: an enabled or disabled scale-bar calibration
+(manual or filled by **From metadata**) takes precedence, otherwise the first
+frame's TIFF calibration metadata is detected, otherwise no tags are written.
+Tags use IFD0 `ResolutionUnit=3` (cm) with `XResolution`/`YResolution =
+1e4 / µm_per_px`, so Python and the native detector recover the same pixel size.
+Tags apply to selected/all TIFF exports, cropped/region exports, overlay-annotated
+TIFF and batch TIFF jobs; PNG and other formats are unchanged, and a disabled/0
+calibration preserves exact baseline TIFF bytes and tags.
 Native output labels are available from **Render → Labels...** and support the
 bounded output-target subset of Python `labels_v2`: ordered labels with enable,
 literal text or `{value}` (the output value is `starting_value`), output-pixel

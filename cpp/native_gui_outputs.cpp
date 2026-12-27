@@ -754,7 +754,8 @@ bool OutputController::exportEntryImage(const Entry& entry, const QString& path,
         if (error) *error = QStringLiteral("Could not render the full-resolution output image.");
         return false;
     }
-    if (!write_annotated_image(image, path, format, quality)) {
+    if (!write_annotated_image(image, path, format, quality,
+                               session_output_calibration_um(m_session))) {
         if (error) *error = QStringLiteral("Could not write annotated output image.");
         return false;
     }
@@ -814,7 +815,8 @@ bool OutputController::exportAt(int index, const QString& path, int formatIndex,
         return false;
     }
     if (overlaysActive(m_parent) || format == QStringLiteral("tif") || format == QStringLiteral("psd")) {
-        if (!write_annotated_image(image, absolute, format, quality)) {
+        if (!write_annotated_image(image, absolute, format, quality,
+                                   session_output_calibration_um(m_session))) {
             if (error) *error = QStringLiteral("Could not write annotated output image.");
             return false;
         }

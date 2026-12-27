@@ -152,7 +152,7 @@ output record. `output.select` changes the current stored output;
 `output.display` selects and displays an output and returns `{displayed:true}`;
 `output.export` writes the selected or indexed output through the normal
 native writer; active output labels compose before watermark and scale-bar
-overlays, while disabled or empty labels preserve exact baseline bytes. `output.delete` removes the indexed stored output with fallback
+overlays, while disabled or empty labels preserve exact baseline bytes. Native TIFF exports (full/region and overlay/batch writers) also attach IFD0 calibration tags when a positive plausible value is known: scale-bar `scale_um_per_px_manual` (manual/From metadata, including disabled scale bar) takes precedence, else first-frame TIFF metadata, else no tags; PNG/other formats are unchanged and disabled/0 preserves exact TIFF bytes. `output.delete` removes the indexed stored output with fallback
 selection (`min(index, count-2)` after removal) and returns
 `{deleted:true,index}`; native outputs have no protected/exported flag, so
 `force` is accepted as a parity no-op, and deleting the last stored output is

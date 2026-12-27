@@ -55,7 +55,8 @@ bool write_annotated_image(
     const QImage& image,
     const QString& path,
     const QString& format,
-    int quality);
+    int quality,
+    double calibrationUmPerPixel = 0.0);
 QImage session_output_image(
     of_session_t* session,
     int width,

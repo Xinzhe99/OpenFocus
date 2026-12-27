@@ -786,10 +786,13 @@ QPointer<QObject> g_scalebar_controller;
 
 class ScaleBarController final : public QObject {
 public:
-    ScaleBarController(QWidget* parent, std::function<QString()> firstFramePath = {})
-        : QObject(parent), m_parent(parent), m_firstFramePath(std::move(firstFramePath)) {
+    ScaleBarController(QWidget* parent, std::function<QString()> firstFramePath = {},
+                       of_session_t* session = nullptr)
+        : QObject(parent), m_parent(parent), m_firstFramePath(std::move(firstFramePath)),
+          m_session(session) {
         g_scalebar_controller = this;
         apply_to_canvas(m_parent, m_applied);
+        syncCalibration();
     }
 
     ~ScaleBarController() override {
@@ -816,6 +819,7 @@ public:
     void setSettings(const ScaleBarSettings& settings) {
         m_applied = canonical_applied(settings);
         apply_to_canvas(m_parent, m_applied);
+        syncCalibration();
         updateResetAction();
         if (m_dialog && m_dialog->isVisible()) {
             static_cast<ScaleBarDialog*>(m_dialog.data())->syncFrom(m_applied);
@@ -856,7 +860,13 @@ private:
     void commit(const ScaleBarSettings& settings) {
         m_applied = canonical_applied(settings);
         apply_to_canvas(m_parent, m_applied);
+        syncCalibration();
         updateResetAction();
+    }
+
+    void syncCalibration() {
+        const QString first = m_firstFramePath ? m_firstFramePath() : QString();
+        sync_session_output_calibration(m_parent, m_session, first);
     }
 
     void updateResetAction() {
@@ -867,6 +877,7 @@ private:
 
     QWidget* m_parent = nullptr;
     std::function<QString()> m_firstFramePath;
+    of_session_t* m_session = nullptr;
     ScaleBarSettings m_applied;
     QPointer<QDialog> m_dialog;
     QAction* m_resetAction = nullptr;
@@ -882,9 +893,10 @@ ScaleBarController* active_controller(const QWidget* parent) {
 void install_scalebar_controls(
         QWidget* parent,
         QMenu* menu,
-        std::function<QString()> firstFramePath) {
+        std::function<QString()> firstFramePath,
+        of_session_t* session) {
     if (!parent || !menu || !g_scalebar_controller.isNull()) return;
-    auto* controller = new ScaleBarController(parent, std::move(firstFramePath));
+    auto* controller = new ScaleBarController(parent, std::move(firstFramePath), session);
     controller->addToMenu(menu);
 }
 
@@ -907,6 +919,39 @@ bool detect_scalebar_metadata_calibration(
     }
     if (error) *error = QStringLiteral("No calibration metadata found in the first frame.");
     return false;
+}
+
+double resolve_output_calibration_um(const QWidget* parent, const QString& firstFramePath) {
+    const ScaleBarSettings settings = scalebar_snapshot(parent);
+    if (std::isfinite(settings.umPerPixel) && settings.umPerPixel >= 1e-4
+            && settings.umPerPixel <= 1e3) {
+        return settings.umPerPixel;
+    }
+    double detected = 0.0;
+    if (!firstFramePath.trimmed().isEmpty()
+            && detect_scalebar_metadata_calibration(firstFramePath, &detected)
+            && std::isfinite(detected) && detected >= 1e-4 && detected <= 1e3) {
+        return detected;
+    }
+    return 0.0;
+}
+
+void sync_session_output_calibration(
+        const QWidget* parent,
+        of_session_t* session,
+        const QString& firstFramePath) {
+    if (!session) return;
+    of_session_set_output_calibration_um(
+        session, resolve_output_calibration_um(parent, firstFramePath));
+}
+
+double session_output_calibration_um(const of_session_t* session) {
+    double value = 0.0;
+    if (session && of_session_get_output_calibration_um(session, &value) == OF_STATUS_OK
+            && std::isfinite(value) && value >= 1e-4 && value <= 1e3) {
+        return value;
+    }
+    return 0.0;
 }
 
 ScaleBarSettings scalebar_snapshot(const QWidget* parent) {
@@ -1357,6 +1402,149 @@ void run_scalebar_smoke_impl(
     set_scalebar_settings(parent, original);
     set_annotation_settings(parent, originalAnnotation);
     cleanup();
+}
+
+bool run_tiff_calibration_smoke_or_exit(
+        QWidget* parent,
+        const std::function<bool(const QString&)>& exportFn,
+        const QString& basePath,
+        const QStringList& inputs,
+        const std::function<void()>& syncCalibration,
+        of_session_t* session) {
+    const ScaleBarSettings original = scalebar_snapshot(parent);
+    auto cleanup = [&]() {
+        for (const QString& suffix : {QStringLiteral("off.tif"), QStringLiteral("on.tif"),
+                                      QStringLiteral("off2.tif"), QStringLiteral("overlay.tif"),
+                                      QStringLiteral("region.tif"),
+                                      QStringLiteral("batch-direct.tif"),
+                                      QStringLiteral("batch-overlay.tif")}) {
+            QFile::remove(basePath + QLatin1Char('.') + suffix);
+        }
+    };
+    auto fail = [&](const QString& message) {
+        set_scalebar_settings(parent, original);
+        if (syncCalibration) syncCalibration();
+        cleanup();
+        std::fprintf(stderr, "smoke: tiff calibration failed: %s\n", message.toUtf8().constData());
+        QCoreApplication::exit(2);
+        return false;
+    };
+    auto readBytes = [](const QString& path) {
+        QFile file(path);
+        return file.open(QIODevice::ReadOnly) ? file.readAll() : QByteArray();
+    };
+    auto detect = [](const QString& path, double* value) {
+        *value = 0.0;
+        const QByteArray utf8 = QFileInfo(path).absoluteFilePath().toUtf8();
+        return of_detect_tiff_calibration_um(utf8.constData(), value) == OF_STATUS_OK;
+    };
+    auto setCalibration = [&](double umPerPixel, bool enabled) {
+        ScaleBarSettings next = original;
+        next.umPerPixel = umPerPixel;
+        next.enabled = enabled;
+        set_scalebar_settings(parent, next);
+        if (syncCalibration) syncCalibration();
+    };
+    cleanup();
+    if (!inputs.isEmpty() && syncCalibration) syncCalibration();
+
+    setCalibration(0.0, false);
+    const QString offPath = basePath + QStringLiteral(".off.tif");
+    if (!exportFn(offPath)) return fail(QStringLiteral("disabled calibration TIFF export failed"));
+    const QByteArray baselineBytes = readBytes(offPath);
+    double detected = -1.0;
+    if (baselineBytes.isEmpty() || detect(offPath, &detected)) {
+        return fail(QStringLiteral("disabled calibration TIFF unexpectedly contains calibration tags"));
+    }
+
+    setCalibration(0.25, false);
+    const QString onPath = basePath + QStringLiteral(".on.tif");
+    if (!exportFn(onPath)) return fail(QStringLiteral("calibrated TIFF export failed"));
+    const QByteArray onBytes = readBytes(onPath);
+    if (onBytes.isEmpty() || onBytes == baselineBytes
+            || !detect(onPath, &detected) || std::abs(detected - 0.25) > 1e-4) {
+        return fail(QStringLiteral("calibrated TIFF did not roundtrip 0.25 um/px"));
+    }
+    if (!session) return fail(QStringLiteral("session unavailable for TIFF region calibration"));
+    const QString regionPath = basePath + QStringLiteral(".region.tif");
+    const QByteArray regionUtf8 = QFileInfo(regionPath).absoluteFilePath().toUtf8();
+    if (of_session_export_output_region_tiff(session, 0, 0, 8, 8, regionUtf8.constData()) != OF_STATUS_OK
+            || !detect(regionPath, &detected) || std::abs(detected - 0.25) > 1e-4) {
+        return fail(QStringLiteral("calibrated TIFF region export did not roundtrip tags"));
+    }
+    of_tiff_info_t regionInfo{};
+    if (of_inspect_tiff(regionUtf8.constData(), &regionInfo) != OF_STATUS_OK
+            || regionInfo.width != 8u || regionInfo.height != 8u) {
+        return fail(QStringLiteral("calibrated TIFF region dimensions mismatch"));
+    }
+
+    setCalibration(0.0, false);
+    const QString off2Path = basePath + QStringLiteral(".off2.tif");
+    if (!exportFn(off2Path) || readBytes(off2Path) != baselineBytes
+            || detect(off2Path, &detected)) {
+        return fail(QStringLiteral("disabled calibration did not restore exact baseline TIFF bytes"));
+    }
+
+    setCalibration(0.125, true);
+    const QString overlayPath = basePath + QStringLiteral(".overlay.tif");
+    if (!exportFn(overlayPath)) return fail(QStringLiteral("calibrated overlay TIFF export failed"));
+    if (readBytes(overlayPath) == onBytes || !detect(overlayPath, &detected)
+            || std::abs(detected - 0.125) > 1e-4) {
+        return fail(QStringLiteral("calibrated annotated TIFF export did not roundtrip tags"));
+    }
+    set_scalebar_settings(parent, original);
+    if (syncCalibration) syncCalibration();
+
+    if (inputs.isEmpty()) return fail(QStringLiteral("batch calibration smoke requires inputs"));
+    of_fuse_options_t batchFuse{};
+    if (of_fuse_options_init_defaults(&batchFuse) != OF_STATUS_OK) {
+        return fail(QStringLiteral("batch fuse defaults failed"));
+    }
+    auto runBatch = [&](BatchJob job, const QString& path) {
+        job.outputPath = path;
+        int state = -1;
+        BatchWorker worker(QList<BatchJob>() << job);
+        QObject::connect(&worker, &BatchWorker::jobFinished, parent,
+                         [&state](int, int value, const QString&, double) { state = value; });
+        worker.start();
+        QElapsedTimer timer;
+        timer.start();
+        while (worker.isRunning() && timer.elapsed() < 30000) QCoreApplication::processEvents();
+        worker.wait(1000);
+        if (worker.isRunning()) {
+            worker.requestCancel();
+            worker.wait(30000);
+        }
+        QCoreApplication::processEvents();
+        return state == static_cast<int>(BatchJobState::Completed) && QFileInfo::exists(path);
+    };
+    BatchJob directJob = batch_job_snapshot(
+        inputs, 0, 90, false, 0, 0, 0, 0, batchFuse, of_tone_settings_t{},
+        default_annotation_settings(), default_scalebar_settings(), BrushSettings{},
+        QList<int>(), default_labels_settings(), 0.25);
+    const QString batchDirectPath = basePath + QStringLiteral(".batch-direct.tif");
+    if (!same_scalebar_settings(directJob.scalebar, default_scalebar_settings())
+            || !runBatch(directJob, batchDirectPath)
+            || !detect(batchDirectPath, &detected) || std::abs(detected - 0.25) > 1e-4) {
+        return fail(QStringLiteral("batch direct TIFF calibration roundtrip failed"));
+    }
+    ScaleBarSettings batchScale;
+    batchScale.enabled = true;
+    batchScale.umPerPixel = 0.5;
+    BatchJob overlayJob = batch_job_snapshot(
+        inputs, 0, 90, false, 0, 0, 0, 0, batchFuse, of_tone_settings_t{},
+        default_annotation_settings(), batchScale, BrushSettings{},
+        QList<int>(), default_labels_settings(), 0.5);
+    const QString batchOverlayPath = basePath + QStringLiteral(".batch-overlay.tif");
+    if (!runBatch(overlayJob, batchOverlayPath)
+            || !detect(batchOverlayPath, &detected) || std::abs(detected - 0.5) > 1e-4) {
+        return fail(QStringLiteral("batch annotated TIFF calibration roundtrip failed"));
+    }
+
+    set_scalebar_settings(parent, original);
+    if (syncCalibration) syncCalibration();
+    cleanup();
+    return true;
 }
 
 bool run_scalebar_smoke_or_exit(

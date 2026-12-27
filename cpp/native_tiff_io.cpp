@@ -53,11 +53,14 @@ constexpr uint16_t kTagBitsPerSample = 258;
 constexpr uint16_t kTagCompression = 259;
 constexpr uint16_t kTagPhotometric = 262;
 constexpr uint16_t kTagStripOffsets = 273;
+constexpr uint16_t kTagXResolution = 282;
+constexpr uint16_t kTagYResolution = 283;
 constexpr uint16_t kTagOrientation = 274;
 constexpr uint16_t kTagSamplesPerPixel = 277;
 constexpr uint16_t kTagRowsPerStrip = 278;
 constexpr uint16_t kTagStripByteCounts = 279;
 constexpr uint16_t kTagPlanarConfig = 284;
+constexpr uint16_t kTagResolutionUnit = 296;
 constexpr uint16_t kTagSoftware = 305;
 constexpr uint16_t kTagPredictor = 317;
 constexpr uint16_t kTagTileWidth = 322;
@@ -616,7 +619,8 @@ void write_rgb_tiff_atomic(
     uint32_t height,
     uint16_t bits_per_sample,
     const std::string& software_tag,
-    size_t row_stride_bytes
+    size_t row_stride_bytes,
+    double calibration_um_per_px
 ) {
     if (output_path.empty()) {
         throw std::runtime_error("Output TIFF path is empty");
@@ -626,6 +630,22 @@ void write_rgb_tiff_atomic(
     }
     if (bits_per_sample != 8u && bits_per_sample != 16u) {
         throw std::runtime_error("Only 8-bit and 16-bit RGB TIFF output are supported");
+    }
+    const bool write_calibration = std::isfinite(calibration_um_per_px) && calibration_um_per_px > 0.0;
+    if (write_calibration && (calibration_um_per_px < 1e-4 || calibration_um_per_px > 1e3)) {
+        throw std::runtime_error("TIFF calibration must be within 1e-4..1e3 um/px");
+    }
+    uint32_t cal_num = 0u;
+    uint32_t cal_den = 1u;
+    if (write_calibration) {
+        const double xres = 1e4 / calibration_um_per_px;
+        const double den = xres <= 4000.0 ? 1000000.0 : (xres <= 400000.0 ? 10000.0 : 10.0);
+        const double num = std::round(xres * den);
+        if (!std::isfinite(num) || num < 1.0 || num > static_cast<double>(std::numeric_limits<uint32_t>::max())) {
+            throw std::runtime_error("TIFF calibration resolution overflow");
+        }
+        cal_num = static_cast<uint32_t>(num);
+        cal_den = static_cast<uint32_t>(den);
     }
     const uint64_t itemsize = static_cast<uint64_t>(bits_per_sample / 8u);
     const uint64_t row_bytes64 = static_cast<uint64_t>(width) * 3u * itemsize;
@@ -643,18 +663,20 @@ void write_rgb_tiff_atomic(
     std::vector<uint8_t> header;
     header.reserve(512u);
 
-    constexpr uint16_t kNumTags = 12u;
+    const uint16_t kNumTags = write_calibration ? 15u : 12u;
     if (!use_bigtiff) {
         header.push_back(be ? 'M' : 'I');
         header.push_back(be ? 'M' : 'I');
         append_u16_native(header, 42u);
         append_u32_native(header, 8u);  // IFD0 at byte 8
 
-        const uint32_t after_ifd = 8u + 2u + kNumTags * 12u + 4u;
+        const uint32_t after_ifd = 8u + 2u + static_cast<uint32_t>(kNumTags) * 12u + 4u;
         const uint32_t bps_offset = after_ifd;
         const uint32_t sf_offset = bps_offset + 6u;
+        const uint32_t xres_offset = sf_offset + 6u;
+        const uint32_t yres_offset = xres_offset + 8u;
         const bool sw_inline = software_z.size() <= 4u;
-        const uint32_t sw_offset = sf_offset + 6u;
+        const uint32_t sw_offset = write_calibration ? yres_offset + 8u : sf_offset + 6u;
         const uint32_t sw_end = sw_inline ? sw_offset : (sw_offset + static_cast<uint32_t>(software_z.size()));
         const uint32_t pixel_offset = (sw_end + 7u) & ~7u;
 
@@ -668,7 +690,14 @@ void write_rgb_tiff_atomic(
         append_classic_entry(header, kTagSamplesPerPixel, kTypeShort, 1u, 3u);
         append_classic_entry(header, kTagRowsPerStrip, kTypeLong, 1u, height);
         append_classic_entry(header, kTagStripByteCounts, kTypeLong, 1u, static_cast<uint32_t>(pixel_bytes));
+        if (write_calibration) {
+            append_classic_entry(header, kTagXResolution, kTypeRational, 1u, xres_offset);
+            append_classic_entry(header, kTagYResolution, kTypeRational, 1u, yres_offset);
+        }
         append_classic_entry(header, kTagPlanarConfig, kTypeShort, 1u, 1u);
+        if (write_calibration) {
+            append_classic_entry(header, kTagResolutionUnit, kTypeShort, 1u, 3u);
+        }
         if (sw_inline) {
             uint32_t packed = 0u;
             std::memcpy(&packed, software_z.data(), software_z.size());
@@ -687,6 +716,12 @@ void write_rgb_tiff_atomic(
         append_u16_native(header, 1u);
         append_u16_native(header, 1u);
         append_u16_native(header, 1u);
+        if (write_calibration) {
+            append_u32_native(header, cal_num);
+            append_u32_native(header, cal_den);
+            append_u32_native(header, cal_num);
+            append_u32_native(header, cal_den);
+        }
         if (!sw_inline) {
             header.insert(header.end(), software_z.begin(), software_z.end());
         }
@@ -717,7 +752,20 @@ void write_rgb_tiff_atomic(
         append_bigtiff_entry(header, kTagSamplesPerPixel, kTypeShort, 1u, 3u);
         append_bigtiff_entry(header, kTagRowsPerStrip, kTypeLong, 1u, height);
         append_bigtiff_entry(header, kTagStripByteCounts, kTypeLong8, 1u, pixel_bytes);
+        if (write_calibration) {
+            const auto inline_rational = [be](uint32_t num, uint32_t den) -> uint64_t {
+                return be ? ((static_cast<uint64_t>(num) << 32) | den)
+                          : (static_cast<uint64_t>(num) | (static_cast<uint64_t>(den) << 32));
+            };
+            append_bigtiff_entry(header, kTagXResolution, kTypeRational, 1u,
+                                 inline_rational(cal_num, cal_den));
+            append_bigtiff_entry(header, kTagYResolution, kTypeRational, 1u,
+                                 inline_rational(cal_num, cal_den));
+        }
         append_bigtiff_entry(header, kTagPlanarConfig, kTypeShort, 1u, 1u);
+        if (write_calibration) {
+            append_bigtiff_entry(header, kTagResolutionUnit, kTypeShort, 1u, 3u);
+        }
         if (sw_inline) {
             uint64_t packed = 0u;
             std::memcpy(&packed, software_z.data(), software_z.size());

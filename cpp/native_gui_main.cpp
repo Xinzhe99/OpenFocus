@@ -206,7 +206,7 @@ public:
         set_exclude_stack(this, m_stackPaths, excluded);
         if (count > 0) m_stackList->setCurrentRow(first_included_original_index(m_stackPaths, excluded));
         updateWipeLabels();
-        updateBatchUi();
+        updateBatchUi(); sync_session_output_calibration(this, m_session.get(), m_stackPaths.isEmpty() ? QString() : m_stackPaths.first());
         return true;
     }
 
@@ -311,7 +311,7 @@ public:
         }
         of_fuse_options_t opts{};
         if (!captureFuseOptions(&opts)) return false;
-        const of_status_t rc = of_session_start_render(m_session.get(), &opts);
+        sync_session_output_calibration(this, m_session.get(), m_stackPaths.isEmpty() ? QString() : m_stackPaths.first()); const of_status_t rc = of_session_start_render(m_session.get(), &opts);
         if (rc != OF_STATUS_OK) {
             error(QString("Render"), QString::fromUtf8(of_last_error_message()));
             return false;
@@ -769,7 +769,7 @@ public:
         m_align->setCurrentIndex(alignIndex);
         m_exposure->setCurrentIndex(exposureIndex);
         m_threads->setValue(std::clamp(threads, m_threads->minimum(), m_threads->maximum()));
-        set_localized_text(m_statusLabel, QString("Loaded OpenFocus project %1").arg(QFileInfo(path).fileName())); m_projectPath = QFileInfo(path).absoluteFilePath(); m_projectDirty = false;
+        set_localized_text(m_statusLabel, QString("Loaded OpenFocus project %1").arg(QFileInfo(path).fileName())); m_projectPath = QFileInfo(path).absoluteFilePath(); m_projectDirty = false; sync_session_output_calibration(this, m_session.get(), m_stackPaths.isEmpty() ? QString() : m_stackPaths.first());
         return true;
     }
 
@@ -823,7 +823,7 @@ public:
     }
 
     bool exportTo(const QString& path) {
-        if (!m_session || !m_outputReady) return false;
+        if (!m_session || !m_outputReady) return false; sync_session_output_calibration(this, m_session.get(), m_stackPaths.isEmpty() ? QString() : m_stackPaths.first());
         QString exportError;
         if (m_outputs && m_outputs->exportSelected(path, export_format_code(m_format),
                 m_quality ? m_quality->value() : 90, m_cropActive, m_cropX, m_cropY, m_cropW, m_cropH,
@@ -834,12 +834,12 @@ public:
 
     BatchJob makeBatchJob(const QStringList& inputs, const QList<int>& excludedFrames = QList<int>()) const {
         of_fuse_options_t fuse{};
-        captureFuseOptions(&fuse);
+        captureFuseOptions(&fuse); sync_session_output_calibration(this, m_session.get(), m_stackPaths.isEmpty() ? QString() : m_stackPaths.first());
         return batch_job_snapshot(inputs,
             export_format_code(m_format),
             m_quality ? m_quality->value() : 90,
             m_cropActive && m_cropW > 0 && m_cropH > 0,
-            m_cropX, m_cropY, m_cropW, m_cropH, fuse, tone_settings_for_snapshot(m_session.get()), annotation_snapshot(this), scalebar_snapshot(this), brush_snapshot(this), excludedFrames, labels_snapshot(this));
+            m_cropX, m_cropY, m_cropW, m_cropH, fuse, tone_settings_for_snapshot(m_session.get()), annotation_snapshot(this), scalebar_snapshot(this), brush_snapshot(this), excludedFrames, labels_snapshot(this), session_output_calibration_um(m_session.get()));
     }
 
     bool appendBatchInputs(const QStringList& inputs, QString* outError, const QList<int>& excludedFrames = QList<int>()) {
@@ -1305,6 +1305,7 @@ public:
         if (!run_annotation_smoke_or_exit(this, [this](const QString& path) { return exportTo(path); }, QFileInfo(paths.at(0)).absoluteFilePath() + QString(".gui-smoke-annotation"))) return true;
         if (!run_labels_smoke_or_exit(this, [this](const QString& path) { return exportTo(path); }, QFileInfo(paths.at(0)).absoluteFilePath() + QString(".gui-smoke-labels"))) return true;
         if (!run_scalebar_smoke_or_exit(this, [this](const QString& path) { return exportTo(path); }, QFileInfo(paths.at(0)).absoluteFilePath() + QString(".gui-smoke-scalebar"), paths)) return true;
+        if (!run_tiff_calibration_smoke_or_exit(this, [this](const QString& path) { return exportTo(path); }, QFileInfo(paths.at(0)).absoluteFilePath() + QString(".gui-smoke-tiff-cal"), paths, [this]() { sync_session_output_calibration(this, m_session.get(), m_stackPaths.isEmpty() ? QString() : m_stackPaths.first()); }, m_session.get())) return true;
         if (!run_brush_smoke_or_exit(this, [this](const QString& path) { return exportTo(path); }, QFileInfo(paths.at(0)).absoluteFilePath() + QString(".gui-smoke-brush"), paths)) return true;
         if (!run_psd_smoke_or_exit(this, m_format, 5, [this](const QString& path) { return exportTo(path); }, QFileInfo(paths.at(0)).absoluteFilePath() + QStringLiteral(".gui-smoke-psd"))) { std::fprintf(stderr, "smoke: psd export failed\n"); QCoreApplication::exit(2); return true; }
         QString projectPath = QFileInfo(paths.at(0)).absoluteFilePath() + ".gui-smoke.ofproj";
@@ -1397,7 +1398,7 @@ public:
         if (!run_template_smoke_or_exit(TemplateControls{m_method, m_radius, m_feather, m_smoothing, m_align, m_exposure, m_threads, m_renderSettings}, QFileInfo(paths.at(0)).absoluteFilePath() + QString(".gui-smoke-template"))) return true;
         if (!run_theme_smoke_or_exit(this, QFileInfo(paths.at(0)).absoluteFilePath() + QString(".gui-smoke-theme.ini"))) return true;
         if (!run_raster_smoke_or_exit(this, QFileInfo(paths.at(0)).absoluteFilePath() + QString(".gui-smoke-raster"), [this](const QStringList& p, const QList<int>& e) { return openPaths(p, e, false); }, [this]() { if (!startRender()) return false; of_session_render_state_t s{}; if (of_session_wait_render(m_session.get(), -1, &s) != OF_STATUS_OK || s.state != OF_SESSION_STATE_COMPLETED) return false; pollState(); return true; }, [this](const QString& p) { return exportTo(p); })) return true;
-        std::printf("native-gui smoke ok frames=%d source=%u rgba=%u export=ok export_png=ok export_qt=ok project=ok render=ok crop=ok reset=ok batch=ok watch=ok depth=ok profiles=ok tone=ok i18n=ok annotation=ok annotation_tile=ok labels=ok theme=ok exclude=ok scalebar=ok scalebar_meta=ok outputs=ok psd=ok template=ok raster=ok brush=ok%s\n",
+        std::printf("native-gui smoke ok frames=%d source=%u rgba=%u export=ok export_png=ok export_qt=ok project=ok render=ok crop=ok reset=ok batch=ok watch=ok depth=ok profiles=ok tone=ok i18n=ok annotation=ok annotation_tile=ok labels=ok theme=ok exclude=ok scalebar=ok scalebar_meta=ok tiff_cal=ok outputs=ok psd=ok template=ok raster=ok brush=ok%s\n",
                     static_cast<int>(state.total_frames),
                     static_cast<unsigned>(sourceChecksum),
                     static_cast<unsigned>(checksum),
@@ -1529,7 +1530,7 @@ private:
             settings.value(QString("native-gui/format"), 0).toInt(), 0, m_format->count() - 1));
         m_quality->setValue(std::clamp(
             settings.value(QString("native-gui/quality"), 90).toInt(), 1, 100));
-        restore_tone_preference(m_session.get(), settings.value(QString("native-gui/tones")).toString()); restore_annotation_preference(this, settings.value(QString("native-gui/annotation")).toString()); restore_scalebar_preference(this, settings.value(QString("native-gui/scalebar")).toString()); restore_brush_preference(this, settings.value(QString("native-gui/brush")).toString()); restore_labels_preference(this, settings.value(QString("native-gui/labels")).toString()); load_render_settings(m_renderSettings, settings);
+        restore_tone_preference(m_session.get(), settings.value(QString("native-gui/tones")).toString()); restore_annotation_preference(this, settings.value(QString("native-gui/annotation")).toString()); restore_scalebar_preference(this, settings.value(QString("native-gui/scalebar")).toString()); restore_brush_preference(this, settings.value(QString("native-gui/brush")).toString()); restore_labels_preference(this, settings.value(QString("native-gui/labels")).toString()); load_render_settings(m_renderSettings, settings); sync_session_output_calibration(this, m_session.get(), m_stackPaths.isEmpty() ? QString() : m_stackPaths.first());
         m_lastOpenDir = settings.value(QString("ui/last_stack_folder"), QString()).toString();
         if (m_lastOpenDir.isEmpty()) m_lastOpenDir = QDir::homePath();
         m_lastSaveDir = settings.value(QString("ui/last_image_save_dir"), QString()).toString();
@@ -1824,7 +1825,7 @@ private:
         QAction* batchAction = new QAction(QString("Batch / &Watch Queue..."), this);
         connect(batchAction, &QAction::triggered, this, [this]() { openBatchDialog(); });
         renderMenu->addAction(batchAction);
-        install_tone_controls(m_session.get(), this, renderMenu); install_annotation_controls(this, renderMenu); install_labels_controls(this, renderMenu); install_scalebar_controls(this, renderMenu, [this]() { return m_stackPaths.isEmpty() ? QString() : m_stackPaths.first(); }); install_brush_controls(this, renderMenu); m_outputs->addToMenu(renderMenu);
+        install_tone_controls(m_session.get(), this, renderMenu); install_annotation_controls(this, renderMenu); install_labels_controls(this, renderMenu); install_scalebar_controls(this, renderMenu, [this]() { return m_stackPaths.isEmpty() ? QString() : m_stackPaths.first(); }, m_session.get()); install_brush_controls(this, renderMenu); m_outputs->addToMenu(renderMenu);
 
         QShortcut* openKeys = new QShortcut(QKeySequence("Ctrl+O"), this);
         connect(openKeys, &QShortcut::activated, this, [this]() { openFiles(); });
