@@ -63,12 +63,13 @@ constexpr double kMinAnnotationAngle = -60.0;
 constexpr double kMaxAnnotationAngle = 60.0;
 constexpr int kMaxAnnotationCells = 8000;
 constexpr int kMaxAnnotationUndo = 64;
+constexpr int kMaxAnnotationFontFamily = 256;
 
 const QStringList& annotation_positions() {
     static const QStringList positions = {
         QStringLiteral("bottom_right"), QStringLiteral("bottom_left"),
         QStringLiteral("top_right"), QStringLiteral("top_left"),
-        QStringLiteral("center"),
+        QStringLiteral("center"), QStringLiteral("custom"),
     };
     return positions;
 }
@@ -104,6 +105,29 @@ bool has_control_chars(const QString& text) {
         }
     }
     return false;
+}
+
+bool valid_font_family(const QString& family) {
+    return family.size() <= kMaxAnnotationFontFamily && !has_control_chars(family);
+}
+
+bool allowed_style_key(const QString& key) {
+    static const QStringList keys = {
+        QStringLiteral("text"), QStringLiteral("font_family"),
+        QStringLiteral("size_percent"), QStringLiteral("opacity"),
+        QStringLiteral("color"), QStringLiteral("angle"), QStringLiteral("density"),
+        QStringLiteral("copyright_enabled"), QStringLiteral("copyright_position"),
+        QStringLiteral("mode"), QStringLiteral("position"),
+        QStringLiteral("custom_x"), QStringLiteral("custom_y"),
+    };
+    return keys.contains(key);
+}
+
+bool allowed_watermark_key(const QString& key) {
+    return allowed_style_key(key) || key == QStringLiteral("enabled")
+        || key == QStringLiteral("targets") || key == QStringLiteral("source")
+        || key == QStringLiteral("registered") || key == QStringLiteral("output")
+        || key == QStringLiteral("outputs");
 }
 
 bool has_exif_macro(const QString& text) {
@@ -154,7 +178,7 @@ void apply_to_canvas(QWidget* parent, const AnnotationSettings& settings) {
 QJsonObject style_to_project_json(const AnnotationSettings& settings) {
     QJsonObject style;
     style.insert(QStringLiteral("text"), settings.text);
-    style.insert(QStringLiteral("font_family"), QString());
+    style.insert(QStringLiteral("font_family"), settings.fontFamily);
     style.insert(QStringLiteral("size_percent"), settings.sizePercent);
     style.insert(QStringLiteral("opacity"), settings.opacity);
     style.insert(QStringLiteral("color"), settings.color);
@@ -164,8 +188,8 @@ QJsonObject style_to_project_json(const AnnotationSettings& settings) {
     style.insert(QStringLiteral("copyright_position"), QStringLiteral("prefix"));
     style.insert(QStringLiteral("mode"), settings.mode);
     style.insert(QStringLiteral("position"), settings.position);
-    style.insert(QStringLiteral("custom_x"), 0.95);
-    style.insert(QStringLiteral("custom_y"), 0.95);
+    style.insert(QStringLiteral("custom_x"), settings.customX);
+    style.insert(QStringLiteral("custom_y"), settings.customY);
     return style;
 }
 
@@ -180,6 +204,9 @@ QJsonObject preference_to_json(const AnnotationSettings& settings) {
     object.insert(QStringLiteral("mode"), settings.mode);
     object.insert(QStringLiteral("angle"), settings.angle);
     object.insert(QStringLiteral("density"), settings.density);
+    object.insert(QStringLiteral("font_family"), settings.fontFamily);
+    object.insert(QStringLiteral("custom_x"), settings.customX);
+    object.insert(QStringLiteral("custom_y"), settings.customY);
     return object;
 }
 
@@ -231,12 +258,36 @@ AnnotationSettings preference_from_json(const QJsonObject& object, bool* valid) 
         }
         out.density = object.value(QStringLiteral("density")).toString();
     }
+    if (object.contains(QStringLiteral("font_family"))) {
+        const QJsonValue value = object.value(QStringLiteral("font_family"));
+        if (!value.isString() && !value.isNull()) return default_annotation_settings();
+        out.fontFamily = value.isString() ? value.toString().trimmed() : QString();
+        if (!valid_font_family(out.fontFamily)) return default_annotation_settings();
+    }
+    if (object.contains(QStringLiteral("custom_x"))) {
+        if (!parse_double_value(object.value(QStringLiteral("custom_x")), &out.customX)
+                || out.customX < 0.0 || out.customX > 1.0) {
+            return default_annotation_settings();
+        }
+    }
+    if (object.contains(QStringLiteral("custom_y"))) {
+        if (!parse_double_value(object.value(QStringLiteral("custom_y")), &out.customY)
+                || out.customY < 0.0 || out.customY > 1.0) {
+            return default_annotation_settings();
+        }
+    }
     if (valid) *valid = true;
     return out;
 }
 
 bool parse_active_style(const QJsonObject& style, AnnotationSettings* out, bool* unsupported) {
     if (unsupported) *unsupported = false;
+    for (auto it = style.begin(); it != style.end(); ++it) {
+        if (!allowed_style_key(it.key())) {
+            if (unsupported) *unsupported = true;
+            return false;
+        }
+    }
     AnnotationSettings parsed = default_annotation_settings();
     parsed.enabled = true;
     const QJsonValue textValue = style.value(QStringLiteral("text"));
@@ -254,15 +305,11 @@ bool parse_active_style(const QJsonObject& style, AnnotationSettings* out, bool*
         if (unsupported) *unsupported = true;
         return false;
     }
-    const QString fontFamily = style.value(QStringLiteral("font_family")).toString();
-    if (!fontFamily.isEmpty()) {
-        if (unsupported) *unsupported = true;
-        return false;
-    }
-    if (style.contains(QStringLiteral("font_family"))
-            && !style.value(QStringLiteral("font_family")).isString()
-            && !style.value(QStringLiteral("font_family")).isNull()) {
-        return false;
+    if (style.contains(QStringLiteral("font_family"))) {
+        const QJsonValue fontValue = style.value(QStringLiteral("font_family"));
+        if (!fontValue.isString() && !fontValue.isNull()) return false;
+        parsed.fontFamily = fontValue.isString() ? fontValue.toString().trimmed() : QString();
+        if (!valid_font_family(parsed.fontFamily)) return false;
     }
     if (style.value(QStringLiteral("copyright_enabled")).toBool(false)) {
         if (unsupported) *unsupported = true;
@@ -280,18 +327,14 @@ bool parse_active_style(const QJsonObject& style, AnnotationSettings* out, bool*
         }
     }
     if (style.contains(QStringLiteral("custom_x"))) {
-        double customX = 0.95;
-        if (!parse_double_value(style.value(QStringLiteral("custom_x")), &customX)) return false;
-        if (std::fabs(customX - 0.95) > 1e-9) {
-            if (unsupported) *unsupported = true;
+        if (!parse_double_value(style.value(QStringLiteral("custom_x")), &parsed.customX)
+                || parsed.customX < 0.0 || parsed.customX > 1.0) {
             return false;
         }
     }
     if (style.contains(QStringLiteral("custom_y"))) {
-        double customY = 0.95;
-        if (!parse_double_value(style.value(QStringLiteral("custom_y")), &customY)) return false;
-        if (std::fabs(customY - 0.95) > 1e-9) {
-            if (unsupported) *unsupported = true;
+        if (!parse_double_value(style.value(QStringLiteral("custom_y")), &parsed.customY)
+                || parsed.customY < 0.0 || parsed.customY > 1.0) {
             return false;
         }
     }
@@ -307,6 +350,9 @@ bool parse_active_style(const QJsonObject& style, AnnotationSettings* out, bool*
         if (!valid_density(parsed.density)) return false;
     } else {
         parsed.density = QStringLiteral("standard");
+    }
+    if (style.contains(QStringLiteral("position")) && !style.value(QStringLiteral("position")).isString()) {
+        return false;
     }
     parsed.position = style.value(QStringLiteral("position")).toString(parsed.position);
     if (!valid_position(parsed.position)) {
@@ -335,6 +381,12 @@ bool parse_watermark_project(const QJsonObject& watermark, AnnotationSettings* o
     if (watermark.isEmpty()) {
         *out = default_annotation_settings();
         return true;
+    }
+    for (auto it = watermark.begin(); it != watermark.end(); ++it) {
+        if (!allowed_watermark_key(it.key())) {
+            if (unsupported) *unsupported = true;
+            return false;
+        }
     }
     const QJsonValue sourceValue = watermark.value(QStringLiteral("source"));
     if (sourceValue.isObject()) {
@@ -390,7 +442,14 @@ bool parse_watermark_project(const QJsonObject& watermark, AnnotationSettings* o
         active = true;
     }
     if (active) {
-        const QJsonObject style = hasOutputObject ? outputObject : watermark;
+        QJsonObject style = hasOutputObject ? outputObject : watermark;
+        if (!hasOutputObject) {
+            QJsonObject rootStyle;
+            for (auto it = watermark.begin(); it != watermark.end(); ++it) {
+                if (allowed_style_key(it.key())) rootStyle.insert(it.key(), it.value());
+            }
+            style = rootStyle;
+        }
         AnnotationSettings parsed;
         if (!parse_active_style(style, &parsed, unsupported)) return false;
         *out = canonical_applied(parsed);
@@ -401,8 +460,29 @@ bool parse_watermark_project(const QJsonObject& watermark, AnnotationSettings* o
     draft.text = watermark.value(QStringLiteral("text")).toString();
     if (draft.text.size() > kMaxAnnotationText) draft.text = draft.text.left(kMaxAnnotationText);
     if (has_control_chars(draft.text) || has_exif_macro(draft.text)) draft.text.clear();
-    draft.position = watermark.value(QStringLiteral("position")).toString(draft.position);
-    if (!valid_position(draft.position)) draft.position = QStringLiteral("bottom_right");
+    if (watermark.contains(QStringLiteral("position"))) {
+        if (!watermark.value(QStringLiteral("position")).isString()) return false;
+        draft.position = watermark.value(QStringLiteral("position")).toString();
+        if (!valid_position(draft.position)) return false;
+    }
+    if (watermark.contains(QStringLiteral("font_family"))) {
+        const QJsonValue value = watermark.value(QStringLiteral("font_family"));
+        if (!value.isString() && !value.isNull()) return false;
+        draft.fontFamily = value.isString() ? value.toString().trimmed() : QString();
+        if (!valid_font_family(draft.fontFamily)) return false;
+    }
+    if (watermark.contains(QStringLiteral("custom_x"))) {
+        if (!parse_double_value(watermark.value(QStringLiteral("custom_x")), &draft.customX)
+                || draft.customX < 0.0 || draft.customX > 1.0) {
+            return false;
+        }
+    }
+    if (watermark.contains(QStringLiteral("custom_y"))) {
+        if (!parse_double_value(watermark.value(QStringLiteral("custom_y")), &draft.customY)
+                || draft.customY < 0.0 || draft.customY > 1.0) {
+            return false;
+        }
+    }
     draft.color = watermark.value(QStringLiteral("color")).toString(draft.color);
     if (!valid_color(draft.color)) draft.color = QStringLiteral("white");
     if (watermark.contains(QStringLiteral("mode"))) {
@@ -432,7 +512,8 @@ bool parse_watermark_project(const QJsonObject& watermark, AnnotationSettings* o
 }
 
 QPointF annotation_position_for(const QRectF& bounds, const QString& position,
-                                const QRectF& targetRect) {
+                                const QRectF& targetRect,
+                                double customX = 0.95, double customY = 0.95) {
     const double width = targetRect.width();
     const double height = targetRect.height();
     const double margin = std::max(8.0, std::round(std::min(width, height) * 0.03));
@@ -452,6 +533,9 @@ QPointF annotation_position_for(const QRectF& bounds, const QString& position,
     } else if (position == QStringLiteral("center")) {
         left = maxLeft / 2.0;
         top = maxTop / 2.0;
+    } else if (position == QStringLiteral("custom")) {
+        left = customX * maxLeft;
+        top = customY * maxTop;
     } else {
         left = width - margin - bounds.width();
         top = height - margin - bounds.height();
@@ -491,13 +575,20 @@ AnnotationSettings normalized_annotation_settings(const AnnotationSettings& sett
     out.opacity = std::clamp(out.opacity, kMinAnnotationOpacity, kMaxAnnotationOpacity);
     out.sizePercent = std::clamp(out.sizePercent, kMinAnnotationSize, kMaxAnnotationSize);
     out.angle = std::clamp(out.angle, kMinAnnotationAngle, kMaxAnnotationAngle);
+    out.fontFamily = out.fontFamily.trimmed();
+    if (!valid_font_family(out.fontFamily)) out.fontFamily.clear();
+    if (!std::isfinite(out.customX)) out.customX = 0.95;
+    if (!std::isfinite(out.customY)) out.customY = 0.95;
+    out.customX = std::clamp(out.customX, 0.0, 1.0);
+    out.customY = std::clamp(out.customY, 0.0, 1.0);
     return out;
 }
 
 bool same_annotation_settings(const AnnotationSettings& a, const AnnotationSettings& b) {
     return a.enabled == b.enabled && a.text == b.text && a.position == b.position
         && a.opacity == b.opacity && a.sizePercent == b.sizePercent && a.color == b.color
-        && a.mode == b.mode && a.angle == b.angle && a.density == b.density;
+        && a.mode == b.mode && a.angle == b.angle && a.density == b.density
+        && a.fontFamily == b.fontFamily && a.customX == b.customX && a.customY == b.customY;
 }
 
 bool annotation_active(const AnnotationSettings& settings) {
@@ -505,7 +596,10 @@ bool annotation_active(const AnnotationSettings& settings) {
         && valid_position(settings.position) && valid_color(settings.color)
         && valid_mode(settings.mode) && valid_density(settings.density)
         && std::isfinite(settings.angle) && settings.angle >= kMinAnnotationAngle
-        && settings.angle <= kMaxAnnotationAngle;
+        && settings.angle <= kMaxAnnotationAngle
+        && valid_font_family(settings.fontFamily)
+        && std::isfinite(settings.customX) && settings.customX >= 0.0 && settings.customX <= 1.0
+        && std::isfinite(settings.customY) && settings.customY >= 0.0 && settings.customY <= 1.0;
 }
 
 void paint_annotation_overlay(
@@ -519,6 +613,7 @@ void paint_annotation_overlay(
     const double minEdge = std::min(targetRect.width(), targetRect.height());
     const int fontPx = std::max(6, static_cast<int>(std::round(minEdge * cfg.sizePercent / 100.0)));
     QFont font;
+    if (!cfg.fontFamily.isEmpty()) font.setFamily(cfg.fontFamily);
     font.setPixelSize(fontPx);
     font.setStyleStrategy(QFont::PreferAntialias);
     QPainterPath path;
@@ -538,7 +633,8 @@ void paint_annotation_overlay(
     painter.setPen(edgePen);
     if (cfg.mode == QStringLiteral("single") && cfg.angle == 0.0) {
         // Legacy single-position path: keep the exact prior geometry/bytes.
-        const QPointF topLeft = annotation_position_for(bounds, cfg.position, targetRect);
+        const QPointF topLeft = annotation_position_for(
+            bounds, cfg.position, targetRect, cfg.customX, cfg.customY);
         const QPainterPath placed = path.translated(
             targetRect.left() + topLeft.x() - bounds.left(),
             targetRect.top() + topLeft.y() - bounds.top());
@@ -572,7 +668,8 @@ void paint_annotation_overlay(
         painter.drawPath(placed);
     };
     if (cfg.mode == QStringLiteral("single")) {
-        const QPointF topLeft = annotation_position_for(stampBounds, cfg.position, targetRect);
+        const QPointF topLeft = annotation_position_for(
+            stampBounds, cfg.position, targetRect, cfg.customX, cfg.customY);
         drawStamp(QPointF(targetRect.left() + topLeft.x(), targetRect.top() + topLeft.y()));
         painter.restore();
         return;
@@ -756,6 +853,13 @@ public:
         m_text->setPlaceholderText(QStringLiteral("Watermark text"));
         m_text->setObjectName(QStringLiteral("annotationText"));
         form->addRow(QStringLiteral("Text"), m_text);
+        m_fontFamily = new QLineEdit(this);
+        m_fontFamily->setMaxLength(kMaxAnnotationFontFamily);
+        m_fontFamily->setPlaceholderText(QStringLiteral("Qt default"));
+        m_fontFamily->setToolTip(QStringLiteral(
+            "Optional font family; empty uses the Qt default font with fallback."));
+        m_fontFamily->setObjectName(QStringLiteral("annotationFontFamily"));
+        form->addRow(QStringLiteral("Font family"), m_fontFamily);
         m_position = new QComboBox(this);
         m_position->setObjectName(QStringLiteral("annotationPosition"));
         const struct {
@@ -767,11 +871,30 @@ public:
             {"top_right", "Top Right"},
             {"top_left", "Top Left"},
             {"center", "Center"},
+            {"custom", "Custom"},
         };
         for (const auto& item : positions) {
             m_position->addItem(QString::fromUtf8(item.label), QString::fromLatin1(item.key));
         }
         form->addRow(QStringLiteral("Position"), m_position);
+        m_customX = new QDoubleSpinBox(this);
+        m_customX->setRange(0.0, 1.0);
+        m_customX->setDecimals(2);
+        m_customX->setSingleStep(0.05);
+        m_customX->setKeyboardTracking(false);
+        m_customX->setToolTip(QStringLiteral(
+            "Custom single-mode horizontal position: 0 is left, 1 is right."));
+        m_customX->setObjectName(QStringLiteral("annotationCustomX"));
+        form->addRow(QStringLiteral("Custom X"), m_customX);
+        m_customY = new QDoubleSpinBox(this);
+        m_customY->setRange(0.0, 1.0);
+        m_customY->setDecimals(2);
+        m_customY->setSingleStep(0.05);
+        m_customY->setKeyboardTracking(false);
+        m_customY->setToolTip(QStringLiteral(
+            "Custom single-mode vertical position: 0 is top, 1 is bottom."));
+        m_customY->setObjectName(QStringLiteral("annotationCustomY"));
+        form->addRow(QStringLiteral("Custom Y"), m_customY);
         m_mode = new QComboBox(this);
         m_mode->setObjectName(QStringLiteral("annotationMode"));
         m_mode->addItem(QStringLiteral("Single"), QStringLiteral("single"));
@@ -844,8 +967,13 @@ public:
         layout->addLayout(buttons);
         connect(m_enabled, &QCheckBox::toggled, this, [this](bool) { previewChanged(); });
         connect(m_text, &QLineEdit::textChanged, this, [this](const QString&) { previewChanged(); });
+        connect(m_fontFamily, &QLineEdit::textChanged, this, [this](const QString&) { previewChanged(); });
         connect(m_position, QOverload<int>::of(&QComboBox::currentIndexChanged), this,
                 [this](int) { previewChanged(); });
+        connect(m_customX, QOverload<double>::of(&QDoubleSpinBox::valueChanged), this,
+                [this](double) { previewChanged(); });
+        connect(m_customY, QOverload<double>::of(&QDoubleSpinBox::valueChanged), this,
+                [this](double) { previewChanged(); });
         connect(m_mode, QOverload<int>::of(&QComboBox::currentIndexChanged), this,
                 [this](int) { previewChanged(); });
         connect(m_density, QOverload<int>::of(&QComboBox::currentIndexChanged), this,
@@ -870,6 +998,7 @@ public:
         const AnnotationSettings cfg = normalized_annotation_settings(applied);
         m_enabled->setChecked(cfg.enabled);
         m_text->setText(cfg.text);
+        m_fontFamily->setText(cfg.fontFamily);
         const int positionIndex = m_position->findData(cfg.position);
         m_position->setCurrentIndex(positionIndex >= 0 ? positionIndex : 0);
         const int modeIndex = m_mode->findData(cfg.mode);
@@ -879,8 +1008,11 @@ public:
         m_angle->setValue(cfg.angle);
         m_opacity->setValue(std::round(cfg.opacity * 100.0));
         m_size->setValue(cfg.sizePercent);
+        m_customX->setValue(cfg.customX);
+        m_customY->setValue(cfg.customY);
         const int colorIndex = m_color->findData(cfg.color);
         m_color->setCurrentIndex(colorIndex >= 0 ? colorIndex : 0);
+        updateCustomFields();
         m_syncing = false;
         m_pending = cfg;
         m_baseline = cfg;
@@ -903,6 +1035,9 @@ private:
         AnnotationSettings out;
         out.enabled = m_enabled->isChecked();
         out.text = m_text->text();
+        out.fontFamily = m_fontFamily->text();
+        out.customX = m_customX->value();
+        out.customY = m_customY->value();
         out.position = m_position->currentData().toString();
         out.opacity = m_opacity->value() / 100.0;
         out.sizePercent = m_size->value();
@@ -917,6 +1052,7 @@ private:
         const AnnotationSettings cfg = normalized_annotation_settings(settings);
         m_enabled->setChecked(cfg.enabled);
         m_text->setText(cfg.text);
+        m_fontFamily->setText(cfg.fontFamily);
         const int positionIndex = m_position->findData(cfg.position);
         m_position->setCurrentIndex(positionIndex >= 0 ? positionIndex : 0);
         const int modeIndex = m_mode->findData(cfg.mode);
@@ -926,8 +1062,17 @@ private:
         m_angle->setValue(cfg.angle);
         m_opacity->setValue(std::round(cfg.opacity * 100.0));
         m_size->setValue(cfg.sizePercent);
+        m_customX->setValue(cfg.customX);
+        m_customY->setValue(cfg.customY);
         const int colorIndex = m_color->findData(cfg.color);
         m_color->setCurrentIndex(colorIndex >= 0 ? colorIndex : 0);
+        updateCustomFields();
+    }
+
+    void updateCustomFields() {
+        const bool custom = m_position->currentData().toString() == QStringLiteral("custom");
+        m_customX->setEnabled(custom);
+        m_customY->setEnabled(custom);
     }
 
     void pushHistory(const AnnotationSettings& value) {
@@ -937,6 +1082,7 @@ private:
 
     void previewChanged() {
         if (m_syncing) return;
+        updateCustomFields();
         const AnnotationSettings next = controlsValue();
         if (same_annotation_settings(next, m_pending)) return;
         pushHistory(m_pending);
@@ -990,7 +1136,10 @@ private:
     ApplyCallback m_applyCallback;
     QCheckBox* m_enabled = nullptr;
     QLineEdit* m_text = nullptr;
+    QLineEdit* m_fontFamily = nullptr;
     QComboBox* m_position = nullptr;
+    QDoubleSpinBox* m_customX = nullptr;
+    QDoubleSpinBox* m_customY = nullptr;
     QComboBox* m_mode = nullptr;
     QComboBox* m_density = nullptr;
     QDoubleSpinBox* m_angle = nullptr;
@@ -1323,7 +1472,9 @@ void run_annotation_smoke_impl(
         const AnnotationSettings restored = annotation_snapshot(parent);
         if (!restored.enabled || restored.text != QStringLiteral("Legacy")
                 || restored.mode != QStringLiteral("single") || restored.angle != 0.0
-                || restored.density != QStringLiteral("standard")) {
+                || restored.density != QStringLiteral("standard")
+                || !restored.fontFamily.isEmpty()
+                || restored.customX != 0.95 || restored.customY != 0.95) {
             fail(QStringLiteral("legacy QSettings annotation defaults were not preserved"));
             set_annotation_settings(parent, original);
             return;
@@ -1347,6 +1498,78 @@ void run_annotation_smoke_impl(
         set_annotation_settings(parent, original);
         return;
     }
+
+    AnnotationSettings custom = test;
+    custom.position = QStringLiteral("custom");
+    custom.customX = 0.20;
+    custom.customY = 0.35;
+    custom.fontFamily = QStringLiteral("DejaVu Sans");
+    set_annotation_settings(parent, custom);
+    if (!same_annotation_settings(annotation_snapshot(parent), canonical_applied(custom))) {
+        fail(QStringLiteral("custom watermark settings did not roundtrip"));
+        set_annotation_settings(parent, original);
+        return;
+    }
+    const QString customPng = basePath + QStringLiteral(".custom.png");
+    safe_remove(customPng);
+    if (!exportFn(customPng)) {
+        fail(QStringLiteral("custom watermark export failed"));
+        set_annotation_settings(parent, original);
+        return;
+    }
+    {
+        const QImage baseOn = QImageReader(basePath + QStringLiteral(".on.png")).read();
+        const QImage customImage = QImageReader(customPng).read();
+        if (baseOn.isNull() || customImage.isNull() || !image_differs(baseOn, customImage)) {
+            fail(QStringLiteral("custom watermark position did not move pixels"));
+            set_annotation_settings(parent, original);
+            return;
+        }
+    }
+    {
+        QSettings settings(iniPath, QSettings::IniFormat);
+        settings.setValue(QStringLiteral("native-gui/annotation"), annotation_preference_string(parent));
+        settings.sync();
+    }
+    {
+        QSettings settings(iniPath, QSettings::IniFormat);
+        set_annotation_settings(parent, default_annotation_settings());
+        restore_annotation_preference(parent, settings.value(QStringLiteral("native-gui/annotation")).toString());
+        if (!same_annotation_settings(annotation_snapshot(parent), canonical_applied(custom))) {
+            fail(QStringLiteral("custom annotation preference did not roundtrip through QSettings"));
+            QFile::remove(iniPath);
+            set_annotation_settings(parent, original);
+            return;
+        }
+    }
+    QFile::remove(iniPath);
+    store_annotation_project_settings(parent, &projectSettings);
+    const QJsonObject customWatermark = projectSettings.value(QStringLiteral("watermark")).toObject();
+    const QJsonObject customStyle = customWatermark.value(QStringLiteral("output")).toObject();
+    if (customStyle.value(QStringLiteral("font_family")).toString() != QStringLiteral("DejaVu Sans")
+            || customStyle.value(QStringLiteral("position")).toString() != QStringLiteral("custom")
+            || std::fabs(customStyle.value(QStringLiteral("custom_x")).toDouble() - 0.20) > 1e-9
+            || std::fabs(customStyle.value(QStringLiteral("custom_y")).toDouble() - 0.35) > 1e-9) {
+        fail(QStringLiteral("custom watermark project fields did not serialize"));
+        set_annotation_settings(parent, original);
+        return;
+    }
+    set_annotation_settings(parent, default_annotation_settings());
+    if (!restore_annotation_project_settings(parent, customWatermark)
+            || !same_annotation_settings(annotation_snapshot(parent), canonical_applied(custom))) {
+        fail(QStringLiteral("custom/font watermark project did not roundtrip"));
+        set_annotation_settings(parent, original);
+        return;
+    }
+    BatchJob customSnapshot = batch_job_snapshot(
+        QStringList() << QStringLiteral("input.tif"), 0, 90, false, 0, 0, 0, 0,
+        of_fuse_options_t{}, of_tone_settings_t{}, canonical_applied(custom));
+    if (!same_annotation_settings(customSnapshot.annotation, canonical_applied(custom))) {
+        fail(QStringLiteral("custom/font batch watermark snapshot did not roundtrip"));
+        set_annotation_settings(parent, original);
+        return;
+    }
+
     AnnotationSettings tiled = test;
     tiled.mode = QStringLiteral("tiled");
     tiled.angle = -25.0;
@@ -1357,6 +1580,7 @@ void run_annotation_smoke_impl(
     safe_remove(tilePng);
     safe_remove(tilePng2);
     safe_remove(tileAnglePng);
+    safe_remove(customPng);
     set_annotation_settings(parent, tiled);
     if (!exportFn(tilePng) || !exportFn(tilePng2)) {
         fail(QStringLiteral("tiled watermark export failed"));
@@ -1418,18 +1642,6 @@ void run_annotation_smoke_impl(
         return;
     }
 
-    QJsonObject unsupported = watermark;
-    if (unsupported.value(QStringLiteral("output")).isObject()) {
-        QJsonObject output = unsupported.value(QStringLiteral("output")).toObject();
-        output.insert(QStringLiteral("font_family"), QStringLiteral("Arial"));
-        unsupported.insert(QStringLiteral("output"), output);
-    }
-    set_annotation_settings(parent, default_annotation_settings());
-    if (restore_annotation_project_settings(parent, unsupported)) {
-        fail(QStringLiteral("unsupported font-family watermark configuration was accepted"));
-        set_annotation_settings(parent, original);
-        return;
-    }
     auto rejected = [&](const QString& field, const QJsonValue& value) {
         QJsonObject candidate = tiledWatermark;
         if (candidate.value(QStringLiteral("output")).isObject()) {
@@ -1441,11 +1653,21 @@ void run_annotation_smoke_impl(
         set_annotation_settings(parent, default_annotation_settings());
         return !restore_annotation_project_settings(parent, candidate) && !annotation_snapshot(parent).enabled;
     };
-    if (!rejected(QStringLiteral("position"), QStringLiteral("custom"))
+    if (!rejected(QStringLiteral("position"), QStringLiteral("unknown"))
+            || !rejected(QStringLiteral("custom_x"), 1.5)
+            || !rejected(QStringLiteral("custom_y"), -0.1)
+            || !rejected(QStringLiteral("custom_x"), QStringLiteral("0.2"))
+            || !rejected(QStringLiteral("font_family"), 123)
+            || !rejected(QStringLiteral("unknown_watermark_field"), true)
             || !rejected(QStringLiteral("angle"), 90.0)
-            || !rejected(QStringLiteral("density"), QStringLiteral("ultra"))
-            || !rejected(QStringLiteral("custom_x"), 0.2)) {
-        fail(QStringLiteral("invalid or unsupported watermark project configuration was accepted"));
+            || !rejected(QStringLiteral("density"), QStringLiteral("ultra"))) {
+        fail(QStringLiteral("invalid or out-of-range watermark project configuration was accepted"));
+        set_annotation_settings(parent, original);
+        return;
+    }
+    set_annotation_settings(parent, default_annotation_settings());
+    if (!restore_annotation_project_settings(parent, customWatermark)) {
+        fail(QStringLiteral("custom/font watermark project configuration was rejected"));
         set_annotation_settings(parent, original);
         return;
     }
@@ -1459,6 +1681,7 @@ void run_annotation_smoke_impl(
     safe_remove(tilePng);
     safe_remove(tilePng2);
     safe_remove(tileAnglePng);
+    safe_remove(customPng);
 
     BatchJob snapshot = batch_job_snapshot(
         QStringList() << QStringLiteral("input.tif"), 0, 90, false, 0, 0, 0, 0,

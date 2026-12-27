@@ -5,6 +5,8 @@
 #include <QJsonValue>
 #include <QSet>
 #include <cmath>
+#include <limits>
+#include <utility>
 
 namespace openfocus::native_gui {
 namespace {
@@ -36,6 +38,160 @@ bool reject_field(QString* error, const QString& field) {
         *error = QStringLiteral("Native GUI does not support non-default project field: ") + field;
     }
     return false;
+}
+
+bool watermark_control_chars(const QString& text) {
+    for (const QChar ch : text) {
+        const QChar::Category category = ch.category();
+        if (category == QChar::Other_Control || ch.unicode() == 0x2028 || ch.unicode() == 0x2029) {
+            return true;
+        }
+    }
+    return false;
+}
+
+bool watermark_style_key(const QString& key) {
+    static const QSet<QString> keys = {
+        QStringLiteral("text"), QStringLiteral("font_family"),
+        QStringLiteral("size_percent"), QStringLiteral("opacity"),
+        QStringLiteral("color"), QStringLiteral("angle"), QStringLiteral("density"),
+        QStringLiteral("copyright_enabled"), QStringLiteral("copyright_position"),
+        QStringLiteral("mode"), QStringLiteral("position"),
+        QStringLiteral("custom_x"), QStringLiteral("custom_y"),
+    };
+    return keys.contains(key);
+}
+
+bool validate_watermark_style(const QJsonObject& style, const QString& prefix, QString* error) {
+    for (auto it = style.begin(); it != style.end(); ++it) {
+        if (!watermark_style_key(it.key())) return reject_field(error, prefix + it.key());
+    }
+    auto validString = [&](const QString& key, const QStringList& allowed) {
+        if (!style.contains(key)) return true;
+        const QJsonValue value = style.value(key);
+        return value.isString() && allowed.contains(value.toString());
+    };
+    if (!validString(QStringLiteral("position"),
+            {QStringLiteral("bottom_right"), QStringLiteral("bottom_left"),
+             QStringLiteral("top_right"), QStringLiteral("top_left"),
+             QStringLiteral("center"), QStringLiteral("custom")})
+            || !validString(QStringLiteral("color"),
+                            {QStringLiteral("white"), QStringLiteral("black")})
+            || !validString(QStringLiteral("density"),
+                            {QStringLiteral("sparse"), QStringLiteral("standard"),
+                             QStringLiteral("dense")})
+            || !validString(QStringLiteral("mode"),
+                            {QStringLiteral("single"), QStringLiteral("tiled")})
+            || !validString(QStringLiteral("copyright_position"), {QStringLiteral("prefix")})) {
+        return reject_field(error, prefix + QStringLiteral("style"));
+    }
+    if (style.contains(QStringLiteral("font_family"))) {
+        const QJsonValue value = style.value(QStringLiteral("font_family"));
+        if (!value.isNull() && (!value.isString() || value.toString().size() > 256
+                || watermark_control_chars(value.toString()))) {
+            return reject_field(error, prefix + QStringLiteral("font_family"));
+        }
+    }
+    if (style.contains(QStringLiteral("text"))) {
+        const QJsonValue value = style.value(QStringLiteral("text"));
+        static const QStringList macros = {
+            QStringLiteral("{value}"), QStringLiteral("{filename}"), QStringLiteral("{date}"),
+            QStringLiteral("{date_compact}"), QStringLiteral("{time}"), QStringLiteral("{time_short}"),
+            QStringLiteral("{time_ms}"), QStringLiteral("{datetime}"), QStringLiteral("{camera}"),
+            QStringLiteral("{lens}"), QStringLiteral("{aperture}"), QStringLiteral("{shutter}"),
+            QStringLiteral("{iso}"), QStringLiteral("{focal_length}"), QStringLiteral("{method}"),
+            QStringLiteral("{frames}"),
+        };
+        if (!value.isString() || value.toString().size() > 80
+                || watermark_control_chars(value.toString())) {
+            return reject_field(error, prefix + QStringLiteral("text"));
+        }
+        for (const QString& macro : macros) {
+            if (value.toString().contains(macro, Qt::CaseInsensitive)) {
+                return reject_field(error, prefix + QStringLiteral("text"));
+            }
+        }
+    }
+    if (style.contains(QStringLiteral("copyright_enabled"))) {
+        const QJsonValue value = style.value(QStringLiteral("copyright_enabled"));
+        if (!value.isBool() || value.toBool()) {
+            return reject_field(error, prefix + QStringLiteral("copyright_enabled"));
+        }
+    }
+    auto validNumber = [&](const QString& key, double low, double high) {
+        if (!style.contains(key)) return true;
+        const QJsonValue value = style.value(key);
+        const double number = value.toDouble(std::numeric_limits<double>::quiet_NaN());
+        return value.isDouble() && std::isfinite(number) && number >= low && number <= high;
+    };
+    for (const auto& entry : {
+             std::pair<const char*, std::pair<double, double>>{"opacity", {0.05, 0.90}},
+             std::pair<const char*, std::pair<double, double>>{"size_percent", {1.0, 12.0}},
+             std::pair<const char*, std::pair<double, double>>{"angle", {-60.0, 60.0}},
+             std::pair<const char*, std::pair<double, double>>{"custom_x", {0.0, 1.0}},
+             std::pair<const char*, std::pair<double, double>>{"custom_y", {0.0, 1.0}}}) {
+        const QString key = QString::fromLatin1(entry.first);
+        if (!validNumber(key, entry.second.first, entry.second.second)) {
+            return reject_field(error, prefix + key);
+        }
+    }
+    return true;
+}
+
+bool validate_watermark(const QJsonObject& settings, QString* error) {
+    if (!settings.contains(QStringLiteral("watermark"))) return true;
+    const QJsonValue watermarkValue = settings.value(QStringLiteral("watermark"));
+    if (watermarkValue.isNull()) return true;
+    if (!watermarkValue.isObject()) return reject_field(error, QStringLiteral("settings.watermark"));
+    const QJsonObject watermark = watermarkValue.toObject();
+    if (watermark.isEmpty()) return true;
+    const QString prefix = QStringLiteral("settings.watermark.");
+    for (auto it = watermark.begin(); it != watermark.end(); ++it) {
+        if (!watermark_style_key(it.key()) && it.key() != QStringLiteral("enabled")
+                && it.key() != QStringLiteral("targets") && it.key() != QStringLiteral("source")
+                && it.key() != QStringLiteral("registered") && it.key() != QStringLiteral("output")
+                && it.key() != QStringLiteral("outputs")) {
+            return reject_field(error, prefix + it.key());
+        }
+    }
+    for (const QString& key : {QStringLiteral("source"), QStringLiteral("registered")}) {
+        if (watermark.contains(key) && !watermark.value(key).isUndefined()
+                && !watermark.value(key).isNull()) {
+            return reject_field(error, prefix + key);
+        }
+    }
+    if (watermark.contains(QStringLiteral("outputs"))) {
+        const QJsonValue outputs = watermark.value(QStringLiteral("outputs"));
+        if (!outputs.isNull() && !(outputs.isObject() && outputs.toObject().isEmpty())) {
+            return reject_field(error, prefix + QStringLiteral("outputs"));
+        }
+    }
+    if (watermark.contains(QStringLiteral("enabled")) && !watermark.value(QStringLiteral("enabled")).isBool()) {
+        return reject_field(error, prefix + QStringLiteral("enabled"));
+    }
+    if (watermark.contains(QStringLiteral("targets"))) {
+        const QJsonValue targets = watermark.value(QStringLiteral("targets"));
+        if (!targets.isArray()) return reject_field(error, prefix + QStringLiteral("targets"));
+        for (const QJsonValue& item : targets.toArray()) {
+            if (!item.isString() || item.toString() != QStringLiteral("output")) {
+                return reject_field(error, prefix + QStringLiteral("targets"));
+            }
+        }
+    }
+    if (watermark.contains(QStringLiteral("output"))) {
+        const QJsonValue output = watermark.value(QStringLiteral("output"));
+        if (!output.isNull()) {
+            if (!output.isObject()
+                    || !validate_watermark_style(output.toObject(), prefix + QStringLiteral("output."), error)) {
+                return reject_field(error, prefix + QStringLiteral("output"));
+            }
+        }
+    }
+    QJsonObject rootStyle;
+    for (auto it = watermark.begin(); it != watermark.end(); ++it) {
+        if (watermark_style_key(it.key())) rootStyle.insert(it.key(), it.value());
+    }
+    return validate_watermark_style(rootStyle, prefix, error);
 }
 
 QJsonObject default_registration_parameters() {
@@ -212,6 +368,7 @@ bool validate_settings(const QJsonObject& root, QString* error) {
             && !validate_registrations(settings.value(QStringLiteral("registration_parameters")), error)) {
         return false;
     }
+    if (!validate_watermark(settings, error)) return false;
     if (settings.contains(QStringLiteral("current_index"))) {
         const QJsonValue current = settings.value(QStringLiteral("current_index"));
         if (!rejectIf(QStringLiteral("current_index"), !current.isNull() && !integral_number(current, -1.0))) {
