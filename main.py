@@ -515,22 +515,8 @@ class OpenFocus(
         self.recent_files = getattr(self, 'recent_files', [])
         self.recent_projects = getattr(self, 'recent_projects', [])
 
-        self.render_manager = _resolve_lazy('RenderManager')(self)
-        self.render_manager.signals.render_finished.connect(
-            lambda produced: self._focus_canvas_for_state(result=True) if produced else None)
-        from ui.render_queue_manager import RenderQueueManager
-        from controllers.render_queue_store import RenderQueueStore
-        from utils.app_paths import user_data_dir
-        self.render_queue = RenderQueueManager(
-            runner=self.render_manager.start_queued_render, cancel_runner=self.render_manager.cancel_queued_render,
-            is_pipeline_busy=self.render_manager.is_pipeline_busy,
-            parent=self)
-        self.render_queue.queue_changed.connect(self._refresh_render_queue_badge)
-        self.render_queue.all_jobs_finished.connect(self._on_render_queue_all_finished)
         from ui.instance_state import is_secondary_instance
         self._is_secondary_instance = is_secondary_instance()
-        self._render_queue_store = RenderQueueStore(
-            self.render_queue, user_data_dir() / 'render-queue.json', persist=not self._is_secondary_instance)
 
         self.source_manager = _resolve_lazy('SourceManager')(self)
         from ui.lazy_usage_analytics import LazyUsageAnalytics
@@ -681,7 +667,7 @@ class OpenFocus(
             (self.sharpness_curve.frame_clicked, self.source_manager.show_preview_row),
             (self.lbl_result_img.roiChanged, self._on_roi_rectangle_changed),
             (self.lbl_result_img.roiDeleted, self._on_roi_rectangle_changed),
-            (self.result_slider.actionTriggered, self.render_manager.inspect_previous_output),
+            (self.result_slider.actionTriggered, lambda *_: self.render_manager.inspect_previous_output()),
             (self.lbl_result_img.roiModeExitRequested, self._on_roi_mode_exit_requested),
             (self.lbl_result_img.customContextMenuRequested, self._show_result_canvas_context_menu),
             (self.result_slider.valueChanged, self.update_result_view),
@@ -695,9 +681,9 @@ class OpenFocus(
             (self.lbl_result_img.enterPreview, self._on_enter_result_preview),
             (self.lbl_result_img.leavePreview, self._on_leave_result_preview),
             (self.view_splitter.splitterMoved, self.on_splitter_moved),
-            (self.btn_compare_all.clicked, self.render_manager.start_compare_all),
-            (self.output_list.currentRowChanged, self.render_manager.inspect_previous_output),
-            (self.output_list.itemClicked, self.render_manager.inspect_previous_output),
+            (self.btn_compare_all.clicked, lambda *_: self.render_manager.start_compare_all()),
+            (self.output_list.currentRowChanged, lambda *_: self.render_manager.inspect_previous_output()),
+            (self.output_list.itemClicked, lambda *_: self.render_manager.inspect_previous_output()),
             (self.source_revision_changed, self._refresh_live_preview_availability),
             (self.combo_align.currentIndexChanged, self._remember_alignment_choice),
             (self.combo_fusion.currentIndexChanged, self._maybe_probe_device_kind),
@@ -1265,7 +1251,7 @@ class OpenFocus(
         """Keep unavailable entries disabled without changing the request."""
         from ui.right_panel import refresh_experimental_selectors
         refresh_experimental_selectors(self)
-        manager = getattr(self, 'render_manager', None)
+        manager = _peek_lazy_attr(self, 'render_manager', '_render_manager_instance')
         if manager is not None and getattr(self, 'btn_render', None) is not None:
             manager.refresh_action_labels()
 
@@ -1642,7 +1628,7 @@ class OpenFocus(
                         else "chk_reverse_order_locked_hint" if locked else "chk_reverse_order_hint")
         self._set_fusion_option_available(getattr(self, "chk_reverse_order", None),
                                           spec is not None and not locked, reverse_hint, include_label=False)
-        manager = getattr(self, 'render_manager', None)
+        manager = _peek_lazy_attr(self, 'render_manager', '_render_manager_instance')
         if manager is not None and getattr(self, 'btn_render', None) is not None:
             manager.refresh_action_labels()
 
@@ -1672,7 +1658,7 @@ class OpenFocus(
             if not (stack_crop or lock_reason) and worker is None and (selection := getattr(self, '_roi_restore_waiting', None)) is not None:
                 self._roi_restore_waiting = None
                 self.restore_roi_selection(selection)
-        if (manager := getattr(self, 'render_manager', None)) is not None and getattr(self, 'btn_render', None) is not None:
+        if (manager := _peek_lazy_attr(self, 'render_manager', '_render_manager_instance')) is not None and getattr(self, 'btn_render', None) is not None:
             manager.refresh_action_labels()
         if callable(refresh_badge := getattr(getattr(self, 'source_manager', None), 'refresh_exposure_reference_badge', None)):
             refresh_badge()

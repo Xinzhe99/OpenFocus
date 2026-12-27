@@ -16,7 +16,7 @@ from ui.app import OpenFocusApplication, _serve_instance_request, process_comman
 from ui.qt_runtime import install_qt_bridges
 install_qt_bridges()
 from locales import trans
-from ui._main_hooks import raise_and_focus, show_warning_box
+from ui._main_hooks import peek_lazy_attr, raise_and_focus, show_warning_box
 from utils import recovery
 from utils.logging_setup import get_logger
 from utils.settings_store import get_settings
@@ -30,10 +30,10 @@ def window_is_occupied_or_busy(window) -> bool:
     """Return True when ``window`` already holds a project/stack or is actively running work."""
     if getattr(window, "raw_images", None) or getattr(window, "project_path", None):
         return True
-    bm = getattr(window, "batch_manager", None)
+    bm = peek_lazy_attr(window, "batch_manager", "_batch_manager_instance")
     if bm is not None and (getattr(bm, "_thread", None) is not None or getattr(bm, "_finishing_batch", False)):
         return True
-    rm = getattr(window, "render_manager", None)
+    rm = peek_lazy_attr(window, "render_manager", "_render_manager_instance")
     if rm is not None:
         worker = getattr(rm, "worker", None)
         if (worker is not None and worker.isRunning()) or getattr(rm, "_compare_mode", False):

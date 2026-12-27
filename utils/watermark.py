@@ -7,9 +7,7 @@ import functools
 import math
 from typing import Dict, Optional, Sequence, Tuple
 from typing import TYPE_CHECKING
-import unicodedata
 
-from core.exif_macros import expand_exif_macros, extract_exif_metadata, has_exif_macros
 from utils.logging_setup import get_logger
 
 _logger = get_logger(__name__)
@@ -138,7 +136,13 @@ def _text(value) -> str:
     if len(value) > MAX_TEXT_CHARS:
         raise WatermarkError("text_too_long", f"{len(value)} > {MAX_TEXT_CHARS}")
     for char in value:
-        if unicodedata.category(char) in ("Cc", "Zl", "Zp"):
+        code = ord(char)
+        if code < 128:
+            forbidden = code < 32 or code == 127
+        else:
+            import unicodedata
+            forbidden = unicodedata.category(char) in ("Cc", "Zl", "Zp")
+        if forbidden:
             raise WatermarkError("text_control", repr(char))
     if not value.strip():
         raise WatermarkError("text_empty")
@@ -212,8 +216,9 @@ def safe_config(value) -> Optional[WatermarkConfig]:
 
 def effective_text(config: WatermarkConfig, exif_meta=None, *, value=None) -> str:
     raw = config.text
-    if has_exif_macros(raw):
-        raw = expand_exif_macros(raw, exif_meta, value=value).strip() or raw
+    from core import exif_macros
+    if exif_macros.has_exif_macros(raw):
+        raw = exif_macros.expand_exif_macros(raw, exif_meta, value=value).strip() or raw
     if not config.copyright_enabled:
         return raw
     return (raw + " ©") if config.copyright_position == "suffix" else ("© " + raw)
@@ -317,8 +322,10 @@ def context_exif_meta(window, target: str = "output", record=None, frame_index: 
         frames_count = len(raw_imgs)
     if extract_time_from_filename and not filename:
         filename = _resolve_context_filename(window, target, record, frame_index)
-    return extract_exif_metadata(exif_bytes, method=method, frames=frames_count,
-                                 filename=filename, extract_time_from_filename=extract_time_from_filename)
+    from core import exif_macros
+    return exif_macros.extract_exif_metadata(
+        exif_bytes, method=method, frames=frames_count,
+        filename=filename, extract_time_from_filename=extract_time_from_filename)
 
 
 def _resolve_font(font_px: int, family: str, text: str):
@@ -458,9 +465,10 @@ def _plan_cached(config: WatermarkConfig, width: int, height: int) -> Layout:
 
 def _resolve_config_with_macros(config, exif_meta=None, value=None) -> WatermarkConfig:
     cfg = normalize_config(config)
-    if not has_exif_macros(cfg.text):
+    from core import exif_macros
+    if not exif_macros.has_exif_macros(cfg.text):
         return cfg
-    expanded = expand_exif_macros(cfg.text, exif_meta, value=value).strip()
+    expanded = exif_macros.expand_exif_macros(cfg.text, exif_meta, value=value).strip()
     return replace(cfg, text=expanded[:MAX_TEXT_CHARS]) if expanded else cfg
 
 

@@ -117,7 +117,8 @@ class RenderManager(
         self._prepared_cache = self._prepared_cache_key = self._prepared_cache_source = None
 
     def _notify_queue(self, method: str, *args, **kwargs) -> None:
-        queue = getattr(self.window, "render_queue", None)
+        from ui._main_hooks import peek_lazy_attr
+        queue = peek_lazy_attr(self.window, "render_queue", "_render_queue_instance")
         if queue is not None:
             getattr(queue, method)(*args, **kwargs)
 
@@ -347,7 +348,8 @@ class RenderManager(
         self._notify_queue("notify_job_cancelled", active.job_id)
 
     def _notify_queue_idle(self) -> None:
-        queue = getattr(self.window, "render_queue", None)
+        from ui._main_hooks import peek_lazy_attr
+        queue = peek_lazy_attr(self.window, "render_queue", "_render_queue_instance")
         if queue is None or self._queue_idle_scheduled or not queue.pending_count():
             return
         self._queue_idle_scheduled = True

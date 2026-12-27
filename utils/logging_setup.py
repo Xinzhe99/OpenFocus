@@ -74,6 +74,57 @@ def session_had_error() -> bool:
         return _session_had_error
 
 
+class _RotatingFileHandler(logging.FileHandler):
+    """Append-only file handler with bounded rotated backups.
+
+    ``logging.handlers`` imports socket support for remote handlers; keeping
+    the rotation logic here avoids that startup cost for local session logs.
+    """
+
+    def __init__(self, filename, *, max_bytes=0, backup_count=0, encoding="utf-8"):
+        super().__init__(filename, mode="a", encoding=encoding)
+        self.max_bytes, self.backup_count = int(max_bytes), int(backup_count)
+
+    def shouldRollover(self, record):
+        if self.stream is None:
+            self.stream = self._open()
+        if self.max_bytes > 0:
+            pos = self.stream.tell()
+            if not pos:
+                return False
+            message = f"{self.format(record)}\n"
+            if pos + len(message) >= self.max_bytes:
+                return os.path.exists(self.baseFilename) and os.path.isfile(self.baseFilename)
+        return False
+
+    def doRollover(self):
+        if self.stream is not None:
+            self.stream.close()
+            self.stream = None
+        if self.backup_count > 0:
+            for index in range(self.backup_count - 1, 0, -1):
+                source = f"{self.baseFilename}.{index}"
+                target = f"{self.baseFilename}.{index + 1}"
+                if os.path.exists(source):
+                    if os.path.exists(target):
+                        os.remove(target)
+                    os.rename(source, target)
+            target = f"{self.baseFilename}.1"
+            if os.path.exists(target):
+                os.remove(target)
+            if os.path.exists(self.baseFilename):
+                os.rename(self.baseFilename, target)
+        self.stream = self._open()
+
+    def emit(self, record):
+        try:
+            if self.shouldRollover(record):
+                self.doRollover()
+            logging.FileHandler.emit(self, record)
+        except Exception:
+            self.handleError(record)
+
+
 class _ContextFilter(logging.Filter):
     def filter(self, record):
         if record.levelno >= logging.ERROR:
@@ -176,7 +227,6 @@ def set_log_level(level) -> int:
 
 def setup_logging(log_dir=None, level=None) -> Path:
     """Install one owned rotating handler without duplicating log records."""
-    import logging.handlers
     global _handler, _directory, _session_started, _runtime_level, _propagate_before_setup
     with _lock:
         directory = Path(log_dir) if log_dir is not None else logs_dir()
@@ -190,8 +240,8 @@ def setup_logging(log_dir=None, level=None) -> Path:
         _directory = directory
         try:
             directory.mkdir(parents=True, exist_ok=True)
-            handler = logging.handlers.RotatingFileHandler(
-                session_log_path(), maxBytes=MAX_BYTES, backupCount=BACKUP_COUNT, encoding="utf-8")
+            handler = _RotatingFileHandler(
+                session_log_path(), max_bytes=MAX_BYTES, backup_count=BACKUP_COUNT, encoding="utf-8")
         except OSError:
             return directory
         handler.addFilter(_ContextFilter())

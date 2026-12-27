@@ -85,13 +85,13 @@ class WindowShutdownMixin:
     def _has_work_in_flight(self) -> bool:
         """Check for running user work before offering to stop it on exit."""
         running = [getattr(self, "_standalone_retouch_load_dialog", None) is not None]
-        if (rm := getattr(self, "render_manager", None)) is not None:
+        if (rm := peek_lazy_attr(self, "render_manager", "_render_manager_instance")) is not None:
             running.append(bool(
                 any(getattr(rm, a, None) for a in (
                     "_pending_storage", "_render_pending", "_render_after_load", "_compare_queue",
                     "_compare_chain_timer", "context_worker", "_retiring_context_workers"))
                 or (getattr(rm, "worker", None) and rm.worker.isRunning())))
-        if (rq := getattr(self, "render_queue", None)) is not None:
+        if (rq := peek_lazy_attr(self, "render_queue", "_render_queue_instance")) is not None:
             running.append(bool(rq.is_running() or rq.pending_count() > 0))
         if (bm := peek_lazy_attr(self, "batch_manager", "_batch_manager_instance")) is not None and getattr(bm, "_thread", None):
             running.append(bm._thread.isRunning())
@@ -220,20 +220,21 @@ class WindowShutdownMixin:
         if (loader := getattr(self, "_standalone_retouch_load_dialog", None)) is not None:
             loader.reject()
             busy = True
-        if (rw := getattr(self.render_manager, "worker", None)) is not None and rw.isRunning():
+        render_manager = peek_lazy_attr(self, "render_manager", "_render_manager_instance")
+        if (rw := getattr(render_manager, "worker", None)) is not None and rw.isRunning():
             rw.cancel()
             busy = True
         batch_manager = peek_lazy_attr(self, "batch_manager", "_batch_manager_instance")
         if (bt := getattr(batch_manager, "_thread", None)) is not None and bt.isRunning():
             batch_manager._teardown_worker()
             busy = True
-        if (cw := getattr(self.render_manager, "context_worker", None)) is not None:
+        if (cw := getattr(render_manager, "context_worker", None)) is not None:
             if cw.isRunning():
                 cw.cancel()
                 busy = True
             else:
-                self.render_manager.context_worker = None
-        for worker in tuple(getattr(self.render_manager, "_retiring_context_workers", ())):
+                render_manager.context_worker = None
+        for worker in tuple(getattr(render_manager, "_retiring_context_workers", ())):
             if worker.isRunning():
                 worker.cancel()
                 busy = True
@@ -290,15 +291,17 @@ class WindowShutdownMixin:
         self._shutting_down = True
 
         opened_dialogs = self._opened_dialogs
-        render_queue = getattr(self, "render_queue", None)
+        render_queue = peek_lazy_attr(self, "render_queue", "_render_queue_instance")
         queue_store = getattr(self, "_render_queue_store", None)
+        render_manager = peek_lazy_attr(self, "render_manager", "_render_manager_instance")
         if not frozen_windows:
             self._close_resume_queue = render_queue is not None and not render_queue.is_paused()
             if render_queue is not None:
                 render_queue.pause()
             if queue_store is not None:
                 queue_store.retry_save()
-            self.render_manager.cancel_pending_start()
+            if render_manager is not None:
+                render_manager.cancel_pending_start()
 
         timer = getattr(self, "_shutdown_timer", None)
         if self._cancel_shutdown_activities(frozen_windows=frozen_windows):
@@ -362,7 +365,8 @@ class WindowShutdownMixin:
                 return
         if queue_store is not None:
             queue_store.closed = True
-        self.render_manager._closing = True
+        if render_manager is not None:
+            render_manager._closing = True
         self.hide()  # Vanish from screen at once; teardown below runs hidden.
         for dialog in opened_dialogs("retouch", "RetouchDialog"):
             dialog._allow_close = True
@@ -415,7 +419,7 @@ class WindowShutdownMixin:
             self.source_manager._load_worker = None
         if (manager := peek_lazy_attr(self, "update_manager", "_update_manager_instance")) is not None:
             manager.shutdown()
-        if (rm := getattr(self, "render_manager", None)) is not None:
+        if (rm := peek_lazy_attr(self, "render_manager", "_render_manager_instance")) is not None:
             getattr(rm, "dismiss_live_preview", lambda: None)()
             rm.worker = None
         batch_manager = peek_lazy_attr(self, "batch_manager", "_batch_manager_instance")
