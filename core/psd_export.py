@@ -235,9 +235,23 @@ def _valid_mask_from_pixels(frame_arr: np.ndarray, *, cancelled=None) -> Optiona
     from core.render_context import _alignment_valid_mask
     return _alignment_valid_mask(frame_arr, should_cancel=cancelled)
 
+def _display_work_bgr(disp: np.ndarray, cw: int, ch: int) -> np.ndarray:
+    """Resize a display uint8 frame directly to the winner-map work size as contiguous BGR."""
+    resize = disp.shape[:2] != (ch, cw)
+    if disp.ndim == 2:
+        return cv2.cvtColor(cv2.resize(disp, (cw, ch), interpolation=cv2.INTER_AREA) if resize else disp,
+                            cv2.COLOR_GRAY2BGR)
+    if disp.ndim == 3 and disp.shape[2] in (3, 4):
+        if disp.shape[2] == 4:
+            work = cv2.resize(disp, (cw, ch), interpolation=cv2.INTER_AREA) if resize else disp
+            return cv2.cvtColor(work, cv2.COLOR_BGRA2BGR)
+        if resize:
+            return cv2.resize(disp, (cw, ch), interpolation=cv2.INTER_AREA)
+        return disp if disp.flags.c_contiguous else np.ascontiguousarray(disp)
+    raise ValueError(f"Unsupported PSD image shape: {disp.shape}")
+
 def _frame_work_score(work_res_bgr, crop, valid, ox, oy, x1, y1, cw, ch):
-    src_bgr, _ = _to_color_uint8(crop, rgb=False)
-    work_src = cv2.resize(src_bgr, (cw, ch), interpolation=cv2.INTER_AREA) if src_bgr.shape[:2] != (ch, cw) else src_bgr
+    work_src = _display_work_bgr(to_display_uint8(np.asarray(crop)), cw, ch)
     lap = cv2.Laplacian(cv2.cvtColor(work_src, cv2.COLOR_BGR2GRAY), cv2.CV_32F, ksize=3)
     if (native_score := _native_psd_score()) is not None:
         score = np.empty((ch, cw), dtype=np.float32)
@@ -306,16 +320,14 @@ def _compute_winner_map(
         return winner_map
     if frame_loader is None:
         raise ValueError("frame_loader is required when neither depth_index nor source_indices is provided")
-    res_bgr, _ = _to_color_uint8(result, rgb=False)
     long_edge = max(res_h, res_w)
     if max_work_edge > 0 and long_edge > max_work_edge:
         scale = float(max_work_edge) / float(long_edge)
         work_w, work_h = max(1, int(round(res_w * scale))), max(1, int(round(res_h * scale)))
         sx, sy = work_w / float(res_w), work_h / float(res_h)
-        work_res_bgr = cv2.resize(res_bgr, (work_w, work_h), interpolation=cv2.INTER_AREA)
     else:
-        work_w, work_h, sx, sy, work_res_bgr = res_w, res_h, 1.0, 1.0, res_bgr
-    del res_bgr
+        work_w, work_h, sx, sy = res_w, res_h, 1.0, 1.0
+    work_res_bgr = _display_work_bgr(to_display_uint8(np.asarray(result)), work_w, work_h)
     best_score = np.full((work_h, work_w), np.inf, dtype=np.float32)
     work_winner = np.zeros((work_h, work_w), dtype=win_dtype)
     total_p = progress_total if progress_total is not None else max(1, n_frames)
