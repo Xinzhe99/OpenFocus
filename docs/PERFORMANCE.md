@@ -1374,6 +1374,59 @@ Warm-cache Windows x64 subprocess medians before/after lazy-import changes
 Startup gains are measured under shared-machine load; `--version` and full GUI
 startup are dominated by interpreter/Qt import costs and remain noisy.
 
+## Remote lab large-stack and native CLI measurements
+
+Measurements on `lab-zs1` (Linux x86_64, AMD EPYC 7V12, AVX2 only, 251 GiB
+RAM, Python 3.12, GCC 13.3), current tree `74c7a65e`, synthetic textured
+3840 × 2160 RGB focus stacks with uncompressed TIFF frames. The host GPUs
+(2 × RTX 4090) were heavily occupied by another user process during the run,
+so GPU rows are not clean benchmarks.
+
+Native CLI vs Python startup (fresh subprocesses, medians):
+
+| Command | Native ms | Python ms | Native/Python |
+| --- | ---: | ---: | ---: |
+| `--version` | 1.64 (30 runs) | 40.70 (5 runs) | 24.8× |
+| `--help` | 1.52 (30 runs) | 82.05 (5 runs) | 54.0× |
+| `devices --json` | 30.42 (10 runs) | — | — |
+| `doctor --json` | — | 623.21 (3 runs) | — |
+
+Native CLI `fuse` (CPU/AVX2, default 128 threads, `/usr/bin/time -v`; two full
+passes, warm page cache, one atomic temp sibling written):
+
+| Workload | Method | Wall s (pass 1 → 2) | Internal fuse ms | Peak RSS MiB |
+| --- | --- | ---: | ---: | ---: |
+| 3840 × 2160 u8 × 8 | B | 0.351 → 0.338 | 314.7 / 304.2 | 138.8 |
+| 3840 × 2160 u8 × 16 | B | 0.439 → 0.438 | 400.3 / 399.4 | 139.6 |
+| 3840 × 2160 u16 × 8 | B | 0.436 → 0.451 | 388.4 / 406.5 | 186.6 |
+| 3840 × 2160 u16 × 16 | B | 0.549 → 0.565 | 501.1 / 514.0 | 189.3 |
+| 3840 × 2160 u8 × 8 | C | 1.305 → 1.187 | 1263.2 / 1145.0 | 508.2 |
+| 3840 × 2160 u8 × 16 | C | 2.265 → 2.022 | 2234.2 / 1979.8 | 509.6 |
+| 3840 × 2160 u16 × 8 | C | 1.212 → 1.176 | 1168.4 / 1120.7 | 583.0 |
+| 3840 × 2160 u16 × 16 | C | 1.679 → 1.931 | 1623.2 / 1875.6 | 593.7 |
+| 3840 × 2160 u8 × 16 | A | 0.527 → 0.505 | 499.7 / 478.8 | 268.4 |
+| 3840 × 2160 u16 × 16 | A | 0.693 → 0.657 | 655.1 / 619.4 | 390.2 |
+
+Python CLI `fuse --cpu --align none --no-exposure-match` on the same stacks
+measured 3.12–3.78 s wall for B (8/16 frames) and 3.72–3.77 s for C, with
+~2 s interpreter/import overhead beyond logged fusion time; native `fuse` is
+CPU-only and takes 0.34–2.27 s wall end-to-end including startup/IO. Thread
+cap `-t 16` improved B (0.286–0.556 s) but slowed C (1.36–2.38 s) under the
+128-thread host.
+
+Python default-pipeline 4K measurements on the same host (16 frames, bounded-focus
+disk-streamed stack) gave B CPU 2.33 s (warm repeat), C CPU 2.10–2.73 s,
+B/C uint16 2.67–2.92 s warm; process `VmHWM` peaks were 1.26–1.39 GiB and the
+streamed stack temp peaked at 284.3 MiB (uint8) / 369.6 MiB (uint16), with
+scratch/log output ~0.54 MiB. C GPU uint8 executed on OpenCL in one run
+(0.947 s) but fell back to CPU in others (2.13–8.04 s); uint16 C GPU fell
+back to CPU in every run; B GPU uint8/u16 ran 4.17–4.94 s due to shared-GPU
+contention. Layered PSD export on 4K synthetic stacks took 0.305 s (8 × u8,
+230.7 MiB output) and 0.654 s (16 × u16, 417.0 MiB output), with peak process
+RSS 980.4 / 1454.9 MiB including resident frames and no persistent scratch
+besides the atomic output file. Absolute figures reflect synthetic textures,
+warm page cache, and a loaded shared host, not camera RAW or cold-disk reads.
+
 ## Package artifacts
 
 Local Windows x64 measurements from the current tree:
