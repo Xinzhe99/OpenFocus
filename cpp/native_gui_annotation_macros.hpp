@@ -6,8 +6,8 @@
 namespace openfocus::native_gui {
 
 // Bounded native watermark macro subset matching core/exif_macros.py tokens.
-// Embedding: single-position mode only. Unsupported scopes, tiled mode, and
-// malformed case variants fail closed during validation.
+// Embedding: single-position and tiled modes. Unsupported scopes and malformed
+// case variants fail closed during validation.
 inline const QStringList& annotation_macro_tokens() {
     static const QStringList tokens = {
         QStringLiteral("value"), QStringLiteral("filename"), QStringLiteral("date"),
@@ -44,13 +44,15 @@ inline bool annotation_text_has_macro_like_token(const QString& text) {
 }
 
 // Validates the bounded subset: all 16 EXIF/file/render tokens are accepted in
-// single mode, rejected in tiled mode, and wrong-case token spellings are
-// rejected anywhere. Unknown braces remain literal text (Python parity).
+// single and tiled modes, and wrong-case token spellings are rejected anywhere.
+// Unknown braces remain literal text (Python parity).
 inline bool annotation_macro_text_supported(const QString& text, const QString& mode) {
+    const bool macrosAllowed = mode == QStringLiteral("single") || mode == QStringLiteral("tiled");
     for (const QString& name : annotation_macro_tokens()) {
         const QString token = QStringLiteral("{") + name + QStringLiteral("}");
         if (text.contains(token)) {
-            if (mode != QStringLiteral("single")) return false;
+            if (!macrosAllowed) return false;
+            if (text.count(token, Qt::CaseInsensitive) > text.count(token)) return false;
         } else if (text.contains(token, Qt::CaseInsensitive)) {
             return false;
         }

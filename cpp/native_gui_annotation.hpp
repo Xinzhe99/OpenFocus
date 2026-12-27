@@ -21,8 +21,8 @@ namespace openfocus::native_gui {
 // single-position (legacy default, five anchors plus custom x/y) and tiled
 // modes with angle, density, and optional Qt font family. The bounded EXIF/file
 // macro subset ({filename}, date/time, TIFF/EXIF camera tags, {frames},
-// {method}, {value}) is supported in single mode only; labels, source/registered
-// scopes, tiled-mode macros, and malformed token spellings fail closed.
+// {method}, {value}) is supported in single and tiled modes; labels,
+// source/registered scopes, and malformed token spellings fail closed.
 struct AnnotationSettings {
     bool enabled = false;
     QString text;
@@ -38,8 +38,8 @@ struct AnnotationSettings {
     double customY = 0.95;
 };
 
-// Runtime metadata used to expand single-mode EXIF/file macros. Persisted
-// watermark settings keep the raw token template; this context is derived from
+// Runtime metadata used to expand EXIF/file macros in single and tiled modes.
+// Persisted watermark settings keep the raw token template; this context is derived from
 // the current included stack (first frame TIFF/EXIF tags + filename timestamp,
 // frame count, and fusion method display name).
 struct AnnotationMacroContext {

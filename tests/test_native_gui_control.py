@@ -918,8 +918,8 @@ def test_native_gui_control_raster_stack_render_export_and_errors(tmp_path: Path
         assert unknown_watermark_exc.value.message
         assert call("stack.frames")["count"] == 3
 
-        # Single-mode EXIF/file macros expand from current stack metadata and
-        # render byte-identically to the literal expanded text; tiled macros and
+        # EXIF/file macros expand in single and tiled modes from current stack
+        # metadata and render byte-identically to the literal expanded text;
         # wrong-case token spellings fail closed.
         macro_style = dict(watermark_style)
         macro_style.update({
@@ -957,12 +957,29 @@ def test_native_gui_control_raster_stack_render_export_and_errors(tmp_path: Path
         tiled_macro_root = json.loads(json.dumps(macro_root))
         for key in (tiled_macro_root["settings"]["watermark"],
                     tiled_macro_root["settings"]["watermark"]["output"]):
-            key["mode"] = "tiled"
+            key.update({"mode": "tiled", "angle": -20.0, "density": "dense"})
         tiled_macro_project = tmp_path / "raster_watermark_macro_tiled.ofproj"
         tiled_macro_project.write_text(json.dumps(tiled_macro_root), encoding="utf-8")
-        with pytest.raises(ControlError) as tiled_macro_exc:
-            call("project.open", path=str(tiled_macro_project), force=True)
-        assert tiled_macro_exc.value.message
+        assert call("project.open", path=str(tiled_macro_project), force=True)["loading"] is True
+        assert render_to_done()["shape"] == [64, 48, 3]
+        tiled_macro_path = tmp_path / "raster_watermark_macro_tiled.png"
+        assert call("output.export", index=0, path=str(tiled_macro_path))["written"] is True
+        tiled_macro_bytes = tiled_macro_path.read_bytes()
+        assert tiled_macro_bytes != baseline_bytes and tiled_macro_bytes != macro_bytes
+        tiled_literal_style = dict(tiled_macro_root["settings"]["watermark"]["output"])
+        tiled_literal_style["text"] = f"{frame_paths[0].name} F3 OpenFocus B 1"
+        tiled_literal_root = json.loads(json.dumps(tiled_macro_root))
+        tiled_literal_root["settings"]["watermark"].update(tiled_literal_style)
+        tiled_literal_root["settings"]["watermark"].update({
+            "enabled": True, "targets": ["output"], "output": tiled_literal_style,
+        })
+        tiled_literal_project = tmp_path / "raster_watermark_macro_tiled_literal.ofproj"
+        tiled_literal_project.write_text(json.dumps(tiled_literal_root), encoding="utf-8")
+        assert call("project.open", path=str(tiled_literal_project), force=True)["loading"] is True
+        assert render_to_done()["shape"] == [64, 48, 3]
+        tiled_literal_path = tmp_path / "raster_watermark_macro_tiled_literal.png"
+        assert call("output.export", index=0, path=str(tiled_literal_path))["written"] is True
+        assert tiled_macro_bytes == tiled_literal_path.read_bytes()
         wrong_case_root = json.loads(json.dumps(macro_root))
         wrong_case_root["settings"]["watermark"]["output"]["text"] = "{FILENAME}"
         wrong_case_root["settings"]["watermark"]["text"] = "{FILENAME}"
@@ -971,6 +988,14 @@ def test_native_gui_control_raster_stack_render_export_and_errors(tmp_path: Path
         with pytest.raises(ControlError) as wrong_case_exc:
             call("project.open", path=str(wrong_case_project), force=True)
         assert wrong_case_exc.value.message
+        wrong_case_tiled_root = json.loads(json.dumps(tiled_macro_root))
+        wrong_case_tiled_root["settings"]["watermark"]["output"]["text"] = "{filename} {FILENAME}"
+        wrong_case_tiled_root["settings"]["watermark"]["text"] = "{filename} {FILENAME}"
+        wrong_case_tiled_project = tmp_path / "raster_watermark_macro_case_tiled.ofproj"
+        wrong_case_tiled_project.write_text(json.dumps(wrong_case_tiled_root), encoding="utf-8")
+        with pytest.raises(ControlError) as wrong_case_tiled_exc:
+            call("project.open", path=str(wrong_case_tiled_project), force=True)
+        assert wrong_case_tiled_exc.value.message
         assert call("stack.frames")["count"] == 3
 
         # Missing and unsupported/malformed raster projects fail closed clearly.
@@ -1472,6 +1497,34 @@ def test_native_gui_control_watermark_tiff_macros(tmp_path: Path):
         literal_png = tmp_path / "literal_tagged.png"
         assert call("output.export", index=0, path=str(literal_png))["written"] is True
         assert macro_png.read_bytes() == literal_png.read_bytes()
+        tiled_style = dict(style)
+        tiled_style.update({"mode": "tiled", "angle": -20.0, "density": "dense"})
+        tiled_root = json.loads(json.dumps(macro_root))
+        tiled_root["settings"]["watermark"].update(tiled_style)
+        tiled_root["settings"]["watermark"].update({
+            "enabled": True, "targets": ["output"], "output": tiled_style,
+        })
+        tiled_project = tmp_path / "macro_tagged_tiled.ofproj"
+        tiled_project.write_text(json.dumps(tiled_root), encoding="utf-8")
+        assert call("project.open", path=str(tiled_project), force=True)["loading"] is True
+        render_done()
+        tiled_png = tmp_path / "macro_tagged_tiled.png"
+        assert call("output.export", index=0, path=str(tiled_png))["written"] is True
+        tiled_literal_style = dict(tiled_style)
+        tiled_literal_style["text"] = "tagged.tif 20240506 07:08 TestCam Model X"
+        tiled_literal_root = json.loads(json.dumps(tiled_root))
+        tiled_literal_root["settings"]["watermark"].update(tiled_literal_style)
+        tiled_literal_root["settings"]["watermark"].update({
+            "enabled": True, "targets": ["output"], "output": tiled_literal_style,
+        })
+        tiled_literal_project = tmp_path / "literal_tagged_tiled.ofproj"
+        tiled_literal_project.write_text(json.dumps(tiled_literal_root), encoding="utf-8")
+        assert call("project.open", path=str(tiled_literal_project), force=True)["loading"] is True
+        render_done()
+        tiled_literal_png = tmp_path / "literal_tagged_tiled.png"
+        assert call("output.export", index=0, path=str(tiled_literal_png))["written"] is True
+        assert tiled_png.read_bytes() == tiled_literal_png.read_bytes()
+        assert tiled_png.read_bytes() != macro_png.read_bytes()
     finally:
         if process.poll() is None:
             if payload is not None:
@@ -1518,6 +1571,7 @@ def test_native_gui_template_smoke_json_is_python_compatible(tmp_path: Path):
     assert b"batch_name=ok" in result.stdout
     assert b"annotation=ok annotation_tile=ok" in result.stdout
     assert b"annotation_macro=ok" in result.stdout
+    assert b"annotation_tile_macro=ok" in result.stdout
     assert template_path.is_file()
     settings = load_template(str(template_path))
     assert settings["fusion_method"] == "openfocus_b"
