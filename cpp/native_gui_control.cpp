@@ -1,8 +1,25 @@
 #include "native_gui_control.hpp"
 #include "native_gui_control_commands.hpp"
 
+#include <QAbstractButton>
+#include <QAbstractSpinBox>
 #include <QAction>
 #include <QApplication>
+#include <QComboBox>
+#include <QDoubleSpinBox>
+#include <QGroupBox>
+#include <QLabel>
+#include <QLineEdit>
+#include <QListWidget>
+#include <QPair>
+#include <QPlainTextEdit>
+#include <QPoint>
+#include <QProgressBar>
+#include <QSpinBox>
+#include <QSlider>
+#include <QStackedWidget>
+#include <QTabWidget>
+#include <QTextEdit>
 #include <QCoreApplication>
 #include <QDateTime>
 #include <QDir>
@@ -45,6 +62,14 @@ namespace openfocus::native_gui {
 namespace {
 
 constexpr qint64 kMaxLine = 1024 * 1024;
+constexpr int kDefaultTreeDepth = 8;
+constexpr int kMaxTreeDepth = 16;
+constexpr int kMaxTreeNodes = 4096;
+constexpr int kMaxFindDepth = 24;
+constexpr int kMaxFindVisited = 20000;
+constexpr int kMaxFindMatches = 256;
+constexpr int kMaxPathSearchDepth = 64;
+constexpr int kMaxPathSearchVisited = 4096;
 const QString kSchema = QStringLiteral("openfocus/control/1");
 const QStringList kCommands = {
     QStringLiteral("ping"), QStringLiteral("app.info"), QStringLiteral("app.state"),
@@ -74,7 +99,8 @@ const QStringList kSupported = {
     QStringLiteral("project.save"), QStringLiteral("project.open"),
     QStringLiteral("batch.state"), QStringLiteral("batch.cancel"),
     QStringLiteral("dialog.list"), QStringLiteral("dialog.close"),
-    QStringLiteral("ui.actions"), QStringLiteral("ui.trigger"),
+    QStringLiteral("ui.actions"), QStringLiteral("ui.trigger"), QStringLiteral("ui.tree"),
+    QStringLiteral("ui.find"), QStringLiteral("ui.context"),
 };
 
 QString expand_home(QString path) {
@@ -728,6 +754,417 @@ QJsonArray visible_window_list(QObject* window) {
     return result;
 }
 
+struct WidgetRoot {
+    QString name;
+    QWidget* widget = nullptr;
+};
+
+struct WidgetChild {
+    QWidget* widget = nullptr;
+    QString segment;
+};
+
+QList<WidgetRoot> widget_roots(QObject* window) {
+    QList<WidgetRoot> roots;
+    if (auto* main = qobject_cast<QWidget*>(window)) {
+        roots.append(WidgetRoot{QStringLiteral("main"), main});
+    }
+    const QList<VisibleWindowEntry> entries = visible_window_entries(window);
+    for (const VisibleWindowEntry& entry : entries) {
+        roots.append(WidgetRoot{entry.root, entry.widget});
+    }
+    return roots;
+}
+
+QWidget* widget_root_named(const QList<WidgetRoot>& roots, const QString& name) {
+    for (const WidgetRoot& root : roots) {
+        if (root.name == name) return root.widget;
+    }
+    return nullptr;
+}
+
+QString widget_control_id(QWidget* widget) {
+    if (!widget) return {};
+    const QVariant value = widget->property("controlId");
+    if (!value.isValid() || value.isNull()) return {};
+    return value.toString();
+}
+
+QList<WidgetChild> widget_children(QWidget* parent) {
+    QList<WidgetChild> result;
+    if (!parent) return result;
+    QList<QPair<QWidget*, QString>> base;
+    QHash<QString, int> classCounts;
+    for (QObject* object : parent->children()) {
+        QWidget* child = qobject_cast<QWidget*>(object);
+        if (!child || child->isWindow()) continue;
+        const QString cls = top_level_class_name(child);
+        const int classIndex = classCounts.value(cls, 0);
+        classCounts.insert(cls, classIndex + 1);
+        QString identifier = widget_control_id(child);
+        if (identifier.isEmpty()) identifier = child->objectName();
+        QString segment;
+        if (!identifier.isEmpty()) {
+            segment = identifier;
+            segment.replace(QLatin1Char('/'), QLatin1Char('_'));
+        } else {
+            segment = QStringLiteral("%1[%2]").arg(cls).arg(classIndex);
+        }
+        base.append(qMakePair(child, segment));
+    }
+    QHash<QString, int> totals;
+    for (const auto& item : base) totals[item.second] += 1;
+    QHash<QString, int> seen;
+    result.reserve(base.size());
+    for (const auto& item : base) {
+        if (totals.value(item.second) <= 1) {
+            result.append(WidgetChild{item.first, item.second});
+        } else {
+            const int occurrence = seen.value(item.second, 0);
+            seen.insert(item.second, occurrence + 1);
+            result.append(WidgetChild{item.first,
+                                      QStringLiteral("%1[%2]").arg(item.second).arg(occurrence)});
+        }
+    }
+    return result;
+}
+
+QString widget_text(QWidget* widget) {
+    if (!widget) return {};
+    if (auto* button = qobject_cast<QAbstractButton*>(widget)) {
+        return clean_ui_text(button->text());
+    }
+    if (auto* label = qobject_cast<QLabel*>(widget)) {
+        return clean_ui_text(label->text());
+    }
+    if (auto* group = qobject_cast<QGroupBox*>(widget)) {
+        return clean_ui_text(group->title());
+    }
+    if (auto* edit = qobject_cast<QLineEdit*>(widget)) {
+        return clean_ui_text(edit->text());
+    }
+    if (auto* spin = qobject_cast<QAbstractSpinBox*>(widget)) {
+        return clean_ui_text(spin->text());
+    }
+    if (auto* progress = qobject_cast<QProgressBar*>(widget)) {
+        return clean_ui_text(progress->text());
+    }
+    if (auto* menu = qobject_cast<QMenu*>(widget)) {
+        const QString title = clean_ui_text(menu->title());
+        if (!title.isEmpty()) return title;
+    }
+    if (auto* combo = qobject_cast<QComboBox*>(widget)) {
+        const QString current = clean_ui_text(combo->currentText());
+        if (!current.isEmpty()) return current;
+    }
+    return clean_ui_text(widget->windowTitle());
+}
+
+QJsonValue widget_value(QWidget* widget) {
+    if (!widget) return QJsonValue(QJsonValue::Null);
+    if (auto* button = qobject_cast<QAbstractButton*>(widget)) {
+        return button->isChecked();
+    }
+    if (auto* combo = qobject_cast<QComboBox*>(widget)) {
+        const QVariant data = combo->currentData();
+        if (!data.isValid() || data.isNull()) return QJsonValue(QJsonValue::Null);
+        return QJsonValue::fromVariant(data);
+    }
+    if (auto* doubleSpin = qobject_cast<QDoubleSpinBox*>(widget)) {
+        return doubleSpin->value();
+    }
+    if (auto* spin = qobject_cast<QSpinBox*>(widget)) {
+        return spin->value();
+    }
+    if (auto* slider = qobject_cast<QSlider*>(widget)) {
+        return slider->value();
+    }
+    if (auto* edit = qobject_cast<QLineEdit*>(widget)) {
+        return edit->text();
+    }
+    if (auto* plain = qobject_cast<QPlainTextEdit*>(widget)) {
+        return QJsonObject{{QStringLiteral("text_length"), plain->toPlainText().size()}};
+    }
+    if (auto* textEdit = qobject_cast<QTextEdit*>(widget)) {
+        return QJsonObject{{QStringLiteral("text_length"), textEdit->toPlainText().size()}};
+    }
+    if (auto* tabs = qobject_cast<QTabWidget*>(widget)) {
+        return tabs->currentIndex();
+    }
+    if (auto* stack = qobject_cast<QStackedWidget*>(widget)) {
+        return stack->currentIndex();
+    }
+    if (auto* list = qobject_cast<QListWidget*>(widget)) {
+        return QJsonObject{{QStringLiteral("row"), list->currentRow()},
+                           {QStringLiteral("count"), static_cast<int>(list->count())}};
+    }
+    return QJsonValue(QJsonValue::Null);
+}
+
+QJsonObject widget_summary(QWidget* widget, const QString& path) {
+    const QString objectName = widget ? widget->objectName() : QString();
+    const QString controlId = widget_control_id(widget);
+    const QJsonValue objectNameValue = objectName.isEmpty()
+        ? QJsonValue(QJsonValue::Null) : QJsonValue(objectName);
+    const QJsonValue controlIdValue = controlId.isEmpty()
+        ? QJsonValue(QJsonValue::Null) : QJsonValue(controlId);
+    auto* button = qobject_cast<QAbstractButton*>(widget);
+    const bool checkable = button && button->isCheckable();
+    const bool checked = checkable && button->isChecked();
+    const QPoint origin = widget ? widget->mapToGlobal(QPoint(0, 0)) : QPoint();
+    QJsonObject node{
+        {QStringLiteral("path"), path},
+        {QStringLiteral("class"), top_level_class_name(widget)},
+        {QStringLiteral("objectName"), objectNameValue},
+        {QStringLiteral("object_name"), objectNameValue},
+        {QStringLiteral("controlId"), controlIdValue},
+        {QStringLiteral("control_id"), controlIdValue},
+        {QStringLiteral("text"), widget_text(widget)},
+        {QStringLiteral("enabled"), widget && widget->isEnabled()},
+        {QStringLiteral("visible"), widget && widget->isVisible()},
+        {QStringLiteral("focus"), widget && widget->hasFocus()},
+        {QStringLiteral("checkable"), checkable},
+        {QStringLiteral("checked"), checked},
+        {QStringLiteral("value"), widget_value(widget)},
+        {QStringLiteral("geometry"),
+         QJsonObject{{QStringLiteral("x"), widget ? widget->x() : 0},
+                     {QStringLiteral("y"), widget ? widget->y() : 0},
+                     {QStringLiteral("width"), widget ? widget->width() : 0},
+                     {QStringLiteral("height"), widget ? widget->height() : 0}}},
+        {QStringLiteral("global_origin"),
+         QJsonArray{static_cast<qint64>(origin.x()), static_cast<qint64>(origin.y())}},
+    };
+    if (auto* tabs = qobject_cast<QTabWidget*>(widget)) {
+        QJsonArray tabList;
+        for (int index = 0; index < tabs->count(); ++index) {
+            tabList.append(QJsonObject{
+                {QStringLiteral("text"), tabs->tabText(index)},
+                {QStringLiteral("enabled"), tabs->isTabEnabled(index)},
+                {QStringLiteral("visible"), tabs->isTabVisible(index)},
+            });
+        }
+        node.insert(QStringLiteral("tabs"), tabList);
+    }
+    return node;
+}
+
+bool find_widget_path(QWidget* current, const QString& path, QWidget* target, QString* out,
+                      int depth, int* visited) {
+    if (!current || !target || *visited <= 0) return false;
+    --*visited;
+    if (current == target) {
+        *out = path;
+        return true;
+    }
+    if (depth <= 0) return false;
+    for (const WidgetChild& child : widget_children(current)) {
+        if (find_widget_path(child.widget, path + QLatin1Char('/') + child.segment, target, out,
+                             depth - 1, visited)) {
+            return true;
+        }
+    }
+    return false;
+}
+
+QString widget_path_in_roots(const QList<WidgetRoot>& roots, QWidget* target) {
+    if (!target) return {};
+    for (const WidgetRoot& root : roots) {
+        QString path;
+        int visited = kMaxPathSearchVisited;
+        if (find_widget_path(root.widget, root.name, target, &path, kMaxPathSearchDepth, &visited)) {
+            return path;
+        }
+    }
+    return {};
+}
+
+QJsonObject widget_tree_node(QWidget* widget, const QString& path, int depth, int* budget) {
+    QJsonObject node = widget_summary(widget, path);
+    QJsonArray children;
+    bool truncated = false;
+    if (*budget <= 0) {
+        node.insert(QStringLiteral("children"), children);
+        node.insert(QStringLiteral("truncated"), true);
+        return node;
+    }
+    --*budget;
+    if (depth > 0) {
+        for (const WidgetChild& child : widget_children(widget)) {
+            if (*budget <= 0) {
+                truncated = true;
+                break;
+            }
+            const QJsonObject childNode = widget_tree_node(
+                child.widget, path + QLatin1Char('/') + child.segment, depth - 1, budget);
+            children.append(childNode);
+            if (childNode.value(QStringLiteral("truncated")).toBool()) {
+                truncated = true;
+                break;
+            }
+        }
+    }
+    node.insert(QStringLiteral("children"), children);
+    if (truncated) node.insert(QStringLiteral("truncated"), true);
+    return node;
+}
+
+struct WidgetFilter {
+    QString identifier;
+    bool hasIdentifier = false;
+    QString className;
+    bool hasClass = false;
+    QString text;
+    bool hasText = false;
+};
+
+bool widget_matches_filter(QWidget* widget, const WidgetFilter& filter) {
+    if (filter.hasIdentifier) {
+        if (widget->objectName() != filter.identifier
+            && widget_control_id(widget) != filter.identifier) {
+            return false;
+        }
+    }
+    if (filter.hasClass && top_level_class_name(widget) != filter.className) return false;
+    if (filter.hasText && !widget_text(widget).contains(filter.text, Qt::CaseInsensitive)) {
+        return false;
+    }
+    return true;
+}
+
+void collect_widget_matches(QWidget* widget, const QString& path, int depth,
+                            const WidgetFilter& filter, int* visited, int* matchCount,
+                            QJsonArray* matches, bool* truncated) {
+    if (*visited <= 0) {
+        *truncated = true;
+        return;
+    }
+    --*visited;
+    if (widget_matches_filter(widget, filter)) {
+        if (*matchCount >= kMaxFindMatches) {
+            *truncated = true;
+            return;
+        }
+        matches->append(widget_summary(widget, path));
+        ++*matchCount;
+    }
+    const QList<WidgetChild> children = widget_children(widget);
+    if (children.isEmpty()) return;
+    if (depth <= 0) {
+        *truncated = true;
+        return;
+    }
+    for (const WidgetChild& child : children) {
+        if (*visited <= 0) {
+            *truncated = true;
+            break;
+        }
+        collect_widget_matches(child.widget, path + QLatin1Char('/') + child.segment, depth - 1,
+                               filter, visited, matchCount, matches, truncated);
+    }
+}
+
+bool read_optional_widget_string(const QJsonObject& args, const QString& key, QString* value,
+                                 bool* present, QString* error) {
+    *present = false;
+    value->clear();
+    const QJsonValue raw = args.value(key);
+    if (raw.isUndefined() || raw.isNull()) return true;
+    if (!raw.isString() || raw.toString().trimmed().isEmpty()) {
+        if (error) *error = key + QStringLiteral(" must be a non-empty string");
+        return false;
+    }
+    *value = raw.toString();
+    *present = true;
+    return true;
+}
+
+bool read_tree_depth(const QJsonObject& args, int* depth, QString* error) {
+    *depth = kDefaultTreeDepth;
+    const QJsonValue raw = args.value(QStringLiteral("depth"));
+    if (raw.isUndefined() || raw.isNull()) return true;
+    if (raw.isBool() || !raw.isDouble()) {
+        if (error) *error = QStringLiteral("depth must be an integer");
+        return false;
+    }
+    const double number = raw.toDouble();
+    if (!std::isfinite(number) || std::floor(number) != number) {
+        if (error) *error = QStringLiteral("depth must be an integer");
+        return false;
+    }
+    if (number < 0 || number > kMaxTreeDepth) {
+        if (error) {
+            *error = QStringLiteral("depth must be between 0 and %1").arg(kMaxTreeDepth);
+        }
+        return false;
+    }
+    *depth = static_cast<int>(number);
+    return true;
+}
+
+QJsonObject widget_context(QObject* window) {
+    const QList<WidgetRoot> roots = widget_roots(window);
+    QWidget* mainWidget = qobject_cast<QWidget*>(window);
+    QWidget* active = QApplication::activeModalWidget();
+    QString level = QStringLiteral("modal");
+    if (!active) {
+        active = QApplication::activePopupWidget();
+        if (active) {
+            level = QStringLiteral("popup");
+        } else {
+            active = QApplication::activeWindow();
+            if (!active) active = mainWidget;
+            level = active && active != mainWidget ? QStringLiteral("dialog")
+                                                   : QStringLiteral("main");
+        }
+    }
+    QJsonValue activeRoot(QJsonValue::Null);
+    for (const WidgetRoot& root : roots) {
+        if (root.widget == active) {
+            activeRoot = root.name;
+            break;
+        }
+    }
+    const QString activePath = active ? widget_path_in_roots(roots, active) : QString();
+    const QJsonValue activePathValue = activePath.isEmpty()
+        ? QJsonValue(QJsonValue::Null) : QJsonValue(activePath);
+    QJsonObject activeObject{
+        {QStringLiteral("root"), activeRoot},
+        {QStringLiteral("path"), activePathValue},
+        {QStringLiteral("title"), active ? clean_ui_text(active->windowTitle()) : QString()},
+        {QStringLiteral("class"), active ? QJsonValue(top_level_class_name(active))
+                                        : QJsonValue(QJsonValue::Null)},
+    };
+    QWidget* focus = QApplication::focusWidget();
+    if (!focus && mainWidget) focus = mainWidget->focusWidget();
+    const QString focusPath = focus ? widget_path_in_roots(roots, focus) : QString();
+    const QString focusObjectName = focus ? focus->objectName() : QString();
+    const QString focusControlId = focus ? widget_control_id(focus) : QString();
+    const QJsonValue focusObjectNameValue = focusObjectName.isEmpty()
+        ? QJsonValue(QJsonValue::Null) : QJsonValue(focusObjectName);
+    const QJsonValue focusControlIdValue = focusControlId.isEmpty()
+        ? QJsonValue(QJsonValue::Null) : QJsonValue(focusControlId);
+    QJsonObject focusObject{
+        {QStringLiteral("path"), focusPath.isEmpty() ? QJsonValue(QJsonValue::Null)
+                                                    : QJsonValue(focusPath)},
+        {QStringLiteral("class"), focus ? QJsonValue(top_level_class_name(focus))
+                                       : QJsonValue(QJsonValue::Null)},
+        {QStringLiteral("object_name"), focusObjectNameValue},
+        {QStringLiteral("objectName"), focusObjectNameValue},
+        {QStringLiteral("control_id"), focusControlIdValue},
+        {QStringLiteral("controlId"), focusControlIdValue},
+        {QStringLiteral("text"), focus ? widget_text(focus) : QString()},
+    };
+    QJsonArray rootNames;
+    for (const WidgetRoot& root : roots) rootNames.append(root.name);
+    return QJsonObject{
+        {QStringLiteral("level"), level},
+        {QStringLiteral("active"), activeObject},
+        {QStringLiteral("focus"), focusObject},
+        {QStringLiteral("roots"), rootNames},
+        {QStringLiteral("dialogs"), visible_window_list(window)},
+    };
+}
+
 ControlCommandResult window_failure(const QString& code, const QString& message) {
     ControlCommandResult result;
     result.ok = false;
@@ -999,7 +1436,7 @@ struct ControlServer::Impl {
                 QStringLiteral("The native GUI does not implement control command: ") + command,
                 QStringLiteral("Supported commands: ") + kSupported.join(QStringLiteral(", ")));
         }
-        QJsonObject result;
+        QJsonValue result;
         if (command == QStringLiteral("ping")) {
             result = QJsonObject{
                 {QStringLiteral("pong"), true},
@@ -1012,8 +1449,9 @@ struct ControlServer::Impl {
             result = app_state(snapshot());
         } else if (command == QStringLiteral("stack.frames")) {
             const ControlSnapshot snap = snapshot();
-            result = stack_info(snap);
-            result.insert(QStringLiteral("load"), load_info(snap));
+            QJsonObject frames = stack_info(snap);
+            frames.insert(QStringLiteral("load"), load_info(snap));
+            result = frames;
         } else if (command == QStringLiteral("render.state")) {
             result = render_state(snapshot());
         } else if (command == QStringLiteral("output.list")) {
@@ -1052,6 +1490,100 @@ struct ControlServer::Impl {
                 if (guard && guard->isEnabled()) guard->trigger();
             });
             result = QJsonObject{{QStringLiteral("scheduled"), true}};
+        } else if (command == QStringLiteral("ui.tree")) {
+            QString windowName;
+            bool windowPresent = false;
+            QString parseError;
+            if (!read_optional_widget_string(args, QStringLiteral("window"), &windowName,
+                                             &windowPresent, &parseError)) {
+                return error_response(id, QStringLiteral("invalid_argument"), parseError);
+            }
+            int depth = kDefaultTreeDepth;
+            if (!read_tree_depth(args, &depth, &parseError)) {
+                return error_response(id, QStringLiteral("invalid_argument"), parseError);
+            }
+            const QList<WidgetRoot> roots = widget_roots(window);
+            int budget = kMaxTreeNodes;
+            if (windowPresent) {
+                QWidget* selected = widget_root_named(roots, windowName);
+                if (!selected) {
+                    return error_response(id, QStringLiteral("not_found"),
+                                          QStringLiteral("Unknown window: ") + windowName);
+                }
+                result = widget_tree_node(selected, windowName, depth, &budget);
+            } else {
+                QJsonArray trees;
+                for (const WidgetRoot& root : roots) {
+                    trees.append(widget_tree_node(root.widget, root.name, depth, &budget));
+                }
+                result = trees;
+            }
+        } else if (command == QStringLiteral("ui.find")) {
+            QString controlId;
+            bool controlIdPresent = false;
+            QString objectName;
+            bool objectNamePresent = false;
+            QString className;
+            bool classPresent = false;
+            QString text;
+            bool textPresent = false;
+            QString windowName;
+            bool windowPresent = false;
+            QString parseError;
+            if (!read_optional_widget_string(args, QStringLiteral("control_id"), &controlId,
+                                             &controlIdPresent, &parseError)
+                || !read_optional_widget_string(args, QStringLiteral("object_name"), &objectName,
+                                                &objectNamePresent, &parseError)
+                || !read_optional_widget_string(args, QStringLiteral("class"), &className,
+                                                &classPresent, &parseError)
+                || !read_optional_widget_string(args, QStringLiteral("text"), &text,
+                                                &textPresent, &parseError)
+                || !read_optional_widget_string(args, QStringLiteral("window"), &windowName,
+                                                &windowPresent, &parseError)) {
+                return error_response(id, QStringLiteral("invalid_argument"), parseError);
+            }
+            WidgetFilter filter;
+            if (controlIdPresent || objectNamePresent) {
+                filter.hasIdentifier = true;
+                filter.identifier = controlIdPresent ? controlId : objectName;
+            }
+            filter.hasClass = classPresent;
+            filter.className = className;
+            filter.hasText = textPresent;
+            filter.text = text;
+            const QList<WidgetRoot> roots = widget_roots(window);
+            QList<WidgetRoot> selectedRoots = roots;
+            if (windowPresent) {
+                QWidget* selected = widget_root_named(roots, windowName);
+                if (!selected) {
+                    return error_response(id, QStringLiteral("not_found"),
+                                          QStringLiteral("Unknown window: ") + windowName);
+                }
+                selectedRoots.clear();
+                selectedRoots.append(WidgetRoot{windowName, selected});
+            }
+            QJsonArray matches;
+            int visited = kMaxFindVisited;
+            int matchCount = 0;
+            bool truncated = false;
+            for (const WidgetRoot& root : selectedRoots) {
+                collect_widget_matches(root.widget, root.name, kMaxFindDepth, filter, &visited,
+                                       &matchCount, &matches, &truncated);
+                if (visited <= 0) {
+                    truncated = true;
+                    break;
+                }
+            }
+            QJsonObject findResult{{QStringLiteral("matches"), matches}};
+            if (truncated) findResult.insert(QStringLiteral("truncated"), true);
+            result = findResult;
+        } else if (command == QStringLiteral("ui.context")) {
+            QJsonObject context = widget_context(window);
+            const ControlSnapshot snap = snapshot();
+            context.insert(QStringLiteral("view"), QJsonObject{});
+            context.insert(QStringLiteral("stack"), stack_info(snap));
+            context.insert(QStringLiteral("render"), render_state(snap));
+            result = context;
         } else if (host.snapshot && (command == QStringLiteral("stack.load")
                 || command == QStringLiteral("stack.clear") || command == QStringLiteral("stack.include")
                 || command == QStringLiteral("method.set") || command == QStringLiteral("method.parameters")

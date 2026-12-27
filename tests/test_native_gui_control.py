@@ -456,9 +456,10 @@ def test_native_gui_control_ui_actions_and_dialog_windows(tmp_path: Path):
 
         info = call("app.info")
         commands = set(info["control"]["commands"])
-        assert {"ui.actions", "ui.trigger", "dialog.list", "dialog.close"} <= commands
+        assert {"ui.actions", "ui.trigger", "dialog.list", "dialog.close",
+                "ui.tree", "ui.find", "ui.context"} <= commands
         assert "dialog.open" not in commands
-        assert "ui.tree" not in commands
+        assert "ui.click" not in commands
         assert call("dialog.list") == {"dialogs": []}
 
         initial_actions = call("ui.actions")["actions"]
@@ -600,6 +601,168 @@ def test_native_gui_control_ui_actions_and_dialog_windows(tmp_path: Path):
         assert call("dialog.close", title=box["title"]) == {"closed": True}
         wait_for_dialogs(lambda entries: entries == [])
         assert call("ping")["pong"] is True
+        assert call("app.quit", force=True)["quitting"] is True
+        assert process.wait(timeout=10) == 0
+    finally:
+        if process.poll() is None:
+            process.terminate()
+            try:
+                process.wait(timeout=5)
+            except subprocess.TimeoutExpired:
+                process.kill()
+                process.wait(timeout=5)
+        if process.stderr:
+            process.stderr.close()
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="native control integration is currently validated on Windows")
+def test_native_gui_control_ui_tree_find_and_context(tmp_path: Path):
+    executable = _native_executable()
+    discovery = tmp_path / "control-tree.json"
+    socket_name = f"OpenFocus-control-tree-{os.getpid()}-{uuid.uuid4().hex[:8]}"
+    env = _single_instance_env(executable, tmp_path, discovery)
+    process = subprocess.Popen(
+        [str(executable), "--control", "--socket", socket_name],
+        env=env, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE,
+    )
+
+    def flatten(node: dict) -> list[dict]:
+        nodes = [node]
+        for child in node["children"]:
+            nodes.extend(flatten(child))
+        return nodes
+
+    try:
+        payload = _wait_for_discovery(discovery, socket_name, process)
+        call = lambda cmd, **args: require_ok(request(cmd, args or None, timeout=10, discovery=payload))
+
+        commands = set(call("app.info")["control"]["commands"])
+        assert {"ui.tree", "ui.find", "ui.context"} <= commands
+        assert "ui.click" not in commands
+        english = next(action for action in call("ui.actions")["actions"]
+                       if action["text"] == "English")
+        assert call("ui.trigger", key=english["key"]) == {"scheduled": True}
+        deadline = time.monotonic() + 5
+        actions = []
+        while time.monotonic() < deadline:
+            actions = call("ui.actions")["actions"]
+            if any("Save Processing Template" in action["text"] for action in actions):
+                break
+            time.sleep(0.03)
+        assert any("Save Processing Template" in action["text"] for action in actions)
+
+        tree = call("ui.tree", window="main")
+        assert tree["path"] == "main"
+        assert tree["class"] == "MainWindow"
+        assert tree["children"]
+        assert {"path", "class", "objectName", "controlId", "text", "enabled", "visible",
+                "checked", "value", "geometry", "global_origin", "children"} <= set(tree)
+        assert call("ui.tree", window="main") == tree
+        nodes = flatten(tree)
+        paths = [node["path"] for node in nodes]
+        assert len(paths) == len(set(paths))
+        for node in nodes:
+            assert {"x", "y", "width", "height"} <= set(node["geometry"])
+            assert isinstance(node["enabled"], bool)
+            assert isinstance(node["visible"], bool)
+            assert isinstance(node["checked"], bool)
+            assert isinstance(node["global_origin"], list) and len(node["global_origin"]) == 2
+            if node["path"] != "main":
+                assert node["path"].startswith("main/")
+        primaries = [node for node in nodes if node["objectName"] == "primary"]
+        assert len(primaries) >= 2
+        assert len({node["path"] for node in primaries}) == len(primaries)
+        assert any(node["path"].endswith("/primary[0]") for node in primaries)
+
+        assert call("ui.tree", window="main", depth=0)["children"] == []
+        depth_one = call("ui.tree", window="main", depth=1)
+        assert depth_one["children"]
+        assert all(child["children"] == [] for child in depth_one["children"])
+        for bad_depth in (-1, 17, 1.5, "2", True):
+            with pytest.raises(ControlError) as bad_tree:
+                call("ui.tree", depth=bad_depth)
+            assert bad_tree.value.code == "invalid_argument"
+        with pytest.raises(ControlError) as unknown_window:
+            call("ui.tree", window="dialog[99]")
+        assert unknown_window.value.code == "not_found"
+        forest = call("ui.tree")
+        assert isinstance(forest, list) and forest[0]["path"] == "main"
+
+        found = call("ui.find", object_name="primary", **{"class": "QPushButton"})
+        assert len(found["matches"]) >= 2
+        assert all(match["objectName"] == "primary" and match["class"] == "QPushButton"
+                   and "children" not in match for match in found["matches"])
+        assert len({match["path"] for match in found["matches"]}) == len(found["matches"])
+        assert all(match["path"] in set(paths) for match in found["matches"])
+        render_button = call("ui.find", object_name="primary", text="render",
+                             **{"class": "QPushButton"})["matches"]
+        assert len(render_button) == 1
+        assert render_button[0]["text"] == "Render"
+        assert render_button[0]["checked"] is False
+        assert render_button[0]["value"] is False
+        assert render_button[0]["enabled"] is False
+        checkbox = call("ui.find", text="show source", **{"class": "QCheckBox"})["matches"]
+        assert len(checkbox) == 1
+        assert checkbox[0]["checkable"] is True
+        assert checkbox[0]["checked"] is False and checkbox[0]["value"] is False
+
+        for bad_find in ({"object_name": 5}, {"control_id": ""}, {"class": " "},
+                         {"text": 7}, {"window": False}):
+            with pytest.raises(ControlError) as bad_query:
+                call("ui.find", **bad_find)
+            assert bad_query.value.code == "invalid_argument"
+        with pytest.raises(ControlError) as missing_window:
+            call("ui.find", window="dialog[99]")
+        assert missing_window.value.code == "not_found"
+
+        context = call("ui.context")
+        assert context["level"] == "main"
+        assert context["roots"] == ["main"]
+        assert context["active"]["root"] == "main"
+        assert context["active"]["path"] == "main"
+        assert context["active"]["class"] == "MainWindow"
+        assert {"path", "class", "object_name", "control_id", "text"} <= set(context["focus"])
+        assert context["dialogs"] == []
+        assert context["stack"]["count"] == 0
+        assert context["render"]["state"] == "idle"
+        assert context["view"] == {}
+
+        batch_action = next(action for action in actions if "Watch Queue" in action["text"])
+        assert call("ui.trigger", key=batch_action["key"]) == {"scheduled": True}
+        deadline = time.monotonic() + 10
+        dialogs = []
+        while time.monotonic() < deadline:
+            dialogs = call("dialog.list")["dialogs"]
+            if len(dialogs) == 1:
+                break
+            time.sleep(0.03)
+        assert len(dialogs) == 1
+        root = dialogs[0]["root"]
+        assert root == "dialog[0]"
+        dialog_tree = call("ui.tree", window=root)
+        assert dialog_tree["path"] == root
+        assert dialog_tree["class"] == "BatchQueueDialog"
+        assert dialog_tree["children"]
+        template = call("ui.find", window=root, object_name="batchFilenameTemplate")["matches"]
+        assert len(template) == 1
+        assert template[0]["path"].startswith(root + "/")
+        assert template[0]["objectName"] == "batchFilenameTemplate"
+        assert template[0]["class"] == "QLineEdit" and template[0]["value"] == ""
+        dialog_primary = call("ui.find", window=root, object_name="primary")["matches"]
+        assert dialog_primary and all(match["path"].startswith(root + "/")
+                                      for match in dialog_primary)
+        context = call("ui.context")
+        assert context["roots"] == ["main", root]
+        assert context["dialogs"] and context["dialogs"][0]["root"] == root
+        assert context["level"] in ("dialog", "main")
+        assert call("dialog.close", root=root) == {"closed": True}
+        deadline = time.monotonic() + 10
+        while time.monotonic() < deadline:
+            context = call("ui.context")
+            if context["dialogs"] == []:
+                break
+            time.sleep(0.03)
+        assert context["roots"] == ["main"]
         assert call("app.quit", force=True)["quitting"] is True
         assert process.wait(timeout=10) == 0
     finally:
