@@ -9,6 +9,7 @@
 #include "canvas_engine_py.hpp"
 #include "compositing_kernels_py.hpp"
 #include "dtcwt_kernels_py.hpp"
+#include "fast_header_scan_py.hpp"
 #include "fused_saliency_simd_py.hpp"
 #include "gauss_pyramid_py.hpp"
 #include "gfg_kernels_py.hpp"
@@ -113,6 +114,7 @@ NB_MODULE(_openfocus_native, m) {
     openfocus::register_canvas_engine(m);
     openfocus::register_compositing_kernels(m);
     openfocus::register_dtcwt_kernels(m);
+    openfocus::register_fast_header_scan(m);
     openfocus::register_gfg_kernels(m);
     openfocus::register_gff_kernels(m);
     openfocus::register_gpu_opencl_runtime(m);

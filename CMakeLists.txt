@@ -31,6 +31,7 @@ add_library(
   cpp/compositing_kernels.cpp
   cpp/dtcwt_kernels.cpp
   cpp/ecc_solver.cpp
+  cpp/fast_header_scan.cpp
   cpp/fused_saliency_simd.cpp
   cpp/gauss_pyramid.cpp
   cpp/gff_kernels.cpp
@@ -131,6 +132,7 @@ if(OPENFOCUS_BUILD_PYTHON)
     cpp/canvas_engine_py.cpp
     cpp/compositing_kernels_py.cpp
     cpp/dtcwt_kernels_py.cpp
+    cpp/fast_header_scan_py.cpp
     cpp/gfg_kernels_py.cpp
     cpp/gff_kernels_py.cpp
     cpp/gpu_opencl_runtime_py.cpp

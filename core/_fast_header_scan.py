@@ -23,6 +23,28 @@ _JPEG_SIMPLE_MARKERS = frozenset((0xC4, 0xDB, 0xDD, 0xFE))
 _TIFF_TYPE_SIZES = {1: 1, 2: 1, 3: 2, 4: 4, 5: 8, 6: 1, 7: 1, 8: 2, 9: 4, 10: 8, 11: 4, 12: 8}
 _TIFF_EXIF_TAGS = frozenset((270, 271, 272, 274, 282, 283, 296, 305, 306, 315, 33432, 34665, 34853))
 _NATIVE_ENDIAN = "<" if sys.byteorder == "little" else ">"
+_NATIVE_UNAVAILABLE = object()
+
+
+def _native_header_module():
+    """Return ``core._openfocus_native`` when both fast header scanners are exported."""
+    try:
+        from core._native import load_native
+        module = load_native()
+    except (ImportError, OSError):
+        return None
+    if module is None or not callable(getattr(module, "of_fast_scan_jpeg_header", None)) \
+            or not callable(getattr(module, "of_fast_scan_tiff_header", None)):
+        return None
+    return module
+
+
+def _checked_exif_bytes(path: str, raw: bytes, limit: int) -> bytes:
+    """Enforce the EXIF snapshot budget on already-sanitized bytes."""
+    if len(raw) > limit:
+        from utils.image_utils import SourceExifTooLarge
+        raise SourceExifTooLarge(path, len(raw), limit)
+    return raw
 
 
 def _parse_exif_orientation(payload: bytes | memoryview) -> int:
@@ -58,9 +80,7 @@ def _parse_exif_orientation(payload: bytes | memoryview) -> int:
 
 def _sanitize_exif_payload(path: str, exif_payload: bytes) -> bytes | None:
     """Parse and sanitize a raw ``Exif\\0\\0`` payload, returning ``None`` on fallback."""
-    from core.image_loader import (
-        PIL_AVAILABLE, PILImage, _EXIF_SNAPSHOT_LIMIT, _safe_exif_bytes, _sanitize_exif,
-    )
+    from core.image_loader import PIL_AVAILABLE, PILImage, _EXIF_SNAPSHOT_LIMIT, _sanitize_exif
     if not PIL_AVAILABLE:
         return None
     if len(exif_payload) > _EXIF_SNAPSHOT_LIMIT:
@@ -70,9 +90,69 @@ def _sanitize_exif_payload(path: str, exif_payload: bytes) -> bytes | None:
         src_exif = PILImage.Exif()
         src_exif.load(exif_payload)
         clean_exif = _sanitize_exif(src_exif)
-        return _safe_exif_bytes(path, clean_exif.tobytes() if clean_exif is not None else b"")
+        return _checked_exif_bytes(path, clean_exif.tobytes() if clean_exif is not None else b"", _EXIF_SNAPSHOT_LIMIT)
     except (OSError, ValueError, TypeError, struct.error, KeyError, SyntaxError):
         return None
+
+
+def _native_jpeg_scan(path: str, metadata_out, profiles_out):
+    """Run the C++ JPEG header scan over the already-open source descriptor."""
+    module = _native_header_module()
+    if module is None:
+        return _NATIVE_UNAVAILABLE
+    try:
+        with open(path, "rb") as stream:
+            st = os.fstat(stream.fileno())
+            stamp = (st.st_size, st.st_mtime_ns)
+            result = module.of_fast_scan_jpeg_header(
+                stream.fileno(), st.st_size, metadata_out is not None,
+                metadata_out is not None or profiles_out is not None,
+            )
+            if result is None:
+                return None
+            (raw_w, raw_h, components, orientation, sequential, single_scan,
+             has_exif, exif_payload, has_icc, icc_raw) = result
+            st2 = os.fstat(stream.fileno())
+            if (st2.st_size, st2.st_mtime_ns) != stamp:
+                raise OSError(f"Source changed while reading its preview: {path}")
+    except OSError:
+        raise
+    except (TypeError, ValueError, RuntimeError, OverflowError, IndexError):
+        return _NATIVE_UNAVAILABLE
+    if not sequential or raw_w <= 0 or raw_h <= 0 or components not in (1, 3):
+        return None
+    return (
+        raw_w, raw_h, components, orientation, bool(single_scan), stamp,
+        bytes(exif_payload) if has_exif else None,
+        bytes(icc_raw) if has_icc and (metadata_out is not None or profiles_out is not None) else b"",
+    )
+
+
+def _complete_jpeg_scan(path, raw_w, raw_h, components, orientation, single_scan, stamp, scale,
+                        should_cancel, metadata_out, profiles_out, exif_payload, icc_raw):
+    from core.image_loader import _display_profile
+    from core.source_frames import (
+        _check_preview_cancel, _make_source_frame, _orient_dims, _record_scan_metadata,
+    )
+    exif_bytes = b""
+    if metadata_out is not None and exif_payload is not None:
+        parsed_exif = _sanitize_exif_payload(path, exif_payload)
+        if parsed_exif is None:
+            return None
+        exif_bytes = parsed_exif
+    profile = _display_profile(path, icc_raw, False) if (metadata_out is not None or profiles_out is not None) else b""
+    if metadata_out is not None:
+        _record_scan_metadata(metadata_out, profiles_out, exif_bytes, profile)
+    elif profiles_out is not None:
+        profiles_out.append(profile)
+
+    width, height = _orient_dims(raw_w, raw_h, orientation)
+    _check_preview_cancel(should_cancel)
+    frame = _make_source_frame(
+        path, 0, height, width, 3, np.dtype(np.uint8), None, stamp, scale, orientation,
+        grayscale=(components == 1), _jpeg_components=components, _jpeg_single_scan=bool(single_scan),
+    )
+    return [frame], stamp
 
 
 def fast_scan_jpeg_header(path: str, scale: float, should_cancel, metadata_out, profiles_out):
@@ -82,12 +162,22 @@ def fast_scan_jpeg_header(path: str, scale: float, should_cancel, metadata_out, 
     """
     if scale != 1.0:
         return None
-    from core.image_loader import _display_profile
-    from core.source_frames import (
-        _check_preview_cancel, _make_source_frame, _orient_dims, _record_scan_metadata,
-    )
-
+    from core.source_frames import _check_preview_cancel
     _check_preview_cancel(should_cancel)
+    native = _native_jpeg_scan(path, metadata_out, profiles_out)
+    if native is not _NATIVE_UNAVAILABLE:
+        if native is None:
+            return None
+        raw_w, raw_h, components, orientation, single_scan, stamp, exif_payload, icc_raw = native
+        return _complete_jpeg_scan(
+            path, raw_w, raw_h, components, orientation, single_scan, stamp, scale, should_cancel,
+            metadata_out, profiles_out, exif_payload, icc_raw,
+        )
+    return _scan_jpeg_header_python(path, scale, should_cancel, metadata_out, profiles_out)
+
+
+def _scan_jpeg_header_python(path: str, scale: float, should_cancel, metadata_out, profiles_out):
+    """Pure-Python JPEG header scan fallback (used when the native extension is absent)."""
     try:
         with open(path, "rb") as stream:
             st = os.fstat(stream.fileno())
@@ -196,26 +286,11 @@ def fast_scan_jpeg_header(path: str, scale: float, should_cancel, metadata_out, 
         return None
     if icc_total and len(icc_chunks) != icc_total:
         return None
-    exif_bytes = b""
-    if metadata_out is not None and exif_payload is not None:
-        parsed_exif = _sanitize_exif_payload(path, exif_payload)
-        if parsed_exif is None:
-            return None
-        exif_bytes = parsed_exif
     icc_raw = b"".join(icc_chunks[i] for i in range(1, icc_total + 1)) if icc_total else b""
-    profile = _display_profile(path, icc_raw, False) if (metadata_out is not None or profiles_out is not None) else b""
-    if metadata_out is not None:
-        _record_scan_metadata(metadata_out, profiles_out, exif_bytes, profile)
-    elif profiles_out is not None:
-        profiles_out.append(profile)
-
-    width, height = _orient_dims(raw_w, raw_h, orientation)
-    _check_preview_cancel(should_cancel)
-    frame = _make_source_frame(
-        path, 0, height, width, 3, np.dtype(np.uint8), None, stamp, scale, orientation,
-        grayscale=(components == 1), _jpeg_components=components, _jpeg_single_scan=bool(single_scan),
+    return _complete_jpeg_scan(
+        path, raw_w, raw_h, components, orientation, single_scan, stamp, scale, should_cancel,
+        metadata_out, profiles_out, exif_payload, icc_raw,
     )
-    return [frame], stamp
 
 
 def _tiff_read_values(stream, endian: str, ftype: int, count: int, val_bytes: bytes, file_size: int):
@@ -247,6 +322,97 @@ def _tiff_read_values(stream, endian: str, ftype: int, count: int, val_bytes: by
     return None
 
 
+def _native_tiff_scan(path: str, metadata_out, px_size_out, profiles_out):
+    """Run the C++ TIFF IFD0 header scan over the already-open source descriptor."""
+    module = _native_header_module()
+    if module is None:
+        return _NATIVE_UNAVAILABLE
+    from core.image_loader import _EXIF_SNAPSHOT_LIMIT, _OPENCV_DECODE_LIMIT_OVERRIDES
+    opencv_env_clear = not any(name in os.environ for name in _OPENCV_DECODE_LIMIT_OVERRIDES)
+    try:
+        with open(path, "rb") as stream:
+            st = os.fstat(stream.fileno())
+            file_size = st.st_size
+            stamp = (file_size, st.st_mtime_ns)
+            result = module.of_fast_scan_tiff_header(
+                stream.fileno(), file_size, metadata_out is not None,
+                metadata_out is not None or profiles_out is not None,
+                px_size_out is not None, opencv_env_clear,
+            )
+            if result is None:
+                return None
+            (big_endian, raw_w, raw_h, photometric, samples, compression, planar, fillorder,
+             orientation, bps, has_exif_tags, ifd_off, has_icc, icc_raw, has_desc, desc_raw,
+             has_xres, xres_value, resunit, strip_bytes, has_direct_hint, direct_offset) = result
+            exif_bytes = b""
+            if metadata_out is not None and has_exif_tags:
+                from core.image_loader import (
+                    PIL_AVAILABLE, PILImage, SourceExifTooLarge, _BoundedExifReader,
+                    _ExifReadLimit, _sanitize_exif,
+                )
+                if not PIL_AVAILABLE:
+                    return None
+                src_exif = PILImage.Exif()
+                src_exif.endian, src_exif.bigtiff = ("<" if not big_endian else ">"), False
+                try:
+                    src_exif.load_from_fp(_BoundedExifReader(stream), ifd_off)
+                    clean_exif = _sanitize_exif(src_exif)
+                    raw_exif = clean_exif.tobytes() if clean_exif is not None else b""
+                except _ExifReadLimit as exc:
+                    raise SourceExifTooLarge(path, exc.size, _EXIF_SNAPSHOT_LIMIT) from exc
+                except (OSError, ValueError, TypeError, EOFError, KeyError, struct.error):
+                    raw_exif = b""
+                exif_bytes = _checked_exif_bytes(path, raw_exif, _EXIF_SNAPSHOT_LIMIT)
+            direct_hint = None
+            if has_direct_hint:
+                from core.source_frames import _file_generation
+                gen = _file_generation(stream)
+                if gen is not None:
+                    direct_hint = (int(direct_offset), gen)
+            st2 = os.fstat(stream.fileno())
+            if (st2.st_size, st2.st_mtime_ns) != stamp:
+                raise OSError(f"Source changed while reading its preview: {path}")
+    except OSError:
+        raise
+    except (TypeError, ValueError, RuntimeError, OverflowError, IndexError):
+        return _NATIVE_UNAVAILABLE
+    desc = bytes(desc_raw).decode("latin-1", errors="replace") if has_desc else ""
+    xres = xres_value if has_xres else None
+    icc_ready = bytes(icc_raw) if has_icc and (metadata_out is not None or profiles_out is not None) else b""
+    return (
+        stamp, raw_w, raw_h, orientation, bps, photometric, samples, strip_bytes, direct_hint,
+        exif_bytes, icc_ready, desc, xres, int(resunit),
+    )
+
+
+def _complete_tiff_scan(path, scale, should_cancel, metadata_out, px_size_out, profiles_out,
+                        stamp, raw_w, raw_h, orientation, bps, photometric, samples, strip_bytes,
+                        direct_hint, exif_bytes, icc_raw, desc, xres, resunit):
+    from core.image_loader import _display_profile
+    from core.source_frames import (
+        _check_preview_cancel, _make_source_frame, _orient_dims, _record_scan_metadata,
+    )
+    from utils.scalebar import _calibration_from_tags
+    has_px = px_size_out is not None
+    px_um = _calibration_from_tags(desc, xres, resunit) if has_px else None
+    profile = _display_profile(path, icc_raw, False) if (metadata_out is not None or profiles_out is not None) else b""
+    if has_px:
+        px_size_out.append(px_um)
+    if metadata_out is not None or profiles_out is not None:
+        _record_scan_metadata(metadata_out, profiles_out, exif_bytes, profile)
+
+    w, h = _orient_dims(raw_w, raw_h, orientation)
+    _check_preview_cancel(should_cancel)
+    dtype = np.dtype(np.uint8 if bps == 8 else np.uint16)
+    frame = _make_source_frame(
+        path, 0, h, w, 3, dtype, None, stamp, scale, orientation,
+        grayscale=(photometric in (0, 1) and samples == 1),
+        _tiff_strip_bytes=strip_bytes,
+        _direct_tiff_hint=direct_hint,
+    )
+    return [frame], stamp
+
+
 def fast_scan_tiff_header(path: str, scale: float, should_cancel, metadata_out, px_size_out, profiles_out):
     """Single-open IFD0 header scan for classic single-page RGB/Gray uint8/uint16 TIFFs.
 
@@ -254,6 +420,20 @@ def fast_scan_tiff_header(path: str, scale: float, should_cancel, metadata_out, 
     """
     if scale != 1.0:
         return None
+    from core.source_frames import _check_preview_cancel
+    _check_preview_cancel(should_cancel)
+    native = _native_tiff_scan(path, metadata_out, px_size_out, profiles_out)
+    if native is not _NATIVE_UNAVAILABLE:
+        if native is None:
+            return None
+        return _complete_tiff_scan(
+            path, scale, should_cancel, metadata_out, px_size_out, profiles_out, *native,
+        )
+    return _scan_tiff_header_python(path, scale, should_cancel, metadata_out, px_size_out, profiles_out)
+
+
+def _scan_tiff_header_python(path: str, scale: float, should_cancel, metadata_out, px_size_out, profiles_out):
+    """Pure-Python TIFF header scan fallback (used when the native extension is absent)."""
     from core.image_loader import (
         _PARALLEL_STRIP_MIN_PIXELS, _display_profile, _within_opencv_decode_limits,
     )
@@ -262,7 +442,6 @@ def fast_scan_tiff_header(path: str, scale: float, should_cancel, metadata_out, 
     )
     from utils.scalebar import _calibration_from_tags, _rational
 
-    _check_preview_cancel(should_cancel)
     try:
         with open(path, "rb") as stream:
             st = os.fstat(stream.fileno())
@@ -350,7 +529,7 @@ def fast_scan_tiff_header(path: str, scale: float, should_cancel, metadata_out, 
             if metadata_out is not None and any(t in tags for t in _TIFF_EXIF_TAGS):
                 from core.image_loader import (
                     PIL_AVAILABLE, PILImage, SourceExifTooLarge, _BoundedExifReader,
-                    _EXIF_SNAPSHOT_LIMIT, _ExifReadLimit, _safe_exif_bytes, _sanitize_exif,
+                    _EXIF_SNAPSHOT_LIMIT, _ExifReadLimit, _sanitize_exif,
                 )
                 if not PIL_AVAILABLE:
                     return None
@@ -364,7 +543,7 @@ def fast_scan_tiff_header(path: str, scale: float, should_cancel, metadata_out, 
                     raise SourceExifTooLarge(path, exc.size, _EXIF_SNAPSHOT_LIMIT) from exc
                 except (OSError, ValueError, TypeError, EOFError, KeyError, struct.error):
                     raw_exif = b""
-                exif_bytes = _safe_exif_bytes(path, raw_exif)
+                exif_bytes = _checked_exif_bytes(path, raw_exif, _EXIF_SNAPSHOT_LIMIT)
 
             dtype = np.dtype(np.uint8 if bps == 8 else np.uint16)
             itemsize = dtype.itemsize
