@@ -12,7 +12,7 @@ from core.algorithms import (
     resolve_fusion_parameters,
 )
 from locales import trans
-from ui._main_hooks import raise_and_focus, show_warning_box
+from ui._main_hooks import peek_lazy_attr, raise_and_focus, show_warning_box
 from ui.algorithm_combo import desktop_alignment_lock_reason, desktop_fusion_lock_reason
 from utils.output_sharpen import DEFAULT_SHARPEN_STRENGTH
 
@@ -54,6 +54,7 @@ class QueueBatchBridgeMixin:
                 return None
             raise ValueError(message)
 
+        queue = self.render_queue
         if self._render_queue_store.blocked_storage:
             return _fail("render_queue_title", trans.t("render_queue_storage_blocked"))
         resolved_align = align_method
@@ -149,7 +150,7 @@ class QueueBatchBridgeMixin:
         )
         if resolved_options.get("roi_rect") is not None:
             item.roi_snapshot = self.render_manager.capture_queued_roi(item)
-        job_id = self.render_queue.enqueue(item)
+        job_id = queue.enqueue(item)
         if hasattr(self, "statusBar") and self.statusBar() is not None:
             self.statusBar().showMessage(
                 trans.t("render_queue_enqueued").format(label=job_label)
@@ -195,7 +196,7 @@ class QueueBatchBridgeMixin:
 
     def _refresh_render_queue_badge(self) -> None:
         button = getattr(self, "btn_render_queue", None)
-        queue = getattr(self, "render_queue", None)
+        queue = peek_lazy_attr(self, "render_queue", "_render_queue_instance")
         active_count = queue.active_and_pending_count() if queue is not None else 0
         more_btn = getattr(self, "btn_render_more", None)
         if more_btn is not None and not sip.isdeleted(more_btn) and hasattr(more_btn, "set_badge_count"):
