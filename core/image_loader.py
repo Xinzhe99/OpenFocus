@@ -389,7 +389,7 @@ def validate_tiff_page(path, page):
 def _decode_strips_parallel(page, maxworkers, *, swap_rb=False):
     from core._tiff_io_native import decode_strip_runs
     try:
-        return decode_strip_runs(page, maxworkers, swap_rb=swap_rb, fallback_swap=_exchange_red_blue)
+        return decode_strip_runs(page, maxworkers, swap_rb=swap_rb)
     except Exception:
         logger.debug('Parallel strip decode failed', exc_info=True)
         return None
