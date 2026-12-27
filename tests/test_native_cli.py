@@ -183,7 +183,7 @@ def test_version_and_help(native_cli_binary: Path):
     hlp = subprocess.run([str(native_cli_binary), "--help"], capture_output=True, text=True, check=False)
     assert hlp.returncode == 0
     for token in (
-        "devices", "info", "fuse", "--method", "--align", "openfocus",
+        "devices", "info", "inspect", "doctor", "fuse", "--method", "--align", "openfocus",
         "--exposure", "--exposure-rgb", "--output", "--radius",
         "--smoothing", "--threads", "--benchmark",
     ):
@@ -301,6 +301,224 @@ def test_info_command_variants(native_cli_binary: Path, tmp_path: Path):
     assert records[4]["channels"] == 1 and records[4]["tiled"] is True
     assert records[4]["streamable"] is False
     assert "tiled TIFFs" in records[4]["streamable_reason"]
+
+
+def test_inspect_command_json_and_human(native_cli_binary: Path, tmp_path: Path):
+    stack = tmp_path / "stack"
+    stack.mkdir()
+    for idx in range(3):
+        tifffile.imwrite(
+            stack / f"frame_{idx:02d}.tif",
+            np.full((32, 48, 3), idx * 40, dtype=np.uint8),
+            photometric="rgb",
+            compression=None,
+        )
+
+    res_json = subprocess.run(
+        [str(native_cli_binary), "inspect", "--json", str(stack)],
+        capture_output=True, text=True, check=False,
+    )
+    assert res_json.returncode == 0, res_json.stderr
+    payload = json.loads(res_json.stdout)
+    assert payload == {
+        "schema": "openfocus-native/inspect/1",
+        "ok": True,
+        "input_kind": "folder",
+        "inputs": [str(stack)],
+        "file_count": 3,
+        "frame_count": 3,
+        "frame_order": "name",
+        "width": 48,
+        "height": 32,
+        "uniform_size": True,
+        "unique_sizes": [{"height": 32, "width": 48}],
+        "dtype": "uint8",
+        "dtypes": ["uint8"],
+        "bit_depth": 8,
+        "channels": [3],
+        "has_alpha": False,
+        "raw_file_count": 0,
+        "multi_page_file_count": 0,
+        "streamable_count": 3,
+        "storage_estimate": None,
+        "recommendation": {"method": "b", "align": "none", "notes": []},
+    }
+
+    res_human = subprocess.run(
+        [str(native_cli_binary), "inspect", str(stack)],
+        capture_output=True, text=True, check=False,
+    )
+    assert res_human.returncode == 0, res_human.stderr
+    assert "folder (3 frames, 3 files)" in res_human.stdout
+    assert "48x32 (uniform), 8-bit (uint8), channels=[3]" in res_human.stdout
+    assert "header-only IFD0 scan; 3/3 streamable" in res_human.stdout
+
+
+def test_inspect_command_mixed_explicit_alpha_and_multipage(
+    native_cli_binary: Path, tmp_path: Path
+):
+    rgb8 = tmp_path / "a_rgb8.tif"
+    rgb16 = tmp_path / "b_rgb16.tif"
+    rgba = tmp_path / "c_rgba.tif"
+    multi = tmp_path / "d_multi.tif"
+    tifffile.imwrite(rgb8, np.zeros((32, 48, 3), dtype=np.uint8), photometric="rgb", compression=None)
+    tifffile.imwrite(rgb16, np.zeros((40, 24, 3), dtype=np.uint16), photometric="rgb", compression=None)
+    tifffile.imwrite(rgba, np.zeros((16, 16, 4), dtype=np.uint8), photometric="rgb", extrasamples=[2])
+    with tifffile.TiffWriter(multi) as writer:
+        writer.write(np.zeros((16, 16, 3), dtype=np.uint8), photometric="rgb")
+        writer.write(np.zeros((16, 16, 3), dtype=np.uint8), photometric="rgb")
+
+    res = subprocess.run(
+        [str(native_cli_binary), "inspect", "--json", str(rgb8), str(rgb16), str(rgba), str(multi)],
+        capture_output=True, text=True, check=False,
+    )
+    assert res.returncode == 0, res.stderr
+    payload = json.loads(res.stdout)
+    assert payload["schema"] == "openfocus-native/inspect/1"
+    assert payload["input_kind"] == "files"
+    assert payload["frame_order"] == "explicit"
+    assert payload["file_count"] == 4 and payload["frame_count"] == 4
+    assert payload["width"] == 48 and payload["height"] == 32
+    assert payload["uniform_size"] is False
+    assert payload["unique_sizes"] == [
+        {"height": 16, "width": 16},
+        {"height": 32, "width": 48},
+        {"height": 40, "width": 24},
+    ]
+    assert payload["dtype"] == "uint8"
+    assert payload["dtypes"] == ["uint16", "uint8"]
+    assert payload["bit_depth"] == 8
+    assert payload["channels"] == [3, 4]
+    assert payload["has_alpha"] is True
+    assert payload["multi_page_file_count"] == 1
+    # RGBA is not streamable; the multi-page TIFF's IFD0 is streamable.
+    assert payload["streamable_count"] == 3
+    assert payload["storage_estimate"] is None
+    assert len(payload["recommendation"]["notes"]) == 2
+
+
+def test_inspect_and_doctor_errors_emit_json_envelopes(
+    native_cli_binary: Path, tmp_path: Path
+):
+    missing = tmp_path / "missing.tif"
+    corrupt = tmp_path / "corrupt.tif"
+    corrupt.write_bytes(b"not a tiff file at all")
+    empty_dir = tmp_path / "empty_dir"
+    empty_dir.mkdir()
+
+    res_missing = subprocess.run(
+        [str(native_cli_binary), "inspect", "--json", str(missing)],
+        capture_output=True, text=True, check=False,
+    )
+    assert res_missing.returncode == 1
+    payload = json.loads(res_missing.stdout)
+    assert payload["schema"] == "openfocus/error/1"
+    assert payload["ok"] is False and payload["exit_code"] == 1
+    assert payload["command"] == "inspect"
+    assert payload["error"]["code"] == "processing_error"
+
+    res_corrupt = subprocess.run(
+        [str(native_cli_binary), "inspect", "--json", str(corrupt)],
+        capture_output=True, text=True, check=False,
+    )
+    assert res_corrupt.returncode == 1
+    assert json.loads(res_corrupt.stdout)["error"]["code"] == "processing_error"
+
+    res_empty_dir = subprocess.run(
+        [str(native_cli_binary), "inspect", "--json", str(empty_dir)],
+        capture_output=True, text=True, check=False,
+    )
+    assert res_empty_dir.returncode == 1
+    assert json.loads(res_empty_dir.stdout)["ok"] is False
+
+    res_no_input = subprocess.run(
+        [str(native_cli_binary), "inspect", "--json"],
+        capture_output=True, text=True, check=False,
+    )
+    assert res_no_input.returncode == 2
+    payload = json.loads(res_no_input.stdout)
+    assert payload["exit_code"] == 2 and payload["error"]["code"] == "usage_error"
+
+    res_bad_flag = subprocess.run(
+        [str(native_cli_binary), "inspect", "--json", "--bogus", str(corrupt)],
+        capture_output=True, text=True, check=False,
+    )
+    assert res_bad_flag.returncode == 2
+    assert json.loads(res_bad_flag.stdout)["error"]["code"] == "usage_error"
+
+    res_doctor_bad = subprocess.run(
+        [str(native_cli_binary), "doctor", "--json", "--bogus"],
+        capture_output=True, text=True, check=False,
+    )
+    assert res_doctor_bad.returncode == 2
+    payload = json.loads(res_doctor_bad.stdout)
+    assert payload["command"] == "doctor"
+    assert payload["error"]["code"] == "usage_error"
+
+    res_doctor_pos = subprocess.run(
+        [str(native_cli_binary), "doctor", "extra"],
+        capture_output=True, text=True, check=False,
+    )
+    assert res_doctor_pos.returncode == 2
+    assert "error:" in res_doctor_pos.stderr
+
+
+def test_doctor_command_human_and_json(native_cli_binary: Path):
+    res_human = subprocess.run(
+        [str(native_cli_binary), "doctor"],
+        capture_output=True, text=True, check=False,
+    )
+    assert res_human.returncode == 0, res_human.stderr
+    assert f"OpenFocus {APP_VERSION}" in res_human.stdout
+    assert "Native C++17 kernels: built-in" in res_human.stdout
+    assert "OpenCL GPU:" in res_human.stdout
+    assert "Python dependencies: none" in res_human.stdout
+
+    res_json = subprocess.run(
+        [str(native_cli_binary), "doctor", "--json"],
+        capture_output=True, text=True, check=False,
+    )
+    assert res_json.returncode == 0, res_json.stderr
+    payload = json.loads(res_json.stdout)
+    assert payload["schema"] == "openfocus-native/doctor/1"
+    assert payload["ok"] is True
+    assert payload["version"] == APP_VERSION
+    assert payload["platform"] in {"windows", "linux", "macos", "unknown"}
+    assert payload["machine"] in {"x86_64", "arm64", "unknown"}
+    assert isinstance(payload["cpu_count"], int) and payload["cpu_count"] >= 1
+    assert payload["cpu"]["simd"] in {"AVX-512", "AVX2", "NEON", "Scalar"}
+    assert isinstance(payload["cpu"]["threads"], int) and payload["cpu"]["threads"] >= 1
+    assert payload["native_extension"] == {
+        "available": True,
+        "simd": payload["cpu"]["simd"],
+    }
+    ram = payload["ram"]
+    if ram:
+        assert isinstance(ram["total_mb"], int) and ram["total_mb"] > 0
+        assert isinstance(ram["available_mb"], int) and ram["available_mb"] >= 0
+        assert 0.0 <= ram["percent_used"] <= 100.0
+    ocl = payload["opencl"]
+    assert isinstance(ocl["available"], bool)
+    assert isinstance(ocl["device_count"], int) and ocl["device_count"] >= len(ocl["gpu_devices"])
+    assert ocl["available"] == (ocl["device_count"] > 0)
+    for dev in ocl["gpu_devices"]:
+        assert isinstance(dev["platform"], str)
+        assert isinstance(dev["name"], str)
+        assert isinstance(dev["vram_mb"], int) and dev["vram_mb"] >= 0
+
+    res_help = subprocess.run(
+        [str(native_cli_binary), "doctor", "--help"],
+        capture_output=True, text=True, check=False,
+    )
+    assert res_help.returncode == 0
+    assert "doctor [--json]" in res_help.stdout
+
+    res_inspect_help = subprocess.run(
+        [str(native_cli_binary), "inspect", "--help"],
+        capture_output=True, text=True, check=False,
+    )
+    assert res_inspect_help.returncode == 0
+    assert "inspect [--json]" in res_inspect_help.stdout
 
 
 def _logical_cpu_count() -> int:
