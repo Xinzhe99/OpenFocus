@@ -271,6 +271,7 @@ def test_shared_native_gui_runtime_files_are_never_pruned(tmp_path):
         _write(qt_bin / "openfocus-gui.exe", "native gui"),
         _write(qt_bin / "qt.conf", "[Paths]\nPrefix=..\n"),
         _write(qt_bin / "native-gui-stage-manifest.json", "{}"),
+        _write(qt_bin / "Qt6.dll", "Qt6 runtime"),
     )
     tls = payload / "PyQt6" / "Qt6" / "plugins" / "tls"
     networkinformation = (
@@ -285,7 +286,9 @@ def test_shared_native_gui_runtime_files_are_never_pruned(tmp_path):
 
     for path in shared:
         assert path.is_file(), path.name
-    assert (qt_bin / "Qt6Network.dll").is_file()
+    for name in ("Qt6Core.dll", "Qt6Gui.dll", "Qt6Widgets.dll",
+                 "Qt6Network.dll", "Qt6Svg.dll", "Qt6Test.dll"):
+        assert (qt_bin / name).is_file(), name
     for name in ("qschannelbackend.dll", "qopensslbackend.dll", "qcertonlybackend.dll"):
         assert (tls / name).is_file(), name
     assert networkinformation.is_file()
@@ -662,6 +665,52 @@ def test_prune_step_runs_immediately_after_every_pyinstaller_build():
                   if "verify_frozen_resources" in s.get("run", "")
                   or "frozen_cli_smoke" in s.get("run", "")]
         assert verify and pruned < min(verify), job
+
+
+@pytest.mark.parametrize("job,platform,prune_target", [
+    ("build-windows", "windows",
+     "dist/OpenFocus/_openfocus_runtime_${{ needs.prepare.outputs.label }}"),
+    ("build-macos", "macos", "dist/OpenFocus.app"),
+    ("build-linux", "linux", "dist/OpenFocus/_internal"),
+])
+def test_prune_runs_before_packaging_report_and_budget_gate(job, platform, prune_target):
+    workflow = yaml.safe_load(WORKFLOW.read_text(encoding="utf-8"))
+    steps = workflow["jobs"][job]["steps"]
+    build_index = next(i for i, step in enumerate(steps)
+                       if step.get("name") == "Build with PyInstaller")
+    prune_index = next(i for i, step in enumerate(steps)
+                       if "prune_bundle.py" in str(step.get("run", "")))
+    report_index = next(i for i, step in enumerate(steps)
+                        if "packaging_report.py" in str(step.get("run", "")))
+    budget_index = next(i for i, step in enumerate(steps)
+                        if "packaging_budget.py" in str(step.get("run", "")))
+    assert build_index == prune_index - 1, job
+    assert prune_index < report_index < budget_index, job
+
+    build_run = steps[build_index]["run"]
+    prune_run = steps[prune_index]["run"]
+    assert prune_target in prune_run, job
+    assert f"--platform {platform}" in prune_run, job
+    if platform == "windows":
+        contents = re.search(r'--contents-directory\s+"([^"]+)"', build_run).group(1)
+        assert prune_target == f"dist/OpenFocus/{contents}", job
+    elif platform == "macos":
+        assert "--windowed" in build_run, job
+        assert prune_target == "dist/OpenFocus.app", job
+    else:
+        assert "--onedir" in build_run, job
+        assert prune_target == "dist/OpenFocus/_internal", job
+
+    report_run = steps[report_index]["run"]
+    if platform == "macos":
+        assert "--package dist/OpenFocus.app" in report_run, job
+    else:
+        assert "--package dist/OpenFocus" in report_run, job
+    package_step = "Package zip (portable)" if platform != "linux" else (
+        "Package and verify extracted desktop and CLI")
+    package_index = next(i for i, step in enumerate(steps)
+                         if step.get("name") == package_step)
+    assert prune_index < package_index < report_index < budget_index, job
 
 
 def test_release_workflow_prunes_before_staging_and_smokes_shared_native_gui():
