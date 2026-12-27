@@ -989,3 +989,57 @@ def test_psd_depth_winner_map_matches_reference_and_cancels():
                             depth_index=np.zeros((1100, 37), dtype=np.float32),
                             cancelled=cancelled)
     assert len(calls) > 1
+
+
+def test_psd_winner_map_rgba_gray_and_strided_frames_match_full_res_reference(monkeypatch):
+    from core import psd_export
+
+    rng = np.random.default_rng(20261227)
+    h, w = 120, 150
+    big_rgba = rng.integers(0, 256, (h, w, 4), dtype=np.uint8)
+    result = big_rgba[..., :3]  # non-contiguous 3-channel result view
+    frames = [
+        rng.integers(0, 256, (h, w, 4), dtype=np.uint8),  # RGBA
+        rng.integers(0, 256, (h, w), dtype=np.uint8),     # grayscale
+        rng.integers(0, 256, (h, w, 4), dtype=np.uint8)[..., :3],  # strided BGR view
+    ]
+    work_edge = 80
+    scale = work_edge / max(h, w)
+    work_w, work_h = round(w * scale), round(h * scale)
+
+    def legacy_work_bgr(image):
+        disp = psd_export.to_display_uint8(np.asarray(image))
+        if disp.ndim == 2:
+            bgr = cv2.cvtColor(disp, cv2.COLOR_GRAY2BGR)
+        else:
+            bgr = np.ascontiguousarray(disp[..., :3])
+        return cv2.resize(bgr, (work_w, work_h), interpolation=cv2.INTER_AREA)
+
+    work_res = legacy_work_bgr(result)
+    best = np.full((work_h, work_w), np.inf, dtype=np.float32)
+    expected = np.zeros((work_h, work_w), dtype=np.int16)
+    for index, frame in enumerate(frames):
+        work = legacy_work_bgr(frame)
+        lap = cv2.Laplacian(cv2.cvtColor(work, cv2.COLOR_BGR2GRAY), cv2.CV_32F, ksize=3)
+        diff = cv2.absdiff(work, work_res)
+        score = diff[..., 0].astype(np.float32)
+        score += diff[..., 1]
+        score += diff[..., 2]
+        score *= np.float32(1.0 / 3.0)
+        np.abs(lap, out=lap)
+        np.minimum(lap, np.float32(64.0), out=lap)
+        lap *= np.float32(0.05)
+        score -= lap
+        better = score < best
+        best[better] = score[better]
+        expected[better] = index
+
+    with monkeypatch.context() as patch:
+        patch.setattr(psd_export, "_native_psd_score", lambda: None)
+        patch.setattr(psd_export, "_native_psd_update", lambda: None)
+        actual = psd_export._compute_winner_map(result, len(frames), frame_loader=lambda i: frames[i],
+                                                max_work_edge=work_edge)
+    assert actual.dtype == np.int16 and actual.shape == (h, w)
+    expected_full = cv2.resize(expected, (w, h), interpolation=cv2.INTER_NEAREST)
+    np.testing.assert_array_equal(actual, expected_full)
+    assert len(np.unique(actual)) > 1
