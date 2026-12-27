@@ -79,6 +79,7 @@
 #include "native_gui_outputs.hpp"
 #include "native_gui_depth.hpp"
 #include "native_gui_instance.hpp"
+#include "native_gui_shell_server.hpp"
 #include "native_gui_profiles.hpp"
 #include "native_gui_psd.hpp"
 #include "native_gui_rasters.hpp"
@@ -1959,7 +1960,7 @@ private:
 };
 
 int main(int argc, char** argv) {
-    QApplication app(argc, argv);
+    if (shell_server_args_requested(argc, argv)) return run_shell_server(shell_server_executable_path()); QApplication app(argc, argv);
     QCoreApplication::setOrganizationName(QString("OpenFocus"));
     QCoreApplication::setApplicationName(QString("OpenFocus"));
     const QStringList args = QCoreApplication::arguments();

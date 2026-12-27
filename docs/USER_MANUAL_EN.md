@@ -442,11 +442,16 @@ loading scale, the selected files form a new stack in natural filename order.
 
 The Windows installer can add **Import into OpenFocus** to File Explorer. Select
 a folder or multiple image files and choose the command; on Windows 11 it may
-appear under **Show more options**. Imports append to an existing stack. The native
-GUI accepts the Explorer `--shell-import <request.json>` handoff through a
-bounded request file in the user's temp directory, forwards decoded paths to the
+appear under **Show more options**. Imports append to an existing stack. The
+installed native GUI executable registers the Explorer OLE drop server
+(`--shell-server`) before loading any Qt GUI platform plugin: it serves the
+COM drop activation for up to 60 seconds, writes the selected paths to a
+unique `openfocus-shell-*.json` request in the user temp directory, and launches
+the same executable with `--shell-import <request.json>`. The native GUI accepts
+that handoff through a bounded request file, forwards decoded paths to the
 running primary, removes the consumed request, and rejects malformed, empty,
-oversized, symlinked, or non-temp request files with a nonzero exit.
+oversized, symlinked, or non-temp request files with a nonzero exit. The Python
+shell server remains available as a fallback.
 
 ### Opening Video Files
 

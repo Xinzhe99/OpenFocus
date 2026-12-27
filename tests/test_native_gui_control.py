@@ -973,6 +973,41 @@ def test_native_gui_shell_import_direct_forward_and_rejections(tmp_path: Path):
 
 
 @pytest.mark.skipif(sys.platform != "win32", reason="native control integration is currently validated on Windows")
+def test_native_gui_shell_server_runs_before_qapplication(tmp_path: Path):
+    executable = _native_executable()
+    discovery = tmp_path / "shell-server-control.json"
+    env = _single_instance_env(executable, tmp_path, discovery)
+    env["QT_QPA_PLATFORM"] = "openfocus-missing-platform"
+    env["QT_QPA_PLATFORM_PLUGIN_PATH"] = str(tmp_path / "missing-platform-plugins")
+    process = subprocess.Popen(
+        [str(executable), "--shell-server"],
+        env=env, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+    )
+    try:
+        deadline = time.monotonic() + 0.5
+        while time.monotonic() < deadline:
+            if process.poll() is not None:
+                break
+            time.sleep(0.05)
+        if process.poll() is not None:
+            stderr = process.stderr.read().decode("utf-8", "replace") if process.stderr else ""
+            raise AssertionError(
+                f"--shell-server exited before timeout (rc={process.returncode}): {stderr}")
+    finally:
+        if process.poll() is None:
+            process.terminate()
+            try:
+                process.wait(timeout=5)
+            except subprocess.TimeoutExpired:
+                process.kill()
+                process.wait(timeout=5)
+        stderr = process.stderr.read().decode("utf-8", "replace") if process.stderr else ""
+        if process.stderr:
+            process.stderr.close()
+    assert "shell-server:" not in stderr
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="native control integration is currently validated on Windows")
 def test_native_gui_control_tiff_calibration_export(tmp_path: Path):
     from utils.scalebar import detect_px_size_um
 
