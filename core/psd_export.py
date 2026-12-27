@@ -222,7 +222,8 @@ def _encode_rle_plane(plane: np.ndarray, *, executor: Optional[ThreadPoolExecuto
 def _to_color_uint8(image: np.ndarray, *, rgb: bool) -> Tuple[np.ndarray, Optional[np.ndarray]]:
     disp = to_display_uint8(np.asarray(image))
     if disp.ndim == 2:
-        return np.ascontiguousarray(cv2.cvtColor(disp, cv2.COLOR_GRAY2BGR), dtype=np.uint8), None
+        plane = np.ascontiguousarray(disp, dtype=np.uint8)
+        return np.broadcast_to(plane[..., None], (*plane.shape, 3)), None
     if disp.ndim == 3 and disp.shape[2] in (3, 4):
         if rgb:
             return disp[..., :3][..., ::-1], (disp[..., 3] if disp.shape[2] == 4 else None)
