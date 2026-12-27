@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+import re
 from pathlib import Path
 
 import pytest
@@ -67,6 +68,81 @@ def test_committed_baseline_matches_v223_release_platforms():
     for config in baseline["platforms"].values():
         for container in config["containers"].values():
             assert container["baseline_bytes"] > 0
+
+
+def _workflow_report_packages():
+    """Resolve each release job's packaging-report artifact and container names."""
+    workflow = yaml.safe_load(WORKFLOW.read_text(encoding="utf-8"))
+    result = {}
+    for job_name, default_platform in (
+            ("build-windows", "windows-x64"),
+            ("build-macos", None),
+            ("build-linux", "linux-x86_64")):
+        job = workflow["jobs"][job_name]
+        entries = job.get("strategy", {}).get("matrix", {}).get("include") or [{}]
+        steps = job["steps"]
+        report_step = next(step for step in steps
+                           if "packaging_report.py" in str(step.get("run", "")))
+        upload_step = next(step for step in steps
+                           if step.get("uses", "").startswith("actions/upload-artifact")
+                           and "packaging-report" in str(step.get("with", {}).get("name", "")))
+        for entry in entries:
+            values = dict(entry)
+            values.setdefault("platform", default_platform)
+
+            def resolve(text):
+                def replace(match):
+                    key = match.group(1).strip()
+                    if key == "needs.prepare.outputs.label":
+                        return "vtest"
+                    if key.startswith("matrix."):
+                        return str(values[key.split(".", 1)[1]])
+                    raise AssertionError(f"unresolved workflow expression: {key}")
+                return re.sub(r"\$\{\{\s*([^}]+?)\s*\}\}", replace, text)
+
+            report_artifact = resolve(str(upload_step["with"]["name"]))
+            run = resolve(str(report_step["run"]))
+            packages = [
+                name for name in re.findall(r'--package\s+"?([^\s"]+)"?', run)
+                if Path(name).name.startswith("OpenFocus-")
+            ]
+            assert packages, (job_name, run)
+            assert values["platform"] not in result
+            result[values["platform"]] = {
+                "report_artifact": report_artifact,
+                "packages": packages,
+            }
+    return result
+
+
+def test_committed_baseline_maps_to_workflow_report_artifacts():
+    baseline = packaging_budget.load_baseline(BASELINE)
+    workflow = _workflow_report_packages()
+    assert set(baseline["platforms"]) == set(workflow)
+    for platform, config in baseline["platforms"].items():
+        expected = workflow[platform]
+        assert config["report_artifact"] == expected["report_artifact"], platform
+        packages = [
+            {"path": f"dist/{name}",
+             "kind": "zip" if name.lower().endswith(".zip") else "opaque_file",
+             "container_bytes": 1234}
+            for name in expected["packages"]
+        ]
+        report = {"schema": 1, "tocs": [], "packages": packages}
+        assert packaging_budget.infer_platform(report, baseline) == platform
+        sizes = packaging_budget.collect_report_sizes(report, platform, baseline)
+        assert set(sizes) == set(config["containers"]), platform
+        matched = set()
+        for key, container in config["containers"].items():
+            suffix = container["filename_suffix"].lower()
+            matches = [name for name in expected["packages"]
+                       if name.lower().endswith(suffix)]
+            assert len(matches) == 1, (platform, key, matches)
+            name = matches[0]
+            expected_kind = "zip" if name.lower().endswith(".zip") else "opaque_file"
+            assert container["kind"] == expected_kind, (platform, key, name)
+            matched.add(name)
+        assert matched == set(expected["packages"]), platform
 
 
 def test_allowed_growth_uses_floor_and_ratio():
