@@ -1103,12 +1103,38 @@ def test_native_gui_control_raster_stack_render_export_and_errors(tmp_path: Path
         assert call("output.export", index=0, path=str(disabled_label_path))["written"] is True
         assert disabled_label_path.read_bytes() == baseline_bytes
         macro_root = json.loads(json.dumps(label_root))
-        macro_root["labels"]["labels_v2"][0]["format"] = "{filename}"
+        macro_format = "{filename} F{frames} {method} V{value}"
+        macro_root["labels"]["labels_v2"][0]["format"] = macro_format
         macro_project = tmp_path / "raster_labels_macro.ofproj"
         macro_project.write_text(json.dumps(macro_root), encoding="utf-8")
-        with pytest.raises(ControlError) as macro_exc:
-            call("project.open", path=str(macro_project), force=True)
-        assert "macro" in macro_exc.value.message.lower() or "label" in macro_exc.value.message.lower()
+        assert call("project.open", path=str(macro_project), force=True)["loading"] is True
+        assert render_to_done()["shape"] == [64, 48, 3]
+        macro_path = tmp_path / "raster_labels_macro.png"
+        assert call("output.export", index=0, path=str(macro_path))["written"] is True
+        macro_bytes = macro_path.read_bytes()
+        assert macro_bytes != baseline_bytes
+        macro_saved = tmp_path / "raster_labels_macro_saved.ofproj"
+        assert call("project.save", path=str(macro_saved))["saved"] is True
+        saved_macro_labels = json.loads(macro_saved.read_text(encoding="utf-8"))["labels"]
+        assert saved_macro_labels["labels_v2"][0]["format"] == macro_format
+        literal_label_root = json.loads(json.dumps(macro_root))
+        literal_label_root["labels"]["labels_v2"][0]["format"] = (
+            f"{frame_paths[0].name} F3 OpenFocus B 7")
+        literal_label_project = tmp_path / "raster_labels_macro_literal.ofproj"
+        literal_label_project.write_text(json.dumps(literal_label_root), encoding="utf-8")
+        assert call("project.open", path=str(literal_label_project), force=True)["loading"] is True
+        assert render_to_done()["shape"] == [64, 48, 3]
+        literal_label_path = tmp_path / "raster_labels_macro_literal.png"
+        assert call("output.export", index=0, path=str(literal_label_path))["written"] is True
+        assert literal_label_path.read_bytes() == macro_bytes
+        for index, bad_format in enumerate(("{FILENAME}", "{bogus}")):
+            bad_label_root = json.loads(json.dumps(label_root))
+            bad_label_root["labels"]["labels_v2"][0]["format"] = bad_format
+            bad_label_project = tmp_path / f"raster_labels_bad_macro_{index}.ofproj"
+            bad_label_project.write_text(json.dumps(bad_label_root), encoding="utf-8")
+            with pytest.raises(ControlError) as macro_exc:
+                call("project.open", path=str(bad_label_project), force=True)
+            assert "macro" in macro_exc.value.message.lower() or "label" in macro_exc.value.message.lower()
         target_root = json.loads(json.dumps(label_root))
         target_root["labels"]["labels_v2"][0]["target"] = "registered"
         target_project = tmp_path / "raster_labels_target.ofproj"
@@ -1788,6 +1814,36 @@ def test_native_gui_control_watermark_tiff_macros(tmp_path: Path):
         assert call("output.export", index=0, path=str(tiled_literal_png))["written"] is True
         assert tiled_png.read_bytes() == tiled_literal_png.read_bytes()
         assert tiled_png.read_bytes() != macro_png.read_bytes()
+        label_macro_format = "{filename} {date_compact} {time_short} {camera}"
+        label_macro_root = json.loads(json.dumps(root))
+        label_macro_root["labels"] = {"version": 2, "labels_v2": [{
+            "label_id": "tiff-macro-label", "enabled": True, "target": "output",
+            "target_stack": 1, "format": label_macro_format, "starting_value": 1,
+            "interval": 1, "x_location": 4, "y_location": 40, "font_size": 14,
+            "font_family": "Arial", "text": "", "range": "All", "frame_ids": None,
+            "output_id": "", "transparent_bg": False, "bg_color": [12, 34, 56],
+            "font_color": [230, 220, 40], "extract_time_from_filename": True,
+        }]}
+        label_macro_project = tmp_path / "labels_macro_tagged.ofproj"
+        label_macro_project.write_text(json.dumps(label_macro_root), encoding="utf-8")
+        assert call("project.open", path=str(label_macro_project), force=True)["loading"] is True
+        render_done()
+        label_macro_png = tmp_path / "labels_macro_tagged.png"
+        assert call("output.export", index=0, path=str(label_macro_png))["written"] is True
+        label_saved = tmp_path / "labels_macro_tagged_saved.ofproj"
+        assert call("project.save", path=str(label_saved))["saved"] is True
+        assert (json.loads(label_saved.read_text(encoding="utf-8"))["labels"]
+                ["labels_v2"][0]["format"]) == label_macro_format
+        label_literal_root = json.loads(json.dumps(label_macro_root))
+        label_literal_root["labels"]["labels_v2"][0]["format"] = (
+            "tagged.tif 20240506 07:08 TestCam Model X")
+        label_literal_project = tmp_path / "labels_literal_tagged.ofproj"
+        label_literal_project.write_text(json.dumps(label_literal_root), encoding="utf-8")
+        assert call("project.open", path=str(label_literal_project), force=True)["loading"] is True
+        render_done()
+        label_literal_png = tmp_path / "labels_literal_tagged.png"
+        assert call("output.export", index=0, path=str(label_literal_png))["written"] is True
+        assert label_literal_png.read_bytes() == label_macro_png.read_bytes()
     finally:
         if process.poll() is None:
             if payload is not None:
@@ -1835,6 +1891,7 @@ def test_native_gui_template_smoke_json_is_python_compatible(tmp_path: Path):
     assert b"annotation=ok annotation_tile=ok" in result.stdout
     assert b"annotation_macro=ok" in result.stdout
     assert b"annotation_tile_macro=ok" in result.stdout
+    assert b"labels=ok labels_input=ok labels_macro=ok" in result.stdout
     assert template_path.is_file()
     settings = load_template(str(template_path))
     assert settings["fusion_method"] == "openfocus_b"

@@ -69,6 +69,11 @@ AnnotationMacroContext annotation_macro_context_for_stack(
     const QStringList& stackPaths, const QList<int>& excludedFrames, int methodIndex);
 AnnotationSettings resolved_annotation_settings(
     const AnnotationSettings& settings, const AnnotationMacroContext& context);
+// Expands the bounded EXIF/file macro subset in text from context. When
+// preserveValueToken is true the {value} token is preserved for callers
+// (labels) that expand per-frame values themselves.
+QString annotation_expand_macro_text(const QString& text, const AnnotationMacroContext& context,
+                                     bool preserveValueToken = false);
 
 bool annotation_is_active(const QWidget* parent);
 AnnotationSettings annotation_snapshot(const QWidget* parent);

@@ -174,9 +174,9 @@ bool validate_watermark(const QJsonObject& settings, QString* error) {
     if (watermark.contains(QStringLiteral("output"))) {
         const QJsonValue output = watermark.value(QStringLiteral("output"));
         if (!output.isNull()) {
-            if (!output.isObject()
-                    || !validate_watermark_style(output.toObject(), prefix + QStringLiteral("output."), error)) {
-                return reject_field(error, prefix + QStringLiteral("output"));
+            if (!output.isObject()) return reject_field(error, prefix + QStringLiteral("output"));
+            if (!validate_watermark_style(output.toObject(), prefix + QStringLiteral("output."), error)) {
+                return false;
             }
         }
     }

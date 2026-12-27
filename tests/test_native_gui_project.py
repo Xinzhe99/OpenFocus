@@ -245,6 +245,37 @@ def test_watermark_macros_support_single_and_tiled_and_reject_wrong_case(tmp_pat
         assert "text" in result.stdout
 
 
+def test_labels_macros_support_output_input_and_reject_wrong_case(tmp_path: Path):
+    project = _base_project(tmp_path)
+    base_label = {
+        "enabled": True, "starting_value": 1, "interval": 1,
+        "x_location": 4, "y_location": 28, "font_size": 14,
+        "font_family": "Arial", "text": "", "range": "All",
+        "frame_ids": None, "output_id": "", "transparent_bg": True,
+        "bg_color": [0, 0, 0], "font_color": [255, 255, 255],
+        "extract_time_from_filename": True,
+    }
+    project["labels"] = {"version": 2, "labels_v2": [
+        {**base_label, "label_id": "out", "target": "output", "target_stack": 1,
+         "format": "{filename} {camera} {date} {value}"},
+        {**base_label, "label_id": "in", "target": "input", "target_stack": 0,
+         "format": "{date_compact} {time_short} {value}"},
+    ]}
+    path = tmp_path / "labels_macro.ofproj"
+    path.write_text(json.dumps(project), encoding="utf-8")
+    result = _run_guard("validate", path)
+    assert result.returncode == 0, result.stdout + result.stderr
+    for index, bad_format in enumerate((
+            "{FILENAME}", "{filename} {FILENAME}", "{bogus}", "{filename", "}")):
+        bad = copy.deepcopy(project)
+        bad["labels"]["labels_v2"][0]["format"] = bad_format
+        bad_path = tmp_path / f"labels_bad_macro_{index}.ofproj"
+        bad_path.write_text(json.dumps(bad), encoding="utf-8")
+        result = _run_guard("validate", bad_path)
+        assert result.returncode == 1, result.stdout + result.stderr
+        assert "macro" in result.stdout.lower() or "label" in result.stdout.lower()
+
+
 def test_native_save_defaults_validate_with_python(tmp_path: Path):
     project = _base_project(tmp_path)
     settings = project["settings"]

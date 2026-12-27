@@ -142,11 +142,19 @@ the first included stack frame's TIFF/EXIF tags, filename timestamp subset,
 frame count, and fusion method display name;
 persisting them in native-gui/annotation QSettings JSON and openfocus_project
 settings.watermark. Unsupported scopes, wrong-case token spellings,
-out-of-range coordinates, and unknown fields fail closed. Native batch jobs queued from the UI or watch folder use the optional QSettings `native-gui/batch_filename_template` subset (`core/filename_template.py` tokens, sanitization, default empty `<stem>_fused` naming, `_2` collision suffixes); the control channel exposes `batch.state`/`batch.cancel` but no batch-template mutation command, so template changes are performed in the Batch / Watch Queue dialog. Supported native output labels persist in project root `labels`
-as `{"version":2,"labels_v2":[...]}` with `target:"output"`, `target_stack:1`,
-and `range:"All"`; unsupported targets, ranges, per-output IDs, non-empty
-`frame_ids`, non-`{value}` macros, unknown fields, and malformed numbers or
-colors fail closed. Watch-folder scanning accepts TIFF/raster files in natural order,
+out-of-range coordinates, and unknown fields fail closed. Native batch jobs queued from the UI or watch folder use the optional QSettings `native-gui/batch_filename_template` subset (`core/filename_template.py` tokens, sanitization, default empty `<stem>_fused` naming, `_2` collision suffixes); the control channel exposes `batch.state`/`batch.cancel` but no batch-template mutation command, so template changes are performed in the Batch / Watch Queue dialog. Native output and input labels share the bounded EXIF/file macro subset used by
+native watermarks (`{value}`, `{filename}`, `{date}`, `{date_compact}`,
+`{time}`, `{time_short}`, `{time_ms}`, `{datetime}`, `{camera}`, `{lens}`,
+`{aperture}`, `{shutter}`, `{iso}`, `{focal_length}`, `{method}`, `{frames}`),
+resolved from the first included stack frame's TIFF/EXIF tags, filename
+timestamp, frame count, and fusion method display name; `{value}` keeps label
+range semantics (`starting_value + frame_index * interval`, with frame index
+for input labels). Supported native output labels persist in project root
+`labels` as `{"version":2,"labels_v2":[...]}` with `target:"output"`,
+`target_stack:1`, and `range:"All"`, storing raw macro templates unchanged;
+input labels serialize `target:"input"`, `target_stack:0`. Unsupported targets,
+ranges, per-output IDs, non-empty `frame_ids`, unsupported or wrong-case macro
+tokens, unknown fields, and malformed numbers or colors fail closed. Watch-folder scanning accepts TIFF/raster files in natural order,
 groups flat files and child stack folders, ignores derived `*_fused` outputs,
 settle-time, hidden, temp, and symlink entries, and renders watched raster jobs
 through the batch worker.

@@ -15,11 +15,16 @@ class QWidget;
 
 namespace openfocus::native_gui {
 
+struct AnnotationMacroContext;
+
 // Native label overlay subset of Python labels_v2 / LabelConfig.
 // Output-target labels (target=output, target_stack=1) render on fused output
 // surfaces; input-target labels (target=input, target_stack=0) render on the
-// source-frame preview/canvas. All range, no output_id/frame_ids, literal text
-// and {value} expansion are supported. Registered/other targets are rejected.
+// source-frame preview/canvas. All range, no output_id/frame_ids, literal text,
+// {value} expansion, and the bounded EXIF/file macro subset shared with the
+// native watermark (resolved from the first included stack frame's TIFF/EXIF
+// tags and filename timestamp) are supported. Registered/other targets,
+// unsupported macros, and wrong-case token spellings are rejected.
 enum class LabelTarget {
     Output = 0,
     Input = 1,
@@ -60,6 +65,12 @@ void set_labels_settings(QWidget* parent, const LabelsSettings& settings);
 void install_labels_controls(QWidget* parent, QMenu* menu);
 
 QString label_text_for(const LabelSpec& label, int frameIndex = 0);
+// Expands the bounded EXIF/file macro subset in label format/text templates from
+// the supplied stack context while keeping {value} for per-frame expansion.
+// Returns the settings unchanged when no label template contains a macro.
+LabelsSettings resolved_labels_settings(const LabelsSettings& settings,
+                                        const AnnotationMacroContext& context);
+LabelsSettings labels_resolved_snapshot(const QWidget* parent);
 QJsonObject labels_settings_to_project_json(const LabelsSettings& settings);
 bool parse_labels_project_json(const QJsonObject& labels, LabelsSettings* out,
                                QString* error = nullptr);

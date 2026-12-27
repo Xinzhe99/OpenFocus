@@ -82,7 +82,7 @@ QImage composeOverlays(QWidget* parent, QImage image) {
     if (!parent || image.isNull()) return image;
     const BrushSettings brush = brush_snapshot(parent);
     if (brush_active(brush)) image = apply_brush_overlay(std::move(image), brush);
-    const LabelsSettings labels = labels_snapshot(parent);
+    const LabelsSettings labels = labels_resolved_snapshot(parent);
     if (labels_active(labels)) image = apply_labels_overlay(std::move(image), labels);
     const AnnotationSettings annotation = annotation_resolved_snapshot(parent);
     if (annotation_active(annotation)) image = apply_annotation_overlay(std::move(image), annotation);
@@ -92,7 +92,7 @@ QImage composeOverlays(QWidget* parent, QImage image) {
 }
 
 bool overlaysActive(const QWidget* parent) {
-    return parent && (brush_is_active(parent) || labels_active(labels_snapshot(parent))
+    return parent && (brush_is_active(parent) || labels_active(labels_resolved_snapshot(parent))
         || annotation_is_active(parent) || scalebar_is_active(parent));
 }
 

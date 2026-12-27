@@ -185,13 +185,17 @@ void CanvasWidget::paintEvent(QPaintEvent*) {
         if (!paintedImage.isNull()) displayImage = &paintedImage;
     }
     painter.drawImage(QPoint(0, 0), *displayImage);
+    const openfocus::native_gui::LabelsSettings resolvedLabels =
+        openfocus::native_gui::labels_active(m_labels)
+            ? openfocus::native_gui::resolved_labels_settings(m_labels, m_annotationContext)
+            : openfocus::native_gui::LabelsSettings{};
     if (showOutput
-            && (openfocus::native_gui::labels_active(m_labels)
+            && (openfocus::native_gui::labels_active(resolvedLabels)
                 || openfocus::native_gui::annotation_active(m_annotation)
                 || openfocus::native_gui::scalebar_active(m_scalebar))) {
-        if (openfocus::native_gui::labels_active(m_labels)) {
+        if (openfocus::native_gui::labels_active(resolvedLabels)) {
             openfocus::native_gui::paint_labels_overlay(
-                painter, target, m_labels, m_outputW, m_outputH);
+                painter, target, resolvedLabels, m_outputW, m_outputH);
         }
         const openfocus::native_gui::AnnotationSettings resolvedAnnotation =
             openfocus::native_gui::resolved_annotation_settings(m_annotation, m_annotationContext);
@@ -559,6 +563,9 @@ void CanvasWidget::paintSourceLabelsOverlay(QPainter& painter, bool wipeSource) 
     if (!openfocus::native_gui::input_labels_active(m_labels)) return;
     const QRectF target = sourceTargetRect();
     if (target.width() <= 0.0 || target.height() <= 0.0) return;
+    const openfocus::native_gui::LabelsSettings resolvedLabels =
+        openfocus::native_gui::resolved_labels_settings(m_labels, m_annotationContext);
+    if (!openfocus::native_gui::input_labels_active(resolvedLabels)) return;
     if (wipeSource) {
         const double split = std::clamp(m_wipeSplit, 0.0, 1.0);
         painter.save();
@@ -577,7 +584,7 @@ void CanvasWidget::paintSourceLabelsOverlay(QPainter& painter, bool wipeSource) 
         }
     }
     openfocus::native_gui::paint_input_labels_overlay(
-        painter, target, m_labels, m_outputW, m_outputH, sourceFrameIndex());
+        painter, target, resolvedLabels, m_outputW, m_outputH, sourceFrameIndex());
     if (wipeSource) painter.restore();
 }
 
