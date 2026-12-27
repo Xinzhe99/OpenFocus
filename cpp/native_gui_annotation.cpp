@@ -1736,18 +1736,25 @@ void run_annotation_smoke_impl(
             {QStringLiteral("{value}"), QStringLiteral("1")},
         };
         AnnotationSettings macroTemplate = test;
-        for (const auto& entry : expected) {
-            macroTemplate.text = entry.first;
-            const AnnotationSettings expanded = resolved_annotation_settings(macroTemplate, synthetic);
-            if (expanded.text != entry.second) {
-                fail(QStringLiteral("watermark macro expansion mismatch for ") + entry.first);
-                set_annotation_settings(parent, original);
-                return;
+        for (const QString& mode : {QStringLiteral("single"), QStringLiteral("tiled")}) {
+            macroTemplate.mode = mode;
+            for (const auto& entry : expected) {
+                macroTemplate.text = entry.first;
+                const AnnotationSettings expanded = resolved_annotation_settings(macroTemplate, synthetic);
+                if (expanded.text != entry.second) {
+                    fail(QStringLiteral("watermark macro expansion mismatch for ") + entry.first
+                         + QStringLiteral(" (") + mode + QStringLiteral(")"));
+                    set_annotation_settings(parent, original);
+                    return;
+                }
             }
         }
-        if (annotation_macro_text_supported(QStringLiteral("{filename}"), QStringLiteral("tiled"))
+        if (!annotation_macro_text_supported(QStringLiteral("{filename}"), QStringLiteral("tiled"))
                 || !annotation_macro_text_supported(QStringLiteral("{filename} {frames}"), QStringLiteral("single"))
-                || annotation_macro_text_supported(QStringLiteral("{FILENAME}"), QStringLiteral("single"))) {
+                || annotation_macro_text_supported(QStringLiteral("{FILENAME}"), QStringLiteral("single"))
+                || annotation_macro_text_supported(QStringLiteral("{FILENAME}"), QStringLiteral("tiled"))
+                || annotation_macro_text_supported(QStringLiteral("{filename} {FILENAME}"), QStringLiteral("tiled"))
+                || annotation_macro_text_supported(QStringLiteral("{filename}"), QStringLiteral("unknown"))) {
             fail(QStringLiteral("watermark macro mode/case validation mismatch"));
             set_annotation_settings(parent, original);
             return;
@@ -1791,20 +1798,49 @@ void run_annotation_smoke_impl(
             return;
         }
         safe_remove(macroPng);
-        QJsonObject singleMacro = macroWatermark;
-        singleMacro.insert(QStringLiteral("mode"), QStringLiteral("tiled"));
-        if (singleMacro.value(QStringLiteral("output")).isObject()) {
-            QJsonObject output = singleMacro.value(QStringLiteral("output")).toObject();
-            output.insert(QStringLiteral("mode"), QStringLiteral("tiled"));
-            singleMacro.insert(QStringLiteral("output"), output);
-        }
-        set_annotation_settings(parent, default_annotation_settings());
-        if (restore_annotation_project_settings(parent, singleMacro)) {
-            fail(QStringLiteral("tiled watermark macro project was accepted"));
+        AnnotationSettings tiledMacro = macro;
+        tiledMacro.mode = QStringLiteral("tiled");
+        tiledMacro.angle = -25.0;
+        tiledMacro.density = QStringLiteral("dense");
+        set_annotation_settings(parent, tiledMacro);
+        if (annotation_resolved_snapshot(parent).text != resolvedMacro.text) {
+            fail(QStringLiteral("tiled watermark macro did not expand like single mode"));
             set_annotation_settings(parent, original);
             return;
         }
-        QJsonObject wrongCase = macroWatermark;
+        const QString tiledMacroPng = basePath + QStringLiteral(".macro-tile.png");
+        const QString literalTiledPng = basePath + QStringLiteral(".macro-tile-literal.png");
+        safe_remove(tiledMacroPng);
+        safe_remove(literalTiledPng);
+        if (!exportFn(tiledMacroPng)) {
+            fail(QStringLiteral("tiled macro watermark export failed"));
+            set_annotation_settings(parent, original);
+            return;
+        }
+        AnnotationSettings literalTiled = tiledMacro;
+        literalTiled.text = resolvedMacro.text;
+        set_annotation_settings(parent, literalTiled);
+        if (!exportFn(literalTiledPng)
+                || read_file_bytes(tiledMacroPng) != read_file_bytes(literalTiledPng)) {
+            fail(QStringLiteral("tiled watermark macro export did not match literal expanded text"));
+            set_annotation_settings(parent, original);
+            return;
+        }
+        safe_remove(tiledMacroPng);
+        safe_remove(literalTiledPng);
+        set_annotation_settings(parent, tiledMacro);
+        QJsonObject tiledMacroProject;
+        store_annotation_project_settings(parent, &tiledMacroProject);
+        const QJsonObject tiledMacroWatermark = tiledMacroProject.value(QStringLiteral("watermark")).toObject();
+        set_annotation_settings(parent, default_annotation_settings());
+        if (!restore_annotation_project_settings(parent, tiledMacroWatermark)
+                || !same_annotation_settings(annotation_snapshot(parent), canonical_applied(tiledMacro))) {
+            fail(QStringLiteral("tiled watermark macro project did not roundtrip"));
+            set_annotation_settings(parent, original);
+            return;
+        }
+        QJsonObject wrongCase = tiledMacroWatermark;
+        wrongCase.insert(QStringLiteral("text"), QStringLiteral("{FILENAME}"));
         if (wrongCase.value(QStringLiteral("output")).isObject()) {
             QJsonObject output = wrongCase.value(QStringLiteral("output")).toObject();
             output.insert(QStringLiteral("text"), QStringLiteral("{FILENAME}"));

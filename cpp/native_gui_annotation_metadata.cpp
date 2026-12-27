@@ -639,10 +639,7 @@ AnnotationMacroContext annotation_macro_context_for_stack(
 AnnotationSettings resolved_annotation_settings(
         const AnnotationSettings& settings, const AnnotationMacroContext& context) {
     if (!annotation_text_has_supported_macro(settings.text)) return settings;
-    if (settings.mode != QStringLiteral("single")
-            || !annotation_macro_text_supported(settings.text, settings.mode)) {
-        return settings;
-    }
+    if (!annotation_macro_text_supported(settings.text, settings.mode)) return settings;
     const QString rawDate = macroFormatDate(context.date);
     QString splitTime, splitTimeMs, splitDatetime;
     macroSplitDateTime(rawDate, QString(), &splitTime, &splitTimeMs, &splitDatetime);

@@ -205,6 +205,46 @@ def test_supported_render_settings_fields_roundtrip(tmp_path: Path):
     assert ok, error
 
 
+def test_watermark_macros_support_single_and_tiled_and_reject_wrong_case(tmp_path: Path):
+    project = _base_project(tmp_path)
+    style = {
+        "text": "{filename} F{frames} {camera}",
+        "mode": "tiled",
+        "angle": -20.0,
+        "density": "dense",
+        "position": "bottom_right",
+        "opacity": 0.28,
+        "size_percent": 3.5,
+        "color": "white",
+        "font_family": "",
+        "copyright_enabled": False,
+        "copyright_position": "prefix",
+        "custom_x": 0.95,
+        "custom_y": 0.95,
+    }
+    for mode in ("single", "tiled"):
+        project["settings"]["watermark"] = {
+            **style,
+            "mode": mode,
+            "enabled": True,
+            "targets": ["output"],
+            "output": {**style, "mode": mode},
+        }
+        path = tmp_path / f"watermark_macro_{mode}.ofproj"
+        path.write_text(json.dumps(project), encoding="utf-8")
+        result = _run_guard("validate", path)
+        assert result.returncode == 0, result.stdout + result.stderr
+    for index, bad_text in enumerate(("{FILENAME}", "{filename} {FILENAME}")):
+        bad = copy.deepcopy(project)
+        for key in (bad["settings"]["watermark"], bad["settings"]["watermark"]["output"]):
+            key["text"] = bad_text
+        bad_path = tmp_path / f"watermark_bad_macro_{index}.ofproj"
+        bad_path.write_text(json.dumps(bad), encoding="utf-8")
+        result = _run_guard("validate", bad_path)
+        assert result.returncode == 1, result.stdout + result.stderr
+        assert "text" in result.stdout
+
+
 def test_native_save_defaults_validate_with_python(tmp_path: Path):
     project = _base_project(tmp_path)
     settings = project["settings"]
