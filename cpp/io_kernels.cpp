@@ -416,72 +416,9 @@ int64_t extend_packbits_run(const std::uint8_t* sp, int64_t n, int64_t pos, std:
     return pos;
 }
 
-void packbits_encode_into_scalar(const std::uint8_t* sp, int64_t n, std::vector<std::uint8_t>& out) {
-    if (n <= 0) {
-        return;
-    }
-    out.reserve(out.size() + static_cast<size_t>(n + n / 64 + 2));
-    if (n == 1) {
-        out.push_back(0u);
-        out.push_back(sp[0]);
-        return;
-    }
-    auto emit_literals = [&](int64_t start, int64_t stop) {
-        for (int64_t pos = start; pos < stop; pos += 128) {
-            const int64_t chunk = std::min<int64_t>(128, stop - pos);
-            out.push_back(static_cast<std::uint8_t>(chunk - 1));
-            out.insert(out.end(), sp + pos, sp + pos + chunk);
-        }
-    };
-    auto emit_run = [&](std::uint8_t value, int64_t count) -> bool {
-        const int64_t full = count / 128;
-        const int64_t rem = count % 128;
-        for (int64_t i = 0; i < full; ++i) {
-            out.push_back(129u);
-            out.push_back(value);
-        }
-        if (rem >= 3) {
-            out.push_back(static_cast<std::uint8_t>((257 - rem) & 0xFF));
-            out.push_back(value);
-            return true;
-        }
-        return rem == 0;
-    };
-    int64_t literal_start = 0;
-    int64_t pos = 0;
-    while (pos < n) {
-        int64_t run_end = pos + 1;
-        while (run_end < n && sp[run_end] == sp[pos]) {
-            ++run_end;
-        }
-        const int64_t run_len = run_end - pos;
-        if (run_len >= 3) {
-            if (pos > literal_start) {
-                emit_literals(literal_start, pos);
-            }
-            const bool consumed = emit_run(sp[pos], run_len);
-            literal_start = consumed ? run_end : run_end - (run_len % 128);
-        }
-        pos = run_end;
-    }
-    if (literal_start < n) {
-        emit_literals(literal_start, n);
-    }
-}
-
 void packbits_encode_into(const std::uint8_t* sp, int64_t n, std::vector<std::uint8_t>& out) {
     if (n <= 0) {
         return;
-    }
-    if (n >= 64) {
-        int equal_pairs = 0;
-        for (int i = 0; i < 63; ++i) {
-            equal_pairs += sp[i] == sp[i + 1] ? 1 : 0;
-        }
-        if (equal_pairs >= 8) {
-            packbits_encode_into_scalar(sp, n, out);
-            return;
-        }
     }
     out.reserve(out.size() + static_cast<size_t>(n + n / 64 + 2));
     if (n == 1) {

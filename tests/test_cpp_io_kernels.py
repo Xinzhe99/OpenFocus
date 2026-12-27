@@ -185,6 +185,70 @@ def test_packbits_fallback_without_native_matches_canonical_numpy_bytes(monkeypa
         assert psd_export.packbits_decode(encoded, expected_length=len(raw)) == raw
 
 
+def test_packbits_native_byte_exact_for_run_and_pair_dense_rows():
+    """Native word-level scanner must match canonical NumPy bytes on every run density.
+
+    Rows with many equal adjacent pairs but few triples (pairs, or runs just
+    below the PackBits run threshold) and rows with long homogeneous runs cover
+    both sides of the encoder's previous scalar/word split: the emitted byte
+    stream must stay identical to the canonical reference.
+    """
+    mod = _require_io_kernels()
+    rng = np.random.default_rng(20261227)
+    pair_dense = np.repeat(rng.integers(0, 256, size=512, dtype=np.uint8), 2)
+    run_rows = (
+        pair_dense,
+        np.zeros(1024, dtype=np.uint8),
+        np.full(1024, 255, dtype=np.uint8),
+        np.repeat(np.array([0, 1, 2], dtype=np.uint8), [3, 4, 127]),
+        np.repeat(np.array([0, 1, 2, 3], dtype=np.uint8), [63, 64, 128, 129]),
+        np.repeat(np.array([7, 8, 9], dtype=np.uint8), [129, 130, 128]),
+        np.concatenate([np.tile(np.array([1, 1, 1, 2, 2, 3], dtype=np.uint8), 23),
+                        rng.integers(0, 256, size=1024 - 138 - 130, dtype=np.uint8),
+                        np.full(130, 9, dtype=np.uint8)]),
+        np.concatenate([rng.integers(0, 256, size=60, dtype=np.uint8),
+                        np.full(3, 5, dtype=np.uint8)]),
+        rng.integers(0, 4, size=4096, dtype=np.uint8) * 64,
+        # Mixed two-byte runs separated by single bytes (no triple except the 2-run pair boundary).
+        np.tile(np.array([10, 10, 11, 12, 12, 13, 14, 14, 15], dtype=np.uint8), 80),
+    )
+    for row in run_rows:
+        expected = psd_export._packbits_encode_numpy(row.tobytes())
+        assert bytes(mod.of_io_packbits_encode(row)) == expected
+        assert psd_export.packbits_encode(row) == expected
+        assert psd_export.packbits_decode(expected, expected_length=row.size) == row.tobytes()
+    rows = np.stack([row for row in run_rows if row.size == 1024])
+    for count_bytes, count_dtype in ((2, ">u2"), (4, ">u4")):
+        ref_rows = [psd_export._packbits_encode_numpy(row.tobytes()) for row in rows]
+        ref_counts = np.array([len(r) for r in ref_rows], dtype=count_dtype).tobytes()
+        counts, packed = mod.of_io_packbits_encode_rows(rows, count_bytes)
+        assert bytes(counts) == ref_counts
+        assert bytes(packed) == b"".join(ref_rows)
+
+
+def test_layered_psd_bytes_match_canonical_numpy_encoder(monkeypatch):
+    """Full PSD document bytes (headers, counts, RLE strips) are encoder-independent."""
+    rng = np.random.default_rng(1717)
+    h, w = 67, 53
+    composite = rng.integers(0, 256, (h, w, 3), dtype=np.uint8)
+    composite[:, : w // 2] = 128  # run-heavy half
+    layers = []
+    for i in range(2):
+        rgb = rng.integers(0, 256, (h, w, 3), dtype=np.uint8)
+        rgb[:, :w // 3] = ((np.arange(w // 3, dtype=np.uint8) // 4) * 7 + i)[None, :, None]
+        mask = np.where(np.arange(w)[None, :] < w // 2, 255, 0).astype(np.uint8)
+        layers.append(psd_export.PsdLayerSpec(
+            name=f"Layer {i}", rgb=rgb, visible=(i == 0),
+            alpha=mask if i == 0 else None, user_mask=None if i == 0 else mask))
+
+    native_bytes = psd_export.write_psd_bytes(composite, layers)
+    monkeypatch.setattr(psd_export, "_native_packbits_encode", lambda: None)
+    monkeypatch.setattr(psd_export, "_native_packbits_encode_rows", lambda: None)
+    fallback_bytes = psd_export.write_psd_bytes(composite, layers)
+    assert native_bytes == fallback_bytes
+    assert native_bytes.startswith(b"8BPS\x00\x01")
+
+
 @pytest.mark.parametrize("spec", [
     {"dtype": np.uint16, "byteorder": ">", "compression": None, "predictor": 1},
     {"dtype": np.uint8, "byteorder": "<", "compression": "packbits", "predictor": 1},
