@@ -297,6 +297,98 @@ def test_info_command_variants(native_cli_binary: Path, tmp_path: Path):
     assert "streamable_reason" in records[3]
 
 
+def _logical_cpu_count() -> int:
+    if hasattr(os, "sched_getaffinity"):
+        return len(os.sched_getaffinity(0))
+    return os.cpu_count() or 0
+
+
+@pytest.mark.parametrize("method", ("a", "b", "c"))
+def test_default_threads_capped_and_explicit_override_preserved(
+    native_cli_binary: Path, tmp_path: Path, method: str
+):
+    frames = _make_synthetic_focus_stack(num_frames=4, height=96, width=128, dtype=np.dtype(np.uint8))
+    frame_paths: list[Path] = []
+    for idx, img in enumerate(frames):
+        path = tmp_path / f"frame_{idx}.tif"
+        tifffile.imwrite(path, img, photometric="rgb", compression=None)
+        frame_paths.append(path)
+
+    devices = subprocess.run(
+        [str(native_cli_binary), "devices", "--json"],
+        capture_output=True, text=True, check=False,
+    )
+    assert devices.returncode == 0, devices.stderr
+    auto_pool_threads = json.loads(devices.stdout)["cpu"]["threads"]
+    assert 1 <= auto_pool_threads <= 32
+    expected_auto = min(auto_pool_threads, 16) if method == "b" else auto_pool_threads
+
+    results: dict[str, tuple[dict, Path]] = {}
+    for label, extra_args in (
+        ("default", []),
+        ("zero", ["--threads", "0"]),
+        ("explicit_high", ["--threads", "97"]),
+        ("explicit_low", ["--threads", "2"]),
+    ):
+        out_path = tmp_path / f"fused_{method}_{label}.tif"
+        res = subprocess.run(
+            [
+                str(native_cli_binary), "fuse", "--method", method,
+                *extra_args, "--json", "--output", str(out_path),
+                *(str(p) for p in frame_paths),
+            ],
+            capture_output=True, text=True, check=False,
+        )
+        assert res.returncode == 0, res.stderr
+        results[label] = (json.loads(res.stdout), out_path)
+
+    assert results["default"][0]["threads"] == expected_auto
+    assert results["zero"][0]["threads"] == expected_auto
+    assert results["explicit_high"][0]["threads"] == 97
+    assert results["explicit_low"][0]["threads"] == 2
+
+    default_pixels = tifffile.imread(results["default"][1])
+    for label in ("zero", "explicit_high", "explicit_low"):
+        np.testing.assert_array_equal(default_pixels, tifffile.imread(results[label][1]))
+
+
+@pytest.mark.skipif(_logical_cpu_count() <= 32, reason="requires more than 32 logical CPUs")
+def test_method_c_large_frame_uncaps_automatic_threads(
+    native_cli_binary: Path, tmp_path: Path
+):
+    # Two 12.3 MP frames sit just above the 4K-class automatic C cap threshold.
+    frames = [np.zeros((1600, 7680, 3), dtype=np.uint8) for _ in range(2)]
+    frame_paths: list[Path] = []
+    for idx, img in enumerate(frames):
+        path = tmp_path / f"large_c_{idx}.tif"
+        tifffile.imwrite(path, img, photometric="rgb", compression=None)
+        frame_paths.append(path)
+
+    auto_out = tmp_path / "large_c_auto.tif"
+    explicit_out = tmp_path / "large_c_explicit.tif"
+    auto = subprocess.run(
+        [
+            str(native_cli_binary), "fuse", "--method", "c", "--threads", "0",
+            "--json", "--output", str(auto_out), *(str(p) for p in frame_paths),
+        ],
+        capture_output=True, text=True, check=False,
+    )
+    assert auto.returncode == 0, auto.stderr
+    explicit = subprocess.run(
+        [
+            str(native_cli_binary), "fuse", "--method", "c", "--threads", "32",
+            "--json", "--output", str(explicit_out), *(str(p) for p in frame_paths),
+        ],
+        capture_output=True, text=True, check=False,
+    )
+    assert explicit.returncode == 0, explicit.stderr
+    auto_threads = json.loads(auto.stdout)["threads"]
+    assert auto_threads > 32
+    assert auto_threads <= _logical_cpu_count()
+    assert json.loads(explicit.stdout)["threads"] == 32
+    np.testing.assert_array_equal(tifffile.imread(auto_out), tifffile.imread(explicit_out))
+
+
 def test_error_handling(native_cli_binary: Path, tmp_path: Path):
     # Unknown subcommand -> usage error (2)
     r = subprocess.run([str(native_cli_binary), "bogus"], capture_output=True, text=True, check=False)

@@ -1391,7 +1391,7 @@ Native CLI vs Python startup (fresh subprocesses, medians):
 | `devices --json` | 30.42 (10 runs) | — | — |
 | `doctor --json` | — | 623.21 (3 runs) | — |
 
-Native CLI `fuse` (CPU/AVX2, default 128 threads, `/usr/bin/time -v`; two full
+Native CLI `fuse` (CPU/AVX2, explicit `-t 128`, `/usr/bin/time -v`; two full
 passes, warm page cache, one atomic temp sibling written):
 
 | Workload | Method | Wall s (pass 1 → 2) | Internal fuse ms | Peak RSS MiB |
@@ -1413,6 +1413,41 @@ measured 3.12–3.78 s wall for B (8/16 frames) and 3.72–3.77 s for C, with
 CPU-only and takes 0.34–2.27 s wall end-to-end including startup/IO. Thread
 cap `-t 16` improved B (0.286–0.556 s) but slowed C (1.36–2.38 s) under the
 128-thread host.
+
+Automatic thread selection (`--threads 0`, the default) now caps A at 32
+threads and B at 16 threads instead of using every host thread; C keeps the
+32-thread cap only for frames up to 12 megapixels (4K-class). Comparing the old
+uncapped default on the baseline binary with the new automatic default on the
+same stacks (median wall seconds and peak RSS MiB, two passes each):
+
+| Workload | Method | Wall s old → new | Peak RSS MiB old → new |
+| --- | --- | ---: | ---: |
+| 3840 × 2160 u8 × 8 | A | 0.371 → 0.356 | 264.1 → 262.1 |
+| 3840 × 2160 u8 × 16 | A | 0.528 → 0.486 | 263.0 → 262.0 |
+| 3840 × 2160 u16 × 8 | A | 0.510 → 0.482 | 382.1 → 379.2 |
+| 3840 × 2160 u16 × 16 | A | 0.656 → 0.595 | 382.1 → 380.0 |
+| 3840 × 2160 u8 × 8 | B | 0.381 → 0.325 | 138.2 → 126.7 |
+| 3840 × 2160 u8 × 16 | B | 0.443 → 0.411 | 136.8 → 126.7 |
+| 3840 × 2160 u16 × 8 | B | 0.471 → 0.426 | 186.2 → 175.2 |
+| 3840 × 2160 u16 × 16 | B | 0.622 → 0.561 | 186.2 → 173.3 |
+| 3840 × 2160 u8 × 8 | C | 1.381 → 1.093 | 510.7 → 430.8 |
+| 3840 × 2160 u8 × 16 | C | 2.178 → 1.762 | 496.0 → 432.1 |
+| 3840 × 2160 u16 × 8 | C | 1.248 → 1.084 | 572.3 → 508.8 |
+| 3840 × 2160 u16 × 16 | C | 2.047 → 1.785 | 568.6 → 506.6 |
+
+Output SHA-256 matched across explicit `-t 16/32/64/128` and automatic runs
+for every stack and method. On `lab-zs2` (32 logical CPUs, AVX-512, shared
+host), A/C automatic defaults stay at 32 and B's 16-thread cap measured 0–15%
+faster than 32 across the four workloads. These figures use warm page cache
+and synthetic textures on shared hosts; explicit `-t N` still requests exactly
+N threads.
+
+An 8K (7680 × 4320) synthetic RGB16 check on the remote lab found method C at
+32 threads slower than `-t 128`: 8 frames 4.009 vs 3.062 s (+31%) and 64 frames
+18.313 vs 12.734 s (+44%), while A and B still favored their caps (A 64 frames
+5.499 vs 5.913 s; B 8 frames 1.111 vs 1.214 s and 64 frames 3.487 vs 3.914 s).
+Above 12 megapixels C therefore keeps hardware concurrency instead of the
+32-thread cap; the 4K figures above remain subject to that smaller-frame rule.
 
 Python default-pipeline 4K measurements on the same host (16 frames, bounded-focus
 disk-streamed stack) gave B CPU 2.33 s (warm repeat), C CPU 2.10–2.73 s,
