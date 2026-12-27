@@ -497,14 +497,27 @@ def _decode_dng_floats(arr: np.ndarray, *, as_rational: bool, signed: bool) -> O
 def _read_dng_rationals(tag_value: Any, count: int, signed: bool = False) -> Optional[np.ndarray]:
     if tag_value is None:
         return None
-    arr = np.asarray(tag_value, dtype=np.float64).reshape(-1)
+    try:
+        if isinstance(tag_value, (bytes, bytearray)):
+            arr = np.asarray(np.frombuffer(tag_value, dtype=np.uint8), dtype=np.float64).reshape(-1)
+        else:
+            arr = np.asarray(tag_value, dtype=np.float64).reshape(-1)
+    except (TypeError, ValueError, OverflowError):
+        return None
     return _decode_dng_floats(arr, as_rational=(arr.size == count * 2), signed=signed) if arr.size in (count, count * 2) else None
 
 def _read_dng_tag_floats(tag, *, signed: bool = False) -> Optional[np.ndarray]:
     if tag is None:
         return None
-    dtype_name = str(getattr(getattr(tag, "dtype", None), "name", "") or "").upper()
-    arr = np.asarray(tag.value, dtype=np.float64).reshape(-1)
+    try:
+        value = getattr(tag, "value", tag)
+        dtype_name = str(getattr(getattr(tag, "dtype", None), "name", "") or "").upper()
+        if isinstance(value, (bytes, bytearray)):
+            arr = np.asarray(np.frombuffer(value, dtype=np.uint8), dtype=np.float64).reshape(-1)
+        else:
+            arr = np.asarray(value, dtype=np.float64).reshape(-1)
+    except (TypeError, ValueError, OverflowError):
+        return None
     if arr.size == 0:
         return None
     count = int(getattr(tag, "count", arr.size) or arr.size)
@@ -526,14 +539,26 @@ def _try_extract_linear_dng_preview_entry(path: str, max_edge: int) -> Optional[
             if stream.read(4) not in _TIFF_SIGNATURES:
                 return None
         import tifffile
+        from core._source_frame_raw import _is_auxiliary_tiff_page
         with tifffile.TiffFile(path) as tif:
-            if not getattr(tif, "is_dng", False) or len(tif.pages) != 1:
+            if not getattr(tif, "is_dng", False):
                 return None
-            root = tif.pages[0]
-            tags, pages = root.tags, [root] + (list(root.pages) if root.pages else [])
+            top_pages = [p for p in tif.pages if not _is_auxiliary_tiff_page(p)]
+            if not top_pages:
+                return None
+            full_top = [p for p in top_pages if not getattr(p, "is_reduced", False)]
+            if len(full_top) == 1:
+                root = full_top[0]
+            elif not full_top and len(top_pages) == 1:
+                root = top_pages[0]
+            else:
+                return None
+            tags = root.tags
+            pages = [root] + [c for p in top_pages for c in (p.pages or ()) if not _is_auxiliary_tiff_page(c)]
             if any(code in d.tags for d in pages for code in (50712, 50934, 50937, 50938, 50939, 50981, 50982, 51008, 51009, 51022)):
                 return None
-            raw_pages = [p for p in pages if p.photometric.value == 34892 and p.samplesperpixel == 3]
+            raw_pages = [p for p in pages if not _is_auxiliary_tiff_page(p)
+                         and int(p.photometric.value) == 34892 and int(p.samplesperpixel) == 3]
             if len(raw_pages) != 1 or raw_pages[0].dtype != np.uint16 or raw_pages[0].ndim != 3:
                 return None
             raw_page = raw_pages[0]
@@ -542,10 +567,15 @@ def _try_extract_linear_dng_preview_entry(path: str, max_edge: int) -> Optional[
                 if dscale is None or dscale.size < 2 or not np.allclose(dscale[:2], (1.0, 1.0), atol=1e-4):
                     return None
             if (repeat_tag := raw_page.tags.get(50713) or tags.get(50713)) is not None:
-                if tuple(int(v) for v in np.asarray(repeat_tag.value).reshape(-1)) != (1, 1):
+                repeat = _read_dng_tag_floats(repeat_tag, signed=False)
+                if repeat is None or repeat.size != 2 or not np.allclose(repeat[:2], (1.0, 1.0), atol=1e-4):
                     return None
             ill1, ill2 = tags.get(50778), tags.get(50779)
-            matrix_tag = tags.get(50722 if (ill1 is None or ill1.value != 21) and ill2 is not None and ill2.value == 21 else 50721)
+            ill1_val = _read_dng_tag_floats(ill1, signed=False) if ill1 is not None else None
+            ill2_val = _read_dng_tag_floats(ill2, signed=False) if ill2 is not None else None
+            ill1_id = int(round(float(ill1_val[0]))) if ill1_val is not None and ill1_val.size == 1 else None
+            ill2_id = int(round(float(ill2_val[0]))) if ill2_val is not None and ill2_val.size == 1 else None
+            matrix_tag = tags.get(50722 if (ill1_id is None or ill1_id != 21) and ill2_id == 21 else 50721)
             neutral_tag = tags.get(50728)
             matrix_vals = _read_dng_rationals(matrix_tag.value if matrix_tag is not None else None, 9, signed=True)
             neutral = _read_dng_rationals(neutral_tag.value if neutral_tag is not None else None, 3, signed=False)
@@ -559,12 +589,20 @@ def _try_extract_linear_dng_preview_entry(path: str, max_edge: int) -> Optional[
                 return None
             inv_span = (1.0 / span).astype(np.float32)
             orient_tag = raw_page.tags.get("Orientation") or tags.get("Orientation")
-            orientation = int(orient_tag.value) if orient_tag is not None else 1
+            orientation = 1
+            if orient_tag is not None:
+                orient = _read_dng_tag_floats(orient_tag, signed=False)
+                if orient is None or orient.size != 1:
+                    return None
+                orientation = int(round(float(orient[0])))
             h, w = int(raw_page.shape[0]), int(raw_page.shape[1])
             y0, x0, y1, x1 = 0, 0, h, w
             if (area_tag := raw_page.tags.get(50829) or tags.get(50829)) is not None:
-                aa = [int(v) for v in np.asarray(area_tag.value).reshape(-1)]
-                if len(aa) != 4 or not (0 <= aa[0] < aa[2] <= h and 0 <= aa[1] < aa[3] <= w):
+                area = _read_dng_tag_floats(area_tag, signed=False)
+                if area is None or area.size != 4:
+                    return None
+                aa = [int(round(float(v))) for v in area]
+                if not (0 <= aa[0] < aa[2] <= h and 0 <= aa[1] < aa[3] <= w):
                     return None
                 y0, x0, y1, x1 = aa
             origin_tag, size_tag = raw_page.tags.get(50719) or tags.get(50719), raw_page.tags.get(50720) or tags.get(50720)

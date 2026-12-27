@@ -18,6 +18,55 @@ _raw_calibrations = OrderedDict()
 _raw_calibration_lock = threading.Lock()
 
 
+def _tiff_page_subfiletype(page):
+    value = getattr(page, 'subfiletype', None)
+    if value is None:
+        tags = getattr(page, 'tags', None)
+        if tags is not None:
+            for key in (254, 'NewSubfileType'):
+                try:
+                    tag = tags.get(key)
+                except (AttributeError, KeyError, TypeError, ValueError):
+                    tag = None
+                if tag is not None:
+                    value = getattr(tag, 'value', tag)
+                    break
+    if isinstance(value, np.ndarray):
+        value = value.reshape(-1).tolist()
+    if isinstance(value, (tuple, list)):
+        value = value[0] if value else None
+    try:
+        return int(value) if value is not None else None
+    except (TypeError, ValueError):
+        return None
+
+
+def _is_auxiliary_tiff_page(page):
+    """Whether a TIFF page is a mask, depth map, gainmap or other non-reduced auxiliary IFD."""
+    if page is None or getattr(page, 'is_mask', False):
+        return True
+    subfiletype = _tiff_page_subfiletype(page)
+    return subfiletype is not None and (subfiletype & ~1) != 0
+
+
+def _tiff_preview_is_rgb(page):
+    try:
+        photometric = int(getattr(page, 'photometric', 0) or 0)
+    except (TypeError, ValueError):
+        photometric = 0
+    try:
+        samples = int(getattr(page, 'samplesperpixel', 0) or 0)
+    except (TypeError, ValueError):
+        samples = 0
+    return photometric in (2, 6) or samples >= 3
+
+
+def _sort_preview_pages_rgb_first(pages):
+    from core import source_frames as _sf
+    _sf._sort_preview_pages(pages)
+    pages.sort(key=lambda page: not _tiff_preview_is_rgb(page))
+
+
 def scan_raw_preview(frame, should_cancel=None):
     """Extract a bounded RAW preview directly from container offsets without rescanning."""
     from core import source_frames as _sf
@@ -152,11 +201,13 @@ def _raw_bitmap_preview(path, orientation, should_cancel=None, *, tif=None):
             tif, close_tif = tifffile.TiffFile(path), True
         candidates = [
             p for p in _raw_preview_pages(tif, should_cancel)
-            if int(p.photometric) in (0, 1, 2) and (int(p.photometric) == 2 or p.is_reduced)
+            if not _is_auxiliary_tiff_page(p)
+            and int(p.photometric) in (0, 1, 2, 6)
+            and (int(p.photometric) in (2, 6) or p.is_reduced)
             and p.samplesperpixel in (1, 3, 4) and np.dtype(p.dtype) in (np.dtype(np.uint8), np.dtype(np.uint16))
             and p.imagewidth * p.imagelength <= 4_000_000 and not p.tags.get('CFARepeatPatternDim')
         ]
-        _sf._sort_preview_pages(candidates)
+        _sort_preview_pages_rgb_first(candidates)
         for page in candidates:
             _sf._check_preview_cancel(should_cancel)
             if (preview := _try_page_preview(page, orientation, should_cancel, allow_lzw=True)) is not None:
@@ -213,8 +264,8 @@ def _raw_rw2_preview(path, orientation, should_cancel=None):
 def _raw_tiff_jpeg_preview(tif, path, orientation, should_cancel=None):
     from core import source_frames as _sf
     from core.batch_converter import _raw_preview_pages, _tiff_tag_integers
-    pages = list(_raw_preview_pages(tif, should_cancel))
-    _sf._sort_preview_pages(pages)
+    pages = [p for p in _raw_preview_pages(tif, should_cancel) if not _is_auxiliary_tiff_page(p)]
+    _sort_preview_pages_rgb_first(pages)
     file_size = getattr(tif.filehandle, 'size', None)
     if file_size is None:
         try:
@@ -302,7 +353,7 @@ def _raw_preview(raw, orientation, path, should_cancel=None):
                 if (thumb.format == rawpy.ThumbFormat.BITMAP and thumb.data.ndim == 3
                         and thumb.data.shape[2] == 3 and thumb.data.nbytes * 4 <= _sf.PREVIEW_DECODE_BUDGET):
                     return _sf._orient(_sf._small(cv2.cvtColor(thumb.data, cv2.COLOR_RGB2BGR)), orientation)
-    except (rawpy.LibRawNoThumbnailError, rawpy.LibRawUnsupportedThumbnailError, OSError):
+    except (rawpy.LibRawError, rawpy.LibRawNoThumbnailError, rawpy.LibRawUnsupportedThumbnailError, OSError):
         pass
     w, h = ((raw.sizes.width, raw.sizes.height) if raw is not None
             else (fallback_shape[1], fallback_shape[0]) if fallback_shape is not None else (_sf.PREVIEW_EDGE, _sf.PREVIEW_EDGE))
@@ -371,13 +422,17 @@ def _raw_embedded_fallback(path, tif, header_only, should_cancel):
             return None, (), 0, 0, 1
         return preview, (), int(preview.shape[1]), int(preview.shape[0]), 1
     import tifffile
+    from core.batch_converter import _raw_preview_pages
     close_tif = False
     try:
         if tif is None:
             tif, close_tif = tifffile.TiffFile(path), True
-        page = next(iter(tif.pages), None)
-        if page is None:
+        pages = [p for p in _raw_preview_pages(tif, should_cancel) if not _is_auxiliary_tiff_page(p)]
+        if not pages:
             return None, (), 0, 0, 1
+        pages.sort(key=lambda p: (bool(getattr(p, 'is_reduced', False)),
+                                   -int(p.imagewidth) * int(p.imagelength)))
+        page = pages[0]
         width, height = _sf._orient_dims(int(page.imagewidth), int(page.imagelength), 1)
         return None, (), width, height, 1
     except (InterruptedError, MemoryError):
@@ -390,6 +445,131 @@ def _raw_embedded_fallback(path, tif, header_only, should_cancel):
             tif.close()
 
 
+def _inspect_dng_linear_fallback(path, tif=None):
+    """Inspect the primary non-auxiliary LinearRaw DNG page for LibRaw-independent geometry."""
+    import tifffile
+    from core.batch_converter import _raw_preview_pages
+    from core.raw_develop import _read_dng_tag_floats
+    close_tif = False
+    try:
+        if tif is None:
+            tif, close_tif = tifffile.TiffFile(path), True
+        if not getattr(tif, 'is_dng', False):
+            return None
+        pages = [
+            p for p in _raw_preview_pages(tif)
+            if not _is_auxiliary_tiff_page(p)
+            and int(getattr(p, 'photometric', 0) or 0) == 34892
+            and int(getattr(p, 'samplesperpixel', 0) or 0) == 3
+            and np.dtype(p.dtype) in (np.dtype(np.uint8), np.dtype(np.uint16))
+        ]
+        if not pages:
+            return None
+        pages.sort(key=lambda p: (bool(getattr(p, 'is_reduced', False)),
+                                   -int(p.imagewidth) * int(p.imagelength)))
+        raw_page = pages[0]
+        top_pages = [p for p in tif.pages if not _is_auxiliary_tiff_page(p)]
+        full_top = [p for p in top_pages if not getattr(p, 'is_reduced', False)]
+        root = next((p for p in (full_top or top_pages) if 50706 in p.tags),
+                    (full_top or top_pages or [None])[0])
+
+        def tag(code):
+            found = raw_page.tags.get(code)
+            if found is None and root is not None:
+                found = root.tags.get(code)
+            return found
+
+        width, height = int(raw_page.imagewidth), int(raw_page.imagelength)
+        y0, x0, y1, x1 = 0, 0, height, width
+        if (area_tag := tag(50829)) is not None:
+            values = _read_dng_tag_floats(area_tag, signed=False)
+            if values is None or values.size != 4:
+                return None
+            area = [int(round(float(v))) for v in values]
+            if not (0 <= area[0] < area[2] <= height and 0 <= area[1] < area[3] <= width):
+                return None
+            y0, x0, y1, x1 = area
+        origin_tag, size_tag = tag(50719), tag(50720)
+        if origin_tag is not None or size_tag is not None:
+            if origin_tag is not None:
+                origin = _read_dng_tag_floats(origin_tag, signed=False)
+                if origin is None or origin.size < 2:
+                    return None
+                ox, oy = int(round(float(origin[0]))), int(round(float(origin[1])))
+            else:
+                ox = oy = 0
+            if size_tag is not None:
+                size = _read_dng_tag_floats(size_tag, signed=False)
+                if size is None or size.size < 2:
+                    return None
+                crop_width, crop_height = int(round(float(size[0]))), int(round(float(size[1])))
+            else:
+                crop_width, crop_height = (x1 - x0) - ox, (y1 - y0) - oy
+            nx0, ny0, nx1, ny1 = x0 + ox, y0 + oy, x0 + ox + crop_width, y0 + oy + crop_height
+            if not (x0 <= nx0 < nx1 <= x1 and y0 <= ny0 < ny1 <= y1):
+                return None
+            x0, y0, x1, y1 = nx0, ny0, nx1, ny1
+        crop_height, crop_width = y1 - y0, x1 - x0
+        if crop_height <= 0 or crop_width <= 0:
+            return None
+        orientation = 1
+        if (orient_tag := tag(274)) is not None:
+            orient = _read_dng_tag_floats(orient_tag, signed=False)
+            if orient is None or orient.size != 1:
+                return None
+            orientation = int(round(float(orient[0])))
+            if orientation not in range(1, 9):
+                return None
+        post_width, post_height = (crop_height, crop_width) if orientation in (5, 6, 7, 8) else (crop_width, crop_height)
+        return post_width, post_height, orientation, (crop_height, crop_width)
+    except InterruptedError:
+        raise
+    except (OSError, ValueError, struct.error, tifffile.TiffFileError):
+        logger.debug('Linear DNG fallback inspection failed path=%s', path, exc_info=True)
+        return None
+    finally:
+        if close_tif and tif is not None:
+            tif.close()
+
+
+def _scan_dng_linear_fallback(path, tif, linear, metadata, direct_info, header_only, should_cancel):
+    from core import source_frames as _sf
+    if direct_info is not None:
+        width, height = int(direct_info.width), int(direct_info.height)
+        orientation = int(direct_info.orientation)
+        sensor_shape = (int(direct_info.height), int(direct_info.width))
+        if orientation in (5, 6, 7, 8):
+            width, height = height, width
+    else:
+        info = _inspect_dng_linear_fallback(path, tif)
+        if info is None:
+            return None
+        width, height, orientation, sensor_shape = info
+    if metadata is None:
+        try:
+            if tif is not None and bool(getattr(tif, 'is_dng', False)):
+                from utils.linear_dng import _read_linear_dng_header_from_tif
+                metadata, direct_info = _read_linear_dng_header_from_tif(tif)
+            else:
+                from utils.linear_dng import _read_linear_dng_header_from_tif
+                import tifffile
+                with tifffile.TiffFile(path) as opened:
+                    metadata, direct_info = _read_linear_dng_header_from_tif(opened)
+        except InterruptedError:
+            raise
+        except Exception:
+            logger.debug('Linear DNG fallback calibration unavailable path=%s', path, exc_info=True)
+            metadata = None
+    if metadata is None:
+        return None
+    raw_kind = 'linear_direct' if direct_info is not None else 'cfa'
+    preview = None
+    if not header_only:
+        with _sf._contextvar_scope(_sf._raw_preview_open_tif, tif):
+            preview = _sf._raw_preview(None, orientation, path, should_cancel)
+    return preview, sensor_shape, width, height, orientation, metadata, raw_kind, np.dtype(np.uint16)
+
+
 def _scan_raw_source(tif, path, stamp, scale, linear, header_only, tiff_source, should_cancel, metadata_out, px_size_out, profiles_out):
     import rawpy
     from core import source_frames as _sf
@@ -398,6 +578,7 @@ def _scan_raw_source(tif, path, stamp, scale, linear, header_only, tiff_source, 
     from utils.image_utils import SourceExifTooLarge
     generation = _sf._raw_file_generation(path) if linear and not tiff_source else None
     metadata, raw_kind = None, 'cfa'
+    direct_info = None
     if linear and tif is not None and bool(getattr(tif, 'is_dng', False)):
         from utils.linear_dng import _read_linear_dng_header_from_tif
         metadata, direct_info = _read_linear_dng_header_from_tif(tif)
@@ -417,18 +598,23 @@ def _scan_raw_source(tif, path, stamp, scale, linear, header_only, tiff_source, 
                 preview = None if header_only else _sf._raw_preview(raw, orientation, path, should_cancel)
     except InterruptedError:
         raise
-    except (rawpy.LibRawError, OSError, ValueError):
-        if linear:
-            raise
-        # The bundled LibRaw cannot unpack this RAW variant, but the file may
-        # still carry a displayable embedded preview. Linear sensor scans stay
-        # strict above because a preview is not sensor data.
-        preview, sensor_shape, width, height, orientation = _raw_embedded_fallback(
-            path, tif, header_only, should_cancel)
-        if width <= 0 or height <= 0 or (not header_only and preview is None):
-            raise
-        if preview is not None:
-            frame_dtype = preview.dtype
+    except (rawpy.LibRawError, OSError, ValueError) as exc:
+        fallback = (_scan_dng_linear_fallback(path, tif, linear, metadata, direct_info, header_only, should_cancel)
+                    if os.path.splitext(path)[1].lower() == '.dng' else None)
+        if fallback is not None:
+            preview, sensor_shape, width, height, orientation, metadata, raw_kind, frame_dtype = fallback
+        elif linear:
+            raise exc
+        else:
+            # The bundled LibRaw cannot unpack this RAW variant, but the file may
+            # still carry a displayable embedded preview. Linear sensor scans stay
+            # strict above because a preview is not sensor data.
+            preview, sensor_shape, width, height, orientation = _raw_embedded_fallback(
+                path, tif, header_only, should_cancel)
+            if width <= 0 or height <= 0 or (not header_only and preview is None):
+                raise exc
+            if preview is not None:
+                frame_dtype = preview.dtype
     _sf._check_preview_cancel(should_cancel)
     _sf._append_tiff_px_size(tif, px_size_out, append_none=True)
     if metadata_out is not None or profiles_out is not None:
