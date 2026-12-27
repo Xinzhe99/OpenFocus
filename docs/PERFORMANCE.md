@@ -1380,9 +1380,9 @@ Local Windows x64 measurements from the current tree:
 
 | Artifact | Bytes | Size |
 | --- | ---: | ---: |
-| Python wheel (cp313 win_amd64) | 10,888,163 | 10.4 MiB |
-| Source distribution (tar.gz) | 11,774,448 | 11.2 MiB |
-| Standalone pruned native GUI stage | 38,409,944 | 36.6 MiB |
+| Python wheel (cp313 win_amd64) | 10,902,414 | 10.4 MiB |
+| Source distribution (tar.gz) | 11,887,389 | 11.3 MiB |
+| Standalone pruned native GUI stage | 38,467,416 | 36.7 MiB |
 
 The standalone native stage duplicates Qt6 Core/Gui/Widgets/Network and plugins
 already shipped with PyQt6. The latest stage (multi-output history, control
@@ -1390,9 +1390,11 @@ workflow commands, flat PSD export, TIFF calibration metadata, single-instance
 forwarding, processing templates, tiled/rotated watermarks, raster stack
 input/projects/watch, output/batch control, Explorer shell-import, output-label
 overlays, TIFF calibration metadata export, batch output filename templates,
-and smoke race fixes) passes the full 3-frame smoke marker set including
+custom watermark position/font family, and smoke race fixes) passes the full
+3-frame smoke marker set including
 `outputs=ok psd=ok scalebar_meta=ok tiff_cal=ok template=ok
-batch_name=ok annotation_tile=ok labels=ok raster=ok settings=ok`, with 15
+batch_name=ok annotation_tile=ok annotation_custom=ok labels=ok raster=ok
+settings=ok`, with 15
 required files present and
 6 pruned. The local PyInstaller
 6.22.3 + PyQt6 6.12 probe `_internal` tree measures 85,414,478 → 57,468,349
@@ -1404,8 +1406,12 @@ inside the bundled PyQt6/Qt6 runtime instead; the removed duplicate Qt payload
 is 29,564,336 bytes (28.19 MiB), with an expected local-equivalent net saving
 of ~30.5 MiB (the real MSVC PyQt6 runtime already contains the compiler
 runtime DLLs). The frozen PyQt6 desktop bundle is still dominated by the PyQt6
-Qt runtime, OpenCV, FFmpeg, and inference model payloads; a real MSVC release
-build and CI size gate remain pending.
+Qt runtime, OpenCV, FFmpeg, and inference model payloads. A release container
+budget gate now compares each Windows/macOS/Linux packaging report against the
+published v2.2.3 baseline (portable zips 110.97–202.74 MB, installers/DMGs
+85.71–118.38 MB) with allowed growth `max(2 MiB, 2%)`; all v2.2.3 reports
+validate at `+0` bytes. A real MSVC release build with this gate executed in
+CI remains pending.
 
 Representative and large-stack before/after time, peak RAM, scratch, GPU, and
 package-size evidence still needs a dedicated benchmark pass.
