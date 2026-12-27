@@ -11,6 +11,7 @@
 
 class QCheckBox;
 class QLabel;
+class QLineEdit;
 class QListWidget;
 class QPushButton;
 
@@ -51,6 +52,7 @@ struct BatchJob {
     BrushSettings brush;
     LabelsSettings labels;
     double outputCalibrationUmPerPixel = 0.0;
+    QString filenameTemplate;
     QList<int> excludedFrames;
     BatchJobState status = BatchJobState::Queued;
     QString message;
@@ -67,7 +69,10 @@ QString batch_default_output_path(
     const QStringList& inputs,
     const QString& outputDir,
     int format,
-    const QList<BatchJob>& pending);
+    const QList<BatchJob>& pending,
+    const QString& filenameTemplate = QString(),
+    const of_fuse_options_t& fuse = of_fuse_options_t{},
+    const QList<int>& excludedFrames = QList<int>());
 
 BatchJob batch_job_snapshot(
     const QStringList& inputs,
@@ -85,7 +90,8 @@ BatchJob batch_job_snapshot(
     const BrushSettings& brush = BrushSettings{},
     const QList<int>& excludedFrames = QList<int>(),
     const LabelsSettings& labels = LabelsSettings{},
-    double outputCalibrationUmPerPixel = 0.0);
+    double outputCalibrationUmPerPixel = 0.0,
+    const QString& filenameTemplate = QString());
 
 QString batch_input_summary(const QStringList& inputs);
 
@@ -127,6 +133,8 @@ public:
         std::function<void()> clearWatchFolder;
         std::function<void(bool)> watchToggled;
         std::function<void()> scanWatch;
+        std::function<void(const QString&)> filenameTemplateChanged;
+        std::function<void()> resetFilenameTemplate;
     };
 
     explicit BatchQueueDialog(QWidget* parent = nullptr);
@@ -136,6 +144,7 @@ public:
     void updateItem(int index, const QList<BatchJob>& jobs);
     void updateState(bool active, bool hasStack, const QList<BatchJob>& jobs, const QString& outputDir);
     void setWatchState(const QString& folder, bool enabled, const QString& status);
+    void setFilenameTemplate(const QString& filenameTemplate, const QString& preview);
     void setCancelEnabled(bool enabled);
     int currentRow() const;
 
@@ -158,6 +167,13 @@ private:
     QPushButton* m_watchChooseButton = nullptr;
     QPushButton* m_watchClearButton = nullptr;
     QPushButton* m_watchScanButton = nullptr;
+    QLineEdit* m_templateEdit = nullptr;
+    QLabel* m_templatePreview = nullptr;
+    QPushButton* m_templateResetButton = nullptr;
 };
+
+bool run_batch_filename_smoke_or_exit(
+    const QStringList& inputs,
+    const QString& basePath);
 
 }  // namespace openfocus::native_gui

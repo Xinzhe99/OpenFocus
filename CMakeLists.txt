@@ -236,6 +236,8 @@ if(OPENFOCUS_BUILD_NATIVE_GUI)
     cpp/native_gui_rasters.hpp
     cpp/native_gui_render_settings.cpp
     cpp/native_gui_render_settings.hpp
+    cpp/native_gui_filename_template.cpp
+    cpp/native_gui_filename_template.hpp
     cpp/native_gui_labels.cpp
     cpp/native_gui_labels.hpp
     cpp/native_gui_scalebar.cpp
@@ -280,6 +282,13 @@ if(OPENFOCUS_BUILD_NATIVE_GUI)
     cpp/native_gui_project_guard.hpp
   )
   target_link_libraries(openfocus-gui-project-guard-test PRIVATE Qt6::Core)
+  add_executable(
+    openfocus-gui-filename-template-test
+    cpp/native_gui_filename_template_test.cpp
+    cpp/native_gui_filename_template.cpp
+    cpp/native_gui_filename_template.hpp
+  )
+  target_link_libraries(openfocus-gui-filename-template-test PRIVATE Qt6::Core)
 endif()
 
 if(MSVC)

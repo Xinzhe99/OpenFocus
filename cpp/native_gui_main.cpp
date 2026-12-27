@@ -839,7 +839,7 @@ public:
             export_format_code(m_format),
             m_quality ? m_quality->value() : 90,
             m_cropActive && m_cropW > 0 && m_cropH > 0,
-            m_cropX, m_cropY, m_cropW, m_cropH, fuse, tone_settings_for_snapshot(m_session.get()), annotation_snapshot(this), scalebar_snapshot(this), brush_snapshot(this), excludedFrames, labels_snapshot(this), session_output_calibration_um(m_session.get()));
+            m_cropX, m_cropY, m_cropW, m_cropH, fuse, tone_settings_for_snapshot(m_session.get()), annotation_snapshot(this), scalebar_snapshot(this), brush_snapshot(this), excludedFrames, labels_snapshot(this), session_output_calibration_um(m_session.get()), m_batchFilenameTemplate);
     }
 
     bool appendBatchInputs(const QStringList& inputs, QString* outError, const QList<int>& excludedFrames = QList<int>()) {
@@ -849,7 +849,7 @@ public:
             if (outError) *outError = QString("Could not initialize fusion parameters.");
             return false;
         }
-        const QString output = batch_default_output_path(inputs, m_batchOutputDir, job.format, m_batchJobs);
+        const QString output = batch_default_output_path(inputs, m_batchOutputDir, job.format, m_batchJobs, m_batchFilenameTemplate, job.fuse, excludedFrames);
         const QFileInfo outInfo(output);
         if (!QDir().mkpath(outInfo.absolutePath())) {
             if (outError) {
@@ -1372,6 +1372,7 @@ public:
             QCoreApplication::exit(2);
             return true;
         }
+        if (!run_batch_filename_smoke_or_exit(paths, QFileInfo(paths.at(0)).absoluteFilePath() + QString(".gui-smoke-batch-name"))) return true;
         WatchSmokeHooks watchHooks;
         watchHooks.verifyQueued = [this]() { return batch_jobs_queued(m_batchJobs, 3); };
         if (settingsCheck) {
@@ -1398,7 +1399,7 @@ public:
         if (!run_template_smoke_or_exit(TemplateControls{m_method, m_radius, m_feather, m_smoothing, m_align, m_exposure, m_threads, m_renderSettings}, QFileInfo(paths.at(0)).absoluteFilePath() + QString(".gui-smoke-template"))) return true;
         if (!run_theme_smoke_or_exit(this, QFileInfo(paths.at(0)).absoluteFilePath() + QString(".gui-smoke-theme.ini"))) return true;
         if (!run_raster_smoke_or_exit(this, QFileInfo(paths.at(0)).absoluteFilePath() + QString(".gui-smoke-raster"), [this](const QStringList& p, const QList<int>& e) { return openPaths(p, e, false); }, [this]() { if (!startRender()) return false; of_session_render_state_t s{}; if (of_session_wait_render(m_session.get(), -1, &s) != OF_STATUS_OK || s.state != OF_SESSION_STATE_COMPLETED) return false; pollState(); return true; }, [this](const QString& p) { return exportTo(p); })) return true;
-        std::printf("native-gui smoke ok frames=%d source=%u rgba=%u export=ok export_png=ok export_qt=ok project=ok render=ok crop=ok reset=ok batch=ok watch=ok depth=ok profiles=ok tone=ok i18n=ok annotation=ok annotation_tile=ok labels=ok theme=ok exclude=ok scalebar=ok scalebar_meta=ok tiff_cal=ok outputs=ok psd=ok template=ok raster=ok brush=ok%s\n",
+        std::printf("native-gui smoke ok frames=%d source=%u rgba=%u export=ok export_png=ok export_qt=ok project=ok render=ok crop=ok reset=ok batch=ok batch_name=ok watch=ok depth=ok profiles=ok tone=ok i18n=ok annotation=ok annotation_tile=ok labels=ok theme=ok exclude=ok scalebar=ok scalebar_meta=ok tiff_cal=ok outputs=ok psd=ok template=ok raster=ok brush=ok%s\n",
                     static_cast<int>(state.total_frames),
                     static_cast<unsigned>(sourceChecksum),
                     static_cast<unsigned>(checksum),
@@ -1530,7 +1531,8 @@ private:
             settings.value(QString("native-gui/format"), 0).toInt(), 0, m_format->count() - 1));
         m_quality->setValue(std::clamp(
             settings.value(QString("native-gui/quality"), 90).toInt(), 1, 100));
-        restore_tone_preference(m_session.get(), settings.value(QString("native-gui/tones")).toString()); restore_annotation_preference(this, settings.value(QString("native-gui/annotation")).toString()); restore_scalebar_preference(this, settings.value(QString("native-gui/scalebar")).toString()); restore_brush_preference(this, settings.value(QString("native-gui/brush")).toString()); restore_labels_preference(this, settings.value(QString("native-gui/labels")).toString()); load_render_settings(m_renderSettings, settings); sync_session_output_calibration(this, m_session.get(), m_stackPaths.isEmpty() ? QString() : m_stackPaths.first());
+        restore_tone_preference(m_session.get(), settings.value(QString("native-gui/tones")).toString()); restore_annotation_preference(this, settings.value(QString("native-gui/annotation")).toString()); restore_scalebar_preference(this, settings.value(QString("native-gui/scalebar")).toString()); restore_brush_preference(this, settings.value(QString("native-gui/brush")).toString()); restore_labels_preference(this, settings.value(QString("native-gui/labels")).toString()); load_render_settings(m_renderSettings, settings); sync_session_output_calibration(this, m_session.get(), m_stackPaths.isEmpty() ? QString() : m_stackPaths.first()); m_batchFilenameTemplate = settings.value(QString("native-gui/batch_filename_template"), QString()).toString().trimmed();
+        if (m_batchDialog) m_batchDialog->setFilenameTemplate(m_batchFilenameTemplate, filename_template_example_preview(m_batchFilenameTemplate));
         m_lastOpenDir = settings.value(QString("ui/last_stack_folder"), QString()).toString();
         if (m_lastOpenDir.isEmpty()) m_lastOpenDir = QDir::homePath();
         m_lastSaveDir = settings.value(QString("ui/last_image_save_dir"), QString()).toString();
@@ -1572,7 +1574,7 @@ private:
         settings.setValue(QString("native-gui/threads"), m_threads->value());
         settings.setValue(QString("native-gui/format"), m_format->currentIndex());
         settings.setValue(QString("native-gui/quality"), m_quality->value());
-        settings.setValue(QString("native-gui/tones"), tone_preference_string(m_session.get())); settings.setValue(QString("native-gui/annotation"), annotation_preference_string(this)); settings.setValue(QString("native-gui/scalebar"), scalebar_preference_string(this)); settings.setValue(QString("native-gui/brush"), brush_preference_string(this)); settings.setValue(QString("native-gui/labels"), labels_preference_string(this));
+        settings.setValue(QString("native-gui/tones"), tone_preference_string(m_session.get())); settings.setValue(QString("native-gui/annotation"), annotation_preference_string(this)); settings.setValue(QString("native-gui/scalebar"), scalebar_preference_string(this)); settings.setValue(QString("native-gui/brush"), brush_preference_string(this)); settings.setValue(QString("native-gui/labels"), labels_preference_string(this)); settings.setValue(QString("native-gui/batch_filename_template"), m_batchFilenameTemplate);
         settings.setValue(QString("ui/last_stack_folder"), m_lastOpenDir);
         settings.setValue(QString("ui/last_image_save_dir"), m_lastSaveDir);
         settings.setValue(QString("native-gui/recent_stacks"), serializeRecentStacks());
@@ -1872,6 +1874,8 @@ private:
         batchCallbacks.clearWatchFolder = [this]() { m_watchController->setFolder(QString()); };
         batchCallbacks.watchToggled = [this](bool on) { m_watchController->setEnabled(on); };
         batchCallbacks.scanWatch = [this]() { m_watchController->scanNow(); };
+        batchCallbacks.filenameTemplateChanged = [this](const QString& text) { m_batchFilenameTemplate = text.trimmed(); if (m_batchDialog) m_batchDialog->setFilenameTemplate(m_batchFilenameTemplate, filename_template_example_preview(m_batchFilenameTemplate)); };
+        batchCallbacks.resetFilenameTemplate = [this]() { m_batchFilenameTemplate.clear(); if (m_batchDialog) m_batchDialog->setFilenameTemplate(m_batchFilenameTemplate, filename_template_example_preview(m_batchFilenameTemplate)); };
         m_batchDialog->setCallbacks(batchCallbacks);
         m_watchController = new WatchFolderController(this);
         m_watchController->setEnqueueHandler([this](const WatchCandidate& candidate) {
@@ -1950,6 +1954,7 @@ private:
     bool m_projectDirty = false, m_previewDefault = false, m_loadFinished = true;
     int m_loadId = 0, m_loadBaseline = 0;
     QString m_batchOutputDir;
+    QString m_batchFilenameTemplate;
     bool m_batchActive = false;
 };
 

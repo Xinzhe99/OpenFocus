@@ -115,6 +115,13 @@ const QHash<QString, QString>& translations() {
             "将当前实时预览保留为已应用的水印叠加。");
         add("Native GUI does not support this watermark project configuration.",
             "原生 GUI 不支持此水印项目配置。");
+        add("Output filename template", "输出文件名模板");
+        add("Reset template", "重置模板");
+        add("Example:", "示例：");
+        add("Optional template for newly queued output names; empty keeps the existing <stem>_fused naming. Tokens: [SOURCE_FILE_NAME] [FIRST_FILE] [LAST_FILE] [FOLDER] [METHOD] [ALIGN] [FRAMES] [DATE] [TIME] [WIDTH] [HEIGHT] [RADIUS] [SMOOTHING] [PARAMS].",
+            "新加入队列的输出名称可选模板；留空则保持现有的 <stem>_fused 命名。可用标记：[SOURCE_FILE_NAME] [FIRST_FILE] [LAST_FILE] [FOLDER] [METHOD] [ALIGN] [FRAMES] [DATE] [TIME] [WIDTH] [HEIGHT] [RADIUS] [SMOOTHING] [PARAMS]。");
+        add("Clear the template and restore default <stem>_fused output naming.",
+            "清除模板并恢复默认的 <stem>_fused 输出命名。");
         add("Labels...", "标签...");
         add("Reset Labels", "重置标签");
         add("Labels", "标签");
