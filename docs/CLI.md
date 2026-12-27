@@ -117,7 +117,18 @@ openfocus-native info --json ./stack/frame_00.tif
 openfocus-native inspect ./stack --json
 openfocus-native doctor --json
 openfocus-native fuse -m b --align ecc -o fused.tif ./stack
+openfocus-native fuse -m b -o fused.png ./stack
 ```
+
+### Native `fuse` output
+
+`openfocus-native fuse` writes RGB TIFF by default. An output path ending in
+`.png` selects PNG, or pass `--format png` explicitly (this overrides the
+output extension). `--format` also accepts `tif`/`tiff`, and unsupported
+formats or output extensions are rejected as usage errors (exit `2`). Both
+formats write 8-bit or 16-bit RGB matching the input stack depth, using an
+atomic sibling temp file replaced on success. The `--json` summary includes
+`format` (`tiff` or `png`).
 
 ### Native `inspect`
 
