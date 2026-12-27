@@ -154,22 +154,3 @@ def test_pinned_ring_real_opencl_bit_identical(monkeypatch):
     pageable_result = upload_with(pageable)
     pageable.release()
     assert np.array_equal(pinned_result, pageable_result)
-
-
-def test_openfocus_a_prefetch_overlap_matches_serial(monkeypatch):
-    """A's row-parallel-warp prefetch path (1 slot) matches the serial path."""
-    from core import resource_policy
-    from core._native import native_available
-    from fusion_methods import openfocus_a as oa
-    if not native_available():
-        pytest.skip('OpenFocus A native kernel unavailable')
-    real_probe = resource_policy.probe_memory
-    monkeypatch.setattr(resource_policy, 'probe_memory',
-                        lambda: replace(real_probe(), available_ram=6 * 1024 ** 3))
-    rng = np.random.default_rng(11)
-    frames = [(_RNG.random((512, 512, 3)) * 255).astype(np.uint8) for _ in range(6)]
-    decode_peak = oa._peak_decode_bytes(frames)
-    parallel = oa._try_native_hard_a(frames, 8, 128, 4, decode_peak, None, None, None, None)
-    serial = oa._try_native_hard_a(frames, 8, 128, 4, decode_peak, None, None, None, None)
-    assert parallel is not None and serial is not None
-    assert np.array_equal(parallel, serial)

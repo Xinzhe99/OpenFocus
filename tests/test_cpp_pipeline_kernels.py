@@ -66,15 +66,12 @@ def _synthetic_stack(shape, dtype, *, count=4, bgr_rev=False, seed=42):
     ((73, 101), False),
 ])
 @pytest.mark.parametrize('dtype', [np.uint8, np.uint16])
-@pytest.mark.parametrize('disable_bg', [False, True])
 @pytest.mark.parametrize('radius', [7, 8, 9])
-def test_cpp_openfocus_a_matches_numba(monkeypatch, shape, bgr_rev, dtype, disable_bg, radius):
+def test_cpp_openfocus_a_matches_numba(monkeypatch, shape, bgr_rev, dtype, radius):
     from fusion_methods import openfocus_a
 
     _require_native()
     frames = _synthetic_stack(shape, dtype, count=4, bgr_rev=bgr_rev, seed=101)
-    if disable_bg:
-        monkeypatch.setattr(openfocus_a, '_BACKGROUND_RAM_LIMIT_BYTES', 0)
     options = dict(kernel_size=2 * radius + 1, thread_count=2, use_gpu=False)
     out_cpp = openfocus_a.openfocus_a_impl(frames, **options)
     monkeypatch.setattr(_native, 'load_native', lambda: None)

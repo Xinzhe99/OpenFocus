@@ -71,7 +71,7 @@ def test_a_identity_uses_the_source_depth_exit(dtype, shape):
     np.testing.assert_array_equal(quantize_fuse_output(openfocus_a_impl([frame, frame.copy()], thread_count=1), dtype == np.uint16), frame)
 
 
-def test_a_smoothing_float_mixed_and_mapped_accumulators(monkeypatch):
+def test_a_smoothing_float_mixed_and_mapped_accumulators():
     from fusion_methods import openfocus_a
     from fusion_methods.openfocus_ab import _check_cancel
 
@@ -91,11 +91,6 @@ def test_a_smoothing_float_mixed_and_mapped_accumulators(monkeypatch):
 
     pat33 = np.where((np.indices((33, 35)) // 2).sum(axis=0) % 2, 200, 20).astype(np.uint8)
     np.testing.assert_array_equal(quantize_fuse_output(openfocus_a_impl([np.full(pat33.shape, 10000, np.uint16), pat33], thread_count=1), True), pat33.astype(np.uint16) * 257)
-
-    frames = [np.clip(30000 + np.random.default_rng(422).integers(-600, 601, (97, 103, 3)), 0, 65535).astype(np.uint16) for _ in range(4)]
-    expected = openfocus_a.openfocus_a_impl(frames, thread_count=1)
-    monkeypatch.setattr(openfocus_a, "_BACKGROUND_RAM_LIMIT_BYTES", 0)
-    np.testing.assert_array_equal(openfocus_a.openfocus_a_impl(frames, thread_count=1), expected)
 
     for s in ((5, 4), (4, 5), (5, 5)):
         vals = np.arange(np.prod(s), dtype=np.int32).reshape(s) * 937

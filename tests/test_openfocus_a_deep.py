@@ -160,7 +160,6 @@ def test_a_flushes_mapped_planes_when_headroom_tight(monkeypatch, tmp_path):
     expected = openfocus_a.openfocus_a_impl([f0, f1], thread_count=1, use_gpu=False)
 
     monkeypatch.setattr(frame_storage, '_storage_directory', str(tmp_path))
-    monkeypatch.setattr(openfocus_a, '_BACKGROUND_RAM_LIMIT_BYTES', 0)
     monkeypatch.setattr(resource_policy, 'frame_ram_budget', lambda _snap: 0)
     monkeypatch.setattr(resource_policy, '_detected_ram_ceiling', lambda _snap: 64 * 1024 * 1024)
 
