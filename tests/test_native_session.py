@@ -524,6 +524,42 @@ int main(int argc, char** argv) {
     assert exported.dtype == np.uint8
 
 
+def test_session_oriented_tiff_frame_info_and_render_dimensions(session_api: ctypes.CDLL, tmp_path: Path):
+    stored = np.zeros((24, 16, 3), dtype=np.uint8)
+    stored[..., 0] = np.arange(24)[:, None] * 7 + np.arange(16)[None, :]
+    paths = []
+    for idx in range(2):
+        path = tmp_path / f"oriented_{idx}.tif"
+        tifffile.imwrite(path, stored, photometric="rgb", compression=None,
+                         extratags=[(274, "H", 1, 6, False)])
+        paths.append(path)
+    c_paths, _keep = _make_c_paths(paths)
+    sess = session_api.of_session_create()
+    assert sess is not None
+    try:
+        assert session_api.of_session_set_stack_paths(sess, c_paths, 2) == OF_STATUS_OK
+        assert session_api.of_session_frame_count(sess) == 2
+        info = OfTiffInfo()
+        assert session_api.of_session_frame_info(sess, 0, ctypes.byref(info)) == OF_STATUS_OK
+        assert (info.width, info.height, info.bits_per_sample, info.orientation) == (24, 16, 8, 6)
+        assert info.is_streamable == 1
+
+        opts = OfFuseOptions()
+        assert session_api.of_fuse_options_init_defaults(ctypes.byref(opts)) == OF_STATUS_OK
+        opts.method = OF_METHOD_C
+        opts.num_threads = 2
+        assert session_api.of_session_start_render(sess, ctypes.byref(opts)) == OF_STATUS_OK
+        state = OfSessionRenderState()
+        assert session_api.of_session_wait_render(sess, -1, ctypes.byref(state)) == OF_STATUS_OK
+        assert state.state == OF_SESSION_STATE_COMPLETED
+        out_path = tmp_path / "oriented_out.tif"
+        assert session_api.of_session_export_output_tiff(sess, os.fsencode(str(out_path))) == OF_STATUS_OK
+        rendered = tifffile.imread(out_path)
+        assert rendered.shape == (16, 24, 3)
+    finally:
+        session_api.of_session_destroy(sess)
+
+
 def test_session_directory_natural_sort_and_clear(session_api: ctypes.CDLL, tmp_path: Path):
     """Verify natural-sorted directory expansion, cached TiffInfo, and clean reset."""
     stack_dir = tmp_path / "nat_dir"

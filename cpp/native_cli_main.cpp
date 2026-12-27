@@ -809,6 +809,7 @@ void print_info_human(const openfocus::native_cli::TiffImageInfo& info) {
               << (info.planar_config == 1u ? "chunky" : "planar") << ")\n"
               << "  compression:    " << openfocus::native_cli::compression_name(info.compression)
               << " (" << info.compression << ")\n"
+              << "  orientation:    " << info.orientation << "\n"
               << "  endian:         " << (info.big_endian ? "big" : "little")
               << (info.is_bigtiff ? " (BigTIFF)" : " (Classic TIFF)") << "\n"
               << "  layout:         " << (info.is_tiled ? "tiled" : "strips")
@@ -1030,14 +1031,16 @@ int run_fuse(const std::vector<std::string>& args) {
     for (size_t i = 0; i < inputs.size(); ++i) {
         const auto info = openfocus::native_cli::inspect_tiff(inputs[i]);
         auto spec = openfocus::native_cli::make_tiff_frame_spec(info, /*swap_rb=*/false);
+        const uint32_t frame_width = openfocus::native_cli::tiff_oriented_width(info);
+        const uint32_t frame_height = openfocus::native_cli::tiff_oriented_height(info);
         if (i == 0u) {
-            width = info.width;
-            height = info.height;
+            width = frame_width;
+            height = frame_height;
             bps = info.bits_per_sample;
-        } else if (info.width != width || info.height != height || info.bits_per_sample != bps) {
+        } else if (frame_width != width || frame_height != height || info.bits_per_sample != bps) {
             throw std::runtime_error(
-                "Frame '" + inputs[i] + "' (" + std::to_string(info.width) + "x"
-                + std::to_string(info.height) + ", " + std::to_string(info.bits_per_sample)
+                "Frame '" + inputs[i] + "' (" + std::to_string(frame_width) + "x"
+                + std::to_string(frame_height) + ", " + std::to_string(info.bits_per_sample)
                 + "-bit) does not match first frame (" + std::to_string(width) + "x"
                 + std::to_string(height) + ", " + std::to_string(bps) + "-bit)");
         }
