@@ -272,42 +272,6 @@ def _camera_raw_calibration(path, raw):
     return metadata
 
 
-def _tag_numbers(tag):
-    val = tag.value
-    if isinstance(val, np.ndarray):
-        val = val.reshape(-1).tolist()
-    seq = list(val) if isinstance(val, (tuple, list)) else [val]
-    if not seq:
-        return []
-    if int(tag.dtype) in (5, 10) and len(seq) % 2 == 0:
-        nums, dens = seq[0::2], seq[1::2]
-        if any(float(d) <= 0 for d in dens):
-            return None
-        return [float(n) / float(d) for n, d in zip(nums, dens)]
-    return [float(v) for v in seq]
-
-
-def _uniform_tag_scalar(tag, default=None):
-    if tag is None:
-        return default
-    vals = _tag_numbers(tag)
-    if vals == []:
-        return default
-    if not vals or not all(math.isfinite(v) for v in vals):
-        return None
-    first = vals[0]
-    return None if any(not math.isclose(v, first, rel_tol=1e-9, abs_tol=1e-9) for v in vals[1:]) else first
-
-
-def _tags_match_pair(tag, expected_a: float, expected_b: float) -> bool:
-    if tag is None:
-        return True
-    vals = _tag_numbers(tag)
-    return bool(vals and len(vals) == 2
-                and math.isclose(vals[0], expected_a, abs_tol=1e-6)
-                and math.isclose(vals[1], expected_b, abs_tol=1e-6))
-
-
 def _extract_direct_linear_info(tif, root_page, raw_page, *, relaxed=False):
     return extract_direct_linear_info(tif, root_page, raw_page, relaxed=relaxed)
 
