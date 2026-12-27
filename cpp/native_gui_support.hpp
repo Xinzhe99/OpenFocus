@@ -6,6 +6,10 @@
 #include <QDir>
 #include <QFile>
 #include <QFileInfo>
+#include <QJsonArray>
+#include <QJsonDocument>
+#include <QJsonValue>
+#include <QList>
 #include <QString>
 #include <QStringList>
 
@@ -58,6 +62,33 @@ inline QString settings_file() {
         return QDir(dataDir).filePath(QString("settings.ini"));
     }
     return QString();
+}
+
+inline QString serialize_recent_stacks(const QList<QStringList>& stacks) {
+    QJsonArray root;
+    for (const QStringList& stack : stacks) {
+        QJsonArray item;
+        for (const QString& path : stack) item.append(path);
+        root.append(item);
+    }
+    return QString::fromUtf8(QJsonDocument(root).toJson(QJsonDocument::Compact));
+}
+
+inline QList<QStringList> parse_recent_stacks(const QString& value, int limit = 8) {
+    QList<QStringList> stacks;
+    const QJsonDocument recent = QJsonDocument::fromJson(value.toUtf8());
+    if (!recent.isArray()) return stacks;
+    for (const QJsonValue& entry : recent.array()) {
+        if (stacks.size() >= limit) break;
+        if (!entry.isArray()) continue;
+        QStringList stack;
+        for (const QJsonValue& path : entry.toArray()) {
+            const QString text = path.toString();
+            if (!text.isEmpty()) stack.append(text);
+        }
+        if (!stack.isEmpty()) stacks.append(stack);
+    }
+    return stacks;
 }
 
 inline QString fusion_method_name(int index) {

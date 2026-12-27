@@ -918,6 +918,61 @@ def test_native_gui_control_raster_stack_render_export_and_errors(tmp_path: Path
         assert unknown_watermark_exc.value.message
         assert call("stack.frames")["count"] == 3
 
+        # Single-mode EXIF/file macros expand from current stack metadata and
+        # render byte-identically to the literal expanded text; tiled macros and
+        # wrong-case token spellings fail closed.
+        macro_style = dict(watermark_style)
+        macro_style.update({
+            "text": "{filename} F{frames} {method} {value}",
+            "position": "bottom_right",
+            "font_family": "",
+        })
+        macro_root = json.loads(json.dumps(watermark_root))
+        macro_root["settings"]["watermark"].update(macro_style)
+        macro_root["settings"]["watermark"].update({
+            "enabled": True, "targets": ["output"], "output": macro_style,
+        })
+        macro_project = tmp_path / "raster_watermark_macro.ofproj"
+        macro_project.write_text(json.dumps(macro_root), encoding="utf-8")
+        assert call("project.open", path=str(macro_project), force=True)["loading"] is True
+        assert render_to_done()["shape"] == [64, 48, 3]
+        macro_path = tmp_path / "raster_watermark_macro.png"
+        assert call("output.export", index=0, path=str(macro_path))["written"] is True
+        macro_bytes = macro_path.read_bytes()
+        assert macro_bytes != baseline_bytes
+        literal_style = dict(macro_style)
+        literal_style["text"] = f"{frame_paths[0].name} F3 OpenFocus B 1"
+        literal_root = json.loads(json.dumps(macro_root))
+        literal_root["settings"]["watermark"].update(literal_style)
+        literal_root["settings"]["watermark"].update({
+            "enabled": True, "targets": ["output"], "output": literal_style,
+        })
+        literal_project = tmp_path / "raster_watermark_literal.ofproj"
+        literal_project.write_text(json.dumps(literal_root), encoding="utf-8")
+        assert call("project.open", path=str(literal_project), force=True)["loading"] is True
+        assert render_to_done()["shape"] == [64, 48, 3]
+        literal_path = tmp_path / "raster_watermark_literal.png"
+        assert call("output.export", index=0, path=str(literal_path))["written"] is True
+        assert macro_bytes == literal_path.read_bytes()
+        tiled_macro_root = json.loads(json.dumps(macro_root))
+        for key in (tiled_macro_root["settings"]["watermark"],
+                    tiled_macro_root["settings"]["watermark"]["output"]):
+            key["mode"] = "tiled"
+        tiled_macro_project = tmp_path / "raster_watermark_macro_tiled.ofproj"
+        tiled_macro_project.write_text(json.dumps(tiled_macro_root), encoding="utf-8")
+        with pytest.raises(ControlError) as tiled_macro_exc:
+            call("project.open", path=str(tiled_macro_project), force=True)
+        assert tiled_macro_exc.value.message
+        wrong_case_root = json.loads(json.dumps(macro_root))
+        wrong_case_root["settings"]["watermark"]["output"]["text"] = "{FILENAME}"
+        wrong_case_root["settings"]["watermark"]["text"] = "{FILENAME}"
+        wrong_case_project = tmp_path / "raster_watermark_macro_case.ofproj"
+        wrong_case_project.write_text(json.dumps(wrong_case_root), encoding="utf-8")
+        with pytest.raises(ControlError) as wrong_case_exc:
+            call("project.open", path=str(wrong_case_project), force=True)
+        assert wrong_case_exc.value.message
+        assert call("stack.frames")["count"] == 3
+
         # Missing and unsupported/malformed raster projects fail closed clearly.
         missing_root = json.loads(json.dumps(saved_root))
         missing_root["sources"][0] = "raster_stack/missing.png"
@@ -1336,6 +1391,107 @@ def test_native_gui_control_tiff_calibration_export(tmp_path: Path):
             process.stderr.close()
 
 
+@pytest.mark.skipif(sys.platform != "win32", reason="native control integration is currently validated on Windows")
+def test_native_gui_control_watermark_tiff_macros(tmp_path: Path):
+    executable = _native_executable()
+    stack = tmp_path / "tiff_stack"
+    stack.mkdir()
+    for index in range(2):
+        frame = np.full((64, 80, 3), 100 + index * 40, dtype=np.uint8)
+        frame[:32, :, 1] = 160
+        path = stack / (f"tagged{index}.tif" if index else "tagged.tif")
+        tifffile.imwrite(path, frame, photometric="rgb", extratags=[
+            (271, "s", 0, b"TestCam", False),
+            (272, "s", 0, b"Model X", False),
+            (306, "s", 0, b"2024:05:06 07:08:09", False),
+        ])
+    discovery = tmp_path / "control-macro.json"
+    socket_name = f"OpenFocus-control-macro-{os.getpid()}-{uuid.uuid4().hex[:8]}"
+    env = _single_instance_env(executable, tmp_path, discovery)
+    process = subprocess.Popen(
+        [str(executable), "--control", "--socket", socket_name, str(stack)],
+        env=env, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE,
+    )
+    payload = None
+    try:
+        payload = _wait_for_discovery(discovery, socket_name, process)
+        call = lambda cmd, **args: require_ok(request(cmd, args or None, timeout=12, discovery=payload))
+        assert call("stack.frames")["count"] == 2
+
+        def render_done():
+            assert call("render.start")["started"] is True
+            deadline = time.monotonic() + 20
+            state = None
+            while time.monotonic() < deadline:
+                state = call("render.state")
+                if state["state"] in ("done", "cancelled", "error") and not state["busy"]:
+                    break
+                time.sleep(0.02)
+            assert state is not None and state["state"] == "done", state
+
+        render_done()
+        base = tmp_path / "macro_base.ofproj"
+        assert call("project.save", path=str(base))["saved"] is True
+        root = json.loads(base.read_text(encoding="utf-8"))
+        style = {
+            key: value for key, value in root["settings"]["watermark"].items()
+            if key in {
+                "text", "font_family", "size_percent", "opacity", "color", "angle",
+                "density", "copyright_enabled", "copyright_position", "mode",
+                "position", "custom_x", "custom_y",
+            }
+        }
+        style.update({
+            "text": "{filename} {date_compact} {time_short} {camera}",
+            "font_family": "", "mode": "single", "position": "bottom_right",
+            "copyright_enabled": False, "copyright_position": "prefix",
+            "custom_x": 0.95, "custom_y": 0.95,
+        })
+        macro_root = json.loads(json.dumps(root))
+        macro_root["settings"]["watermark"].update(style)
+        macro_root["settings"]["watermark"].update({
+            "enabled": True, "targets": ["output"], "output": style,
+        })
+        macro_project = tmp_path / "macro_tagged.ofproj"
+        macro_project.write_text(json.dumps(macro_root), encoding="utf-8")
+        assert call("project.open", path=str(macro_project), force=True)["loading"] is True
+        render_done()
+        macro_png = tmp_path / "macro_tagged.png"
+        assert call("output.export", index=0, path=str(macro_png))["written"] is True
+        literal_style = dict(style)
+        literal_style["text"] = "tagged.tif 20240506 07:08 TestCam Model X"
+        literal_root = json.loads(json.dumps(macro_root))
+        literal_root["settings"]["watermark"].update(literal_style)
+        literal_root["settings"]["watermark"].update({
+            "enabled": True, "targets": ["output"], "output": literal_style,
+        })
+        literal_project = tmp_path / "literal_tagged.ofproj"
+        literal_project.write_text(json.dumps(literal_root), encoding="utf-8")
+        assert call("project.open", path=str(literal_project), force=True)["loading"] is True
+        render_done()
+        literal_png = tmp_path / "literal_tagged.png"
+        assert call("output.export", index=0, path=str(literal_png))["written"] is True
+        assert macro_png.read_bytes() == literal_png.read_bytes()
+    finally:
+        if process.poll() is None:
+            if payload is not None:
+                try:
+                    request("app.quit", {"force": True}, timeout=5, discovery=payload)
+                except Exception:
+                    pass
+            try:
+                process.wait(timeout=5)
+            except subprocess.TimeoutExpired:
+                process.terminate()
+                try:
+                    process.wait(timeout=5)
+                except subprocess.TimeoutExpired:
+                    process.kill()
+                    process.wait(timeout=5)
+        if process.stderr:
+            process.stderr.close()
+
+
 def test_native_gui_template_smoke_json_is_python_compatible(tmp_path: Path):
     from utils.project_file import load_template
 
@@ -1361,6 +1517,7 @@ def test_native_gui_template_smoke_json_is_python_compatible(tmp_path: Path):
     assert b"template=ok" in result.stdout
     assert b"batch_name=ok" in result.stdout
     assert b"annotation=ok annotation_tile=ok" in result.stdout
+    assert b"annotation_macro=ok" in result.stdout
     assert template_path.is_file()
     settings = load_template(str(template_path))
     assert settings["fusion_method"] == "openfocus_b"

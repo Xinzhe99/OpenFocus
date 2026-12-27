@@ -1,4 +1,5 @@
 #include "native_gui_project_guard.hpp"
+#include "native_gui_annotation_macros.hpp"
 #include "native_gui_labels.hpp"
 
 #include <QJsonArray>
@@ -94,22 +95,14 @@ bool validate_watermark_style(const QJsonObject& style, const QString& prefix, Q
     }
     if (style.contains(QStringLiteral("text"))) {
         const QJsonValue value = style.value(QStringLiteral("text"));
-        static const QStringList macros = {
-            QStringLiteral("{value}"), QStringLiteral("{filename}"), QStringLiteral("{date}"),
-            QStringLiteral("{date_compact}"), QStringLiteral("{time}"), QStringLiteral("{time_short}"),
-            QStringLiteral("{time_ms}"), QStringLiteral("{datetime}"), QStringLiteral("{camera}"),
-            QStringLiteral("{lens}"), QStringLiteral("{aperture}"), QStringLiteral("{shutter}"),
-            QStringLiteral("{iso}"), QStringLiteral("{focal_length}"), QStringLiteral("{method}"),
-            QStringLiteral("{frames}"),
-        };
         if (!value.isString() || value.toString().size() > 80
                 || watermark_control_chars(value.toString())) {
             return reject_field(error, prefix + QStringLiteral("text"));
         }
-        for (const QString& macro : macros) {
-            if (value.toString().contains(macro, Qt::CaseInsensitive)) {
-                return reject_field(error, prefix + QStringLiteral("text"));
-            }
+        const QString effectiveMode = style.contains(QStringLiteral("mode"))
+            ? style.value(QStringLiteral("mode")).toString() : QStringLiteral("single");
+        if (!annotation_macro_text_supported(value.toString(), effectiveMode)) {
+            return reject_field(error, prefix + QStringLiteral("text"));
         }
     }
     if (style.contains(QStringLiteral("copyright_enabled"))) {

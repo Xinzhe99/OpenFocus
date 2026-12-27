@@ -128,7 +128,7 @@ public:
     bool openPaths(const QStringList& paths, const QList<int>& requestedExcluded = QList<int>(), bool recordRecent = true) {
         if (paths.isEmpty()) {
             if (m_session) of_session_set_stack_paths(m_session.get(), nullptr, 0);
-            m_stackPaths.clear(); m_excludedFrames.clear(); m_frameCount = 0; m_stackList->clear(); m_canvas->setFrameCount(0); m_canvas->setOutputReady(false); m_outputReady = false; if (m_outputs) m_outputs->clear(); clearCrop(); m_startButton->setEnabled(false); m_cancelButton->setEnabled(false); m_exportButton->setEnabled(false); m_projectPath.clear(); m_projectDirty = false; m_loadError.clear(); m_loadFinished = true; set_localized_text(m_statusLabel, QString("Ready — open a TIFF stack")); updateWipeLabels(); updateBatchUi(); return true;
+            m_stackPaths.clear(); m_excludedFrames.clear(); m_frameCount = 0; m_stackList->clear(); m_canvas->setFrameCount(0); m_canvas->setOutputReady(false); m_outputReady = false; if (m_outputs) m_outputs->clear(); clearCrop(); m_startButton->setEnabled(false); m_cancelButton->setEnabled(false); m_exportButton->setEnabled(false); m_projectPath.clear(); m_projectDirty = false; m_loadError.clear(); m_loadFinished = true; set_annotation_macro_context(this, AnnotationMacroContext{}); set_localized_text(m_statusLabel, QString("Ready — open a TIFF stack")); updateWipeLabels(); updateBatchUi(); return true;
         }
         if (!m_session) return false;
         QStringList originalPaths;
@@ -143,6 +143,7 @@ public:
         if (!load_session_stack_from_paths(m_session.get(), includedPaths, &loadError)) { error(QString("Open Stack"), loadError); return false; }
         m_stackPaths = originalPaths;
         m_excludedFrames = excluded;
+        set_annotation_macro_context(this, annotation_macro_context_for_stack(m_stackPaths, m_excludedFrames, m_method ? m_method->currentIndex() : 1));
         const int count = of_session_frame_count(m_session.get());
         m_frameCount = count;
         if (count > 0) {
@@ -312,6 +313,7 @@ public:
         }
         of_fuse_options_t opts{};
         if (!captureFuseOptions(&opts)) return false;
+        set_annotation_macro_context(this, annotation_macro_context_for_stack(m_stackPaths, m_excludedFrames, opts.method));
         sync_session_output_calibration(this, m_session.get(), m_stackPaths.isEmpty() ? QString() : m_stackPaths.first()); const of_status_t rc = of_session_start_render(m_session.get(), &opts);
         if (rc != OF_STATUS_OK) {
             error(QString("Render"), QString::fromUtf8(of_last_error_message()));
@@ -1400,7 +1402,7 @@ public:
         if (!run_template_smoke_or_exit(TemplateControls{m_method, m_radius, m_feather, m_smoothing, m_align, m_exposure, m_threads, m_renderSettings}, QFileInfo(paths.at(0)).absoluteFilePath() + QString(".gui-smoke-template"))) return true;
         if (!run_theme_smoke_or_exit(this, QFileInfo(paths.at(0)).absoluteFilePath() + QString(".gui-smoke-theme.ini"))) return true;
         if (!run_raster_smoke_or_exit(this, QFileInfo(paths.at(0)).absoluteFilePath() + QString(".gui-smoke-raster"), [this](const QStringList& p, const QList<int>& e) { return openPaths(p, e, false); }, [this]() { if (!startRender()) return false; of_session_render_state_t s{}; if (of_session_wait_render(m_session.get(), -1, &s) != OF_STATUS_OK || s.state != OF_SESSION_STATE_COMPLETED) return false; pollState(); return true; }, [this](const QString& p) { return exportTo(p); })) return true;
-        std::printf("native-gui smoke ok frames=%d source=%u rgba=%u export=ok export_png=ok export_qt=ok project=ok render=ok crop=ok reset=ok batch=ok batch_name=ok watch=ok depth=ok profiles=ok tone=ok i18n=ok annotation=ok annotation_tile=ok annotation_custom=ok labels=ok labels_input=ok theme=ok exclude=ok scalebar=ok scalebar_meta=ok tiff_cal=ok outputs=ok psd=ok template=ok raster=ok brush=ok%s\n",
+        std::printf("native-gui smoke ok frames=%d source=%u rgba=%u export=ok export_png=ok export_qt=ok project=ok render=ok crop=ok reset=ok batch=ok batch_name=ok watch=ok depth=ok profiles=ok tone=ok i18n=ok annotation=ok annotation_tile=ok annotation_custom=ok annotation_macro=ok labels=ok labels_input=ok theme=ok exclude=ok scalebar=ok scalebar_meta=ok tiff_cal=ok outputs=ok psd=ok template=ok raster=ok brush=ok%s\n",
                     static_cast<int>(state.total_frames),
                     static_cast<unsigned>(sourceChecksum),
                     static_cast<unsigned>(checksum),
@@ -1497,16 +1499,6 @@ private:
         m_recentMenu->setEnabled(!m_recentStacks.isEmpty());
     }
 
-    QString serializeRecentStacks() const {
-        QJsonArray root;
-        for (const QStringList& stack : m_recentStacks) {
-            QJsonArray item;
-            for (const QString& path : stack) item.append(path);
-            root.append(item);
-        }
-        return QString::fromUtf8(QJsonDocument(root).toJson(QJsonDocument::Compact));
-    }
-
     std::unique_ptr<QSettings> openSettings() const {
         if (!m_settingsFile.isEmpty()) {
             return std::make_unique<QSettings>(m_settingsFile, QSettings::IniFormat);
@@ -1540,20 +1532,7 @@ private:
         if (m_lastSaveDir.isEmpty()) m_lastSaveDir = QDir::homePath();
         const QByteArray geometry = settings.value(QString("native-gui/geometry")).toByteArray();
         if (!geometry.isEmpty()) restoreGeometry(geometry);
-        m_recentStacks.clear();
-        const QJsonDocument recent = QJsonDocument::fromJson(
-            settings.value(QString("native-gui/recent_stacks")).toString().toUtf8());
-        if (recent.isArray()) {
-            for (const QJsonValue& value : recent.array()) {
-                if (m_recentStacks.size() >= 8) break;
-                QStringList stack;
-                for (const QJsonValue& path : value.toArray()) {
-                    const QString text = path.toString();
-                    if (!text.isEmpty()) stack.append(text);
-                }
-                if (!stack.isEmpty()) m_recentStacks.append(stack);
-            }
-        }
+        m_recentStacks = parse_recent_stacks(settings.value(QString("native-gui/recent_stacks")).toString());
         rebuildRecentMenu();
         const QString watchFolder = settings.value(QString("native-gui/watch_folder"), QString()).toString();
         const bool watchEnabled = settings.value(QString("native-gui/watch_enabled"), false).toBool();
@@ -1578,7 +1557,7 @@ private:
         settings.setValue(QString("native-gui/tones"), tone_preference_string(m_session.get())); settings.setValue(QString("native-gui/annotation"), annotation_preference_string(this)); settings.setValue(QString("native-gui/scalebar"), scalebar_preference_string(this)); settings.setValue(QString("native-gui/brush"), brush_preference_string(this)); settings.setValue(QString("native-gui/labels"), labels_preference_string(this)); settings.setValue(QString("native-gui/batch_filename_template"), m_batchFilenameTemplate);
         settings.setValue(QString("ui/last_stack_folder"), m_lastOpenDir);
         settings.setValue(QString("ui/last_image_save_dir"), m_lastSaveDir);
-        settings.setValue(QString("native-gui/recent_stacks"), serializeRecentStacks());
+        settings.setValue(QString("native-gui/recent_stacks"), serialize_recent_stacks(m_recentStacks));
         settings.setValue(QString("native-gui/watch_folder"),
                           m_watchController ? m_watchController->folder() : QString());
         settings.setValue(QString("native-gui/watch_enabled"),

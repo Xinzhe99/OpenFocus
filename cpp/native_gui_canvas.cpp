@@ -127,6 +127,11 @@ void CanvasWidget::setAnnotationSettings(
     m_annotation = openfocus::native_gui::normalized_annotation_settings(settings);
     update();
 }
+void CanvasWidget::setAnnotationMacroContext(
+        const openfocus::native_gui::AnnotationMacroContext& context) {
+    m_annotationContext = context;
+    update();
+}
 void CanvasWidget::setLabelsSettings(const openfocus::native_gui::LabelsSettings& settings) {
     m_labels = openfocus::native_gui::normalized_labels_settings(settings);
     update();
@@ -188,8 +193,10 @@ void CanvasWidget::paintEvent(QPaintEvent*) {
             openfocus::native_gui::paint_labels_overlay(
                 painter, target, m_labels, m_outputW, m_outputH);
         }
-        if (openfocus::native_gui::annotation_active(m_annotation)) {
-            openfocus::native_gui::paint_annotation_overlay(painter, target, m_annotation);
+        const openfocus::native_gui::AnnotationSettings resolvedAnnotation =
+            openfocus::native_gui::resolved_annotation_settings(m_annotation, m_annotationContext);
+        if (openfocus::native_gui::annotation_active(resolvedAnnotation)) {
+            openfocus::native_gui::paint_annotation_overlay(painter, target, resolvedAnnotation);
         }
         if (openfocus::native_gui::scalebar_active(m_scalebar) && target.width() > 0.0
                 && target.height() > 0.0 && viewWidth() > 0 && viewHeight() > 0) {
