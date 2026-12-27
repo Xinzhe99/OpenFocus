@@ -1,5 +1,7 @@
 #include "native_gui_labels.hpp"
 
+#include "native_gui_annotation.hpp"
+#include "native_gui_annotation_macros.hpp"
 #include "native_gui_batch.hpp"
 #include "native_gui_canvas.hpp"
 #include "native_gui_i18n.hpp"
@@ -134,6 +136,14 @@ bool read_json_color(const QJsonObject& object, const QString& key, const QColor
     return true;
 }
 
+bool template_has_context_macro(const QString& text) {
+    for (const QString& name : annotation_macro_tokens()) {
+        if (name == QStringLiteral("value")) continue;
+        if (text.contains(QStringLiteral("{") + name + QStringLiteral("}"))) return true;
+    }
+    return false;
+}
+
 bool validate_template_text(const QString& text, const QString& field, QString* error) {
     if (text.size() > kMaxLabelTextLength) {
         set_error(error, QStringLiteral("Label field '%1' is too long.").arg(field));
@@ -142,17 +152,19 @@ bool validate_template_text(const QString& text, const QString& field, QString* 
     for (int i = 0; i < text.size();) {
         const QChar ch = text.at(i);
         if (ch == QLatin1Char('{')) {
-            if (text.mid(i, 7) != QStringLiteral("{value}")) {
+            const qsizetype close = text.indexOf(QLatin1Char('}'), i + 1);
+            const QString name = close > i ? text.mid(i + 1, close - i - 1) : QString();
+            if (close <= i || !annotation_macro_token_exact(name)) {
                 set_error(error, QStringLiteral(
-                    "Unsupported label macro in '%1'; native labels support only literal text and {value}.")
-                    .arg(field));
+                    "Unsupported label macro in '%1'; native labels support literal text, {value}, "
+                    "and the bounded EXIF/file macro subset.").arg(field));
                 return false;
             }
-            i += 7;
+            i = close + 1;
         } else if (ch == QLatin1Char('}')) {
             set_error(error, QStringLiteral(
-                "Unsupported label macro in '%1'; native labels support only literal text and {value}.")
-                .arg(field));
+                "Unsupported label macro in '%1'; native labels support literal text, {value}, "
+                "and the bounded EXIF/file macro subset.").arg(field));
             return false;
         } else {
             ++i;
@@ -284,6 +296,7 @@ bool parse_label_object(const QJsonObject& object, int index, LabelSpec* out,
     return true;
 }
 
+#ifndef OPENFOCUS_LABELS_PROJECT_ONLY
 LabelSpec normalized_spec(const LabelSpec& input, int index) {
     LabelSpec spec = input;
     if (spec.id.trimmed().isEmpty()) spec.id = QStringLiteral("label-%1").arg(index + 1);
@@ -770,6 +783,32 @@ QString label_text_for(const LabelSpec& label, int frameIndex) {
     return fmt.trimmed();
 }
 
+LabelsSettings resolved_labels_settings(const LabelsSettings& settings,
+                                        const AnnotationMacroContext& context) {
+    bool hasMacros = false;
+    for (const LabelSpec& spec : settings.labels) {
+        if (template_has_context_macro(spec.format) || template_has_context_macro(spec.text)) {
+            hasMacros = true;
+            break;
+        }
+    }
+    if (!hasMacros) return settings;
+    LabelsSettings resolved = settings;
+    for (LabelSpec& spec : resolved.labels) {
+        if (template_has_context_macro(spec.format)) {
+            spec.format = annotation_expand_macro_text(spec.format, context, true);
+        }
+        if (template_has_context_macro(spec.text)) {
+            spec.text = annotation_expand_macro_text(spec.text, context, true);
+        }
+    }
+    return resolved;
+}
+
+LabelsSettings labels_resolved_snapshot(const QWidget* parent) {
+    return resolved_labels_settings(labels_snapshot(parent), annotation_macro_context(parent));
+}
+
 bool labels_active(const LabelsSettings& settings) {
     return target_labels_active(settings, LabelTarget::Output);
 }
@@ -811,6 +850,11 @@ QJsonObject labels_settings_to_project_json(const LabelsSettings& settings) {
         {QStringLiteral("labels_v2"), items},
     };
 }
+
+#endif  // OPENFOCUS_LABELS_PROJECT_ONLY
+#ifdef OPENFOCUS_LABELS_PROJECT_ONLY
+}  // namespace
+#endif
 
 bool parse_labels_project_json(const QJsonObject& labels, LabelsSettings* out, QString* error) {
     if (error) error->clear();
@@ -884,6 +928,7 @@ bool validate_labels_project_guard(const QJsonObject& root, QString* error) {
     return true;
 }
 
+#ifndef OPENFOCUS_LABELS_PROJECT_ONLY
 void install_labels_controls(QWidget* parent, QMenu* menu) {
     if (!parent || !menu || !g_label_controller.isNull()) return;
     auto* controller = new LabelController(parent);
@@ -931,6 +976,7 @@ bool restore_labels_project_settings(QWidget* parent, const QJsonObject& labels,
     set_labels_settings(parent, parsed);
     return true;
 }
+
 
 void paint_labels_overlay(
     QPainter& painter,
@@ -1007,6 +1053,8 @@ bool run_labels_smoke_or_exit(
             QFile::remove(basePath + QStringLiteral(".input.") + suffix);
             QFile::remove(basePath + QStringLiteral(".both.") + suffix);
         }
+        QFile::remove(basePath + QStringLiteral(".macro.png"));
+        QFile::remove(basePath + QStringLiteral(".macro-literal.png"));
         QFile::remove(basePath + QStringLiteral(".ini"));
     };
     cleanup();
@@ -1210,6 +1258,126 @@ bool run_labels_smoke_or_exit(
     }
     set_labels_settings(parent, test);
 
+    AnnotationMacroContext synthetic;
+    synthetic.filename = QStringLiteral("IMG_20260102_030405.tif");
+    synthetic.method = QStringLiteral("OpenFocus B");
+    synthetic.date = QStringLiteral("2024-05-06 07:08:09");
+    synthetic.time = QStringLiteral("07:08:09");
+    synthetic.timeMs = QStringLiteral("07:08:09.123");
+    synthetic.datetime = QStringLiteral("2024-05-06 07:08:09");
+    synthetic.camera = QStringLiteral("TestCam Model 5");
+    synthetic.lens = QStringLiteral("Lens 50mm");
+    synthetic.aperture = QStringLiteral("f/2.8");
+    synthetic.shutter = QStringLiteral("1/125s");
+    synthetic.iso = QStringLiteral("ISO 100");
+    synthetic.focalLength = QStringLiteral("50mm");
+    synthetic.frames = 3;
+    LabelSpec tokenLabel = label;
+    tokenLabel.format = QStringLiteral(
+        "{filename}|{date}|{date_compact}|{time}|{time_short}|{time_ms}|{datetime}|"
+        "{camera}|{lens}|{aperture}|{shutter}|{iso}|{focal_length}|{method}|{frames}|{value}");
+    LabelsSettings tokenTest;
+    tokenTest.labels.append(tokenLabel);
+    const LabelsSettings resolvedTokens = resolved_labels_settings(tokenTest, synthetic);
+    const QString expectedTokens = QStringLiteral(
+        "IMG_20260102_030405.tif|2024-05-06 07:08:09|20240506|07:08:09|07:08|"
+        "07:08:09.123|2024-05-06 07:08:09|TestCam Model 5|Lens 50mm|f/2.8|1/125s|"
+        "ISO 100|50mm|OpenFocus B|3|{value}");
+    QString expectedValueTokens = expectedTokens;
+    expectedValueTokens.replace(QStringLiteral("{value}"), QStringLiteral("42"));
+    if (resolvedTokens.labels.size() != 1
+            || resolvedTokens.labels.at(0).format != expectedTokens
+            || label_text_for(resolvedTokens.labels.at(0), 0) != expectedValueTokens) {
+        return fail(QStringLiteral("label macro expansion mismatch"));
+    }
+    if (!same_labels_settings(resolved_labels_settings(test, synthetic),
+                              normalized_labels_settings(test))) {
+        return fail(QStringLiteral("non-macro label setting changed"));
+    }
+    {
+        QJsonObject root = projectLabels;
+        QJsonArray items = root.value(QStringLiteral("labels_v2")).toArray();
+        QJsonObject item = items.at(0).toObject();
+        item.insert(QStringLiteral("format"), tokenLabel.format);
+        items[0] = item;
+        root.insert(QStringLiteral("labels_v2"), items);
+        LabelsSettings parsed;
+        QString parseError;
+        QJsonObject whole{{QStringLiteral("labels"), root}};
+        QString guardError;
+        if (!parse_labels_project_json(root, &parsed, &parseError)
+                || !validate_labels_project_guard(whole, &guardError)) {
+            return fail(QStringLiteral("supported label macros were rejected"));
+        }
+    }
+    const AnnotationMacroContext liveMacroContext = annotation_macro_context(parent);
+    if (liveMacroContext.filename.isEmpty() || liveMacroContext.frames <= 0) {
+        return fail(QStringLiteral("label macro stack context unavailable"));
+    }
+    LabelSpec macroLabel = label;
+    macroLabel.format = QStringLiteral("{filename} F{frames} {method} V{value}");
+    LabelsSettings macroTest;
+    macroTest.labels.append(macroLabel);
+    set_labels_settings(parent, macroTest);
+    {
+        const QJsonObject rawMacroProject = labels_project_json(parent);
+        const QJsonArray items = rawMacroProject.value(QStringLiteral("labels_v2")).toArray();
+        if (items.size() != 1
+                || items.at(0).toObject().value(QStringLiteral("format")).toString()
+                    != macroLabel.format) {
+            return fail(QStringLiteral("macro label project did not preserve raw template"));
+        }
+        QString restoreError;
+        set_labels_settings(parent, default_labels_settings());
+        if (!restore_labels_project_settings(parent, rawMacroProject, &restoreError)
+                || !same_labels_settings(labels_snapshot(parent), normalized_labels_settings(macroTest))) {
+            return fail(QStringLiteral("macro label project did not roundtrip raw template"));
+        }
+    }
+    set_labels_settings(parent, macroTest);
+    const LabelsSettings resolvedMacro =
+        resolved_labels_settings(labels_snapshot(parent), liveMacroContext);
+    if (resolvedMacro.labels.size() != 1
+            || resolvedMacro.labels.at(0).format == macroLabel.format
+            || !resolvedMacro.labels.at(0).format.contains(
+                QStringLiteral("F%1").arg(liveMacroContext.frames))
+            || !resolvedMacro.labels.at(0).format.contains(QStringLiteral("{value}"))) {
+        return fail(QStringLiteral("output label macro did not resolve from current stack"));
+    }
+    const QString macroPng = basePath + QStringLiteral(".macro.png");
+    const QString macroLiteralPng = basePath + QStringLiteral(".macro-literal.png");
+    if (!exportFn(macroPng)) return fail(QStringLiteral("macro label export failed"));
+    const QByteArray macroBytes = read_bytes(macroPng);
+    if (macroBytes.isEmpty() || macroBytes == baselineBytes.at(0)) {
+        return fail(QStringLiteral("macro label did not change output bytes"));
+    }
+    LabelSpec literalMacroLabel = macroLabel;
+    literalMacroLabel.format = label_text_for(resolvedMacro.labels.at(0), 0);
+    LabelsSettings literalMacroTest;
+    literalMacroTest.labels.append(literalMacroLabel);
+    set_labels_settings(parent, literalMacroTest);
+    if (!exportFn(macroLiteralPng)
+            || read_bytes(macroLiteralPng) != macroBytes) {
+        return fail(QStringLiteral("macro label export did not match literal expanded text"));
+    }
+    LabelSpec inputMacroLabel = inputLabel;
+    inputMacroLabel.format = QStringLiteral("In {filename} F{frames} #{value}");
+    LabelsSettings inputMacroTest;
+    inputMacroTest.labels.append(inputMacroLabel);
+    set_labels_settings(parent, inputMacroTest);
+    const LabelsSettings resolvedInputMacro =
+        resolved_labels_settings(labels_snapshot(parent), liveMacroContext);
+    const QString expectedInputMacro = QStringLiteral("In %1 F%2 #9")
+        .arg(QFileInfo(liveMacroContext.filename).fileName()).arg(liveMacroContext.frames);
+    if (resolvedInputMacro.labels.size() != 1
+            || label_text_for(resolvedInputMacro.labels.at(0), 1) != expectedInputMacro) {
+        return fail(QStringLiteral("input label macro did not resolve from current stack"));
+    }
+    if (!image_differs(sourceOff, canvas->renderSourcePreviewSnapshot(320, 200))) {
+        return fail(QStringLiteral("input macro label did not change source preview"));
+    }
+    set_labels_settings(parent, test);
+
     auto rejected = [&](const QString& field, const QJsonValue& value) {
         QJsonObject root = projectLabels;
         QJsonArray items = root.value(QStringLiteral("labels_v2")).toArray();
@@ -1228,7 +1396,11 @@ bool run_labels_smoke_or_exit(
             && same_labels_settings(labels_snapshot(parent), normalized_labels_settings(test));
     };
     if (!rejected(QStringLiteral("target"), QStringLiteral("registered"))
-            || !rejected(QStringLiteral("format"), QStringLiteral("{filename}"))
+            || !rejected(QStringLiteral("format"), QStringLiteral("{FILENAME}"))
+            || !rejected(QStringLiteral("format"), QStringLiteral("{filename} {FILENAME}"))
+            || !rejected(QStringLiteral("format"), QStringLiteral("{bogus}"))
+            || !rejected(QStringLiteral("format"), QStringLiteral("{filename"))
+            || !rejected(QStringLiteral("text"), QStringLiteral("}"))
             || !rejected(QStringLiteral("frame_ids"), QJsonArray{QStringLiteral("a::b")})
             || !rejected(QStringLiteral("font_color"), QJsonArray{0, 300, 0})
             || !rejected(QStringLiteral("__unknown"), true)) {
@@ -1239,5 +1411,6 @@ bool run_labels_smoke_or_exit(
     cleanup();
     return true;
 }
+#endif  // OPENFOCUS_LABELS_PROJECT_ONLY
 
 }  // namespace openfocus::native_gui

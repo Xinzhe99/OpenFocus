@@ -636,10 +636,8 @@ AnnotationMacroContext annotation_macro_context_for_stack(
     return annotation_macro_context_for_files(included, static_cast<int>(included.size()), methodIndex);
 }
 
-AnnotationSettings resolved_annotation_settings(
-        const AnnotationSettings& settings, const AnnotationMacroContext& context) {
-    if (!annotation_text_has_supported_macro(settings.text)) return settings;
-    if (!annotation_macro_text_supported(settings.text, settings.mode)) return settings;
+QString annotation_expand_macro_text(const QString& text, const AnnotationMacroContext& context,
+                                     bool preserveValueToken) {
     const QString rawDate = macroFormatDate(context.date);
     QString splitTime, splitTimeMs, splitDatetime;
     macroSplitDateTime(rawDate, QString(), &splitTime, &splitTimeMs, &splitDatetime);
@@ -652,7 +650,8 @@ AnnotationSettings resolved_annotation_settings(
     if (datetimeVal.isEmpty()) datetimeVal = splitDatetime;
     const QString dateVal = !rawDate.isEmpty() ? rawDate : datetimeVal;
     QHash<QString, QString> values;
-    values.insert(QStringLiteral("value"), QString::number(context.value));
+    values.insert(QStringLiteral("value"),
+                  preserveValueToken ? QStringLiteral("{value}") : QString::number(context.value));
     values.insert(QStringLiteral("filename"), macroBasename(context.filename));
     values.insert(QStringLiteral("date"), macroCleanText(dateVal));
     values.insert(QStringLiteral("date_compact"), macroDateCompact(dateVal));
@@ -668,7 +667,14 @@ AnnotationSettings resolved_annotation_settings(
     values.insert(QStringLiteral("focal_length"), macroCleanText(context.focalLength));
     values.insert(QStringLiteral("method"), macroCleanText(context.method));
     values.insert(QStringLiteral("frames"), QString::number(context.frames));
-    const QString expanded = macroExpandTemplate(settings.text, values).trimmed();
+    return macroExpandTemplate(text, values);
+}
+
+AnnotationSettings resolved_annotation_settings(
+        const AnnotationSettings& settings, const AnnotationMacroContext& context) {
+    if (!annotation_text_has_supported_macro(settings.text)) return settings;
+    if (!annotation_macro_text_supported(settings.text, settings.mode)) return settings;
+    const QString expanded = annotation_expand_macro_text(settings.text, context).trimmed();
     if (expanded.isEmpty()) return settings;
     AnnotationSettings resolved = settings;
     resolved.text = expanded.left(kMaxAnnotationText);

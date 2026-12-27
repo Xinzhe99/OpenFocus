@@ -365,8 +365,10 @@ BatchJobState runBatchJob(
     QString loadError;
     if (!load_session_stack_from_paths(session, includedPaths, &loadError)) return fail(loadError);
     const int frameCount = of_session_frame_count(session);
-    const AnnotationSettings annotation = resolved_annotation_settings(job.annotation,
-        annotation_macro_context_for_files(includedPaths, frameCount, job.fuse.method));
+    const AnnotationMacroContext macroContext =
+        annotation_macro_context_for_files(includedPaths, frameCount, job.fuse.method);
+    const AnnotationSettings annotation = resolved_annotation_settings(job.annotation, macroContext);
+    const LabelsSettings resolvedLabels = resolved_labels_settings(job.labels, macroContext);
     if (frameCount < 2) {
         return fail(QString("Open at least two TIFF or raster frames (found %1).").arg(frameCount));
     }
@@ -515,7 +517,7 @@ BatchJobState runBatchJob(
         return fail(QString("Could not render the full-resolution output image."));
     }
     if (annotation_active(annotation) || scalebar_active(job.scalebar)
-            || brush_active(job.brush) || labels_active(job.labels) || job.format == 5) {
+            || brush_active(job.brush) || labels_active(resolvedLabels) || job.format == 5) {
         QString outFormat;
         switch (job.format) {
             case 0: outFormat = QString("tif"); break;
@@ -528,7 +530,7 @@ BatchJobState runBatchJob(
         }
         if (!write_annotated_image(apply_scalebar_overlay(
                 apply_annotation_overlay(
-                    apply_labels_overlay(apply_brush_overlay(image, job.brush), job.labels),
+                    apply_labels_overlay(apply_brush_overlay(image, job.brush), resolvedLabels),
                     annotation),
                 job.scalebar), absolute, outFormat, job.quality,
                 job.outputCalibrationUmPerPixel)) {

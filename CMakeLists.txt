@@ -287,8 +287,11 @@ if(OPENFOCUS_BUILD_NATIVE_GUI)
     cpp/native_gui_project_guard_test.cpp
     cpp/native_gui_project_guard.cpp
     cpp/native_gui_project_guard.hpp
+    cpp/native_gui_labels.cpp
+    cpp/native_gui_labels.hpp
   )
-  target_link_libraries(openfocus-gui-project-guard-test PRIVATE Qt6::Core)
+  target_link_libraries(openfocus-gui-project-guard-test PRIVATE Qt6::Core Qt6::Gui Qt6::Widgets)
+  target_compile_definitions(openfocus-gui-project-guard-test PRIVATE OPENFOCUS_LABELS_PROJECT_ONLY)
   add_executable(
     openfocus-gui-filename-template-test
     cpp/native_gui_filename_template_test.cpp
