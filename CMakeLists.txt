@@ -456,6 +456,10 @@ if(MINGW)
       -Wl,-s
     )
   endif()
+  if(OPENFOCUS_BUILD_NATIVE_GUI)
+    target_compile_options(openfocus-gui PRIVATE -ffunction-sections -fdata-sections)
+    target_link_options(openfocus-gui PRIVATE -Wl,--gc-sections -Wl,-s)
+  endif()
   if(OPENFOCUS_BUILD_C_API_SHARED)
     target_compile_options(openfocus_c PRIVATE -fvisibility=hidden -fvisibility-inlines-hidden -ffunction-sections -fdata-sections)
     target_link_options(
