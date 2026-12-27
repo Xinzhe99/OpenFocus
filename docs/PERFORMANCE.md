@@ -1313,6 +1313,24 @@ unsupported dtypes/layouts keep the Python fallback.
 | PSD RLE plane pipeline | 3 layers × 1200 × 1600, 19 planes | 57.0 ms | 38.2 ms | 1.49× |
 | StackMFF cached soft blend | 1500 × 2000, 4-frame RGB uint8 | 781.6 ms | 497.8 ms | 1.57× |
 | StackMFF cached soft reconstruct | 1500 × 2000, 4-frame RGB uint8 | 706.2 ms | 482.9 ms | 1.46× |
+| Native fast header parsing (JPEG/TIFF/PNG/DNG) | header metadata scan | Python parser | C++ scanner | 1.2–3.8× |
+| PSD layered winner map (RGBA 4K) | 8-layer, resident frames | 0.798 s | 0.536 s | 1.49× |
+| PSD winner-map stage only | 3840 × 2160 × 8 | 519 ms | 195 ms | 2.66× |
+| SourceFrame header-only preview | 1024 × 768 JPEG | 0.841 ms | 0.300 ms | 2.80× |
+| SourceFrame construction | lazy lifetime key | 0.578 ms | 0.014 ms | 41× |
+
+The PSD winner-map path avoids full-resolution contiguous BGR/alpha copies
+for uint8 RGBA/gray/strided inputs and resizes directly at work resolution;
+the 4K 8-layer export measured 0.798 → 0.536 s (1.49×) and 392.7 → 369.1 MiB
+peak RSS (+66.4 → +42.9 MiB over resident frames), with identical 243,704,019-byte
+output (SHA-256 `40531085…a15c1`). PSD PackBits word-level encoding measured
+1.24× on 4K planes and 3.2× on a flat mask with byte-identical streams.
+`SourceFrame` lifetime keys now register a normalized abspath and resolve
+`realpath` only when retirement needs canonical alias matching; full
+decode-inclusive preview open stays ~26 ms because decoding dominates.
+JPEG/TIFF fast-header scanning measured 1.2–3.8× over the Python parser and
+many-strip TIFF end-to-end 1.35–1.57×; PNG/DNG scanning extends the same
+native dispatch with Python fallback and fail-closed unsupported layouts.
 
 ### Peak-memory reductions
 
@@ -1449,6 +1467,28 @@ An 8K (7680 × 4320) synthetic RGB16 check on the remote lab found method C at
 Above 12 megapixels C therefore keeps hardware concurrency instead of the
 32-thread cap; the 4K figures above remain subject to that smaller-frame rule.
 
+Clean 8K (7680 × 4320 RGB16, 199,065,824 B/frame) automatic-thread recheck on
+`lab-zs1` (128 logical CPUs, AVX2), two passes, `--align none --no-exposure`,
+with warm page cache and no GPU fusion (native `fuse` is CPU-only; host GPUs
+were occupied by another process):
+
+| Workload | Method | Threads | Wall s (pass 1 → 2) | Internal fuse ms | Peak RSS MiB (CLI/sampled) |
+| --- | --- | ---: | ---: | ---: | ---: |
+| 8 frames | A | 32 | 1.919 → 1.911 | 1804 → 1796 | 1474 / 1481 |
+| 8 frames | B | 16 | 1.459 → 1.489 | 1341 → 1370 | 676 / 689 |
+| 8 frames | C | 128 | 3.126 → 3.149 | 2943 → 2972 | 2291 / 2310 |
+| 64 frames | A | 32 | 6.474 → 5.840 | 6358 → 5725 | 1475 / 1481 |
+| 64 frames | B | 16 | 3.408 → 3.603 | 3292 → 3484 | 674 / 689 |
+| 64 frames | C | 128 | 13.209 → 13.023 | 13044 → 12843 | 2281 / 2310 |
+
+Compared with explicit `-t 128`, automatic selection improved wall time by
+A 2–23%, B 6–13%, and C 22–34% on 8K (C auto uses all 128 threads above 12 MP),
+with identical output SHA-256. 4K rechecks confirmed B 16 / C 32: on zs1 B auto
+0.528–0.557 s and C auto 1.785–1.795 s; on shared zs2 B auto 0.340–0.371 s and
+C auto 1.008–1.047 s (one-pass `-t128` 0.938 s) with ~66–69 MiB lower peak RSS
+for the cap. Every run wrote one atomic sibling temp and left no scratch after
+exit; sampled peak temp reached 189.4 MiB for 8K and 38–42 MiB for 4K.
+
 Python default-pipeline 4K measurements on the same host (16 frames, bounded-focus
 disk-streamed stack) gave B CPU 2.33 s (warm repeat), C CPU 2.10–2.73 s,
 B/C uint16 2.67–2.92 s warm; process `VmHWM` peaks were 1.26–1.39 GiB and the
@@ -1468,9 +1508,10 @@ Local Windows x64 measurements from the current tree:
 
 | Artifact | Bytes | Size |
 | --- | ---: | ---: |
-| Python wheel (cp313 win_amd64) | 10,902,414 | 10.4 MiB |
-| Source distribution (tar.gz) | 11,887,389 | 11.3 MiB |
-| Standalone pruned native GUI stage | 38,528,549 | 36.7 MiB |
+| Python wheel (cp313 win_amd64) | 10,938,176 | 10.4 MiB |
+| Source distribution (tar.gz) | 11,944,001 | 11.4 MiB |
+| Standalone pruned native GUI stage | 36,685,503 | 35.0 MiB |
+| Native GUI executable (staged) | 4,715,008 | 4.5 MiB |
 
 The standalone native stage duplicates Qt6 Core/Gui/Widgets/Network and plugins
 already shipped with PyQt6. The latest stage (multi-output history, control
@@ -1479,13 +1520,21 @@ forwarding, processing templates, tiled/rotated watermarks, raster stack
 input/projects/watch, output/batch control, Explorer shell-import, output-label
 overlays, TIFF calibration metadata export, batch output filename templates,
 custom watermark position/font family, native Windows OLE Explorer drop server,
-and smoke race fixes) passes the full
-3-frame smoke marker set including
+tiled watermark macros, input-target labels, read-only native UI tree/context
+controls, PNG/DNG fast headers, MinGW GUI strip/gc, and smoke race fixes) passes
+the full 3-frame smoke marker set including
 `outputs=ok psd=ok scalebar_meta=ok tiff_cal=ok template=ok
-batch_name=ok annotation_tile=ok annotation_custom=ok labels=ok raster=ok
-settings=ok`, with 15
-required files present and
-6 pruned. The local PyInstaller
+batch_name=ok annotation_tile=ok annotation_custom=ok annotation_macro=ok
+annotation_tile_macro=ok labels=ok labels_input=ok raster=ok settings=ok`,
+with 15 required files present and 6 pruned. Stripping COFF symbols and
+unused sections from the MinGW GUI cut `openfocus-gui.exe` from 6,791,933 to
+4,650,496 bytes (−31.5%) with the full smoke pass; the staged executable is
+4,715,008 bytes. Safe payload pruning estimates for the published v2.2.3
+artifacts (standalone ONNX Runtime, Pillow `libavif`, orphaned imagecodecs
+dylibs, rawpy duplicate libraw, duplicate Windows `ucrtbase`, dangling
+symlinks) total about 1.30 MiB raw for Windows, 28.91 MiB for Linux, and
+57.78 / 65.11 MiB raw for macOS arm64 / x86_64 (zip members ~20–22 MiB).
+The local PyInstaller
 6.22.3 + PyQt6 6.12 probe `_internal` tree measures 85,414,478 → 57,468,349
 bytes (81.46 → 54.81 MiB, 184 → 79 files) after pruning unused Qt modules and
 all Qt `*.qm` translation catalogs (7,022,569 bytes, 99 files); the translation
