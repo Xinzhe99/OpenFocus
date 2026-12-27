@@ -15,12 +15,20 @@ class QWidget;
 
 namespace openfocus::native_gui {
 
-// Native output-label overlay subset of Python labels_v2 / LabelConfig.
-// Only output-target labels (target=output, target_stack=1), All range,
-// no output_id/frame_ids, literal text and {value} expansion are supported.
+// Native label overlay subset of Python labels_v2 / LabelConfig.
+// Output-target labels (target=output, target_stack=1) render on fused output
+// surfaces; input-target labels (target=input, target_stack=0) render on the
+// source-frame preview/canvas. All range, no output_id/frame_ids, literal text
+// and {value} expansion are supported. Registered/other targets are rejected.
+enum class LabelTarget {
+    Output = 0,
+    Input = 1,
+};
+
 struct LabelSpec {
     QString id;
     bool enabled = true;
+    LabelTarget target = LabelTarget::Output;
     QString format = QStringLiteral("{value}");
     QString text;
     int startingValue = 1;
@@ -42,13 +50,16 @@ struct LabelsSettings {
 LabelsSettings default_labels_settings();
 LabelsSettings normalized_labels_settings(const LabelsSettings& settings);
 bool same_labels_settings(const LabelsSettings& a, const LabelsSettings& b);
+// Output-target labels active for fused output/export surfaces.
 bool labels_active(const LabelsSettings& settings);
+// Input-target labels active for source-frame preview/canvas surfaces.
+bool input_labels_active(const LabelsSettings& settings);
 
 LabelsSettings labels_snapshot(const QWidget* parent);
 void set_labels_settings(QWidget* parent, const LabelsSettings& settings);
 void install_labels_controls(QWidget* parent, QMenu* menu);
 
-QString label_text_for(const LabelSpec& label);
+QString label_text_for(const LabelSpec& label, int frameIndex = 0);
 QJsonObject labels_settings_to_project_json(const LabelsSettings& settings);
 bool parse_labels_project_json(const QJsonObject& labels, LabelsSettings* out,
                                QString* error = nullptr);
@@ -66,6 +77,13 @@ void paint_labels_overlay(
     const LabelsSettings& settings,
     int logicalWidth = 0,
     int logicalHeight = 0);
+void paint_input_labels_overlay(
+    QPainter& painter,
+    const QRectF& targetRect,
+    const LabelsSettings& settings,
+    int logicalWidth = 0,
+    int logicalHeight = 0,
+    int frameIndex = 0);
 QImage apply_labels_overlay(QImage image, const LabelsSettings& settings);
 
 bool run_labels_smoke_or_exit(
