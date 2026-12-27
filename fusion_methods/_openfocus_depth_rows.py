@@ -1,7 +1,7 @@
 """Exact depth elementwise rows; callers allocate and bound cancellation work."""
 import numpy as np
 
-from fusion_methods._openfocus_kernels import _nb_merge_rows, merge_rows
+from fusion_methods._openfocus_kernels import merge_rows
 
 
 def reciprocal32(divisor):
@@ -228,39 +228,20 @@ def _nb_snap_rows(depth, lut, step, start, stop):
             d_row[x] = (snapped + correction) & 65535
 
 
-def _nb_merge_active_rows(accumulator, image, depth, index, step, scale, active, tile_width):
-    col = 0
-    while col < active.size:
-        if not active[col]:
+def merge_active_rows(accumulator, image, depth, index, step, scale, active, tile_width):
+    """Merge each contiguous run of active tiles in a row band."""
+    col, active_arr = 0, np.asarray(active)
+    total_active, width, height = active_arr.size, depth.shape[1], depth.shape[0]
+    while col < total_active:
+        if not active_arr[col]:
             col += 1
             continue
         left = col * tile_width
-        while col < active.size and active[col]:
+        while col < total_active and active_arr[col]:
             col += 1
-        right = min(col * tile_width, depth.shape[1])
-        _nb_merge_rows(accumulator[:, left:right], image[:, left:right], depth[:, left:right],
-                       index, step, 0, depth.shape[0], scale, False, False)
-
-
-def merge_active_rows(accumulator, image, depth, index, step, scale, active, tile_width):
-    """Merge each contiguous run of active tiles in a row band."""
-    from core._native import load_native
-    native = load_native()
-    if native is not None and hasattr(native, 'of_merge_rows'):
-        col, active_arr = 0, np.asarray(active)
-        total_active, width, height = active_arr.size, depth.shape[1], depth.shape[0]
-        while col < total_active:
-            if not active_arr[col]:
-                col += 1
-                continue
-            left = col * tile_width
-            while col < total_active and active_arr[col]:
-                col += 1
-            right = min(col * tile_width, width)
-            merge_rows(accumulator[:, left:right], image[:, left:right], depth[:, left:right],
-                       index, step, 0, height, scale, False, False)
-        return
-    _nb_merge_active_rows(accumulator, image, depth, index, step, scale, active, tile_width)
+        right = min(col * tile_width, width)
+        merge_rows(accumulator[:, left:right], image[:, left:right], depth[:, left:right],
+                   index, step, 0, height, scale, False, False)
 
 
 def _as_ndarray(arr):
