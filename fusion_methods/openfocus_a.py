@@ -125,86 +125,6 @@ def _hard_pyramid(gray, radius, should_cancel, check_cancel):
         current = reduced
     return half_gray, laplacians, len(shapes) - 1
 
-def _a_smooth_radius(height, width, blend_smoothing):
-    """Resolution-scaled box radius for the spatial smoothing of the response."""
-    scale = max(1.0, max(height, width) / 2000.0)
-    radius = int(round((1.5 + 1.5 * float(blend_smoothing)) * scale))
-    return max(1, min(radius, max(1, min(height, width) // 4)))
-
-
-def _a_iir_smooth_f32(score, radius):
-    """In-place bidirectional separable exponential IIR smoothing of a float32 plane.
-
-    Infinite-support analogue of the old box filter: each axis runs a forward
-    then a backward exponential recursion with a = exp(-1 / max(1, radius)),
-    mirroring the a_iir_h_f32 / a_iir_v_f32 GPU kernels operation for operation
-    (horizontal pass before vertical pass).
-    """
-    a = np.float32(math.exp(-1.0 / max(1.0, float(radius))))
-    b = np.float32(1.0 - float(a))
-    height, width = score.shape
-    transposed = np.ascontiguousarray(score.T)
-    for x in range(1, width):
-        transposed[x] = b * transposed[x] + a * transposed[x - 1]
-    for x in range(width - 2, -1, -1):
-        transposed[x] = b * transposed[x] + a * transposed[x + 1]
-    score[...] = transposed.T
-    del transposed
-    for y in range(1, height):
-        score[y] = b * score[y] + a * score[y - 1]
-    for y in range(height - 2, -1, -1):
-        score[y] = b * score[y] + a * score[y + 1]
-    return score
-
-
-def _a_gray_f32(frame):
-    """Grayscale [0, 255] float32 plane mirroring the GPU gray kernels."""
-    if frame.ndim == 2:
-        return frame
-    count = frame.shape[2]
-    if count == 1:
-        return frame[:, :, 0]
-    gray = np.empty(frame.shape[:2], np.float32)
-    channels = frame[:, :, :min(3, count)]
-    np.add(channels[:, :, 0], channels[:, :, 1], out=gray)
-    if count >= 3:
-        gray += channels[:, :, 2]
-    gray *= np.float32(1.0 / 3.0)
-    return gray
-
-
-def _a_down2_f32(gray):
-    """Exact 2x2 box downsample with edge clamping, mirroring the GPU kernel."""
-    height, width = gray.shape
-    pad_y, pad_x = height & 1, width & 1
-    src = np.pad(gray, ((0, pad_y), (0, pad_x)), mode='edge') if (pad_y or pad_x) else gray
-    out = np.add(src[0::2, 0::2], src[0::2, 1::2], dtype=np.float32)
-    out += src[1::2, 0::2]
-    out += src[1::2, 1::2]
-    out *= np.float32(0.25)
-    return out
-
-
-def _a_bilinear_up(plane, shape):
-    """Portable center-aligned bilinear resample matching the native Weber kernel bit-for-bit."""
-    height, width = shape
-    if plane.shape == (height, width):
-        return plane.copy()
-    sh, sw = plane.shape
-    sy = np.clip((np.arange(height, dtype=np.float64) + 0.5) * (sh / height) - 0.5, 0.0, sh - 1.0)
-    sx = np.clip((np.arange(width, dtype=np.float64) + 0.5) * (sw / width) - 0.5, 0.0, sw - 1.0)
-    y0 = np.floor(sy).astype(np.intp)
-    x0 = np.floor(sx).astype(np.intp)
-    y1, x1 = np.minimum(y0 + 1, sh - 1), np.minimum(x0 + 1, sw - 1)
-    fy = (sy - y0).astype(np.float32)[:, None]
-    fx = (sx - x0).astype(np.float32)[None, :]
-    p00, p01 = plane[y0[:, None], x0[None, :]], plane[y0[:, None], x1[None, :]]
-    p10, p11 = plane[y1[:, None], x0[None, :]], plane[y1[:, None], x1[None, :]]
-    top = (p01 - p00) * fx + p00
-    bottom = (p11 - p10) * fx + p10
-    return (bottom - top) * fy + top
-
-
 def _a_gamma_curve(blend_smoothing: float, size: int = 1000) -> np.ndarray:
     """Power-law relative-opacity weighting LUT with exponent (11 - smoothing)."""
     s = max(0.0, min(10.0, float(blend_smoothing)))
@@ -222,18 +142,6 @@ def _a_interp_curve(curve: np.ndarray, x: np.ndarray) -> np.ndarray:
     delta = pos - ix.astype(np.float32)
     return np.where(delta == np.float32(0.0), curve[ix],
                     (np.float32(1.0) - delta) * curve[ix] + delta * curve[ix1]).astype(np.float32)
-
-
-def _a_gray16_from_f32(frame: np.ndarray, *, from_u8: bool = False) -> np.ndarray:
-    """Convert float32 [0, 255] frame to equal-channel uint16 luminance."""
-    scale = np.float32(256.0 if from_u8 else 257.0)
-    arr = np.clip(np.rint(np.asarray(frame, dtype=np.float32) * scale), 0.0, 65535.0).astype(np.uint16)
-    if arr.ndim == 2:
-        return arr
-    if arr.shape[2] == 1:
-        return arr[:, :, 0]
-    total = arr[:, :, 0].astype(np.uint32) + arr[:, :, 1].astype(np.uint32) + arr[:, :, 2].astype(np.uint32)
-    return (total // np.uint32(3)).astype(np.uint16)
 
 
 def _a_weber_gray16(frame, source_dtype, use_half=True):
