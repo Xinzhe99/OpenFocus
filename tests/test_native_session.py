@@ -1,4 +1,4 @@
-"""End-to-end tests for C++17 NativeSession, C11 ABI v1.8.0 (of_session_* & of_gpu_*)."""
+"""End-to-end tests for C++17 NativeSession, C11 ABI v1.9.0 (of_session_* & of_gpu_*)."""
 from __future__ import annotations
 
 import ctypes
@@ -35,6 +35,7 @@ from tests.test_c_api import (
     OF_PROGRESS_CB,
     OF_STATUS_INVALID_ARG,
     OF_STATUS_IO_ERROR,
+    OF_STATUS_NOT_FOUND,
     OF_STATUS_OK,
     OF_STATUS_UNSUPPORTED,
     OF_WIPE_HORIZONTAL,
@@ -228,6 +229,14 @@ def _bind_session_c_api(lib_path: Path) -> ctypes.CDLL:
     ]
     lib.of_session_export_output_region_png.restype = ctypes.c_int
 
+    lib.of_session_set_output_calibration_um.argtypes = [ctypes.c_void_p, ctypes.c_double]
+    lib.of_session_set_output_calibration_um.restype = ctypes.c_int
+
+    lib.of_session_get_output_calibration_um.argtypes = [
+        ctypes.c_void_p, ctypes.POINTER(ctypes.c_double)
+    ]
+    lib.of_session_get_output_calibration_um.restype = ctypes.c_int
+
     lib.of_session_save_project.argtypes = [ctypes.c_void_p, ctypes.c_char_p]
     lib.of_session_save_project.restype = ctypes.c_int
 
@@ -347,7 +356,7 @@ int main(int argc, char** argv) {
         fprintf(stderr, "usage: c11_session_consumer <stack_dir> <out.tif>\n");
         return 2;
     }
-    if (strcmp(of_c_api_version(), "1.8.0") != 0) {
+    if (strcmp(of_c_api_version(), "1.9.0") != 0) {
         fprintf(stderr, "unexpected api version: %s\n", of_c_api_version());
         return 3;
     }
@@ -554,11 +563,108 @@ def test_session_directory_natural_sort_and_clear(session_api: ctypes.CDLL, tmp_
         session_api.of_session_destroy(sess)
 
 
+def test_session_output_calibration_tags_roundtrip(
+    session_api: ctypes.CDLL,
+    tmp_path: Path,
+):
+    from PIL import Image
+    from utils.scalebar import detect_px_size_um
+
+    frames = _make_synthetic_focus_stack(
+        num_frames=2, height=32, width=40, dtype=np.dtype(np.uint8))
+    frame_paths = []
+    for idx, frame in enumerate(frames):
+        path = tmp_path / f"cal_{idx}.tif"
+        tifffile.imwrite(path, frame, photometric="rgb", compression=None)
+        frame_paths.append(path)
+    c_paths, _keep_paths = _make_c_paths(frame_paths)
+    opts = OfFuseOptions()
+    assert session_api.of_fuse_options_init_defaults(ctypes.byref(opts)) == OF_STATUS_OK
+    opts.radius = 4
+    opts.num_threads = 2
+    sess = session_api.of_session_create()
+    assert sess is not None
+    try:
+        assert session_api.of_session_set_stack_paths(
+            sess, c_paths, len(frame_paths)) == OF_STATUS_OK
+        assert session_api.of_session_start_render(sess, ctypes.byref(opts)) == OF_STATUS_OK
+        state = OfSessionRenderState()
+        assert session_api.of_session_wait_render(sess, -1, ctypes.byref(state)) == OF_STATUS_OK
+        assert state.state == OF_SESSION_STATE_COMPLETED
+
+        calibrated = ctypes.c_double(-1.0)
+        assert session_api.of_session_get_output_calibration_um(
+            sess, ctypes.byref(calibrated)) == OF_STATUS_OK
+        assert calibrated.value == 0.0
+        off_tif = tmp_path / "uncalibrated.tif"
+        off_png = tmp_path / "uncalibrated.png"
+        assert session_api.of_session_export_output_tiff(
+            sess, os.fsencode(str(off_tif))) == OF_STATUS_OK
+        assert session_api.of_session_export_output_png(
+            sess, os.fsencode(str(off_png))) == OF_STATUS_OK
+        baseline_tif = off_tif.read_bytes()
+        baseline_png = off_png.read_bytes()
+        out = ctypes.c_double(99.0)
+        assert session_api.of_detect_tiff_calibration_um(
+            os.fsencode(str(off_tif)), ctypes.byref(out)) == OF_STATUS_NOT_FOUND
+        assert not out.value
+
+        for um in (0.25, 1.0, 400.0, 0.0001, 1000.0):
+            assert session_api.of_session_set_output_calibration_um(sess, um) == OF_STATUS_OK
+            assert session_api.of_session_get_output_calibration_um(
+                sess, ctypes.byref(calibrated)) == OF_STATUS_OK
+            assert calibrated.value == um
+            out_tif = tmp_path / f"cal_{um}.tif"
+            assert session_api.of_session_export_output_tiff(
+                sess, os.fsencode(str(out_tif))) == OF_STATUS_OK
+            out = ctypes.c_double(0.0)
+            assert session_api.of_detect_tiff_calibration_um(
+                os.fsencode(str(out_tif)), ctypes.byref(out)) == OF_STATUS_OK
+            assert out.value == pytest.approx(um, rel=1e-5)
+            assert detect_px_size_um(str(out_tif)) == pytest.approx(um, rel=1e-5)
+            with Image.open(out_tif) as tagged:
+                tags = tagged.tag_v2
+                assert int(tags[296]) == 3
+                assert float(tags[282]) == pytest.approx(1e4 / um, rel=1e-5)
+                assert float(tags[283]) == pytest.approx(1e4 / um, rel=1e-5)
+            cropped = tmp_path / f"cal_crop_{um}.tif"
+            assert session_api.of_session_export_output_region_tiff(
+                sess, 3, 4, 11, 9, os.fsencode(str(cropped))) == OF_STATUS_OK
+            out = ctypes.c_double(0.0)
+            assert session_api.of_detect_tiff_calibration_um(
+                os.fsencode(str(cropped)), ctypes.byref(out)) == OF_STATUS_OK
+            assert out.value == pytest.approx(um, rel=1e-5)
+            png_path = tmp_path / f"cal_{um}.png"
+            assert session_api.of_session_export_output_png(
+                sess, os.fsencode(str(png_path))) == OF_STATUS_OK
+            assert png_path.read_bytes() == baseline_png
+
+        assert session_api.of_session_set_output_calibration_um(sess, 0.0) == OF_STATUS_OK
+        off2_tif = tmp_path / "uncalibrated_again.tif"
+        assert session_api.of_session_export_output_tiff(
+            sess, os.fsencode(str(off2_tif))) == OF_STATUS_OK
+        assert off2_tif.read_bytes() == baseline_tif
+        assert session_api.of_detect_tiff_calibration_um(
+            os.fsencode(str(off2_tif)), ctypes.byref(out)) == OF_STATUS_NOT_FOUND
+
+        for bad in (-1.0, float("nan"), float("inf"), 1e-5, 1e3 * 2.0):
+            assert session_api.of_session_set_output_calibration_um(sess, bad) == OF_STATUS_INVALID_ARG
+        assert session_api.of_session_get_output_calibration_um(
+            sess, ctypes.byref(calibrated)) == OF_STATUS_OK
+        assert calibrated.value == 0.0
+        assert session_api.of_session_set_output_calibration_um(None, 0.25) == OF_STATUS_INVALID_ARG
+        assert session_api.of_session_get_output_calibration_um(
+            None, ctypes.byref(calibrated)) == OF_STATUS_INVALID_ARG
+        assert session_api.of_session_get_output_calibration_um(sess, None) == OF_STATUS_INVALID_ARG
+    finally:
+        session_api.of_session_destroy(sess)
+
+
 def test_session_memory_rgb_frames_match_tiff_reference(
     session_api: ctypes.CDLL,
     tmp_path: Path,
 ):
-    """C ABI 1.8.0 in-memory packed RGB frames render identically to TIFF files."""
+    """C ABI 1.8.0+ in-memory packed RGB frames render identically to TIFF files."""
     frames = _make_synthetic_focus_stack(
         num_frames=3, height=32, width=40, dtype=np.dtype(np.uint8))
     frame_paths: list[Path] = []

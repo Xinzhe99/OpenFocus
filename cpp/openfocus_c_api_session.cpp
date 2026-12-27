@@ -5,6 +5,7 @@
 #include "native_session.hpp"
 
 #include <algorithm>
+#include <cmath>
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
@@ -511,6 +512,49 @@ OF_API of_status_t of_session_export_output_region_tiff(
         return OF_STATUS_OK;
     } catch (...) {
         return translate_current_exception(/*runtime_is_io=*/true);
+    }
+}
+
+OF_API of_status_t of_session_set_output_calibration_um(
+    of_session_t* session,
+    double um_per_px
+) {
+    clear_last_error();
+    if (session == nullptr) {
+        set_last_error("of_session_set_output_calibration_um: session must not be NULL");
+        return OF_STATUS_INVALID_ARG;
+    }
+    if (!std::isfinite(um_per_px) || um_per_px < 0.0
+            || (um_per_px > 0.0 && (um_per_px < 1e-4 || um_per_px > 1e3))) {
+        set_last_error("of_session_set_output_calibration_um: um_per_px must be 0 or within 1e-4..1e3");
+        return OF_STATUS_INVALID_ARG;
+    }
+    try {
+        session->impl.set_output_calibration_um(um_per_px);
+        return OF_STATUS_OK;
+    } catch (...) {
+        return translate_current_exception(/*runtime_is_io=*/false);
+    }
+}
+
+OF_API of_status_t of_session_get_output_calibration_um(
+    const of_session_t* session,
+    double* out_um_per_px
+) {
+    clear_last_error();
+    if (session == nullptr) {
+        set_last_error("of_session_get_output_calibration_um: session must not be NULL");
+        return OF_STATUS_INVALID_ARG;
+    }
+    if (out_um_per_px == nullptr) {
+        set_last_error("of_session_get_output_calibration_um: out_um_per_px must not be NULL");
+        return OF_STATUS_INVALID_ARG;
+    }
+    try {
+        *out_um_per_px = session->impl.output_calibration_um();
+        return OF_STATUS_OK;
+    } catch (...) {
+        return translate_current_exception(/*runtime_is_io=*/false);
     }
 }
 

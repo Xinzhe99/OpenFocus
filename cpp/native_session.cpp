@@ -1869,17 +1869,25 @@ void NativeSession::render_wipe_viewport_bgra(
         *ref_pyr, *output_pyr, out_bgra, vw, vh, out_stride_bytes, vp, wipe, num_threads);
 }
 
+void NativeSession::set_output_calibration_um(double um_per_px) {
+    if (!std::isfinite(um_per_px) || um_per_px < 0.0 || (um_per_px > 0.0 && (um_per_px < 1e-4 || um_per_px > 1e3))) throw std::invalid_argument("calibration must be 0 or within 1e-4..1e3 um/px");
+    std::lock_guard<std::mutex> lock(mutex_); output_calibration_um_per_pixel_ = um_per_px;
+}
+double NativeSession::output_calibration_um() const { std::lock_guard<std::mutex> lock(mutex_); return output_calibration_um_per_pixel_; }
+
 void NativeSession::export_output_tiff(const std::string& output_path) const {
     if (output_path.empty()) {
         throw std::invalid_argument("output_path must be a non-empty string");
     }
     std::shared_ptr<const OutputBuffer> out;
+    double calibration_um = 0.0;
     {
         std::lock_guard<std::mutex> lock(mutex_);
         if (!output_buffer_ || !output_buffer_->data) {
             throw std::invalid_argument("no completed render output available to export");
         }
         out = output_buffer_;
+        calibration_um = output_calibration_um_per_pixel_;
     }
 
     const std::string sw_tag = std::string("OpenFocus ") + OPENFOCUS_NATIVE_VERSION;
@@ -1890,7 +1898,9 @@ void NativeSession::export_output_tiff(const std::string& output_path) const {
             out->width,
             out->height,
             out->bits_per_sample,
-            sw_tag);
+            sw_tag,
+            0u,
+            calibration_um);
     } catch (const std::runtime_error& exc) {
         throw IoError(exc.what());
     }
@@ -1916,12 +1926,14 @@ void NativeSession::export_output_region(
         throw std::invalid_argument("output region must have non-negative origin and positive dimensions");
     }
     std::shared_ptr<const OutputBuffer> out;
+    double calibration_um = 0.0;
     {
         std::lock_guard<std::mutex> lock(mutex_);
         if (!output_buffer_ || !output_buffer_->data) {
             throw std::invalid_argument("no completed render output available to export");
         }
         out = output_buffer_;
+        calibration_um = output_calibration_um_per_pixel_;
     }
     if (static_cast<uint64_t>(x) + static_cast<uint64_t>(width) > out->width
             || static_cast<uint64_t>(y) + static_cast<uint64_t>(height) > out->height) {
@@ -1942,7 +1954,8 @@ void NativeSession::export_output_region(
             const std::string sw_tag = std::string("OpenFocus ") + OPENFOCUS_NATIVE_VERSION;
             openfocus::native_cli::write_rgb_tiff_atomic(
                 output_path, first_pixel, static_cast<uint32_t>(width),
-                static_cast<uint32_t>(height), out->bits_per_sample, sw_tag, src_stride);
+                static_cast<uint32_t>(height), out->bits_per_sample, sw_tag, src_stride,
+                calibration_um);
         }
     } catch (const std::runtime_error& exc) {
         throw IoError(exc.what());

@@ -3,6 +3,7 @@
 #include "native_gui_batch.hpp"
 #include "native_gui_canvas.hpp"
 #include "native_gui_i18n.hpp"
+#include "native_tiff_io.hpp"
 #include "openfocus_c_api.h"
 
 #include <QAction>
@@ -639,7 +640,8 @@ bool write_annotated_image(
         const QImage& image,
         const QString& path,
         const QString& format,
-        int quality) {
+        int quality,
+        double calibrationUmPerPixel) {
     if (image.isNull() || path.trimmed().isEmpty()) return false;
     QString effective = format.trimmed().toLower();
     if (effective.isEmpty()) effective = QFileInfo(path).suffix().toLower();
@@ -652,6 +654,22 @@ bool write_annotated_image(
     }
     if (effective == QStringLiteral("tif")) {
         if (rgb.width() <= 0 || rgb.height() <= 0) return false;
+        if (std::isfinite(calibrationUmPerPixel) && calibrationUmPerPixel > 0.0) {
+            try {
+                openfocus::native_cli::write_rgb_tiff_atomic(
+                    QFileInfo(path).absoluteFilePath().toUtf8().toStdString(),
+                    rgb.constBits(),
+                    static_cast<uint32_t>(rgb.width()),
+                    static_cast<uint32_t>(rgb.height()),
+                    8u,
+                    std::string("OpenFocus ") + OPENFOCUS_NATIVE_VERSION,
+                    static_cast<size_t>(rgb.bytesPerLine()),
+                    calibrationUmPerPixel);
+                return true;
+            } catch (...) {
+                return false;
+            }
+        }
         of_image_buffer_t buffer{};
         buffer.width = static_cast<uint32_t>(rgb.width());
         buffer.height = static_cast<uint32_t>(rgb.height());

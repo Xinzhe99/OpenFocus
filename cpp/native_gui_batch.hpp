@@ -50,6 +50,7 @@ struct BatchJob {
     ScaleBarSettings scalebar;
     BrushSettings brush;
     LabelsSettings labels;
+    double outputCalibrationUmPerPixel = 0.0;
     QList<int> excludedFrames;
     BatchJobState status = BatchJobState::Queued;
     QString message;
@@ -83,7 +84,8 @@ BatchJob batch_job_snapshot(
     const ScaleBarSettings& scalebar = ScaleBarSettings{},
     const BrushSettings& brush = BrushSettings{},
     const QList<int>& excludedFrames = QList<int>(),
-    const LabelsSettings& labels = LabelsSettings{});
+    const LabelsSettings& labels = LabelsSettings{},
+    double outputCalibrationUmPerPixel = 0.0);
 
 QString batch_input_summary(const QStringList& inputs);
 

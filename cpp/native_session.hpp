@@ -243,6 +243,12 @@ public:
     void export_output_tiff(const std::string& output_path) const;
     void export_output_png(const std::string& output_path) const;
 
+    // Microscopy calibration (um/px) attached to subsequent TIFF exports.
+    // 0 (default) disables calibration tags; positive values must be within
+    // 1e-4..1e3 um/px. Does not change pixels or PNG/non-TIFF exports.
+    void set_output_calibration_um(double um_per_px);
+    double output_calibration_um() const;
+
     // Atomically exports a sub-rectangle of the completed output, preserving bit depth.
     void export_output_region_tiff(
         const std::string& output_path, int32_t x, int32_t y, int32_t width, int32_t height) const;
@@ -370,6 +376,7 @@ private:
     std::shared_ptr<const OutputBuffer> output_buffer_;
     std::shared_ptr<const OutputBuffer> original_output_;
     ToneSettings tone_settings_{};
+    double output_calibration_um_per_pixel_ = 0.0;
     std::shared_ptr<const DepthMap> depth_map_;
     bool depth_capture_ = false;
 
