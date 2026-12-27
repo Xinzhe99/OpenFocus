@@ -458,6 +458,30 @@ def test_installer_cleans_native_gui_on_upgrade_and_uninstall():
     )
 
 
+def test_installer_explorer_drop_target_registers_native_shell_server():
+    iss = (ROOT / "OpenFocus.iss").read_text(encoding="utf-8")
+    clsid = "08A1D5C2-DB59-4A62-AC2B-ED9E960A986E"
+    local_server_marker = "CLSID\\{{" + clsid + "}\\LocalServer32"
+    local_server = [
+        line for line in iss.splitlines()
+        if local_server_marker in line
+    ]
+    assert len(local_server) == 1
+    assert (
+        r'ValueData: """{app}\_openfocus_runtime_{#APP_VERSION}\PyQt6\Qt6\bin\openfocus-gui.exe"" --shell-server"'
+        in local_server[0]
+    )
+    assert "Tasks: explorercontext" in local_server[0]
+    drop_targets = [
+        line for line in iss.splitlines()
+        if r"OpenFocus.Import\DropTarget" in line and 'ValueName: "Clsid"' in line
+    ]
+    assert len(drop_targets) == 2
+    drop_clsid = 'ValueData: "{{' + clsid + '}"'
+    assert all(drop_clsid in line for line in drop_targets)
+    assert r'LocalServer32"; ValueType: string; ValueData: """{app}\{#MyAppExeName}""' not in iss
+
+
 def test_native_gui_target_links_qt_widgets_with_network_only():
     cmake = (ROOT / "CMakeLists.txt").read_text(encoding="utf-8")
     link = re.search(r"target_link_libraries\s*\(\s*openfocus-gui\b(.*?)\)", cmake, re.S)

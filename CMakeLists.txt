@@ -226,6 +226,8 @@ if(OPENFOCUS_BUILD_NATIVE_GUI)
     cpp/native_gui_i18n.hpp
     cpp/native_gui_instance.cpp
     cpp/native_gui_instance.hpp
+    cpp/native_gui_shell_server.cpp
+    cpp/native_gui_shell_server.hpp
     cpp/native_gui_profiles.cpp
     cpp/native_gui_profiles.hpp
     cpp/native_gui_psd.cpp
@@ -274,6 +276,7 @@ if(OPENFOCUS_BUILD_NATIVE_GUI)
       CONTENT "IDI_ICON1 ICON \"${CMAKE_CURRENT_SOURCE_DIR}/assets/OpenFocus.ico\"\n"
     )
     target_sources(openfocus-gui PRIVATE "${_openfocus_gui_rc}")
+    target_link_libraries(openfocus-gui PRIVATE ole32 shell32 user32)
   endif()
   add_executable(
     openfocus-gui-project-guard-test
@@ -289,6 +292,16 @@ if(OPENFOCUS_BUILD_NATIVE_GUI)
     cpp/native_gui_filename_template.hpp
   )
   target_link_libraries(openfocus-gui-filename-template-test PRIVATE Qt6::Core)
+  add_executable(
+    openfocus-gui-shell-server-test
+    cpp/native_gui_shell_server_test.cpp
+    cpp/native_gui_shell_server.cpp
+    cpp/native_gui_shell_server.hpp
+  )
+  target_link_libraries(openfocus-gui-shell-server-test PRIVATE Qt6::Core)
+  if(WIN32)
+    target_link_libraries(openfocus-gui-shell-server-test PRIVATE ole32 shell32 user32)
+  endif()
 endif()
 
 if(MSVC)

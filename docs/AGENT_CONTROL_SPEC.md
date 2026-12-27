@@ -173,7 +173,10 @@ empty or null, and commands outside the protocol return `not_found`.
 `openfocus gui --native-gui --control` and `--socket NAME` wait for discovery
 and a successful `ping` before printing `{ready, backend: "native", socket,
 pid, version, discovery}`. Native Explorer activation via
-`--shell-import <request.json>` bypasses generic client argument forwarding:
+`--shell-server` runs the native OLE LocalServer before QApplication (fixed
+CLSID, STA, CF_HDROP request file in user temp, detached same-exe
+`--shell-import`, 60-second message pump) and exits 0; smoke/shot/control flags
+bypass it. `--shell-import <request.json>` bypasses generic client argument forwarding:
 the request must be a regular non-symlink `openfocus-shell-*.json` file in the
 user's temp directory containing a bounded (1 MiB, 256-path) JSON array of
 non-empty path strings. The consumed request is removed, decoded paths are
