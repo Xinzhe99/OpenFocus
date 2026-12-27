@@ -1382,7 +1382,7 @@ Local Windows x64 measurements from the current tree:
 | --- | ---: | ---: |
 | Python wheel (cp313 win_amd64) | 10,902,414 | 10.4 MiB |
 | Source distribution (tar.gz) | 11,887,389 | 11.3 MiB |
-| Standalone pruned native GUI stage | 38,467,416 | 36.7 MiB |
+| Standalone pruned native GUI stage | 38,528,549 | 36.7 MiB |
 
 The standalone native stage duplicates Qt6 Core/Gui/Widgets/Network and plugins
 already shipped with PyQt6. The latest stage (multi-output history, control
@@ -1390,7 +1390,8 @@ workflow commands, flat PSD export, TIFF calibration metadata, single-instance
 forwarding, processing templates, tiled/rotated watermarks, raster stack
 input/projects/watch, output/batch control, Explorer shell-import, output-label
 overlays, TIFF calibration metadata export, batch output filename templates,
-custom watermark position/font family, and smoke race fixes) passes the full
+custom watermark position/font family, native Windows OLE Explorer drop server,
+and smoke race fixes) passes the full
 3-frame smoke marker set including
 `outputs=ok psd=ok scalebar_meta=ok tiff_cal=ok template=ok
 batch_name=ok annotation_tile=ok annotation_custom=ok labels=ok raster=ok
