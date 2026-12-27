@@ -523,7 +523,7 @@ TiffImageInfo inspect_tiff(const std::string& path) {
     return info;
 }
 
-bool is_streamable_rgb_tiff(const TiffImageInfo& info, std::string* reason) {
+bool is_streamable_tiff(const TiffImageInfo& info, std::string* reason) {
     auto fail = [&](const std::string& msg) {
         if (reason != nullptr) {
             *reason = msg;
@@ -534,13 +534,19 @@ bool is_streamable_rgb_tiff(const TiffImageInfo& info, std::string* reason) {
         return fail("image dimensions must be positive");
     }
     if (info.is_tiled) {
-        return fail("tiled TIFFs are not supported; expected strip-based RGB TIFF");
+        return fail("tiled TIFFs are not supported; expected strip-based RGB or grayscale TIFF");
     }
-    if (info.photometric != 2u || info.samples_per_pixel != 3u) {
-        return fail("expected 3-channel RGB TIFF (photometric=RGB, samples=3)");
+    uint64_t stored_channels = 0u;
+    if (info.photometric == 2u && info.samples_per_pixel == 3u) {
+        stored_channels = 3u;
+    } else if (info.photometric == 1u && info.samples_per_pixel == 1u) {
+        stored_channels = 1u;
+    } else {
+        return fail(
+            "expected RGB (photometric=2, samples=3) or grayscale (photometric=1, samples=1) TIFF");
     }
     if (info.planar_config != 1u) {
-        return fail("planar TIFFs are not supported; expected chunky RGB");
+        return fail("planar TIFFs are not supported; expected chunky RGB or grayscale");
     }
     if (!info.uniform_bits_per_sample || (info.bits_per_sample != 8u && info.bits_per_sample != 16u)) {
         return fail("expected uniform 8-bit or 16-bit samples");
@@ -569,7 +575,7 @@ bool is_streamable_rgb_tiff(const TiffImageInfo& info, std::string* reason) {
         }
     }
     const uint64_t itemsize = static_cast<uint64_t>(info.bits_per_sample / 8u);
-    const uint64_t row_bytes = static_cast<uint64_t>(info.width) * 3u * itemsize;
+    const uint64_t row_bytes = static_cast<uint64_t>(info.width) * stored_channels * itemsize;
     if (row_bytes == 0u || static_cast<uint64_t>(info.height) > std::numeric_limits<uint64_t>::max() / row_bytes) {
         return fail("image byte size overflow");
     }
@@ -601,7 +607,7 @@ uint32_t tiff_oriented_height(const TiffImageInfo& info) noexcept {
 
 openfocus::TiffFrameSpec make_tiff_frame_spec(const TiffImageInfo& info, bool swap_rb) {
     std::string reason;
-    if (!is_streamable_rgb_tiff(info, &reason)) {
+    if (!is_streamable_tiff(info, &reason)) {
         throw std::runtime_error("Unsupported TIFF '" + info.path + "': " + reason);
     }
     openfocus::TiffFrameSpec spec{};
@@ -611,6 +617,7 @@ openfocus::TiffFrameSpec make_tiff_frame_spec(const TiffImageInfo& info, bool sw
     spec.normalize_gain = false;
     spec.compression = info.compression;
     spec.orientation = info.orientation;
+    spec.channels = info.photometric == 1u ? 1u : 3u;
     spec.rows_per_strip = info.rows_per_strip;
     spec.data_offset = info.strip_offsets[0];
     spec.data_bytes = info.total_strip_bytes;

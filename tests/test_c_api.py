@@ -1203,7 +1203,7 @@ def test_inspect_tiff_variants_and_errors(c_api: ctypes.CDLL, tmp_path: Path):
     assert info.compression == 32773 and info.strip_count == 4 and info.is_streamable == 1
 
     assert c_api.of_inspect_tiff(os.fsencode(str(p_gray)), ctypes.byref(info)) == OF_STATUS_OK
-    assert info.channels == 1 and info.is_streamable == 0
+    assert info.channels == 1 and info.photometric == 1 and info.is_streamable == 1
 
     # Errors
     assert c_api.of_inspect_tiff(None, ctypes.byref(info)) == OF_STATUS_INVALID_ARG
@@ -1271,6 +1271,96 @@ def test_oriented_streamable_tiff_matches_python_orientation(c_api: ctypes.CDLL,
     assert outputs[0].shape == expected.shape
     assert outputs[0].dtype == expected.dtype
     np.testing.assert_array_equal(outputs[0], outputs[1])
+
+
+@pytest.mark.parametrize("dtype,compression,byteorder", [
+    (np.uint8, None, "<"),
+    (np.uint16, None, ">"),
+    (np.uint8, "packbits", "<"),
+    (np.uint16, "packbits", ">"),
+], ids=["u8_raw_le", "u16_raw_be", "u8_pb_le", "u16_pb_be"])
+@pytest.mark.parametrize("orientation", [1, 6])
+def test_grayscale_streamable_tiff_parity_with_python(
+    c_api: ctypes.CDLL, tmp_path: Path, dtype, compression, byteorder: str, orientation: int,
+):
+    from core.image_loader import decode_image
+
+    rows, cols = 23, 17
+    peak = 255 if dtype == np.uint8 else 65535
+    yy, xx = np.mgrid[0:rows, 0:cols]
+    frames = [
+        ((yy * 7 + xx * 11 + 13 * idx + (yy * xx + idx) * 3) % (peak + 1)).astype(dtype)
+        for idx in range(3)
+    ]
+    frame_paths = []
+    for idx, frame in enumerate(frames):
+        path = tmp_path / f"gray_{dtype.__name__}_{orientation}_{idx}.tif"
+        tifffile.imwrite(
+            path, frame, photometric="minisblack", compression=compression,
+            rowsperstrip=4, byteorder=byteorder,
+            resolution=(250, 250), resolutionunit="CENTIMETER",
+            extratags=[(274, "H", 1, orientation, False)],
+        )
+        frame_paths.append(path)
+
+    info = OfTiffInfo()
+    assert c_api.of_inspect_tiff(os.fsencode(str(frame_paths[0])), ctypes.byref(info)) == OF_STATUS_OK
+    assert (info.width, info.height, info.bits_per_sample, info.channels) == (
+        cols, rows, np.dtype(dtype).itemsize * 8, 1)
+    assert info.photometric == 1 and info.is_streamable == 1
+    um = ctypes.c_double()
+    assert c_api.of_detect_tiff_calibration_um(
+        os.fsencode(str(frame_paths[0])), ctypes.byref(um)) == OF_STATUS_OK
+    assert um.value == pytest.approx(40.0)
+
+    c_paths, _keep = _make_c_paths(frame_paths)
+    opts = OfFuseOptions()
+    assert c_api.of_fuse_options_init_defaults(ctypes.byref(opts)) == OF_STATUS_OK
+    opts.method = OF_METHOD_C
+    opts.smoothing = 4.0
+    opts.num_threads = 2
+    out_ptr = ctypes.POINTER(OfImageBuffer)()
+    status = c_api.of_fuse_tiff_stack(
+        c_paths, len(frame_paths), ctypes.byref(opts), None,
+        OF_PROGRESS_CB(0), None, ctypes.byref(out_ptr))
+    assert status == OF_STATUS_OK, c_api.of_last_error_message().decode()
+    try:
+        actual = _image_buffer_to_numpy(out_ptr)
+    finally:
+        c_api.of_image_buffer_destroy(out_ptr)
+
+    rgb_frames = [
+        np.repeat(np.ascontiguousarray(decode_image(str(p), preserve_grayscale=True))[..., None], 3, axis=2)
+        for p in frame_paths
+    ]
+    expected = _run_python_reference(OF_METHOD_C, rgb_frames, radius=8, smoothing=4.0)
+    assert actual.shape == expected.shape
+    assert actual.dtype == expected.dtype
+    np.testing.assert_array_equal(actual, expected)
+
+
+def test_grayscale_unsupported_layout_diagnostics(c_api: ctypes.CDLL, tmp_path: Path):
+    cases = (
+        ("tiled", np.zeros((32, 32), dtype=np.uint8),
+         {"photometric": "minisblack", "tile": (16, 16)}, b"tiled TIFFs"),
+        ("miniswhite", np.zeros((32, 32), dtype=np.uint8),
+         {"photometric": "miniswhite", "compression": None}, b"photometric=1"),
+        ("int16", np.zeros((32, 32), dtype=np.int16),
+         {"photometric": "minisblack", "compression": None}, b"unsigned integer"),
+    )
+    info = OfTiffInfo()
+    for name, array, kwargs, needle in cases:
+        path = tmp_path / f"gray_{name}.tif"
+        tifffile.imwrite(path, array, **kwargs)
+        assert c_api.of_inspect_tiff(os.fsencode(str(path)), ctypes.byref(info)) == OF_STATUS_OK
+        assert info.channels == 1 and info.is_streamable == 0
+        c_paths, _keep = _make_c_paths([path, path])
+        out_ptr = ctypes.POINTER(OfImageBuffer)()
+        assert c_api.of_fuse_tiff_stack(
+            c_paths, 2, None, None, OF_PROGRESS_CB(0), None, ctypes.byref(out_ptr)
+        ) == OF_STATUS_UNSUPPORTED
+        assert not bool(out_ptr)
+        assert needle in c_api.of_last_error_message()
 
 
 @pytest.mark.parametrize("orientation,dtype", [(6, np.uint8), (5, np.uint16)])
@@ -1516,8 +1606,11 @@ def test_fuse_and_write_error_codes_and_thread_local_errors(c_api: ctypes.CDLL, 
         c_paths, 2, ctypes.byref(opts), None, OF_PROGRESS_CB(0), None, ctypes.byref(out_ptr)
     ) == OF_STATUS_UNSUPPORTED
 
-    # Non-streamable grayscale TIFF -> OF_STATUS_UNSUPPORTED
-    c_gray, _k1 = _make_c_paths([f_gray, f_gray])
+    # Non-streamable tiled grayscale TIFF -> OF_STATUS_UNSUPPORTED
+    f_gray_tiled = tmp_path / "gray_tiled.tif"
+    tifffile.imwrite(f_gray_tiled, np.zeros((32, 32), dtype=np.uint8),
+                     photometric="minisblack", tile=(16, 16))
+    c_gray, _k1 = _make_c_paths([f_gray_tiled, f_gray_tiled])
     assert c_api.of_fuse_tiff_stack(
         c_gray, 2, None, None, OF_PROGRESS_CB(0), None, ctypes.byref(out_ptr)
     ) == OF_STATUS_UNSUPPORTED
