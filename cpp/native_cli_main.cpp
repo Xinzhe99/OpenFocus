@@ -9,6 +9,7 @@
 #include "openfocus_c.hpp"
 #include "openfocus_pipeline.hpp"
 #include "simd_dispatch.hpp"
+#include "thread_pool.hpp"
 
 #include <algorithm>
 #include <array>
@@ -26,6 +27,7 @@
 #include <sstream>
 #include <stdexcept>
 #include <string>
+#include <string_view>
 #include <thread>
 #include <vector>
 
@@ -274,12 +276,25 @@ bool parse_double_arg(const std::string& text, double& out) {
     return true;
 }
 
-int resolve_threads(int requested) noexcept {
+// Automatic selection follows the shared pool cap for A; B's frame pipeline
+// settles at a lower cap. C benefits from the cap up to 4K-class frames but
+// scales better with all hardware threads on 8K-class frames.
+constexpr int kAutoThreadsOpenFocusB = 16;
+constexpr int64_t kAutoThreadsCapMaxPixels = 12'000'000;
+
+int resolve_threads(int requested, std::string_view method = {}, int64_t pixels = 0) noexcept {
     if (requested > 0) {
         return requested;
     }
     const unsigned int hw = std::thread::hardware_concurrency();
-    return hw > 0u ? static_cast<int>(hw) : 4;
+    const int available = hw > 0u ? static_cast<int>(hw) : 4;
+    if (method == "b") {
+        return std::min(available, kAutoThreadsOpenFocusB);
+    }
+    if (method == "c" && pixels > kAutoThreadsCapMaxPixels) {
+        return available;
+    }
+    return std::min(available, openfocus::kMaxAutoPoolThreads);
 }
 
 struct RingPlan {
@@ -761,7 +776,7 @@ void print_help() {
         << "  -r, --radius <N>                 Focus radius for methods a/b (1..50, default: 8)\n"
         << "  -s, --smoothing <N>              Smoothing level for methods a/b/c (default: 4.0)\n"
         << "      --feather <N>                Transition feather for method b (0..10, default: 3)\n"
-        << "  -t, --threads <N>                Worker thread cap (0 = automatic)\n"
+        << "  -t, --threads <N>                Worker thread cap (0 = automatic: 32, B 16; C uncapped >12 MP)\n"
         << "      --json                       Emit structured JSON summary to stdout\n"
         << "      --benchmark                  Include stage timings, throughput, and peak RSS\n";
 }
@@ -1020,7 +1035,6 @@ int run_fuse(const std::vector<std::string>& args) {
         return kExitUsage;
     }
 
-    const int n_threads = resolve_threads(threads_arg);
     const Clock::time_point t_total_start = Clock::now();
 
     std::vector<openfocus::TiffFrameSpec> specs;
@@ -1051,6 +1065,7 @@ int run_fuse(const std::vector<std::string>& args) {
     const int itemsize = static_cast<int>(bps / 8u);
     const int64_t h = static_cast<int64_t>(height);
     const int64_t w = static_cast<int64_t>(width);
+    const int n_threads = resolve_threads(threads_arg, method, h * w);
     const size_t rgb_elems = static_cast<size_t>(h) * static_cast<size_t>(w) * 3u;
     const size_t frame_bytes = rgb_elems * static_cast<size_t>(itemsize);
 
@@ -1248,7 +1263,7 @@ int run_devices(const std::vector<std::string>& args) {
         : openfocus::simd::use_avx2() ? "AVX2"
         : openfocus::simd::use_neon() ? "NEON"
         : "Scalar";
-    const int hw_threads = resolve_threads(0);
+    const int auto_threads = resolve_threads(0);
     const auto& lib = openfocus::gpu::OpenClLibrary::shared();
     const auto devices = openfocus::of_gpu_discover_devices();
     const bool ocl_available = !devices.empty();
@@ -1258,7 +1273,7 @@ int run_devices(const std::vector<std::string>& args) {
                   << "\"version\":\"" << json_escape(OPENFOCUS_NATIVE_VERSION) << "\","
                   << "\"cpu\":{"
                   << "\"simd\":\"" << simd_name << "\","
-                  << "\"threads\":" << hw_threads
+                  << "\"threads\":" << auto_threads
                   << "},"
                   << "\"opencl\":{"
                   << "\"available\":" << (ocl_available ? "true" : "false") << ","
@@ -1290,7 +1305,7 @@ int run_devices(const std::vector<std::string>& args) {
     } else {
         std::cout << "CPU:\n"
                   << "  simd:           " << simd_name << "\n"
-                  << "  threads:        " << hw_threads << "\n"
+                  << "  threads:        " << auto_threads << "\n"
                   << "OpenCL:\n"
                   << "  available:      " << (ocl_available ? "yes" : "no")
                   << " (" << devices.size() << " device" << (devices.size() == 1u ? "" : "s") << ")\n";
