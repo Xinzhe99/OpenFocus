@@ -38,16 +38,18 @@ struct TiffImageInfo {
 TiffImageInfo inspect_tiff(const std::string& path);
 
 // Validates that ``info`` can be streamed directly by openfocus_core's TIFF
-// reader (uncompressed or PackBits chunky RGB 8-bit/16-bit TIFF, orientations
-// 1..8) and builds the corresponding TiffFrameSpec. Orientations 2..8 are
-// transformed after decode to match Python/tifffile EXIF orientation; 5..8
-// swap width/height. Throws std::runtime_error with a clear diagnostic if
-// unsupported.
+// reader (uncompressed or PackBits chunky RGB 8-bit/16-bit TIFF, or
+// photometric=1 grayscale samples=1 8-bit/16-bit TIFF, orientations 1..8) and
+// builds the corresponding TiffFrameSpec. Grayscale frames are expanded to
+// R=G=B during decode to match Python/tifffile's default RGB-normalized load.
+// Orientations 2..8 are transformed after decode to match Python/tifffile EXIF
+// orientation; 5..8 swap width/height. Throws std::runtime_error with a clear
+// diagnostic if unsupported.
 openfocus::TiffFrameSpec make_tiff_frame_spec(const TiffImageInfo& info, bool swap_rb = false);
 
 // Returns true if ``info`` is directly supported by ``make_tiff_frame_spec``.
 // If ``reason`` is non-null and false is returned, populates a short message.
-bool is_streamable_rgb_tiff(const TiffImageInfo& info, std::string* reason = nullptr);
+bool is_streamable_tiff(const TiffImageInfo& info, std::string* reason = nullptr);
 
 // Logical frame dimensions after applying the TIFF Orientation tag (5..8
 // transpose the stored header width/height).

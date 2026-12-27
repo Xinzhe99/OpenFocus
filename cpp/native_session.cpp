@@ -1111,7 +1111,7 @@ void NativeSession::set_stack_paths(const std::vector<std::string>& raw_paths) {
             const std::string& frame_path = expanded[i];
             const openfocus::native_cli::TiffImageInfo& info = infos[i];
             std::string reason;
-            if (!openfocus::native_cli::is_streamable_rgb_tiff(info, &reason)) {
+            if (!openfocus::native_cli::is_streamable_tiff(info, &reason)) {
                 throw UnsupportedError("Unsupported TIFF '" + frame_path + "': " + reason);
             }
             auto spec = openfocus::native_cli::make_tiff_frame_spec(info, /*swap_rb=*/false);

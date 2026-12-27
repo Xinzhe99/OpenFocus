@@ -137,6 +137,10 @@ typedef struct of_tiff_info_t {
 /*
  * Parses IFD0 of a Classic TIFF or BigTIFF file without reading pixel data.
  * Populates *out_info (including out_info->struct_size = sizeof(of_tiff_info_t)).
+ * is_streamable is set for strip-based chunky RGB (photometric=2, samples=3) or
+ * grayscale (photometric=1, samples=1) 8/16-bit unsigned TIFFs using
+ * uncompressed or PackBits strips and Orientation 1..8; tiled, planar and
+ * other layouts report is_streamable=0.
  */
 OF_API of_status_t of_inspect_tiff(const char* path, of_tiff_info_t* out_info);
 
@@ -227,8 +231,10 @@ typedef struct of_fuse_options_t {
 OF_API of_status_t of_fuse_options_init_defaults(of_fuse_options_t* opts);
 
 /*
- * Fuses a stack of 2..65536 streamable RGB 8-bit or 16-bit TIFF frames using
- * openfocus_core's bounded-memory streaming pipeline, optionally preceded by:
+ * Fuses a stack of 2..65536 streamable RGB or grayscale 8-bit or 16-bit TIFF
+ * frames using openfocus_core's bounded-memory streaming pipeline. Grayscale
+ * input frames are expanded to R=G=B so the output buffer is always 3-channel
+ * RGB. Optionally preceded by:
  * - Pure-C++17 alignment (OF_ALIGN_ECC or OF_ALIGN_OPENFOCUS), anchored to
  *   the middle reference frame (num_frames / 2).
  * - Pure-C++17 exposure matching (OF_FUSE_FLAG_MATCH_EXPOSURE for scalar
@@ -527,9 +533,12 @@ OF_API void of_session_destroy(of_session_t* session);
 /*
  * Replaces the session's loaded TIFF stack with `count` file and/or directory
  * paths (directories are expanded to naturally sorted .tif/.tiff regular files).
- * Validates and inspects TIFF headers, caches metadata, cancels/joins any
- * active render, and resets stale outputs and DisplayPyramid caches.
- * Passing count == 0 clears the stack cleanly (paths may be NULL when count == 0).
+ * Accepts streamable RGB and photometric=1 grayscale 8/16-bit TIFFs
+ * (uncompressed or PackBits strips, Orientation 1..8); grayscale frames are
+ * expanded to R=G=B for rendering and export. Validates and inspects TIFF
+ * headers, caches metadata, cancels/joins any active render, and resets stale
+ * outputs and DisplayPyramid caches. Passing count == 0 clears the stack
+ * cleanly (paths may be NULL when count == 0).
  */
 OF_API of_status_t of_session_set_stack_paths(
     of_session_t* session,
@@ -569,6 +578,8 @@ OF_API int32_t of_session_frame_count(const of_session_t* session);
 
 /*
  * Populates *out_info with cached TIFF header metadata for 0-based `frame_index`.
+ * width/height are the logical oriented dimensions (5..8 swap the stored
+ * header width/height); channels reports the stored samples per pixel.
  * Returns OF_STATUS_INVALID_ARG if session/out_info is NULL or frame_index is out of range.
  */
 OF_API of_status_t of_session_frame_info(

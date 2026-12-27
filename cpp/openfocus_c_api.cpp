@@ -102,7 +102,7 @@ void fill_c_tiff_info(
     const openfocus::native_cli::TiffImageInfo& info,
     of_tiff_info_t* out_info
 ) noexcept {
-    const bool streamable = openfocus::native_cli::is_streamable_rgb_tiff(info, nullptr);
+    const bool streamable = openfocus::native_cli::is_streamable_tiff(info, nullptr);
 
     std::memset(out_info, 0, sizeof(of_tiff_info_t));
     out_info->struct_size = static_cast<uint32_t>(sizeof(of_tiff_info_t));
@@ -462,7 +462,7 @@ OF_API of_status_t of_fuse_tiff_stack(
             }
 
             std::string reason;
-            if (!openfocus::native_cli::is_streamable_rgb_tiff(info, &reason)) {
+            if (!openfocus::native_cli::is_streamable_tiff(info, &reason)) {
                 throw UnsupportedError("Unsupported TIFF '" + frame_path + "': " + reason);
             }
 

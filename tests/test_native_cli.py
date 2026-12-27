@@ -262,11 +262,13 @@ def test_info_command_variants(native_cli_binary: Path, tmp_path: Path):
     p_u16_ms = tmp_path / "u16_multistrip_be.tif"
     p_pb = tmp_path / "u8_packbits.tif"
     p_gray = tmp_path / "gray8.tif"
+    p_gray_tiled = tmp_path / "gray8_tiled.tif"
 
     tifffile.imwrite(p_u8, rgb8, photometric="rgb", compression=None)
     tifffile.imwrite(p_u16_ms, rgb16, photometric="rgb", compression=None, rowsperstrip=8, byteorder=">")
     tifffile.imwrite(p_pb, rgb8, photometric="rgb", compression="packbits", rowsperstrip=8)
     tifffile.imwrite(p_gray, gray8, photometric="minisblack", compression=None)
+    tifffile.imwrite(p_gray_tiled, gray8, photometric="minisblack", tile=(16, 16))
 
     res_human = subprocess.run([str(native_cli_binary), "info", str(p_u8)], capture_output=True, text=True, check=False)
     assert res_human.returncode == 0
@@ -275,12 +277,13 @@ def test_info_command_variants(native_cli_binary: Path, tmp_path: Path):
     assert "streamable:     yes" in res_human.stdout
 
     res_json = subprocess.run(
-        [str(native_cli_binary), "info", "--json", str(p_u8), str(p_u16_ms), str(p_pb), str(p_gray)],
+        [str(native_cli_binary), "info", "--json",
+         str(p_u8), str(p_u16_ms), str(p_pb), str(p_gray), str(p_gray_tiled)],
         capture_output=True, text=True, check=False,
     )
     assert res_json.returncode == 0
     records = json.loads(res_json.stdout)
-    assert len(records) == 4
+    assert len(records) == 5
 
     assert records[0]["width"] == 48 and records[0]["height"] == 32
     assert records[0]["bits_per_sample"] == 8 and records[0]["channels"] == 3
@@ -293,8 +296,11 @@ def test_info_command_variants(native_cli_binary: Path, tmp_path: Path):
     assert records[2]["compression"] == "packbits" and records[2]["strip_count"] == 4
     assert records[2]["streamable"] is True
 
-    assert records[3]["channels"] == 1 and records[3]["streamable"] is False
-    assert "streamable_reason" in records[3]
+    assert records[3]["channels"] == 1 and records[3]["photometric"] == "minisblack"
+    assert records[3]["streamable"] is True
+    assert records[4]["channels"] == 1 and records[4]["tiled"] is True
+    assert records[4]["streamable"] is False
+    assert "tiled TIFFs" in records[4]["streamable_reason"]
 
 
 def _logical_cpu_count() -> int:

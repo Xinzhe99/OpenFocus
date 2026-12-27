@@ -644,8 +644,26 @@ void apply_exposure_gain_inplace(
 
 namespace {
 
-void copy_oriented_pixel(uint8_t* dst, const uint8_t* src, int itemsize,
+void copy_oriented_pixel(uint8_t* dst, const uint8_t* src, int src_channels, int itemsize,
                          bool swap_bytes, bool swap_rb) noexcept {
+    if (src_channels == 1) {
+        if (itemsize == 1) {
+            const uint8_t v = src[0];
+            dst[0] = v;
+            dst[1] = v;
+            dst[2] = v;
+            return;
+        }
+        const uint8_t lo = swap_bytes ? src[1] : src[0];
+        const uint8_t hi = swap_bytes ? src[0] : src[1];
+        dst[0] = lo;
+        dst[1] = hi;
+        dst[2] = lo;
+        dst[3] = hi;
+        dst[4] = lo;
+        dst[5] = hi;
+        return;
+    }
     if (itemsize == 1) {
         if (swap_rb) {
             dst[0] = src[2];
@@ -667,6 +685,34 @@ void copy_oriented_pixel(uint8_t* dst, const uint8_t* src, int itemsize,
     }
 }
 
+void expand_gray_bytes(uint8_t* dst, const uint8_t* src, size_t raw_bytes,
+                       int itemsize, bool swap_bytes) noexcept {
+    if (itemsize == 1) {
+        for (size_t i = 0; i < raw_bytes; ++i) {
+            const uint8_t v = src[i];
+            uint8_t* d = dst + i * 3u;
+            d[0] = v;
+            d[1] = v;
+            d[2] = v;
+        }
+        return;
+    }
+    const size_t samples = raw_bytes / 2u;
+    for (size_t i = 0; i < samples; ++i) {
+        const uint8_t a = src[i * 2u];
+        const uint8_t b = src[i * 2u + 1u];
+        const uint8_t lo = swap_bytes ? b : a;
+        const uint8_t hi = swap_bytes ? a : b;
+        uint8_t* d = dst + i * 6u;
+        d[0] = lo;
+        d[1] = hi;
+        d[2] = lo;
+        d[3] = hi;
+        d[4] = lo;
+        d[5] = hi;
+    }
+}
+
 void write_oriented_raw_row(
     uint8_t* dst,
     const uint8_t* raw_row,
@@ -675,57 +721,289 @@ void write_oriented_raw_row(
     int64_t raw_h,
     int64_t raw_w,
     int64_t logical_w,
+    int src_channels,
     int itemsize,
     bool swap_bytes,
     bool swap_rb
 ) noexcept {
-    const size_t pixel_bytes = static_cast<size_t>(3 * itemsize);
-    const size_t dst_row_bytes = static_cast<size_t>(logical_w) * pixel_bytes;
+    const size_t src_pixel_bytes = static_cast<size_t>(src_channels * itemsize);
+    const size_t dst_pixel_bytes = static_cast<size_t>(3 * itemsize);
+    const size_t dst_row_bytes = static_cast<size_t>(logical_w) * dst_pixel_bytes;
     auto emit = [&](int64_t out_r, int64_t out_c, const uint8_t* src) {
         copy_oriented_pixel(
             dst + static_cast<size_t>(out_r) * dst_row_bytes
-                + static_cast<size_t>(out_c) * pixel_bytes,
-            src, itemsize, swap_bytes, swap_rb);
+                + static_cast<size_t>(out_c) * dst_pixel_bytes,
+            src, src_channels, itemsize, swap_bytes, swap_rb);
     };
     switch (orientation) {
         case 2:
             for (int64_t c = 0; c < raw_w; ++c) {
-                emit(raw_r, raw_w - 1 - c, raw_row + static_cast<size_t>(c) * pixel_bytes);
+                emit(raw_r, raw_w - 1 - c, raw_row + static_cast<size_t>(c) * src_pixel_bytes);
             }
             break;
         case 3:
             for (int64_t c = 0; c < raw_w; ++c) {
-                emit(raw_h - 1 - raw_r, raw_w - 1 - c, raw_row + static_cast<size_t>(c) * pixel_bytes);
+                emit(raw_h - 1 - raw_r, raw_w - 1 - c, raw_row + static_cast<size_t>(c) * src_pixel_bytes);
             }
             break;
         case 4:
             for (int64_t c = 0; c < raw_w; ++c) {
-                emit(raw_h - 1 - raw_r, c, raw_row + static_cast<size_t>(c) * pixel_bytes);
+                emit(raw_h - 1 - raw_r, c, raw_row + static_cast<size_t>(c) * src_pixel_bytes);
             }
             break;
         case 5:
             for (int64_t c = 0; c < raw_w; ++c) {
-                emit(c, raw_r, raw_row + static_cast<size_t>(c) * pixel_bytes);
+                emit(c, raw_r, raw_row + static_cast<size_t>(c) * src_pixel_bytes);
             }
             break;
         case 6:
             for (int64_t c = 0; c < raw_w; ++c) {
-                emit(c, raw_h - 1 - raw_r, raw_row + static_cast<size_t>(c) * pixel_bytes);
+                emit(c, raw_h - 1 - raw_r, raw_row + static_cast<size_t>(c) * src_pixel_bytes);
             }
             break;
         case 7:
             for (int64_t c = 0; c < raw_w; ++c) {
-                emit(raw_w - 1 - c, raw_h - 1 - raw_r, raw_row + static_cast<size_t>(c) * pixel_bytes);
+                emit(raw_w - 1 - c, raw_h - 1 - raw_r, raw_row + static_cast<size_t>(c) * src_pixel_bytes);
             }
             break;
         case 8:
             for (int64_t c = 0; c < raw_w; ++c) {
-                emit(raw_w - 1 - c, raw_r, raw_row + static_cast<size_t>(c) * pixel_bytes);
+                emit(raw_w - 1 - c, raw_r, raw_row + static_cast<size_t>(c) * src_pixel_bytes);
             }
             break;
         default:
             break;
     }
+}
+
+template <typename EmitRows>
+void stream_raw_tiff_rows(
+    const TiffFrameSpec& spec,
+    int64_t raw_h,
+    size_t raw_row_bytes,
+    int64_t chunk_rows,
+    EmitRows&& emit_rows
+) {
+    const uint64_t raw_frame_bytes = static_cast<uint64_t>(raw_h)
+        * static_cast<uint64_t>(raw_row_bytes);
+    if (spec.compression == 1u && spec.strip_offsets.empty()) {
+        if (spec.data_bytes != raw_frame_bytes) {
+            throw std::runtime_error("tiff ring: byte count mismatch for '" + spec.path + "'");
+        }
+        std::vector<uint8_t> row_buf(static_cast<size_t>(chunk_rows) * raw_row_bytes);
+        ScopedFd fd = open_tiff_readonly(spec.path);
+        seek_fd(fd.get(), spec.data_offset, spec.path);
+        int64_t raw_r = 0;
+        while (raw_r < raw_h) {
+            const int64_t n = std::min<int64_t>(chunk_rows, raw_h - raw_r);
+            read_exact_fd(fd.get(), row_buf.data(),
+                          static_cast<size_t>(n) * raw_row_bytes, spec.path);
+            emit_rows(row_buf.data(), raw_r, n);
+            raw_r += n;
+        }
+        fd.close();
+        return;
+    }
+    if (spec.compression == 1u) {
+        uint64_t total_strip_bytes = 0;
+        for (uint64_t count : spec.strip_byte_counts) {
+            if (count > std::numeric_limits<uint64_t>::max() - total_strip_bytes) {
+                throw std::runtime_error("tiff ring: strip byte count overflow for '" + spec.path + "'");
+            }
+            total_strip_bytes += count;
+        }
+        if (total_strip_bytes != raw_frame_bytes) {
+            throw std::runtime_error("tiff ring: byte count mismatch for '" + spec.path + "'");
+        }
+        const int64_t rps = spec.rows_per_strip > 0u
+            ? std::min<int64_t>(static_cast<int64_t>(spec.rows_per_strip), raw_h)
+            : raw_h;
+        const int64_t expected_strips = (raw_h + rps - 1) / rps;
+        if (static_cast<int64_t>(spec.strip_offsets.size()) != expected_strips) {
+            throw std::runtime_error("tiff ring: strip count mismatch for '" + spec.path + "'");
+        }
+        std::vector<uint8_t> row_buf(static_cast<size_t>(chunk_rows) * raw_row_bytes);
+        ScopedFd fd = open_tiff_readonly(spec.path);
+        bool has_pos = false;
+        uint64_t file_pos = 0;
+        int64_t raw_r = 0;
+        for (size_t s = 0; s < spec.strip_offsets.size(); ++s) {
+            const uint64_t strip_off = spec.strip_offsets[s];
+            const uint64_t strip_cnt = spec.strip_byte_counts[s];
+            const int64_t strip_rows = std::min<int64_t>(rps, raw_h - raw_r);
+            const uint64_t expected_strip = static_cast<uint64_t>(strip_rows)
+                * static_cast<uint64_t>(raw_row_bytes);
+            if (strip_cnt != expected_strip) {
+                throw std::runtime_error(
+                    "tiff ring: strip byte count mismatch for '" + spec.path + "'");
+            }
+            if (!has_pos || strip_off != file_pos) {
+                seek_fd(fd.get(), strip_off, spec.path);
+                has_pos = true;
+                file_pos = strip_off;
+            }
+            int64_t done = 0;
+            while (done < strip_rows) {
+                const int64_t n = std::min<int64_t>(chunk_rows, strip_rows - done);
+                read_exact_fd(fd.get(), row_buf.data(),
+                              static_cast<size_t>(n) * raw_row_bytes, spec.path);
+                emit_rows(row_buf.data(), raw_r + done, n);
+                done += n;
+                file_pos += static_cast<uint64_t>(n) * raw_row_bytes;
+            }
+            raw_r += strip_rows;
+        }
+        fd.close();
+        return;
+    }
+    const uint64_t single_off = spec.data_offset;
+    const uint64_t single_cnt = spec.data_bytes;
+    const uint64_t* offsets_ptr = spec.strip_offsets.empty()
+        ? &single_off : spec.strip_offsets.data();
+    const uint64_t* counts_ptr = spec.strip_byte_counts.empty()
+        ? &single_cnt : spec.strip_byte_counts.data();
+    const size_t num_strips = spec.strip_offsets.empty() ? 1u : spec.strip_offsets.size();
+    const int64_t rps = spec.rows_per_strip > 0u
+        ? std::min<int64_t>(static_cast<int64_t>(spec.rows_per_strip), raw_h)
+        : raw_h;
+    const int64_t expected_strips = (raw_h + rps - 1) / rps;
+    if (static_cast<int64_t>(num_strips) != expected_strips) {
+        throw std::runtime_error("tiff ring: PackBits strip count mismatch for '" + spec.path + "'");
+    }
+    ScopedFd fd = open_tiff_readonly(spec.path);
+    bool has_pos = false;
+    uint64_t file_pos = 0;
+    int64_t raw_r = 0;
+    std::vector<uint8_t> comp_buf;
+    std::vector<uint8_t> strip_buf;
+    for (size_t s = 0; s < num_strips; ++s) {
+        const uint64_t strip_off = offsets_ptr[s];
+        const uint64_t strip_cnt = counts_ptr[s];
+        const int64_t strip_rows = std::min<int64_t>(rps, raw_h - raw_r);
+        const uint64_t expected_strip = static_cast<uint64_t>(strip_rows)
+            * static_cast<uint64_t>(raw_row_bytes);
+        if (strip_cnt == 0u || strip_cnt > static_cast<uint64_t>(
+                std::numeric_limits<size_t>::max())
+                || expected_strip > static_cast<uint64_t>(
+                    std::numeric_limits<size_t>::max())) {
+            throw std::runtime_error(
+                "tiff ring: corrupt PackBits strip size for '" + spec.path + "'");
+        }
+        comp_buf.resize(static_cast<size_t>(strip_cnt));
+        strip_buf.resize(static_cast<size_t>(expected_strip));
+        if (!has_pos || strip_off != file_pos) {
+            seek_fd(fd.get(), strip_off, spec.path);
+            has_pos = true;
+            file_pos = strip_off;
+        }
+        read_exact_fd(fd.get(), comp_buf.data(), comp_buf.size(), spec.path);
+        file_pos += strip_cnt;
+
+        ArrayView src_view{};
+        src_view.data = comp_buf.data();
+        src_view.shape[0] = static_cast<int64_t>(strip_cnt);
+        src_view.stride[0] = 1;
+        src_view.ndim = 1;
+        src_view.itemsize = 1;
+        src_view.is_signed = false;
+        src_view.is_float = false;
+
+        ArrayView dst_view{};
+        dst_view.data = strip_buf.data();
+        dst_view.shape[0] = static_cast<int64_t>(expected_strip);
+        dst_view.stride[0] = 1;
+        dst_view.ndim = 1;
+        dst_view.itemsize = 1;
+        dst_view.is_signed = false;
+        dst_view.is_float = false;
+
+        const int64_t decoded = openfocus::io::packbits_decode(src_view, dst_view);
+        if (decoded != static_cast<int64_t>(expected_strip)) {
+            throw std::runtime_error(
+                "tiff ring: short or corrupt PackBits strip for '" + spec.path + "'");
+        }
+        emit_rows(strip_buf.data(), raw_r, strip_rows);
+        raw_r += strip_rows;
+    }
+    fd.close();
+}
+
+void read_tiff_rows_into_rgb(
+    const TiffFrameSpec& spec,
+    uint8_t* dst,
+    size_t expected_bytes,
+    int itemsize,
+    int64_t in_h,
+    int64_t in_w,
+    uint16_t orientation,
+    uint16_t src_channels,
+    bool apply_swap_rb
+) {
+    if (in_h <= 0 || in_w <= 0) {
+        throw std::invalid_argument(
+            "tiff ring: positive image dimensions required for oriented or grayscale TIFF '"
+            + spec.path + "'");
+    }
+    const uint64_t itemsize64 = static_cast<uint64_t>(itemsize);
+    const uint64_t logical_h = static_cast<uint64_t>(in_h);
+    const uint64_t logical_w = static_cast<uint64_t>(in_w);
+    const uint64_t output_pixel_bytes = 3u * itemsize64;
+    if (logical_h > std::numeric_limits<uint64_t>::max() / output_pixel_bytes
+            || logical_w > std::numeric_limits<uint64_t>::max()
+                / (logical_h * output_pixel_bytes)
+            || logical_h * logical_w * output_pixel_bytes
+                != static_cast<uint64_t>(expected_bytes)) {
+        throw std::runtime_error("tiff ring: geometry byte count mismatch for '" + spec.path + "'");
+    }
+    const bool swap_axes = tiff_orientation_swaps_dimensions(orientation);
+    const int64_t raw_h = static_cast<int64_t>(swap_axes ? logical_w : logical_h);
+    const int64_t raw_w = static_cast<int64_t>(swap_axes ? logical_h : logical_w);
+    const uint64_t raw_row_bytes64 = static_cast<uint64_t>(raw_w)
+        * static_cast<uint64_t>(src_channels) * itemsize64;
+    if (raw_row_bytes64 == 0u
+            || static_cast<uint64_t>(raw_h) > std::numeric_limits<uint64_t>::max() / raw_row_bytes64) {
+        throw std::runtime_error("tiff ring: geometry byte count mismatch for '" + spec.path + "'");
+    }
+    const size_t raw_row_bytes = static_cast<size_t>(raw_row_bytes64);
+    const bool swap_bytes = (itemsize == 2) && (spec.big_endian != host_is_big_endian());
+    const bool swap_rb = apply_swap_rb && src_channels == 3u;
+    const int64_t max_chunk_bytes = 8 << 20;
+    const int64_t chunk_rows = std::max<int64_t>(
+        1, std::min<int64_t>(
+            raw_h, std::max<int64_t>(
+                1, max_chunk_bytes / static_cast<int64_t>(raw_row_bytes))));
+    auto emit_rows = [&](const uint8_t* buf, int64_t first_row, int64_t rows, bool bytes_swap) {
+        if (orientation == 1u) {
+            expand_gray_bytes(
+                dst + static_cast<size_t>(first_row)
+                    * static_cast<size_t>(logical_w) * static_cast<size_t>(3 * itemsize),
+                buf, static_cast<size_t>(rows) * raw_row_bytes, itemsize, bytes_swap);
+            return;
+        }
+        for (int64_t k = 0; k < rows; ++k) {
+            write_oriented_raw_row(
+                dst, buf + static_cast<size_t>(k) * raw_row_bytes, first_row + k,
+                orientation, raw_h, raw_w, static_cast<int64_t>(logical_w), src_channels,
+                itemsize, bytes_swap, swap_rb);
+        }
+    };
+    if (spec.memory) {
+        if (spec.memory->size() != expected_bytes) {
+            throw std::runtime_error(
+                "tiff ring: in-memory frame byte count mismatch for '" + spec.path + "'");
+        }
+        // In-memory payloads are contractually native-endian packed RGB.
+        if (orientation == 1u) {
+            std::memcpy(dst, spec.memory->data(), expected_bytes);
+        } else {
+            emit_rows(spec.memory->data(), 0, raw_h, false);
+        }
+        return;
+    }
+    stream_raw_tiff_rows(spec, raw_h, raw_row_bytes, chunk_rows,
+                         [&](const uint8_t* buf, int64_t first_row, int64_t rows) {
+                             emit_rows(buf, first_row, rows, swap_bytes);
+                         });
 }
 
 }  // namespace
@@ -761,193 +1039,15 @@ void read_rgb_tiff_into(
             "tiff ring: unsupported TIFF orientation (" + std::to_string(spec.orientation)
             + ") for '" + spec.path + "'");
     }
-    if (spec.orientation != 1u) {
-        if (in_h <= 0 || in_w <= 0) {
-            throw std::invalid_argument(
-                "tiff ring: positive image dimensions required for oriented TIFF '"
-                + spec.path + "'");
-        }
-        const uint16_t orientation = spec.orientation;
-        const bool swap_axes = tiff_orientation_swaps_dimensions(orientation);
-        const int64_t logical_h = in_h;
-        const int64_t logical_w = in_w;
-        const int64_t raw_h = swap_axes ? logical_w : logical_h;
-        const int64_t raw_w = swap_axes ? logical_h : logical_w;
-        const uint64_t row_bytes64 = static_cast<uint64_t>(raw_w) * 3u
-            * static_cast<uint64_t>(itemsize);
-        if (row_bytes64 == 0u
-                || static_cast<uint64_t>(raw_h) > std::numeric_limits<uint64_t>::max() / row_bytes64
-                || static_cast<uint64_t>(raw_h) * row_bytes64 != static_cast<uint64_t>(expected_bytes)) {
-            throw std::runtime_error("tiff ring: geometry byte count mismatch for '" + spec.path + "'");
-        }
-        const size_t raw_row_bytes = static_cast<size_t>(row_bytes64);
-        const bool swap_bytes = (itemsize == 2) && (spec.big_endian != host_is_big_endian());
-        const bool swap_rb = spec.swap_rb && apply_swap_rb;
-        const auto scatter_rows = [&](const uint8_t* buf, int64_t first_row, int64_t rows,
-                                      bool bytes_swap) {
-            for (int64_t k = 0; k < rows; ++k) {
-                write_oriented_raw_row(
-                    dst, buf + static_cast<size_t>(k) * raw_row_bytes, first_row + k,
-                    orientation, raw_h, raw_w, logical_w, itemsize, bytes_swap, swap_rb);
-            }
-        };
-
-        if (spec.memory) {
-            if (spec.memory->size() != expected_bytes) {
-                throw std::runtime_error(
-                    "tiff ring: in-memory frame byte count mismatch for '" + spec.path + "'");
-            }
-            // In-memory payloads are contractually native-endian packed RGB.
-            scatter_rows(spec.memory->data(), 0, raw_h, false);
-            return;
-        }
-
-        const int64_t max_chunk_bytes = 4 << 20;
-        const int64_t chunk_rows = std::max<int64_t>(
-            1, std::min<int64_t>(
-                raw_h, std::max<int64_t>(1, max_chunk_bytes / static_cast<int64_t>(raw_row_bytes))));
-        std::vector<uint8_t> row_buf(static_cast<size_t>(chunk_rows) * raw_row_bytes);
-
-        if (spec.compression == 1u && spec.strip_offsets.empty()) {
-            if (spec.data_bytes != static_cast<uint64_t>(expected_bytes)) {
-                throw std::runtime_error("tiff ring: byte count mismatch for '" + spec.path + "'");
-            }
-            ScopedFd fd = open_tiff_readonly(spec.path);
-            seek_fd(fd.get(), spec.data_offset, spec.path);
-            int64_t raw_r = 0;
-            while (raw_r < raw_h) {
-                const int64_t n = std::min<int64_t>(chunk_rows, raw_h - raw_r);
-                read_exact_fd(fd.get(), row_buf.data(),
-                              static_cast<size_t>(n) * raw_row_bytes, spec.path);
-                scatter_rows(row_buf.data(), raw_r, n, swap_bytes);
-                raw_r += n;
-            }
-            fd.close();
-            return;
-        }
-
-        if (spec.compression == 1u) {
-            uint64_t total_strip_bytes = 0;
-            for (uint64_t count : spec.strip_byte_counts) {
-                if (count > std::numeric_limits<uint64_t>::max() - total_strip_bytes) {
-                    throw std::runtime_error("tiff ring: strip byte count overflow for '" + spec.path + "'");
-                }
-                total_strip_bytes += count;
-            }
-            if (total_strip_bytes != static_cast<uint64_t>(expected_bytes)) {
-                throw std::runtime_error("tiff ring: byte count mismatch for '" + spec.path + "'");
-            }
-            const int64_t rps = spec.rows_per_strip > 0u
-                ? std::min<int64_t>(static_cast<int64_t>(spec.rows_per_strip), raw_h)
-                : raw_h;
-            const int64_t expected_strips = (raw_h + rps - 1) / rps;
-            if (static_cast<int64_t>(spec.strip_offsets.size()) != expected_strips) {
-                throw std::runtime_error("tiff ring: strip count mismatch for '" + spec.path + "'");
-            }
-            ScopedFd fd = open_tiff_readonly(spec.path);
-            bool has_pos = false;
-            uint64_t file_pos = 0;
-            int64_t raw_r = 0;
-            for (size_t s = 0; s < spec.strip_offsets.size(); ++s) {
-                const uint64_t strip_off = spec.strip_offsets[s];
-                const uint64_t strip_cnt = spec.strip_byte_counts[s];
-                const int64_t strip_rows = std::min<int64_t>(rps, raw_h - raw_r);
-                const uint64_t expected_strip = static_cast<uint64_t>(strip_rows)
-                    * static_cast<uint64_t>(raw_row_bytes);
-                if (strip_cnt != expected_strip) {
-                    throw std::runtime_error(
-                        "tiff ring: strip byte count mismatch for '" + spec.path + "'");
-                }
-                if (!has_pos || strip_off != file_pos) {
-                    seek_fd(fd.get(), strip_off, spec.path);
-                    has_pos = true;
-                    file_pos = strip_off;
-                }
-                int64_t done = 0;
-                while (done < strip_rows) {
-                    const int64_t n = std::min<int64_t>(chunk_rows, strip_rows - done);
-                    read_exact_fd(fd.get(), row_buf.data(),
-                                  static_cast<size_t>(n) * raw_row_bytes, spec.path);
-                    scatter_rows(row_buf.data(), raw_r + done, n, swap_bytes);
-                    done += n;
-                    file_pos += static_cast<uint64_t>(n) * raw_row_bytes;
-                }
-                raw_r += strip_rows;
-            }
-            fd.close();
-            return;
-        }
-
-        const uint64_t single_off = spec.data_offset;
-        const uint64_t single_cnt = spec.data_bytes;
-        const uint64_t* offsets_ptr = spec.strip_offsets.empty()
-            ? &single_off : spec.strip_offsets.data();
-        const uint64_t* counts_ptr = spec.strip_byte_counts.empty()
-            ? &single_cnt : spec.strip_byte_counts.data();
-        const size_t num_strips = spec.strip_offsets.empty() ? 1u : spec.strip_offsets.size();
-        const int64_t rps = spec.rows_per_strip > 0u
-            ? std::min<int64_t>(static_cast<int64_t>(spec.rows_per_strip), raw_h)
-            : raw_h;
-        const int64_t expected_strips = (raw_h + rps - 1) / rps;
-        if (static_cast<int64_t>(num_strips) != expected_strips) {
-            throw std::runtime_error("tiff ring: PackBits strip count mismatch for '" + spec.path + "'");
-        }
-        ScopedFd fd = open_tiff_readonly(spec.path);
-        bool has_pos = false;
-        uint64_t file_pos = 0;
-        int64_t raw_r = 0;
-        std::vector<uint8_t> comp_buf;
-        std::vector<uint8_t> strip_buf;
-        for (size_t s = 0; s < num_strips; ++s) {
-            const uint64_t strip_off = offsets_ptr[s];
-            const uint64_t strip_cnt = counts_ptr[s];
-            const int64_t strip_rows = std::min<int64_t>(rps, raw_h - raw_r);
-            const uint64_t expected_strip = static_cast<uint64_t>(strip_rows)
-                * static_cast<uint64_t>(raw_row_bytes);
-            if (strip_cnt == 0u || strip_cnt > static_cast<uint64_t>(
-                    std::numeric_limits<size_t>::max())
-                    || expected_strip > static_cast<uint64_t>(
-                        std::numeric_limits<size_t>::max())) {
-                throw std::runtime_error(
-                    "tiff ring: corrupt PackBits strip size for '" + spec.path + "'");
-            }
-            comp_buf.resize(static_cast<size_t>(strip_cnt));
-            strip_buf.resize(static_cast<size_t>(expected_strip));
-            if (!has_pos || strip_off != file_pos) {
-                seek_fd(fd.get(), strip_off, spec.path);
-                has_pos = true;
-                file_pos = strip_off;
-            }
-            read_exact_fd(fd.get(), comp_buf.data(), comp_buf.size(), spec.path);
-            file_pos += strip_cnt;
-
-            ArrayView src_view{};
-            src_view.data = comp_buf.data();
-            src_view.shape[0] = static_cast<int64_t>(strip_cnt);
-            src_view.stride[0] = 1;
-            src_view.ndim = 1;
-            src_view.itemsize = 1;
-            src_view.is_signed = false;
-            src_view.is_float = false;
-
-            ArrayView dst_view{};
-            dst_view.data = strip_buf.data();
-            dst_view.shape[0] = static_cast<int64_t>(expected_strip);
-            dst_view.stride[0] = 1;
-            dst_view.ndim = 1;
-            dst_view.itemsize = 1;
-            dst_view.is_signed = false;
-            dst_view.is_float = false;
-
-            const int64_t decoded = openfocus::io::packbits_decode(src_view, dst_view);
-            if (decoded != static_cast<int64_t>(expected_strip)) {
-                throw std::runtime_error(
-                    "tiff ring: short or corrupt PackBits strip for '" + spec.path + "'");
-            }
-            scatter_rows(strip_buf.data(), raw_r, strip_rows, swap_bytes);
-            raw_r += strip_rows;
-        }
-        fd.close();
+    const uint16_t stored_channels = spec.memory ? 3u : spec.channels;
+    if (stored_channels != 1u && stored_channels != 3u) {
+        throw std::invalid_argument(
+            "tiff ring: expected 1 or 3 stored channels for '" + spec.path + "'");
+    }
+    if (spec.orientation != 1u || stored_channels != 3u) {
+        read_tiff_rows_into_rgb(spec, dst, expected_bytes, itemsize, in_h, in_w,
+                                spec.orientation, stored_channels,
+                                spec.swap_rb && apply_swap_rb);
         return;
     }
     if (spec.memory) {

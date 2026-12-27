@@ -783,7 +783,7 @@ void print_help() {
 
 void print_info_json(const openfocus::native_cli::TiffImageInfo& info) {
     std::string reason;
-    const bool streamable = openfocus::native_cli::is_streamable_rgb_tiff(info, &reason);
+    const bool streamable = openfocus::native_cli::is_streamable_tiff(info, &reason);
     std::cout << "{"
               << "\"path\":\"" << json_escape(info.path) << "\","
               << "\"width\":" << info.width << ","
@@ -814,7 +814,7 @@ void print_info_json(const openfocus::native_cli::TiffImageInfo& info) {
 
 void print_info_human(const openfocus::native_cli::TiffImageInfo& info) {
     std::string reason;
-    const bool streamable = openfocus::native_cli::is_streamable_rgb_tiff(info, &reason);
+    const bool streamable = openfocus::native_cli::is_streamable_tiff(info, &reason);
     std::cout << "file: " << info.path << "\n"
               << "  dimensions:     " << info.width << " x " << info.height << "\n"
               << "  bit_depth:      " << info.bits_per_sample << "-bit ("

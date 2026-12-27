@@ -560,6 +560,76 @@ def test_session_oriented_tiff_frame_info_and_render_dimensions(session_api: cty
         session_api.of_session_destroy(sess)
 
 
+@pytest.mark.parametrize("dtype,orientation,compression,byteorder", [
+    (np.uint8, 1, None, "<"),
+    (np.uint16, 6, "packbits", ">"),
+], ids=["u8_oriented1_raw", "u16_oriented6_pb_be"])
+def test_session_grayscale_streamable_tiff_parity(
+    session_api: ctypes.CDLL, tmp_path: Path, dtype, orientation: int, compression, byteorder: str,
+):
+    from core.image_loader import decode_image
+    from tests.test_c_api import _run_python_reference
+
+    rows, cols = 24, 32
+    peak = 255 if dtype == np.uint8 else 65535
+    yy, xx = np.mgrid[0:rows, 0:cols]
+    frames = [
+        ((yy * 9 + xx * 13 + 11 * idx + (xx * yy + idx) * 2) % (peak + 1)).astype(dtype)
+        for idx in range(3)
+    ]
+    frame_paths = []
+    for idx, frame in enumerate(frames):
+        path = tmp_path / f"session_gray_{dtype.__name__}_{idx}.tif"
+        tifffile.imwrite(
+            path, frame, photometric="minisblack", compression=compression,
+            rowsperstrip=6, byteorder=byteorder,
+            resolution=(400, 400), resolutionunit="CENTIMETER",
+            extratags=[(274, "H", 1, orientation, False)],
+        )
+        frame_paths.append(path)
+
+    c_paths, _keep = _make_c_paths(frame_paths)
+    sess = session_api.of_session_create()
+    assert sess is not None
+    try:
+        assert session_api.of_session_set_stack_paths(sess, c_paths, len(frame_paths)) == OF_STATUS_OK
+        assert session_api.of_session_frame_count(sess) == len(frame_paths)
+        info = OfTiffInfo()
+        assert session_api.of_session_frame_info(sess, 0, ctypes.byref(info)) == OF_STATUS_OK
+        expected_dims = (rows, cols) if orientation >= 5 else (cols, rows)
+        assert (info.width, info.height, info.channels, info.orientation) == (*expected_dims, 1, orientation)
+        assert info.photometric == 1 and info.is_streamable == 1
+        assert session_api.of_session_set_output_calibration_um(sess, 0.25) == OF_STATUS_OK
+
+        opts = OfFuseOptions()
+        assert session_api.of_fuse_options_init_defaults(ctypes.byref(opts)) == OF_STATUS_OK
+        opts.method = OF_METHOD_C
+        opts.smoothing = 4.0
+        opts.num_threads = 2
+        assert session_api.of_session_start_render(sess, ctypes.byref(opts)) == OF_STATUS_OK
+        state = OfSessionRenderState()
+        assert session_api.of_session_wait_render(sess, -1, ctypes.byref(state)) == OF_STATUS_OK
+        assert state.state == OF_SESSION_STATE_COMPLETED, state.last_error.decode()
+        out_path = tmp_path / f"session_gray_out_{dtype.__name__}.tif"
+        assert session_api.of_session_export_output_tiff(sess, os.fsencode(str(out_path))) == OF_STATUS_OK
+        rendered = tifffile.imread(out_path)
+
+        rgb_frames = [
+            np.repeat(np.ascontiguousarray(decode_image(str(p), preserve_grayscale=True))[..., None], 3, axis=2)
+            for p in frame_paths
+        ]
+        expected = _run_python_reference(OF_METHOD_C, rgb_frames, radius=8, smoothing=4.0)
+        assert rendered.shape == expected.shape
+        assert rendered.dtype == expected.dtype
+        np.testing.assert_array_equal(rendered, expected)
+        um = ctypes.c_double()
+        assert session_api.of_detect_tiff_calibration_um(
+            os.fsencode(str(out_path)), ctypes.byref(um)) == OF_STATUS_OK
+        assert um.value == pytest.approx(0.25)
+    finally:
+        session_api.of_session_destroy(sess)
+
+
 def test_session_directory_natural_sort_and_clear(session_api: ctypes.CDLL, tmp_path: Path):
     """Verify natural-sorted directory expansion, cached TiffInfo, and clean reset."""
     stack_dir = tmp_path / "nat_dir"
@@ -1305,12 +1375,13 @@ def test_session_error_handling_and_gpu_discovery_abi(
         # Corrupt / unsupported TIFFs rejected cleanly without mutating session
         corrupt = tmp_path / "bad.tif"
         corrupt.write_bytes(b"not a tiff")
-        gray = tmp_path / "gray.tif"
-        tifffile.imwrite(gray, np.zeros((32, 32), dtype=np.uint8), photometric="minisblack")
+        gray_tiled = tmp_path / "gray_tiled.tif"
+        tifffile.imwrite(gray_tiled, np.zeros((32, 32), dtype=np.uint8),
+                         photometric="minisblack", tile=(16, 16))
 
         c_bad, _k1 = _make_c_paths([corrupt])
         assert session_api.of_session_set_stack_paths(sess, c_bad, 1) == OF_STATUS_IO_ERROR
-        c_gray, _k2 = _make_c_paths([gray])
+        c_gray, _k2 = _make_c_paths([gray_tiled])
         assert session_api.of_session_set_stack_paths(sess, c_gray, 1) == OF_STATUS_UNSUPPORTED
         assert session_api.of_session_frame_count(sess) == 0
     finally:
