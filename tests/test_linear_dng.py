@@ -2,6 +2,7 @@
 
 import os
 from pathlib import Path
+import struct
 import time
 from types import SimpleNamespace
 
@@ -785,9 +786,10 @@ def test_preview_root_dual_profile_is_preserved_and_compared(tmp_path):
 
 def test_dng_unsupported_opcode_is_rejected_before_libraw(tmp_path, monkeypatch):
     source = tmp_path / 'opcode.dng'
+    payload = struct.pack('>IIIII', 1, 99, 0x01030000, 0, 0)
     tifffile.imwrite(source, np.zeros((16, 16, 3), np.uint16), photometric=34892,
                      metadata=None, extratags=[(50706, 'B', 4, (1, 4, 0, 0), False),
-                                               (51009, 'B', 4, (0, 0, 0, 0), False)])
+                                               (51009, 'B', len(payload), tuple(payload), False)])
     def forbidden(*args, **kwargs):
         pytest.fail('LibRaw must not decode unsupported profiles')
     monkeypatch.setattr(linear_dng.rawpy, 'imread', forbidden)
