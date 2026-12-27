@@ -966,7 +966,10 @@ class MultiFocusFusion:
             from utils import output_sharpen
             result = output_sharpen.sharpen_output(result, should_cancel, strength=sharpen_strength,
                                                    thread_count=kwargs.get('thread_count'))
-        result = result if is_mapped_frame(result) else store_frame(result)
+        if not is_mapped_frame(result) and not (
+                self.algorithm == 'openfocus_c'
+                and isinstance(result, np.ndarray) and result.base is None and result.flags.owndata):
+            result = store_frame(result)
         options = [('exposure_match', self.exposure_match), ('base_frame', self.base_frame)]
         if exposure_reference is not None:
             options.extend((('exposure_reference_index', exposure_reference), ('exposure_match_rgb', self.exposure_match_rgb)))

@@ -70,7 +70,6 @@ private:
     std::vector<std::vector<float>> max_diff_;     // per level (0..nlev-2): H_l * W_l
     std::vector<uint16_t> winner_;             // optional level-0 winner index
     std::vector<uint16_t> cur_raw_, next_raw_;
-    std::vector<float> up_f32_;
     std::vector<float> tmp_vert_;
 };
 
