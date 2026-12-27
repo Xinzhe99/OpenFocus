@@ -1,6 +1,8 @@
 #include "native_gui_control.hpp"
 #include "native_gui_control_commands.hpp"
 
+#include <QAction>
+#include <QApplication>
 #include <QCoreApplication>
 #include <QDateTime>
 #include <QDir>
@@ -14,6 +16,9 @@
 #include <QJsonParseError>
 #include <QLocalServer>
 #include <QLocalSocket>
+#include <QMainWindow>
+#include <QMenu>
+#include <QMenuBar>
 #include <QPointer>
 #include <QRandomGenerator>
 #include <QSysInfo>
@@ -23,7 +28,12 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstdlib>
+#include <typeinfo>
 #include <utility>
+#if defined(__GNUG__) || defined(__clang__)
+#include <cxxabi.h>
+#endif
 
 #ifdef Q_OS_WIN
 #include <windows.h>
@@ -63,6 +73,8 @@ const QStringList kSupported = {
     QStringLiteral("output.display"), QStringLiteral("output.export"), QStringLiteral("output.delete"),
     QStringLiteral("project.save"), QStringLiteral("project.open"),
     QStringLiteral("batch.state"), QStringLiteral("batch.cancel"),
+    QStringLiteral("dialog.list"), QStringLiteral("dialog.close"),
+    QStringLiteral("ui.actions"), QStringLiteral("ui.trigger"),
 };
 
 QString expand_home(QString path) {
@@ -495,6 +507,334 @@ QString request_id(const QJsonValue& value) {
     return QStringLiteral("0");
 }
 
+constexpr auto kActionKeyProperty = "_openfocus_control_action_key";
+
+struct MenuLeafAction {
+    QAction* action = nullptr;
+    QString key;
+    QString menu;
+};
+
+QString clean_ui_text(const QString& text) {
+    return text.simplified();
+}
+
+QString clean_menu_segment(const QString& text) {
+    QString cleaned = text;
+    cleaned.remove(QLatin1Char('&'));
+    return cleaned.simplified();
+}
+
+void collect_menu_actions(const QList<QAction*>& actions, const QStringList& path,
+                          QList<MenuLeafAction>* leaves) {
+    if (!leaves) return;
+    for (QAction* action : actions) {
+        if (!action || action->isSeparator()) continue;
+        if (QMenu* submenu = action->menu()) {
+            QStringList next = path;
+            const QString segment = clean_menu_segment(action->text());
+            if (!segment.isEmpty()) next.append(segment);
+            collect_menu_actions(submenu->actions(), next, leaves);
+        } else {
+            MenuLeafAction entry;
+            entry.action = action;
+            entry.menu = path.join(QStringLiteral(" / "));
+            leaves->append(entry);
+        }
+    }
+}
+
+bool parse_action_key_number(const QString& key, int* number = nullptr) {
+    static const QString prefix = QStringLiteral("menu_action_");
+    if (!key.startsWith(prefix)) return false;
+    const QString suffix = key.mid(prefix.size());
+    if (suffix.isEmpty()) return false;
+    for (const QChar character : suffix) {
+        if (character < QLatin1Char('0') || character > QLatin1Char('9')) return false;
+    }
+    bool ok = false;
+    const int value = suffix.toInt(&ok, 10);
+    if (!ok || value < 0) return false;
+    if (number != nullptr) *number = value;
+    return true;
+}
+
+QList<MenuLeafAction> menu_leaf_actions(QObject* window) {
+    QList<MenuLeafAction> leaves;
+    if (auto* mainWindow = qobject_cast<QMainWindow*>(window)) {
+        if (QMenuBar* menuBar = mainWindow->menuBar()) {
+            collect_menu_actions(menuBar->actions(), QStringList(), &leaves);
+        }
+    }
+    int highest = -1;
+    for (const MenuLeafAction& leaf : leaves) {
+        const QString existing = leaf.action->property(kActionKeyProperty).toString();
+        int number = -1;
+        if (parse_action_key_number(existing, &number) && number > highest) highest = number;
+    }
+    for (MenuLeafAction& leaf : leaves) {
+        QString key = leaf.action->property(kActionKeyProperty).toString();
+        if (key.isEmpty()) {
+            key = QStringLiteral("menu_action_%1").arg(++highest);
+            leaf.action->setProperty(kActionKeyProperty, key);
+        }
+        leaf.key = key;
+    }
+    return leaves;
+}
+
+QJsonObject menu_action_record(const MenuLeafAction& leaf) {
+    QAction* action = leaf.action;
+    return QJsonObject{
+        {QStringLiteral("key"), leaf.key},
+        {QStringLiteral("text"), clean_ui_text(action->text())},
+        {QStringLiteral("enabled"), action->isEnabled()},
+        {QStringLiteral("checkable"), action->isCheckable()},
+        {QStringLiteral("checked"), action->isChecked()},
+        {QStringLiteral("shortcut"), action->shortcut().toString()},
+        {QStringLiteral("source"), QStringLiteral("menu")},
+        {QStringLiteral("menu"), leaf.menu},
+    };
+}
+
+QJsonArray menu_action_catalog(QObject* window) {
+    QList<QJsonObject> records;
+    const QList<MenuLeafAction> leaves = menu_leaf_actions(window);
+    records.reserve(leaves.size());
+    for (const MenuLeafAction& leaf : leaves) {
+        records.append(menu_action_record(leaf));
+    }
+    std::sort(records.begin(), records.end(), [](const QJsonObject& left, const QJsonObject& right) {
+        return left.value(QStringLiteral("key")).toString()
+            < right.value(QStringLiteral("key")).toString();
+    });
+    QJsonArray result;
+    for (const QJsonObject& record : records) result.append(record);
+    return result;
+}
+
+QAction* menu_action_for_key(QObject* window, const QString& key) {
+    if (!parse_action_key_number(key)) return nullptr;
+    const QList<MenuLeafAction> leaves = menu_leaf_actions(window);
+    for (const MenuLeafAction& leaf : leaves) {
+        if (leaf.key == key) return leaf.action;
+    }
+    return nullptr;
+}
+
+struct VisibleWindowEntry {
+    QWidget* widget = nullptr;
+    QString root;
+    QString title;
+    bool popup = false;
+};
+
+QString top_level_class_name(const QWidget* widget) {
+    QString name;
+#if defined(__GNUG__) || defined(__clang__)
+    int status = 0;
+    char* demangled = abi::__cxa_demangle(typeid(*widget).name(), nullptr, nullptr, &status);
+    if (status == 0 && demangled) {
+        name = QString::fromLatin1(demangled);
+        std::free(demangled);
+    }
+#endif
+    if (name.isEmpty()) {
+        name = QString::fromLatin1(widget->metaObject()->className());
+        name.remove(QStringLiteral("class "));
+    }
+    const qsizetype separator = name.lastIndexOf(QStringLiteral("::"));
+    if (separator >= 0) name = name.mid(separator + 2);
+    return name;
+}
+
+QString top_level_title(const QWidget* widget) {
+    QString title = widget->windowTitle();
+    if (title.isEmpty()) title = widget->objectName();
+    if (title.isEmpty()) title = top_level_class_name(widget);
+    return title;
+}
+
+QList<VisibleWindowEntry> visible_window_entries(QObject* mainObject) {
+    QWidget* mainWindow = qobject_cast<QWidget*>(mainObject);
+    QList<VisibleWindowEntry> dialogs;
+    QList<VisibleWindowEntry> popups;
+    for (QWidget* widget : QApplication::topLevelWidgets()) {
+        if (!widget || widget == mainWindow || !widget->isVisible() || !widget->isWindow()) continue;
+        VisibleWindowEntry entry;
+        entry.widget = widget;
+        entry.title = top_level_title(widget);
+        entry.popup = widget->windowType() == Qt::Popup;
+        if (entry.popup) popups.append(entry);
+        else dialogs.append(entry);
+    }
+    const auto dialog_less = [](const VisibleWindowEntry& left, const VisibleWindowEntry& right) {
+        const QString leftTitle = clean_ui_text(left.title);
+        const QString rightTitle = clean_ui_text(right.title);
+        if (leftTitle != rightTitle) return leftTitle < rightTitle;
+        const QString leftClass = top_level_class_name(left.widget);
+        const QString rightClass = top_level_class_name(right.widget);
+        if (leftClass != rightClass) return leftClass < rightClass;
+        return left.widget->objectName() < right.widget->objectName();
+    };
+    const auto popup_less = [](const VisibleWindowEntry& left, const VisibleWindowEntry& right) {
+        const QString leftName = clean_ui_text(left.widget->objectName());
+        const QString rightName = clean_ui_text(right.widget->objectName());
+        if (leftName != rightName) return leftName < rightName;
+        const QString leftTitle = clean_ui_text(left.title);
+        const QString rightTitle = clean_ui_text(right.title);
+        if (leftTitle != rightTitle) return leftTitle < rightTitle;
+        return top_level_class_name(left.widget) < top_level_class_name(right.widget);
+    };
+    std::stable_sort(dialogs.begin(), dialogs.end(), dialog_less);
+    std::stable_sort(popups.begin(), popups.end(), popup_less);
+    QList<VisibleWindowEntry> result;
+    result.reserve(dialogs.size() + popups.size());
+    for (int i = 0; i < dialogs.size(); ++i) {
+        VisibleWindowEntry entry = dialogs.at(i);
+        entry.root = QStringLiteral("dialog[%1]").arg(i);
+        result.append(entry);
+    }
+    for (int i = 0; i < popups.size(); ++i) {
+        VisibleWindowEntry entry = popups.at(i);
+        entry.root = QStringLiteral("popup[%1]").arg(i);
+        result.append(entry);
+    }
+    return result;
+}
+
+QJsonObject visible_window_record(const VisibleWindowEntry& entry, int index) {
+    QWidget* widget = entry.widget;
+    const bool active = QApplication::activeModalWidget() == widget
+        || QApplication::activeWindow() == widget;
+    return QJsonObject{
+        {QStringLiteral("index"), index},
+        {QStringLiteral("root"), entry.root},
+        {QStringLiteral("title"), entry.title},
+        {QStringLiteral("class"), top_level_class_name(widget)},
+        {QStringLiteral("visible"), widget->isVisible()},
+        {QStringLiteral("modal"), widget->isModal()},
+        {QStringLiteral("popup"), entry.popup},
+        {QStringLiteral("active"), active},
+    };
+}
+
+QJsonArray visible_window_list(QObject* window) {
+    QJsonArray result;
+    const QList<VisibleWindowEntry> entries = visible_window_entries(window);
+    for (int i = 0; i < entries.size(); ++i) {
+        result.append(visible_window_record(entries.at(i), i));
+    }
+    return result;
+}
+
+ControlCommandResult window_failure(const QString& code, const QString& message) {
+    ControlCommandResult result;
+    result.ok = false;
+    result.errorCode = code;
+    result.errorMessage = message;
+    return result;
+}
+
+ControlCommandResult close_visible_window(QObject* window, const QJsonObject& args) {
+    bool indexPresent = false;
+    int index = 0;
+    const QJsonValue indexValue = args.value(QStringLiteral("index"));
+    if (!indexValue.isUndefined() && !indexValue.isNull()) {
+        if (!indexValue.isDouble()) {
+            return window_failure(QStringLiteral("invalid_argument"),
+                                  QStringLiteral("index must be an integer"));
+        }
+        const double number = indexValue.toDouble();
+        if (!std::isfinite(number) || std::floor(number) != number) {
+            return window_failure(QStringLiteral("invalid_argument"),
+                                  QStringLiteral("index must be an integer"));
+        }
+        if (number < 0) {
+            return window_failure(QStringLiteral("invalid_argument"),
+                                  QStringLiteral("index must be >= 0"));
+        }
+        if (number > 2147483647.0) {
+            return window_failure(QStringLiteral("invalid_argument"),
+                                  QStringLiteral("index is out of range"));
+        }
+        index = static_cast<int>(number);
+        indexPresent = true;
+    }
+    bool titlePresent = false;
+    QString title;
+    const QJsonValue titleValue = args.value(QStringLiteral("title"));
+    if (!titleValue.isUndefined() && !titleValue.isNull()) {
+        if (!titleValue.isString() || titleValue.toString().trimmed().isEmpty()) {
+            return window_failure(QStringLiteral("invalid_argument"),
+                                  QStringLiteral("title must be a non-empty string"));
+        }
+        title = titleValue.toString();
+        titlePresent = true;
+    }
+    bool rootPresent = false;
+    QString root;
+    const QJsonValue rootValue = args.value(QStringLiteral("root"));
+    if (!rootValue.isUndefined() && !rootValue.isNull()) {
+        if (!rootValue.isString() || rootValue.toString().trimmed().isEmpty()) {
+            return window_failure(QStringLiteral("invalid_argument"),
+                                  QStringLiteral("root must be a non-empty string"));
+        }
+        root = rootValue.toString();
+        rootPresent = true;
+    }
+
+    const QList<VisibleWindowEntry> entries = visible_window_entries(window);
+    int selected = -1;
+    if (rootPresent) {
+        for (int i = 0; i < entries.size(); ++i) {
+            if (entries.at(i).root == root) {
+                selected = i;
+                break;
+            }
+        }
+        if (selected < 0) {
+            return window_failure(QStringLiteral("not_found"),
+                                  QStringLiteral("No window root: ") + root);
+        }
+    } else if (indexPresent) {
+        if (index >= entries.size()) {
+            return window_failure(QStringLiteral("not_found"),
+                                  QStringLiteral("No window at index %1").arg(index));
+        }
+        selected = index;
+    } else if (titlePresent) {
+        QList<int> matches;
+        for (int i = 0; i < entries.size(); ++i) {
+            if (entries.at(i).title.contains(title, Qt::CaseInsensitive)) matches.append(i);
+        }
+        if (matches.isEmpty()) {
+            return window_failure(QStringLiteral("not_found"),
+                                  QStringLiteral("No dialog titled '") + title + QStringLiteral("'"));
+        }
+        if (matches.size() > 1) {
+            return window_failure(QStringLiteral("invalid_argument"),
+                                  QStringLiteral("Several windows match '") + title
+                                      + QStringLiteral("'; provide index"));
+        }
+        selected = matches.first();
+    } else {
+        if (entries.isEmpty()) {
+            return window_failure(QStringLiteral("not_found"),
+                                  QStringLiteral("No dialog or popup is open"));
+        }
+        if (entries.size() > 1) {
+            return window_failure(QStringLiteral("invalid_argument"),
+                                  QStringLiteral("Several windows are open; provide index or title"));
+        }
+        selected = 0;
+    }
+    const bool closed = entries.at(selected).widget && entries.at(selected).widget->close();
+    ControlCommandResult result;
+    result.result = QJsonObject{{QStringLiteral("closed"), closed}};
+    return result;
+}
+
 } // namespace
 
 struct ControlServer::Impl {
@@ -680,6 +1020,38 @@ struct ControlServer::Impl {
             result = output_list(snapshot());
         } else if (command == QStringLiteral("batch.state")) {
             result = batch_state(snapshot());
+        } else if (command == QStringLiteral("dialog.list")) {
+            result = QJsonObject{{QStringLiteral("dialogs"), visible_window_list(window)}};
+        } else if (command == QStringLiteral("dialog.close")) {
+            const ControlCommandResult closeResult = close_visible_window(window, args);
+            if (!closeResult.ok) {
+                return error_response(id, closeResult.errorCode, closeResult.errorMessage,
+                                      closeResult.errorHint);
+            }
+            result = closeResult.result;
+        } else if (command == QStringLiteral("ui.actions")) {
+            result = QJsonObject{{QStringLiteral("actions"), menu_action_catalog(window)}};
+        } else if (command == QStringLiteral("ui.trigger")) {
+            const QJsonValue keyValue = args.value(QStringLiteral("key"));
+            if (!keyValue.isString() || keyValue.toString().trimmed().isEmpty()) {
+                return error_response(id, QStringLiteral("invalid_argument"),
+                                      QStringLiteral("key must be a non-empty string"));
+            }
+            const QString key = keyValue.toString();
+            QAction* action = menu_action_for_key(window, key);
+            if (!action) {
+                return error_response(id, QStringLiteral("not_found"),
+                                      QStringLiteral("Unknown action: ") + key);
+            }
+            if (!action->isEnabled()) {
+                return error_response(id, QStringLiteral("busy"),
+                                      QStringLiteral("Action is disabled: ") + key);
+            }
+            QPointer<QAction> guard(action);
+            QTimer::singleShot(100, action, [guard]() {
+                if (guard && guard->isEnabled()) guard->trigger();
+            });
+            result = QJsonObject{{QStringLiteral("scheduled"), true}};
         } else if (host.snapshot && (command == QStringLiteral("stack.load")
                 || command == QStringLiteral("stack.clear") || command == QStringLiteral("stack.include")
                 || command == QStringLiteral("method.set") || command == QStringLiteral("method.parameters")

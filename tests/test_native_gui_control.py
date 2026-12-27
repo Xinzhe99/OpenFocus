@@ -431,6 +431,190 @@ def _single_instance_env(executable: Path, tmp_path: Path, discovery: Path) -> d
 
 
 @pytest.mark.skipif(sys.platform != "win32", reason="native control integration is currently validated on Windows")
+def test_native_gui_control_ui_actions_and_dialog_windows(tmp_path: Path):
+    executable = _native_executable()
+    discovery = tmp_path / "control-ui.json"
+    socket_name = f"OpenFocus-control-ui-{os.getpid()}-{uuid.uuid4().hex[:8]}"
+    env = _single_instance_env(executable, tmp_path, discovery)
+    process = subprocess.Popen(
+        [str(executable), "--control", "--socket", socket_name],
+        env=env, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE,
+    )
+    try:
+        payload = _wait_for_discovery(discovery, socket_name, process)
+        call = lambda cmd, **args: require_ok(request(cmd, args or None, timeout=10, discovery=payload))
+
+        def wait_for_dialogs(predicate, timeout: float = 10.0) -> list[dict]:
+            deadline = time.monotonic() + timeout
+            current: list[dict] = []
+            while time.monotonic() < deadline:
+                current = call("dialog.list")["dialogs"]
+                if predicate(current):
+                    return current
+                time.sleep(0.03)
+            raise AssertionError(f"dialog.list did not reach expected state: {current}")
+
+        info = call("app.info")
+        commands = set(info["control"]["commands"])
+        assert {"ui.actions", "ui.trigger", "dialog.list", "dialog.close"} <= commands
+        assert "dialog.open" not in commands
+        assert "ui.tree" not in commands
+        assert call("dialog.list") == {"dialogs": []}
+
+        initial_actions = call("ui.actions")["actions"]
+        assert initial_actions
+        assert initial_actions == call("ui.actions")["actions"]
+        english = next(action for action in initial_actions if action["text"] == "English")
+        assert english["checkable"] is True
+        assert "Language" in english["menu"] or "语言" in english["menu"]
+        assert call("ui.trigger", key=english["key"]) == {"scheduled": True}
+        deadline = time.monotonic() + 5
+        actions = initial_actions
+        while time.monotonic() < deadline:
+            actions = call("ui.actions")["actions"]
+            if any("Save Processing Template" in action["text"] for action in actions):
+                break
+            time.sleep(0.03)
+        assert any("Save Processing Template" in action["text"] for action in actions)
+        assert [action["key"] for action in actions] == [
+            action["key"] for action in initial_actions]
+        keys = [action["key"] for action in actions]
+        key_set = set(keys)
+        assert keys == sorted(keys)
+        assert len(keys) == len(key_set)
+        assert key_set == {f"menu_action_{index}" for index in range(len(keys))}
+        for action in actions:
+            assert {"key", "text", "enabled", "checkable", "checked", "shortcut",
+                    "source", "menu"} <= set(action)
+            assert action["source"] == "menu"
+            assert isinstance(action["enabled"], bool)
+            assert isinstance(action["checkable"], bool)
+            assert isinstance(action["checked"], bool)
+            assert isinstance(action["shortcut"], str)
+            assert isinstance(action["menu"], str)
+        template_action = next(
+            action for action in actions if "Save Processing Template" in action["text"])
+        assert template_action["menu"] == "File"
+        assert template_action["shortcut"] == "Ctrl+Alt+S"
+        batch_action = next(action for action in actions if "Watch Queue" in action["text"])
+        assert batch_action["menu"] == "Render"
+        assert batch_action["enabled"] is True
+        disabled_action = next(action for action in actions if "Clear Crop" in action["text"])
+        assert disabled_action["enabled"] is False
+
+        with pytest.raises(ControlError) as missing_key:
+            call("ui.trigger")
+        assert missing_key.value.code == "invalid_argument"
+        for bad_key in ("", "   ", 7, None):
+            with pytest.raises(ControlError) as bad_trigger:
+                call("ui.trigger", key=bad_key)
+            assert bad_trigger.value.code == "invalid_argument"
+        with pytest.raises(ControlError) as unknown_action:
+            call("ui.trigger", key="menu_action_missing")
+        assert unknown_action.value.code == "not_found"
+        with pytest.raises(ControlError) as non_menu_action:
+            call("ui.trigger", key="action_open_folder")
+        assert non_menu_action.value.code == "not_found"
+        with pytest.raises(ControlError) as disabled_trigger:
+            call("ui.trigger", key=disabled_action["key"])
+        assert disabled_trigger.value.code == "busy"
+        assert call("dialog.list")["dialogs"] == []
+
+        assert call("ui.trigger", key=batch_action["key"]) == {"scheduled": True}
+        dialogs = wait_for_dialogs(lambda entries: len(entries) == 1)
+        entry = dialogs[0]
+        assert {"index", "root", "title", "class", "visible", "modal", "popup",
+                "active"} <= set(entry)
+        assert entry["index"] == 0
+        assert entry["root"] == "dialog[0]"
+        assert "Batch / Watch Queue" in entry["title"]
+        assert entry["class"] == "BatchQueueDialog"
+        assert entry["visible"] is True
+        assert entry["modal"] is False
+        assert entry["popup"] is False
+        assert isinstance(entry["active"], bool)
+
+        for bad_args in ({"index": "0"}, {"index": 1.5}, {"index": -1},
+                         {"title": 5}, {"title": ""}, {"root": False}, {"root": " "}):
+            with pytest.raises(ControlError) as bad_close:
+                call("dialog.close", **bad_args)
+            assert bad_close.value.code == "invalid_argument"
+        with pytest.raises(ControlError) as missing_index:
+            call("dialog.close", index=1)
+        assert missing_index.value.code == "not_found"
+        with pytest.raises(ControlError) as missing_title:
+            call("dialog.close", title="No Such Window")
+        assert missing_title.value.code == "not_found"
+        with pytest.raises(ControlError) as missing_root:
+            call("dialog.close", root="dialog[99]")
+        assert missing_root.value.code == "not_found"
+        assert len(call("dialog.list")["dialogs"]) == 1
+        assert call("dialog.close", title="watch queue") == {"closed": True}
+        wait_for_dialogs(lambda entries: entries == [])
+
+        assert call("ui.trigger", key=batch_action["key"]) == {"scheduled": True}
+        dialogs = wait_for_dialogs(lambda entries: len(entries) == 1)
+        assert call("dialog.close", root=dialogs[0]["root"]) == {"closed": True}
+        wait_for_dialogs(lambda entries: entries == [])
+
+        assert call("ui.trigger", key=batch_action["key"]) == {"scheduled": True}
+        wait_for_dialogs(lambda entries: len(entries) == 1)
+        assert call("dialog.close", index=0) == {"closed": True}
+        wait_for_dialogs(lambda entries: entries == [])
+
+        stack = tmp_path / "stack"
+        stack.mkdir()
+        stack_files = []
+        for index in range(2):
+            path = stack / f"f{index}.tif"
+            tifffile.imwrite(path, np.full((16, 16, 3), 100 + index * 20, dtype=np.uint8),
+                             photometric="rgb")
+            stack_files.append(str(path))
+        assert call("stack.load", files=stack_files)["loading"] is True
+        after_stack_actions = call("ui.actions")["actions"]
+        after_by_key = {action["key"]: action for action in after_stack_actions}
+        assert len(after_by_key) == len(after_stack_actions)
+        for before in actions:
+            assert before["key"] in after_by_key
+            assert after_by_key[before["key"]]["text"] == before["text"]
+            assert after_by_key[before["key"]]["menu"] == before["menu"]
+        recent_actions = [
+            action for action in after_stack_actions if action["key"] not in key_set]
+        assert recent_actions
+        assert all("Recent Stacks" in action["menu"] for action in recent_actions)
+        assert call("stack.clear") == {"cleared": True}
+
+        save_action = next(
+            action for action in actions
+            if action["menu"] == "File" and "Save Project" in action["text"])
+        assert call("ui.trigger", key=save_action["key"]) == {"scheduled": True}
+        dialogs = wait_for_dialogs(
+            lambda entries: any(item["class"] == "QMessageBox" for item in entries))
+        box = next(item for item in dialogs if item["class"] == "QMessageBox")
+        assert "Save Project" in box["title"]
+        assert box["visible"] is True
+        assert box["modal"] is True
+        assert box["popup"] is False
+        assert box["active"] is True
+        assert box["root"] == f"dialog[{box['index']}]"
+        assert call("dialog.close", title=box["title"]) == {"closed": True}
+        wait_for_dialogs(lambda entries: entries == [])
+        assert call("ping")["pong"] is True
+        assert call("app.quit", force=True)["quitting"] is True
+        assert process.wait(timeout=10) == 0
+    finally:
+        if process.poll() is None:
+            process.terminate()
+            try:
+                process.wait(timeout=5)
+            except subprocess.TimeoutExpired:
+                process.kill()
+                process.wait(timeout=5)
+        if process.stderr:
+            process.stderr.close()
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="native control integration is currently validated on Windows")
 def test_native_gui_control_raster_stack_render_export_and_errors(tmp_path: Path):
     executable = _native_executable()
     stack = tmp_path / "raster_stack"
