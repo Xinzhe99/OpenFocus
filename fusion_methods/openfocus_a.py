@@ -1,5 +1,4 @@
 """OpenFocus A: Burt response with low-detail background blending."""
-import contextvars
 import math
 import os
 
@@ -8,17 +7,12 @@ import numpy as np
 
 from core.frame_storage import (
     create_frame as create_disk_frame, create_transient_frame as create_frame,
-    flush_mapped_frame, frame_region, is_mapped_frame,
+    flush_mapped_frame, is_mapped_frame,
 )
 from fusion_methods._cpu_common import monotonic_progress, resolve_uncached, try_gpu_fuse
 from fusion_methods._openfocus_execution import configure_rows, execution_job, run_bands
-from fusion_methods._openfocus_pixels import frame_codes, gray_codes, output_codes
+from fusion_methods._openfocus_pixels import frame_codes, gray_codes
 from fusion_methods.openfocus_depth import _as_nd
-
-_DEFAULT_BACKGROUND_RAM_LIMIT = 32 * 1024 * 1024
-_BACKGROUND_RAM_LIMIT_BYTES = _DEFAULT_BACKGROUND_RAM_LIMIT
-_A_BACKGROUND = 2
-_pf_window_open = contextvars.ContextVar("openfocus_a_pf_window", default=False)
 
 def _down2(gray, should_cancel, check_cancel):
     height, width = gray.shape
@@ -270,27 +264,6 @@ def _peak_decode_bytes(frames):
     from core.source_frames import frame_resolution_bytes
     return max(frame_resolution_bytes(frame, metadata_only=True) for frame in frames)
 
-def _ram_background_plane(shape, nbytes, decode_bytes, *, working_bytes=0):
-    from core import resource_policy as policy
-    from core.frame_storage import _try_ram_frame, ram_snapshot_bytes
-    limit = _BACKGROUND_RAM_LIMIT_BYTES
-    if limit != _DEFAULT_BACKGROUND_RAM_LIMIT and nbytes > limit:
-        return None
-    snapshot = policy.probe_memory()
-    if nbytes + working_bytes + decode_bytes > policy.ram_ceiling(snapshot):
-        return None
-    try:
-        if nbytes <= policy.frame_ram_budget(snapshot) - ram_snapshot_bytes():
-            return _try_ram_frame(shape, np.float32)
-        if limit == _DEFAULT_BACKGROUND_RAM_LIMIT and nbytes + decode_bytes <= policy.ram_budget(snapshot) // 2:
-            return np.empty(shape, np.float32)
-    except MemoryError:
-        pass
-    return None
-
-def _selection_bytes(height, width, channels):
-    return height * width * (2 * channels + 4)
-
 def _hard_selection_factory(frames, frame):
     """RAM-or-disk factory for the float32 hard-mode selection planes.
 
@@ -346,104 +319,6 @@ def _weber_native(frames):
                 or frame.dtype not in (np.uint8, np.uint16, np.float32):
             return None
     return native
-
-def _try_native_hard_a(frames, radius, band, n_threads, decode_peak,
-                       should_cancel, progress_callback, live_preview, device_callback):
-    from core._native import load_native
-    from core.source_frames import SOURCE_CACHE
-    from fusion_methods.openfocus_ab import _check_cancel
-
-    native = load_native()
-    shape = frames[0].shape
-    if native is None or len(shape) not in (2, 3):
-        return None
-    height, width = shape[:2]
-    channels = 1 if len(shape) == 2 else shape[2]
-    shapes, last_weight = _pyramid_plan((height, width), radius)
-    levels, (half_height, half_width), lap_size = len(shapes) - 1, shapes[1], sum(h * w for h, w in shapes[1:-1])
-    h1, w1 = shapes[2] if levels > 1 else (1, 1)
-    coarse_size, band_count = max(1, 2 * h1 * w1), (height + band - 1) // band
-    row_workers = min(n_threads, band_count) if height * width >= 512 * 512 else 1
-    row_bytes = width * (2 * min(band, height) + 6) + (4 * (16 * half_width + 26) if levels >= 6 else 0)
-    working_bytes = (_selection_bytes(height, width, channels)
-                     + 4 * (half_height * half_width + max(1, lap_size) + coarse_size + band_count)
-                     + row_workers * row_bytes)
-    background = _ram_background_plane((height, width, channels + 2), height * width * (channels + 2) * 4, decode_peak, working_bytes=working_bytes)
-    if background is None:
-        return None
-
-    output, best = create_frame(shape, np.uint16), create_frame((height, width), np.int32)
-    half_gray, lap_alloc = np.empty(shapes[1], np.int32), np.empty((max(1, lap_size),), np.int32)
-    coarse_scratch, band_state_arr = np.empty((coarse_size,), np.int32), np.full((band_count,), _A_BACKGROUND, dtype=np.int32)
-    out_nd, best_nd, bg_nd = _as_nd(output), _as_nd(best), _as_nd(background)
-
-    # Reserve the consumer's current frame separately from in-flight decodes.
-    pf_slots, pf_gen = 0, None
-    if row_workers >= 3 and not _pf_window_open.get():
-        from core import resource_policy as policy
-        from core.multi_focus_fusion import memory_budget_bytes
-        from core.raw_proxy import raw_decode_openmp_scope
-        from core.registration import deferred_warp_threads
-        from core.source_frames import ProcessedFrame, SourceFrame, source_tiff_workers
-        from fusion_methods import _frame_prefetch
-
-        pending = [i for i, frame in enumerate(frames) if isinstance(frame, (SourceFrame, ProcessedFrame))]
-        if len(pending) >= 3 and not _frame_prefetch._row_parallel_warp(frames):
-            frame_bytes = max(frames[i].nbytes for i in pending)
-            slots = _frame_prefetch.prefetch_window(
-                host_budget=min(memory_budget_bytes(), policy.ram_ceiling(policy.probe_memory())),
-                host_staging=working_bytes + background.nbytes + frame_bytes,
-                frame_bytes=decode_peak + frame_bytes, count=len(pending), max_slots=2, thread_count=n_threads)
-            if slots >= 2:
-                pf_slots = slots
-
-                def prepare(index, cancelled):
-                    with deferred_warp_threads(1), source_tiff_workers(1), raw_decode_openmp_scope(1):
-                        return resolve_uncached(frames[index], should_cancel=cancelled)
-
-                pf_gen = _frame_prefetch._iter_prefetched_indices(
-                    pending, prepare, slots=slots, should_cancel=should_cancel)
-    pf_consumer_threads = n_threads - pf_slots
-    pf_token = _pf_window_open.set(True) if pf_gen is not None else None
-
-    try:
-        for index, source in enumerate(frames):
-            _check_cancel(should_cancel)
-            if pf_gen is not None and isinstance(source, (SourceFrame, ProcessedFrame)):
-                frame = next(pf_gen)[1]
-            else:
-                frame = resolve_uncached(source, should_cancel=should_cancel)
-            _check_cancel(should_cancel)
-            if frame.shape != output.shape:
-                raise ValueError("OpenFocus A requires frames with matching shapes")
-            with frame_region(frame) as pixels:
-                native.of_a_process_frame(_as_nd(pixels), half_gray, lap_alloc[:lap_size], coarse_scratch,
-                                          levels, last_weight, best_nd, out_nd, bg_nd, band_state_arr,
-                                          int(band), 256 if frame.dtype == np.uint8 else 1, bool(index == 0), int(pf_consumer_threads))
-            del frame, pixels
-            if live_preview is not None:
-                _check_cancel(should_cancel)
-                if not live_preview.show_rgb(output, index, len(frames)):
-                    live_preview.update_best(best, index, len(frames))
-            _writeback_selection(best, output)
-            if progress_callback is not None:
-                progress_callback(index + 1, len(frames))
-            _check_cancel(should_cancel)
-    finally:
-        if pf_gen is not None:
-            pf_gen.close()
-        if pf_token is not None:
-            _pf_window_open.reset(pf_token)
-        del half_gray, lap_alloc, coarse_scratch
-    if bool((band_state_arr == _A_BACKGROUND).any()):
-        native.of_a_blend_background_parallel(out_nd, best_nd, bg_nd, band_state_arr, int(band), int(pf_consumer_threads))
-        _writeback_selection(output)
-    del best, best_nd, background, bg_nd, band_state_arr, out_nd
-    SOURCE_CACHE.clear()
-    result = output_codes(output, frames, should_cancel, e37=True)
-    if device_callback is not None:
-        device_callback('CPU')
-    return result
 
 @execution_job
 def openfocus_a_impl(input_source, img_resize=None, kernel_size: int = 17, thread_count: int = None,
