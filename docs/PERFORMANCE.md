@@ -1316,6 +1316,7 @@ unsupported dtypes/layouts keep the Python fallback.
 | Native fast header parsing (JPEG/TIFF/PNG/DNG) | header metadata scan | Python parser | C++ scanner | 1.2–3.8× |
 | PSD layered winner map (RGBA 4K) | 8-layer, resident frames | 0.798 s | 0.536 s | 1.49× |
 | PSD winner-map stage only | 3840 × 2160 × 8 | 519 ms | 195 ms | 2.66× |
+| PSD gray-layer RGB view reuse | 3840 × 2160 × 8 uint16 gray | 0.783 s | 0.687 s | 1.14× |
 | SourceFrame header-only preview | 1024 × 768 JPEG | 0.841 ms | 0.300 ms | 2.80× |
 | SourceFrame construction | lazy lifetime key | 0.578 ms | 0.014 ms | 41× |
 
@@ -1325,6 +1326,10 @@ the 4K 8-layer export measured 0.798 → 0.536 s (1.49×) and 392.7 → 369.1 Mi
 peak RSS (+66.4 → +42.9 MiB over resident frames), with identical 243,704,019-byte
 output (SHA-256 `40531085…a15c1`). PSD PackBits word-level encoding measured
 1.24× on 4K planes and 3.2× on a flat mask with byte-identical streams.
+Grayscale PSD layers expand to RGB as a broadcast view over one shared
+contiguous plane instead of a full-resolution BGR copy: 3840 × 2160 × 8 gray
+uint16 measured 0.783 → 0.687 s (1.14×) and 303.8 → 256.3 MiB peak RSS
+(−47.5 MiB), byte-identical SHA-256 `b543c3a9…fe993`.
 `SourceFrame` lifetime keys now register a normalized abspath and resolve
 `realpath` only when retirement needs canonical alias matching; full
 decode-inclusive preview open stays ~26 ms because decoding dominates.
@@ -1387,7 +1392,11 @@ Warm-cache Windows x64 subprocess medians before/after lazy-import changes
 | Normal GUI start → window ready (lazy managers) | 619.7 ms | 562.6 ms | 1.10× |
 | GUI constructor (lazy managers) | 289.6 ms | 245.6 ms | 1.18× |
 | Normal GUI start → window ready (lazy render queue) | 584.5 ms | 522.6 ms | 1.12× |
+| Offscreen window_init work (resource-root cache + deferred imports) | 796.2 ms | 751.5 ms | 1.06× |
 | Show → first paint (paint-deferred probe) | 134.7 ms | 52.6 ms | 2.56× |
+`resource_path()` ×14 measured 24.93 → 1.47 ms after caching the frozen/
+MEIPASS/`__file__` resource root; `utils.recovery` and `utils.file_modes`
+are no longer imported during startup.
 
 Startup gains are measured under shared-machine load; `--version` and full GUI
 startup are dominated by interpreter/Qt import costs and remain noisy.
@@ -1481,6 +1490,18 @@ were occupied by another process):
 | 64 frames | B | 16 | 3.408 → 3.603 | 3292 → 3484 | 674 / 689 |
 | 64 frames | C | 128 | 13.209 → 13.023 | 13044 → 12843 | 2281 / 2310 |
 
+A later current-main (16/64-frame RGB16) run on the same host confirmed the
+thread rules with 4K uint16 A 32 / B 16 / C 32 and 8K uint16 A 32 / B 16 /
+C 128: 4K ×8 A 0.514→0.493 s, B 0.431→0.451 s, C 1.124→1.027 s; 8K ×8 A
+2.186→1.923 s, B 1.563→1.540 s, C 3.117→3.115 s; 8K ×64 A 5.628→5.606 s,
+B 5.564→5.470 s, C 13.396→12.900 s, with identical output SHA-256 across
+passes. Python CLI startup on that host measured `--version` 41.1 ms and
+`--help` 84.7 ms (native equivalents 1.6 / 1.5 ms). Python CPU fuse on 4K
+uint16 was 3.9–5.0 s for B ×8/×16 and 3.3–4.3 s for C (CPU fallback; OpenCL
+unavailable, host GPUs occupied by another process), with ~520–549 MiB peak
+RSS and no scratch data. Layered PSD 4K uint8 ×8 measured 0.394 s / 93.9 MiB
+output; uint16 ×16 without a depth index measured 4.906 s / 169.4 MiB.
+
 Compared with explicit `-t 128`, automatic selection improved wall time by
 A 2–23%, B 6–13%, and C 22–34% on 8K (C auto uses all 128 threads above 12 MP),
 with identical output SHA-256. 4K rechecks confirmed B 16 / C 32: on zs1 B auto
@@ -1508,10 +1529,10 @@ Local Windows x64 measurements from the current tree:
 
 | Artifact | Bytes | Size |
 | --- | ---: | ---: |
-| Python wheel (cp313 win_amd64) | 10,938,176 | 10.4 MiB |
-| Source distribution (tar.gz) | 11,944,001 | 11.4 MiB |
-| Standalone pruned native GUI stage | 36,685,503 | 35.0 MiB |
-| Native GUI executable (staged) | 4,715,008 | 4.5 MiB |
+| Python wheel (cp313 win_amd64) | 10,938,313 | 10.4 MiB |
+| Source distribution (tar.gz) | 11,959,968 | 11.4 MiB |
+| Standalone pruned native GUI stage | 36,742,335 | 35.0 MiB |
+| Native GUI executable (staged) | 4,771,840 | 4.6 MiB |
 
 The standalone native stage duplicates Qt6 Core/Gui/Widgets/Network and plugins
 already shipped with PyQt6. The latest stage (multi-output history, control
@@ -1520,16 +1541,20 @@ forwarding, processing templates, tiled/rotated watermarks, raster stack
 input/projects/watch, output/batch control, Explorer shell-import, output-label
 overlays, TIFF calibration metadata export, batch output filename templates,
 custom watermark position/font family, native Windows OLE Explorer drop server,
-tiled watermark macros, input-target labels, read-only native UI tree/context
-controls, PNG/DNG fast headers, MinGW GUI strip/gc, and smoke race fixes) passes
+tiled watermark macros, input-target labels, label EXIF/file macros, scheduled
+`ui.click`, multi-language catalog-backed i18n (JA/KO/FR/DE/ES), read-only
+native UI tree/context controls, PNG/DNG fast headers, native CLI
+inspect/doctor diagnostics, MinGW GUI strip/gc, and smoke race fixes) passes
 the full 3-frame smoke marker set including
 `outputs=ok psd=ok scalebar_meta=ok tiff_cal=ok template=ok
 batch_name=ok annotation_tile=ok annotation_custom=ok annotation_macro=ok
-annotation_tile_macro=ok labels=ok labels_input=ok raster=ok settings=ok`,
-with 15 required files present and 6 pruned. Stripping COFF symbols and
-unused sections from the MinGW GUI cut `openfocus-gui.exe` from 6,791,933 to
-4,650,496 bytes (−31.5%) with the full smoke pass; the staged executable is
-4,715,008 bytes. Safe payload pruning estimates for the published v2.2.3
+annotation_tile_macro=ok labels=ok labels_input=ok labels_macro=ok raster=ok
+settings=ok`, with 15 required files present and 6 pruned. Stripping COFF
+symbols and unused sections from the MinGW GUI cut `openfocus-gui.exe` from
+6,791,933 to 4,650,496 bytes (−31.5%) with the full smoke pass; the staged
+executable is 4,771,840 bytes. The project-guard test target now builds the
+bounded label parser subset (Qt Gui/Widgets), and release workflow contract
+tests pin prune ordering, shared native GUI protection, and baseline mapping. Safe payload pruning estimates for the published v2.2.3
 artifacts (standalone ONNX Runtime, Pillow `libavif`, orphaned imagecodecs
 dylibs, rawpy duplicate libraw, duplicate Windows `ucrtbase`, dangling
 symlinks) total about 1.30 MiB raw for Windows, 28.91 MiB for Linux, and
