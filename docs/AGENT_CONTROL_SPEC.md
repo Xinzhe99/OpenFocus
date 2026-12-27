@@ -103,8 +103,9 @@ plus `app.quit` (`{force}`; closes the window after the reply) and the
 write/workflow subset `stack.load`, `stack.clear`, `stack.include`,
 `method.set`, `method.parameters`, `align.set`, `option.set`, `render.start`,
 `render.cancel`, `render.result`, `output.select`, `output.display`,
-`output.export`, `output.delete`, `project.save`, `project.open`, and
-`batch.cancel`. `app.info.control.commands` lists only
+`output.export`, `output.delete`, `project.save`, `project.open`,
+`batch.cancel`, `dialog.list`, `dialog.close`, `ui.actions`, and
+`ui.trigger`. `app.info.control.commands` lists only
 those supported commands. Native status values map the loaded stack, excluded
 frames, selected method/alignment, session render progress/state, retained
 fused outputs, and batch activity; `output.list` reports the bounded native
@@ -166,10 +167,27 @@ Python retouch/compare protection subset). `batch.cancel` returns
 `{cancelling:false}` when idle. `project.save`/`project.open` use the native
 project writer and loader; native dirty tracking covers control-driven
 method/alignment/option/include changes, and `project.open` refuses those dirty
-projects with `confirm_required` unless `force:true`. Video, scaled, appended,
-or linear-RAW loads, alignment parameters, and dialog/ui automation remain
-unsupported or rejected. Option/view/context/dialog sub-objects are otherwise
-empty or null, and commands outside the protocol return `not_found`.
+projects with `confirm_required` unless `force:true`. The native GUI also
+implements a generic UI/dialog subset: `ui.actions` inventories every
+non-separator leaf menu `QAction` in deterministic depth-first menu-bar order
+with keys `menu_action_<n>` (assigned in deterministic menu order and retained
+on existing actions across language changes and dynamic recent-menu updates),
+reporting `key`, `text`, `enabled`, `checkable`, `checked`,
+`shortcut`, `source:"menu"`, and `menu` (the cleaned menu path); `ui.trigger`
+requires a non-empty string `key`, returns `not_found` for unknown keys and
+`busy` for disabled actions, and schedules enabled actions through
+`QTimer::singleShot` returning `{scheduled:true}`. `dialog.list` returns
+`{dialogs:[...]}` for every visible non-main top-level Qt window (dialogs
+sorted by title, then popups sorted by object name), each with `index`, `root`
+(`dialog[N]`/`popup[N]`), `title`, `class`, `visible`, `modal`, `popup`, and
+`active`; `dialog.close` accepts optional `index`, `title`, or `root`
+selectors, rejects malformed arguments, and closes the single matching visible
+window (`title` matches case-insensitively), returning `{closed}`. Video,
+scaled, appended, or linear-RAW loads, alignment parameters, and the remaining
+dialog/ui automation (`dialog.open`, `dialog.accept`, `ui.tree`, `ui.find`,
+`ui.click`, `ui.set`, and `ui.*` input/menu commands) remain unsupported or
+rejected. Option/view/context/dialog sub-objects are otherwise empty or null,
+and commands outside the protocol return `not_found`.
 `openfocus gui --native-gui --control` and `--socket NAME` wait for discovery
 and a successful `ping` before printing `{ready, backend: "native", socket,
 pid, version, discovery}`. Native Explorer activation via
