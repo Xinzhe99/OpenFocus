@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import importlib.util
 import json
+import os
 import re
 import subprocess
 import sys
@@ -449,6 +450,126 @@ def test_imagecodecs_unused_codecs_pruned_while_required_codecs_survive(tmp_path
     assert summary["imagecodecs-unused"][0] == len(pruned)
 
 
+@pytest.mark.parametrize("platform,library_name", [
+    ("linux", "libonnxruntime.so.1.23.2"),
+    ("macos", "libonnxruntime.1.23.2.dylib"),
+])
+def test_standalone_onnxruntime_library_pruned_while_pybind_state_survives(
+        tmp_path, platform, library_name):
+    root, payload = _build_bundle(tmp_path, platform)
+    capi = payload / "onnxruntime" / "capi"
+    unused = _write(capi / library_name)
+    extension = {"linux": ".so", "macos": ".dylib"}[platform]
+    kept = (
+        _write(capi / f"onnxruntime_pybind11_state{extension}"),
+        _write(capi / f"onnxruntime_providers_shared{extension}"),
+    )
+    summary = prune(root, platform)
+    assert not unused.exists()
+    for path in kept:
+        assert path.exists(), path.name
+    assert summary["unused-package-libs"][0] == 1
+
+
+def test_pil_unused_libavif_pruned_but_opencv_libavif_survives(tmp_path):
+    root, payload = _build_bundle(tmp_path, "linux")
+    unused = _write(payload / "pillow.libs" / "libavif-c6062d5f.so.16.4.2")
+    opencv = _write(
+        payload / "opencv_python_headless.libs" / "libavif-24bb8032.so.16.4.2")
+    summary = prune(root, "linux")
+    assert not unused.exists()
+    assert opencv.exists()
+    assert summary["unused-package-libs"][0] >= 1
+
+    root, payload = _build_bundle(tmp_path / "macos", "macos")
+    pil_libs = root / "Contents" / "Frameworks" / "PIL" / "__dot__dylibs"
+    unused = _write(pil_libs / "libavif.16.4.2.dylib")
+    kept = _write(pil_libs / "libpng16.16.59.0.dylib")
+    imagecodecs_avif = _write(
+        payload / "imagecodecs" / "__dot__dylibs" / "libavif.16.4.2.dylib")
+    prune(root, "macos")
+    assert not unused.exists()
+    assert kept.exists()
+    assert not imagecodecs_avif.exists()
+
+
+def test_macos_imagecodecs_orphan_dylibs_pruned_while_lcms_and_modules_survive(
+        tmp_path):
+    root, payload = _build_bundle(tmp_path, "macos")
+    libs = payload / "imagecodecs" / "__dot__dylibs"
+    pruned = (
+        _write(libs / "libaom.3.15.3.dylib"),
+        _write(libs / "libjxl.0.13.0.dylib"),
+        _write(libs / "libtiff.6.3.0.dylib"),
+    )
+    kept = (
+        _write(libs / "liblcms2.2.dylib"),
+        _write(libs / "LICENSE"),
+        _write(payload / "imagecodecs" / "_cms.abi3.so"),
+        _write(payload / "imagecodecs" / "_imcd.abi3.so"),
+        _write(payload / "imagecodecs.libs" / "liblcms2-03c3bb3d.so.2.0.20"),
+    )
+    summary = prune(root, "macos")
+    for path in pruned:
+        assert not path.exists(), path.name
+    for path in kept:
+        assert path.exists(), path.name
+    assert summary["imagecodecs-unused"][0] >= len(pruned)
+
+
+@pytest.mark.parametrize("platform,names,kept_name", [
+    ("linux",
+     ("libraw_r.so", "libraw_r.so.25", "libraw_r.so.25.0.0"),
+     "libraw_r.so.25"),
+    ("macos",
+     ("libraw_r.dylib", "libraw_r.25.dylib", "libraw_r.25.0.0.dylib"),
+     "libraw_r.25.dylib"),
+])
+def test_rawpy_duplicate_libraw_aliases_pruned(tmp_path, platform, names, kept_name):
+    root, payload = _build_bundle(tmp_path, platform)
+    rawpy = payload / "rawpy"
+    paths = {name: _write(rawpy / name, "same libraw payload") for name in names}
+    summary = prune(root, platform)
+    for name, path in paths.items():
+        assert path.exists() == (name == kept_name), name
+    assert summary["duplicate-libs"][0] == 2
+
+
+@pytest.mark.parametrize("platform,only_name", [
+    ("linux", "libraw_r.so.25.0.0"),
+    ("macos", "libraw_r.23.0.0.dylib"),
+])
+def test_rawpy_full_version_copy_kept_when_short_soname_is_absent(
+        tmp_path, platform, only_name):
+    root, payload = _build_bundle(tmp_path, platform)
+    only = _write(payload / "rawpy" / only_name)
+    prune(root, platform)
+    assert only.exists()
+
+
+def test_windows_ucrtbase_extensionless_duplicate_pruned(tmp_path):
+    root, payload = _build_bundle(tmp_path, "windows")
+    alias = _write(payload / "ucrtbase", "ucrt significance")
+    dll = _write(payload / "ucrtbase.dll", "ucrt significance")
+    summary = prune(root, "windows")
+    assert not alias.exists()
+    assert dll.exists()
+    assert summary["duplicate-libs"][0] >= 1
+
+
+def test_symlink_aliases_to_pruned_libraries_removed(tmp_path):
+    root, payload = _build_bundle(tmp_path, "macos")
+    target = _write(payload / "imagecodecs" / "__dot__dylibs" / "libaom.3.15.3.dylib")
+    link = payload / "imagecodecs" / "libaom-alias.dylib"
+    try:
+        os.symlink("__dot__dylibs/libaom.3.15.3.dylib", link)
+    except (OSError, NotImplementedError):
+        pytest.skip("symlinks unavailable")
+    prune(root, "macos")
+    assert not target.exists()
+    assert not link.is_symlink()
+
+
 @pytest.mark.parametrize("platform", PLATFORMS)
 def test_dry_run_deletes_nothing(tmp_path, platform):
     root, _payload = _build_bundle(tmp_path, platform)
@@ -483,7 +604,11 @@ def test_collect_removals_is_deterministic(tmp_path):
 
 
 def test_summary_covers_every_category_with_counts(tmp_path, capsys):
-    root, _payload = _build_bundle(tmp_path, "windows")
+    root, payload = _build_bundle(tmp_path, "windows")
+    _write(payload / "PIL" / "__dot__dylibs" / "libavif.16.4.2.dylib")
+    _write(payload / "imagecodecs" / "__dot__dylibs" / "libaom.3.15.3.dylib")
+    _write(payload / "ucrtbase")
+    _write(payload / "ucrtbase.dll")
     summary = prune(root, "windows")
     assert set(summary) == set(CATEGORIES)
     assert all(count > 0 for count, _ in summary.values())
