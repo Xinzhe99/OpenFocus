@@ -471,25 +471,81 @@ def _operation(image, operation):
 
 _source_lifetime_lock = threading.RLock()
 _source_lifetime_counts = {}
+_source_lifetime_entries = {}
 _retired_source_groups = []
+
+
+# Frames register a normalized abspath without resolving symlinks; entries are
+# canonicalized with realpath only while a retired group needs matching, then
+# demoted back to raw keys once no cleanup is pending.
+class _SourceLifetimeEntry:
+    __slots__ = ('raw', 'key', 'count')
+
+    def __init__(self, raw, key):
+        self.raw = raw
+        self.key = key
+        self.count = 0
 
 
 def _source_lifetime_key(path):
     return os.path.normcase(os.path.realpath(os.path.abspath(os.fspath(path))))
 
 
-def _release_source_lifetime(path):
+def _source_lifetime_raw_key(path):
+    return os.path.normcase(os.path.abspath(os.fspath(path)))
+
+
+def _register_source_lifetime(path):
+    raw = _source_lifetime_raw_key(path)
+    with _source_lifetime_lock:
+        entry = _source_lifetime_entries.get(raw)
+        if entry is None:
+            key = _source_lifetime_key(raw) if _retired_source_groups else raw
+            entry = _SourceLifetimeEntry(raw, key)
+            _source_lifetime_entries[raw] = entry
+        _source_lifetime_counts[entry.key] = _source_lifetime_counts.get(entry.key, 0) + 1
+        entry.count += 1
+    return entry
+
+
+def _canonicalize_source_lifetimes_locked():
+    resolved = [(entry, _source_lifetime_key(entry.raw)) for entry in _source_lifetime_entries.values()]
+    counts = {}
+    for entry, key in resolved:
+        entry.key = key
+        counts[key] = counts.get(key, 0) + entry.count
+    _source_lifetime_counts.clear()
+    _source_lifetime_counts.update(counts)
+
+
+def _demote_source_lifetimes_locked():
+    counts = {}
+    for entry in _source_lifetime_entries.values():
+        entry.key = entry.raw
+        counts[entry.key] = counts.get(entry.key, 0) + entry.count
+    _source_lifetime_counts.clear()
+    _source_lifetime_counts.update(counts)
+
+
+def _release_source_lifetime(entry):
     callbacks = []
     with _source_lifetime_lock:
-        remaining = _source_lifetime_counts[path] - 1
+        entry.count -= 1
+        key = entry.key
+        remaining = _source_lifetime_counts[key] - 1
         if remaining:
-            _source_lifetime_counts[path] = remaining
+            _source_lifetime_counts[key] = remaining
         else:
-            del _source_lifetime_counts[path]
-        for group in tuple(_retired_source_groups):
-            if not any(_source_lifetime_counts.get(item, 0) for item in group[0]):
-                _retired_source_groups.remove(group)
-                callbacks.append(group[1])
+            del _source_lifetime_counts[key]
+        if entry.count == 0:
+            _source_lifetime_entries.pop(entry.raw, None)
+        if _retired_source_groups:
+            for group in tuple(_retired_source_groups):
+                if not any(_source_lifetime_counts.get(item, 0) for item in group[0]):
+                    _retired_source_groups.remove(group)
+                    callbacks.append(group[1])
+            if not _retired_source_groups:
+                _demote_source_lifetimes_locked()
     for callback in callbacks:
         callback()
 
@@ -497,9 +553,13 @@ def _release_source_lifetime(path):
 def retire_owned_files(paths, cleanup):
     keys = frozenset(_source_lifetime_key(path) for path in paths)
     with _source_lifetime_lock:
+        if _source_lifetime_entries and not _retired_source_groups:
+            _canonicalize_source_lifetimes_locked()
         if any(_source_lifetime_counts.get(path, 0) for path in keys):
             _retired_source_groups.append((keys, cleanup))
             return
+        if _source_lifetime_entries and not _retired_source_groups:
+            _demote_source_lifetimes_locked()
     cleanup()
 
 
@@ -564,10 +624,7 @@ class SourceFrame(_FrameViewMixin):
     _raw_develop_override: object = None
 
     def __post_init__(self):
-        path = _source_lifetime_key(self.path)
-        with _source_lifetime_lock:
-            _source_lifetime_counts[path] = _source_lifetime_counts.get(path, 0) + 1
-        weakref.finalize(self, _release_source_lifetime, path)
+        weakref.finalize(self, _release_source_lifetime, _register_source_lifetime(self.path))
 
     def __copy__(self):
         return replace(self)

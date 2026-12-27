@@ -1547,6 +1547,54 @@ def test_retired_owned_source_waits_for_replaced_descriptors(tmp_path):
     assert cleaned == [True]
 
 
+def test_source_lifetime_key_resolves_only_at_retirement(tmp_path, monkeypatch):
+    import gc
+    path = _jpeg(tmp_path, shape=(8, 10))
+    calls = []
+    realpath = sources.os.path.realpath
+    def record(path):
+        calls.append(path)
+        return realpath(path)
+    monkeypatch.setattr(sources.os.path, 'realpath', record)
+    frame = sources.scan_source(path, header_only=True)[0]
+    assert calls == []
+    cleaned = []
+    sources.retire_owned_files([path], lambda: cleaned.append(True))
+    assert calls and not cleaned
+    del frame
+    gc.collect()
+    assert cleaned == [True]
+
+
+def test_lifetime_aliases_share_canonical_retirement(tmp_path, monkeypatch):
+    import gc
+    from dataclasses import replace
+    path = _jpeg(tmp_path, shape=(8, 10))
+    alias = str(tmp_path / 'alias.jpg')
+    with open(path, 'rb') as source, open(alias, 'wb') as target:
+        target.write(source.read())
+    raw_key = sources._source_lifetime_raw_key
+    original_key = sources._source_lifetime_key
+    canonical = original_key(path)
+    aliases = {raw_key(path), raw_key(alias)}
+    monkeypatch.setattr(sources, '_source_lifetime_key',
+                        lambda value: canonical if raw_key(value) in aliases else original_key(value))
+    first = sources.scan_source(path, header_only=True)[0]
+    second = sources.scan_source(alias, header_only=True)[0]
+    cleaned = []
+    sources.retire_owned_files([path], lambda: cleaned.append(True))
+    del first
+    gc.collect()
+    assert not cleaned
+    replacement = replace(second)
+    del second
+    gc.collect()
+    assert not cleaned
+    del replacement
+    gc.collect()
+    assert cleaned == [True]
+
+
 def test_tiff_alpha_validation_stops_before_next_band():
     from types import SimpleNamespace
     cancelled = []
