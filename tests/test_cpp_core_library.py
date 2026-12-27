@@ -19,6 +19,7 @@ CORE_SOURCES = (
     "cpp/canvas_engine.cpp",
     "cpp/dtcwt_kernels.cpp",
     "cpp/ecc_solver.cpp",
+    "cpp/fast_header_scan.cpp",
     "cpp/fused_saliency_simd.cpp",
     "cpp/gff_kernels.cpp",
     "cpp/gfg_kernels.cpp",
