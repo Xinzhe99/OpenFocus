@@ -1,0 +1,70 @@
+{
+  "schema": 1,
+  "source": {
+    "tag": "v2.2.3",
+    "workflow_run": 51613231036,
+    "commit": "712decd6",
+    "captured_utc": "2026-12-24"
+  },
+  "tolerance": {
+    "growth_ratio": 0.02,
+    "min_allowed_growth_bytes": 2097152
+  },
+  "platforms": {
+    "windows-x64": {
+      "report_artifact": "packaging-report-windows",
+      "containers": {
+        "portable_zip": {
+          "kind": "zip",
+          "filename_suffix": "-windows-x64.zip",
+          "baseline_bytes": 137066101
+        },
+        "installer": {
+          "kind": "opaque_file",
+          "filename_suffix": "-setup.exe",
+          "baseline_bytes": 96020706
+        }
+      }
+    },
+    "macos-arm64": {
+      "report_artifact": "packaging-report-macos-arm64",
+      "containers": {
+        "portable_zip": {
+          "kind": "zip",
+          "filename_suffix": "-macos-arm64.zip",
+          "baseline_bytes": 110969089
+        },
+        "disk_image": {
+          "kind": "opaque_file",
+          "filename_suffix": "-macos.dmg",
+          "baseline_bytes": 85708216
+        }
+      }
+    },
+    "macos-x86_64": {
+      "report_artifact": "packaging-report-macos-x86_64",
+      "containers": {
+        "portable_zip": {
+          "kind": "zip",
+          "filename_suffix": "-macos-x86_64.zip",
+          "baseline_bytes": 147875662
+        },
+        "disk_image": {
+          "kind": "opaque_file",
+          "filename_suffix": "-macos-x86_64.dmg",
+          "baseline_bytes": 118381180
+        }
+      }
+    },
+    "linux-x86_64": {
+      "report_artifact": "packaging-report-linux",
+      "containers": {
+        "portable_tar_gz": {
+          "kind": "opaque_file",
+          "filename_suffix": "-linux-x86_64.tar.gz",
+          "baseline_bytes": 202737951
+        }
+      }
+    }
+  }
+}
