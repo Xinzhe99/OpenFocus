@@ -36,7 +36,9 @@ struct RingWarpGainSummary {
 // multi-strip, uncompressed or PackBits). The path is UTF-8 so producers can
 // open it portably on Windows, Linux and macOS. The ``big_endian`` flag
 // describes the byte order of uint16 samples in the file; ``swap_rb`` swaps
-// the red and blue channels in place after reading.
+// the red and blue channels in place after reading. ``orientation`` is the
+// TIFF Orientation tag (1..8): values 2..8 are applied after decoding into the
+// logical (oriented) frame geometry, and 5..8 swap the stored width/height.
 struct TiffFrameSpec {
     std::string path;
     // Optional in-memory packed RGB payload (native-endian uint8/uint16 chunky
@@ -49,10 +51,15 @@ struct TiffFrameSpec {
     bool swap_rb = false;
     bool normalize_gain = false;
     uint16_t compression = 1;  // 1 = uncompressed, 32773 = PackBits
+    uint16_t orientation = 1;  // TIFF Orientation 1..8; 2..8 applied after decode
     uint32_t rows_per_strip = 0;  // 0 = single strip covering full height
     std::vector<uint64_t> strip_offsets;
     std::vector<uint64_t> strip_byte_counts;
 };
+
+inline bool tiff_orientation_swaps_dimensions(uint16_t orientation) noexcept {
+    return orientation >= 5u && orientation <= 8u;
+}
 
 // Fixed-capacity, 64-byte-aligned byte ring for ordered multi-producer,
 // single-consumer frame pipelines. All slot buffers are allocated once in the
@@ -309,8 +316,10 @@ RingWarpGainSummary of_ring_warp_gain_reduce_cpp(
 );
 
 // Reads one RGB TIFF frame (single-strip or multi-strip, uncompressed or
-// PackBits) into ``dst`` and applies the requested uint16 byte swap and
-// RGB<->BGR swap in place. Throws std::invalid_argument on unsupported
+// PackBits) into ``dst`` and applies the requested uint16 byte swap,
+// RGB<->BGR swap and TIFF Orientation (2..8) transform. ``in_h`` and ``in_w``
+// are the logical oriented frame dimensions; for orientations 5..8 the stored
+// TIFF geometry is transposed. Throws std::invalid_argument on unsupported
 // compression/arguments and std::runtime_error on any I/O, offset,
 // byte-count, short-read or corrupt PackBits stream failure.
 void read_rgb_tiff_into(

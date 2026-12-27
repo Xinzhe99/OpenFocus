@@ -467,14 +467,16 @@ OF_API of_status_t of_fuse_tiff_stack(
             }
 
             auto spec = openfocus::native_cli::make_tiff_frame_spec(info, /*swap_rb=*/false);
+            const uint32_t frame_width = openfocus::native_cli::tiff_oriented_width(info);
+            const uint32_t frame_height = openfocus::native_cli::tiff_oriented_height(info);
             if (i == 0) {
-                width = info.width;
-                height = info.height;
+                width = frame_width;
+                height = frame_height;
                 bps = info.bits_per_sample;
-            } else if (info.width != width || info.height != height || info.bits_per_sample != bps) {
+            } else if (frame_width != width || frame_height != height || info.bits_per_sample != bps) {
                 throw std::invalid_argument(
-                    "Frame '" + frame_path + "' (" + std::to_string(info.width) + "x"
-                    + std::to_string(info.height) + ", " + std::to_string(info.bits_per_sample)
+                    "Frame '" + frame_path + "' (" + std::to_string(frame_width) + "x"
+                    + std::to_string(frame_height) + ", " + std::to_string(info.bits_per_sample)
                     + "-bit) does not match first frame (" + std::to_string(width) + "x"
                     + std::to_string(height) + ", " + std::to_string(bps) + "-bit)");
             }

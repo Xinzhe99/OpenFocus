@@ -555,8 +555,8 @@ bool is_streamable_rgb_tiff(const TiffImageInfo& info, std::string* reason) {
     if (info.predictor != 1u) {
         return fail("TIFF horizontal differencing predictor is not supported in direct stream mode");
     }
-    if (info.orientation != 1u) {
-        return fail("non-default TIFF orientation (" + std::to_string(info.orientation) + ") is not supported");
+    if (info.orientation < 1u || info.orientation > 8u) {
+        return fail("unsupported TIFF orientation (" + std::to_string(info.orientation) + "); expected 1..8");
     }
     if (info.strip_offsets.empty() || info.strip_offsets.size() != info.strip_byte_counts.size()) {
         return fail("missing or mismatched StripOffsets / StripByteCounts");
@@ -591,6 +591,14 @@ bool is_streamable_rgb_tiff(const TiffImageInfo& info, std::string* reason) {
     return true;
 }
 
+uint32_t tiff_oriented_width(const TiffImageInfo& info) noexcept {
+    return openfocus::tiff_orientation_swaps_dimensions(info.orientation) ? info.height : info.width;
+}
+
+uint32_t tiff_oriented_height(const TiffImageInfo& info) noexcept {
+    return openfocus::tiff_orientation_swaps_dimensions(info.orientation) ? info.width : info.height;
+}
+
 openfocus::TiffFrameSpec make_tiff_frame_spec(const TiffImageInfo& info, bool swap_rb) {
     std::string reason;
     if (!is_streamable_rgb_tiff(info, &reason)) {
@@ -602,6 +610,7 @@ openfocus::TiffFrameSpec make_tiff_frame_spec(const TiffImageInfo& info, bool sw
     spec.swap_rb = swap_rb;
     spec.normalize_gain = false;
     spec.compression = info.compression;
+    spec.orientation = info.orientation;
     spec.rows_per_strip = info.rows_per_strip;
     spec.data_offset = info.strip_offsets[0];
     spec.data_bytes = info.total_strip_bytes;

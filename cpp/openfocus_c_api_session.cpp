@@ -275,6 +275,9 @@ OF_API of_status_t of_session_frame_info(
     try {
         const auto info = session->impl.frame_info(static_cast<size_t>(frame_index));
         fill_c_tiff_info(info, out_info);
+        if (openfocus::tiff_orientation_swaps_dimensions(info.orientation)) {
+            std::swap(out_info->width, out_info->height);
+        }
         return OF_STATUS_OK;
     } catch (...) {
         return translate_current_exception(/*runtime_is_io=*/false);

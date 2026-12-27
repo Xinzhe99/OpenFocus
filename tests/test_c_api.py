@@ -25,6 +25,7 @@ from core.canvas_engine import (
 )
 from fusion_methods.openfocus_a import openfocus_a_impl
 from fusion_methods.openfocus_bc import openfocus_b_impl, openfocus_c_impl
+from core.image_loader import _apply_orientation_value
 from core.multi_focus_fusion import MultiFocusFusion
 from utils.image_utils import quantize_fuse_output
 
@@ -1212,6 +1213,130 @@ def test_inspect_tiff_variants_and_errors(c_api: ctypes.CDLL, tmp_path: Path):
     assert len(c_api.of_last_error_message()) > 0
     assert c_api.of_inspect_tiff(os.fsencode(str(p_corrupt)), ctypes.byref(info)) == OF_STATUS_IO_ERROR
     assert len(c_api.of_last_error_message()) > 0
+
+
+@pytest.mark.parametrize("orientation", [2, 3, 4, 5, 6, 7, 8])
+@pytest.mark.parametrize("dtype", [np.uint8, np.uint16])
+def test_oriented_streamable_tiff_matches_python_orientation(c_api: ctypes.CDLL, tmp_path: Path, orientation: int, dtype):
+    rows, cols = 19, 13
+    peak = 255 if dtype == np.uint8 else 65535
+    yy, xx = np.mgrid[0:rows, 0:cols]
+    raw = np.stack([
+        (yy * 7 + xx * 3) % (peak + 1),
+        (yy * 5 + xx * 11 + 17) % (peak + 1),
+        (yy * 13 + xx * 2 + 29) % (peak + 1),
+    ], axis=-1).astype(dtype)
+    options = (
+        {"compression": None, "rowsperstrip": 4, "byteorder": ">"}
+        if orientation % 2 == 0
+        else {"compression": "packbits", "rowsperstrip": 4}
+    )
+    tagged = tmp_path / f"oriented_{orientation}_{dtype.__name__}.tif"
+    tifffile.imwrite(
+        tagged, raw, photometric="rgb",
+        extratags=[(274, "H", 1, orientation, False)],
+        resolution=(100, 100), resolutionunit="CENTIMETER", **options,
+    )
+
+    expected = _apply_orientation_value(raw, orientation)
+    reference = tmp_path / f"reference_{orientation}_{dtype.__name__}.tif"
+    tifffile.imwrite(reference, expected, photometric="rgb", compression=None)
+
+    info = OfTiffInfo()
+    assert c_api.of_inspect_tiff(os.fsencode(str(tagged)), ctypes.byref(info)) == OF_STATUS_OK
+    assert (info.width, info.height) == (cols, rows)
+    assert info.orientation == orientation
+    assert info.is_streamable == 1
+    um = ctypes.c_double()
+    assert c_api.of_detect_tiff_calibration_um(os.fsencode(str(tagged)), ctypes.byref(um)) == OF_STATUS_OK
+    assert um.value == pytest.approx(100.0)
+
+    outputs = []
+    for path in (tagged, reference):
+        c_paths, _keep = _make_c_paths([path, path])
+        opts = OfFuseOptions()
+        assert c_api.of_fuse_options_init_defaults(ctypes.byref(opts)) == OF_STATUS_OK
+        opts.method = OF_METHOD_C
+        opts.smoothing = 4.0
+        opts.num_threads = 2
+        out_ptr = ctypes.POINTER(OfImageBuffer)()
+        status = c_api.of_fuse_tiff_stack(
+            c_paths, 2, ctypes.byref(opts), None, OF_PROGRESS_CB(0), None, ctypes.byref(out_ptr)
+        )
+        assert status == OF_STATUS_OK, c_api.of_last_error_message().decode()
+        try:
+            outputs.append(_image_buffer_to_numpy(out_ptr))
+        finally:
+            c_api.of_image_buffer_destroy(out_ptr)
+    assert outputs[0].shape == expected.shape
+    assert outputs[0].dtype == expected.dtype
+    np.testing.assert_array_equal(outputs[0], outputs[1])
+
+
+@pytest.mark.parametrize("orientation,dtype", [(6, np.uint8), (5, np.uint16)])
+def test_oriented_tiff_alignment_matches_python_orientation(c_api: ctypes.CDLL, tmp_path: Path, orientation: int, dtype):
+    rng = np.random.default_rng(20261227)
+    peak = 255 if dtype == np.uint8 else 65535
+    base = rng.integers(0, peak + 1, size=(48, 64, 3)).astype(dtype)
+    frames = [base, np.roll(base, 2, axis=1), np.roll(base, -2, axis=1)]
+    tagged_paths = []
+    reference_paths = []
+    for idx, frame in enumerate(frames):
+        tagged = tmp_path / f"align_tagged_{idx}.tif"
+        tifffile.imwrite(tagged, frame, photometric="rgb", compression=None,
+                         rowsperstrip=8, extratags=[(274, "H", 1, orientation, False)])
+        tagged_paths.append(tagged)
+        reference = tmp_path / f"align_reference_{idx}.tif"
+        tifffile.imwrite(reference, _apply_orientation_value(frame, orientation),
+                         photometric="rgb", compression=None)
+        reference_paths.append(reference)
+
+    outputs = []
+    for paths in (tagged_paths, reference_paths):
+        c_paths, _keep = _make_c_paths(paths)
+        opts = OfFuseOptions()
+        assert c_api.of_fuse_options_init_defaults(ctypes.byref(opts)) == OF_STATUS_OK
+        opts.method = OF_METHOD_B
+        opts.align_mode = OF_ALIGN_ECC
+        opts.radius = 6
+        opts.smoothing = 4.0
+        opts.num_threads = 2
+        out_ptr = ctypes.POINTER(OfImageBuffer)()
+        status = c_api.of_fuse_tiff_stack(
+            c_paths, len(paths), ctypes.byref(opts), None, OF_PROGRESS_CB(0), None, ctypes.byref(out_ptr)
+        )
+        assert status == OF_STATUS_OK, c_api.of_last_error_message().decode()
+        try:
+            outputs.append(_image_buffer_to_numpy(out_ptr))
+        finally:
+            c_api.of_image_buffer_destroy(out_ptr)
+    assert outputs[0].shape == outputs[1].shape == (64, 48, 3)
+    np.testing.assert_array_equal(outputs[0], outputs[1])
+
+
+def test_oriented_tiff_tiled_and_invalid_diagnostics(c_api: ctypes.CDLL, tmp_path: Path):
+    raw = np.zeros((32, 48, 3), dtype=np.uint8)
+    tiled = tmp_path / "tiled_oriented.tif"
+    tifffile.imwrite(tiled, raw, photometric="rgb", tile=(16, 16), compression=None,
+                     extratags=[(274, "H", 1, 6, False)])
+    info = OfTiffInfo()
+    assert c_api.of_inspect_tiff(os.fsencode(str(tiled)), ctypes.byref(info)) == OF_STATUS_OK
+    assert info.is_tiled == 1 and info.orientation == 6 and info.is_streamable == 0
+
+    invalid = tmp_path / "invalid_oriented.tif"
+    tifffile.imwrite(invalid, raw, photometric="rgb", compression=None,
+                     extratags=[(274, "H", 1, 9, False)])
+    assert c_api.of_inspect_tiff(os.fsencode(str(invalid)), ctypes.byref(info)) == OF_STATUS_OK
+    assert info.orientation == 9 and info.is_streamable == 0
+
+    for path, needle in ((tiled, b"tiled TIFFs"), (invalid, b"orientation (9)")):
+        c_paths, _keep = _make_c_paths([path, path])
+        out_ptr = ctypes.POINTER(OfImageBuffer)()
+        assert c_api.of_fuse_tiff_stack(
+            c_paths, 2, None, None, OF_PROGRESS_CB(0), None, ctypes.byref(out_ptr)
+        ) == OF_STATUS_UNSUPPORTED
+        assert not bool(out_ptr)
+        assert needle in c_api.of_last_error_message()
 
 
 @pytest.mark.parametrize("method", [OF_METHOD_A, OF_METHOD_B, OF_METHOD_C])
