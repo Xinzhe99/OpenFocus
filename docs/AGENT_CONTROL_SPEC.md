@@ -104,8 +104,8 @@ write/workflow subset `stack.load`, `stack.clear`, `stack.include`,
 `method.set`, `method.parameters`, `align.set`, `option.set`, `render.start`,
 `render.cancel`, `render.result`, `output.select`, `output.display`,
 `output.export`, `output.delete`, `project.save`, `project.open`,
-`batch.cancel`, `dialog.list`, `dialog.close`, `ui.actions`, and
-`ui.trigger`. `app.info.control.commands` lists only
+`batch.cancel`, `dialog.list`, `dialog.close`, `ui.actions`, `ui.trigger`,
+`ui.tree`, `ui.find`, and `ui.context`. `app.info.control.commands` lists only
 those supported commands. Native status values map the loaded stack, excluded
 frames, selected method/alignment, session render progress/state, retained
 fused outputs, and batch activity; `output.list` reports the bounded native
@@ -188,12 +188,32 @@ sorted by title, then popups sorted by object name), each with `index`, `root`
 (`dialog[N]`/`popup[N]`), `title`, `class`, `visible`, `modal`, `popup`, and
 `active`; `dialog.close` accepts optional `index`, `title`, or `root`
 selectors, rejects malformed arguments, and closes the single matching visible
-window (`title` matches case-insensitively), returning `{closed}`. Video,
-scaled, appended, or linear-RAW loads, alignment parameters, and the remaining
-dialog/ui automation (`dialog.open`, `dialog.accept`, `ui.tree`, `ui.find`,
-`ui.click`, `ui.set`, and `ui.*` input/menu commands) remain unsupported or
-rejected. Option/view/context/dialog sub-objects are otherwise empty or null,
-and commands outside the protocol return `not_found`.
+window (`title` matches case-insensitively), returning `{closed}`. Native
+`ui.tree` returns a bounded read-only widget snapshot: with `window` it returns
+one root node, otherwise an array of roots in deterministic `main`,
+`dialog[N]`, `popup[N]` order. `window` must be a non-empty string naming a
+current root (`not_found` otherwise), and `depth` defaults to 8 and must be an
+integer in 0..16 (`invalid_argument` otherwise). Nodes include `path`, `class`,
+`objectName`/`object_name`, `controlId`/`control_id`, `text`, `enabled`,
+`visible`, `focus`, `checkable`, `checked`, `value`, `geometry`, `global_origin`,
+and `children` (plus `tabs` for `QTabWidget`), and `truncated:true` when the
+4096-node budget is exhausted. Paths use
+`controlId`/`objectName`/`Class[n]` segments with occurrence suffixes for
+duplicate siblings. `ui.find` accepts optional non-empty string filters
+`object_name` (also matches `controlId`), `control_id` (takes precedence),
+`class`, `text` (case-insensitive substring), and `window`; it walks the
+selected roots up to depth 24 and 20,000 visited nodes, returns `{matches:[...]}`
+with at most 256 summary nodes (no `children`), and adds `truncated:true` when a
+bound is reached. `ui.context` reports `level` (`main`, `dialog`, `popup`, or
+`modal`), `active` (`root`, `path`, `title`, `class`), `focus` (`path`,
+`class`, `object_name`/`objectName`, `control_id`/`controlId`, `text`),
+`roots`, `dialogs`, `view`, `stack`, and `render`, so an agent can see whether
+input is aimed at the main window, a dialog, or a modal box. Video, scaled,
+appended, or linear-RAW loads, alignment parameters, and the remaining dialog/ui
+write and input automation (`dialog.open`, `dialog.accept`, `dialog.reject`,
+`dialog.file`, `dialog.color`, `ui.click`, `ui.set`, `ui.grab`, `ui.focus`,
+`ui.mouse`, `ui.key`, `ui.type`, and `ui.menu`) remain unsupported or rejected;
+commands outside the protocol return `not_found`.
 `openfocus gui --native-gui --control` and `--socket NAME` wait for discovery
 and a successful `ping` before printing `{ready, backend: "native", socket,
 pid, version, discovery}`. Native Explorer activation via
