@@ -34,6 +34,36 @@ nb::object of_fast_scan_jpeg_header_py(int fd, std::uint64_t file_size, bool wan
         scan.has_exif, to_bytes(scan.exif), scan.has_icc, to_bytes(scan.icc));
 }
 
+nb::object of_fast_scan_png_header_py(int fd, std::uint64_t file_size, bool want_exif,
+                                      bool want_icc) {
+    header_scan::PngHeaderScan scan{};
+    header_scan::ScanStatus status;
+    {
+        nb::gil_scoped_release release;
+        status = header_scan::scan_png_fd(fd, file_size, want_exif, want_icc, scan);
+    }
+    if (status != header_scan::ScanStatus::Ok) {
+        return nb::none();
+    }
+    return nb::make_tuple(
+        scan.width, scan.height, static_cast<unsigned int>(scan.bit_depth),
+        static_cast<unsigned int>(scan.color_type),
+        static_cast<unsigned int>(scan.orientation), scan.has_exif, to_bytes(scan.exif),
+        scan.has_icc, to_bytes(scan.icc_chunk));
+}
+
+nb::object of_fast_is_dng_tiff_py(int fd, std::uint64_t file_size) {
+    header_scan::DngStatus status;
+    {
+        nb::gil_scoped_release release;
+        status = header_scan::scan_dng_tiff_fd(fd, file_size);
+    }
+    if (status == header_scan::DngStatus::Fallback) {
+        return nb::none();
+    }
+    return nb::bool_(status == header_scan::DngStatus::Yes);
+}
+
 nb::object of_fast_scan_tiff_header_py(int fd, std::uint64_t file_size, bool want_metadata,
                                        bool want_icc, bool want_px, bool opencv_env_clear) {
     header_scan::TiffHeaderScan scan{};
@@ -64,6 +94,10 @@ void register_fast_header_scan(nb::module_& m) {
     m.def("of_fast_scan_tiff_header", &of_fast_scan_tiff_header_py,
           nb::arg("fd"), nb::arg("file_size"), nb::arg("want_metadata"), nb::arg("want_icc"),
           nb::arg("want_px"), nb::arg("opencv_env_clear"));
+    m.def("of_fast_scan_png_header", &of_fast_scan_png_header_py,
+          nb::arg("fd"), nb::arg("file_size"), nb::arg("want_exif"), nb::arg("want_icc"));
+    m.def("of_fast_is_dng_tiff", &of_fast_is_dng_tiff_py,
+          nb::arg("fd"), nb::arg("file_size"));
 }
 
 }  // namespace openfocus

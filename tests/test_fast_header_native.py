@@ -39,6 +39,26 @@ def _scan_jpeg(path, monkeypatch=None):
     return result, meta, prof
 
 
+def _scan_png(path, monkeypatch=None):
+    meta, prof = [], []
+    args = (path, 1.0, None, meta, prof)
+    if monkeypatch is None:
+        result = fhs.fast_scan_png_header(*args)
+    else:
+        with monkeypatch.context() as ctx:
+            ctx.setattr(fhs, "_native_header_module", lambda: None)
+            result = fhs.fast_scan_png_header(*args)
+    return result, meta, prof
+
+
+def _scan_dng(path, monkeypatch=None):
+    if monkeypatch is None:
+        return fhs.fast_is_dng_tiff(path)
+    with monkeypatch.context() as ctx:
+        ctx.setattr(fhs, "_native_header_module", lambda: None)
+        return fhs.fast_is_dng_tiff(path)
+
+
 def _scan_tiff(path, monkeypatch=None):
     meta, prof, px = [], [], []
     args = (path, 1.0, None, meta, px, prof)
@@ -247,14 +267,162 @@ def test_native_tiff_unsupported_and_malformed_fail_closed(tmp_path, monkeypatch
         assert _scan_tiff(str(path), monkeypatch)[0] is None
 
 
+def _move_png_exif_to_tail(raw: bytes) -> bytes:
+    out = [raw[:8]]
+    exif = b""
+    pos = 8
+    while pos + 12 <= len(raw):
+        length = struct.unpack_from(">I", raw, pos)[0]
+        end = pos + 12 + length
+        ctype = raw[pos + 4:pos + 8]
+        if ctype == b"eXIf":
+            exif = raw[pos:end]
+        elif ctype == b"IEND":
+            out.append(exif)
+            out.append(raw[pos:end])
+            break
+        else:
+            out.append(raw[pos:end])
+        pos = end
+    return b"".join(out)
+
+
+def test_native_png_header_parity_and_dispatch(tmp_path, monkeypatch):
+    _native_module()
+    exif = Image.Exif()
+    exif[271] = "OpenFocusPngCam"
+    exif[274] = 6
+    rgb = np.arange(20 * 30 * 3, dtype=np.uint8).reshape(20, 30, 3)
+    rgb_path = str(tmp_path / "rgb.png")
+    Image.fromarray(rgb, "RGB").save(rgb_path, format="PNG", exif=exif.tobytes())
+
+    monkeypatch.setattr(fhs, "_scan_png_header_python", lambda *a, **kw: pytest.fail("native PNG path not used"))
+    native, meta_n, prof_n = _scan_png(rgb_path)
+    assert native is not None and len(native) == 2
+    frame = native[0][0]
+    assert frame.shape == (30, 20, 3) and frame.dtype == np.uint8 and frame.orientation == 6
+    assert not frame.grayscale and meta_n and meta_n[0][0]
+
+    monkeypatch.undo()
+    python, meta_p, prof_p = _scan_png(rgb_path, monkeypatch)
+    _assert_same_scan(native, python, meta_n, meta_p, prof_n, prof_p)
+
+    gray_path = str(tmp_path / "gray.png")
+    Image.fromarray(np.arange(16 * 24, dtype=np.uint8).reshape(16, 24), "L").save(gray_path, format="PNG")
+    native_g, meta_n_g, prof_n_g = _scan_png(gray_path)
+    assert native_g is not None
+    gframe = native_g[0][0]
+    assert gframe.shape == (16, 24, 3) and gframe.dtype == np.uint8 and gframe.grayscale is True
+    python_g, meta_p_g, prof_p_g = _scan_png(gray_path, monkeypatch)
+    _assert_same_scan(native_g, python_g, meta_n_g, meta_p_g, prof_n_g, prof_p_g)
+
+
+def test_native_png_icc_16bit_and_tail_exif_parity(tmp_path, monkeypatch):
+    _native_module()
+    import cv2
+    profile = srgb_icc_profile()
+    rgb = np.arange(12 * 16 * 3, dtype=np.uint8).reshape(12, 16, 3)
+    icc_path = str(tmp_path / "icc.png")
+    Image.fromarray(rgb, "RGB").save(icc_path, format="PNG", icc_profile=profile)
+
+    monkeypatch.setattr(fhs, "_scan_png_header_python", lambda *a, **kw: pytest.fail("native PNG path not used"))
+    native, meta_n, prof_n = _scan_png(icc_path)
+    assert native is not None and prof_n == [profile]
+    monkeypatch.undo()
+    python, meta_p, prof_p = _scan_png(icc_path, monkeypatch)
+    _assert_same_scan(native, python, meta_n, meta_p, prof_n, prof_p)
+
+    rgb16_path = str(tmp_path / "rgb16.png")
+    assert cv2.imwrite(rgb16_path, np.full((10, 14, 3), 40000, np.uint16))
+    native16, meta_n16, prof_n16 = _scan_png(rgb16_path)
+    assert native16 is not None and native16[0][0].shape == (10, 14, 3)
+    assert native16[0][0].dtype == np.uint16
+    python16, meta_p16, prof_p16 = _scan_png(rgb16_path, monkeypatch)
+    _assert_same_scan(native16, python16, meta_n16, meta_p16, prof_n16, prof_p16)
+
+    tail_exif = Image.Exif()
+    tail_exif[271] = "OpenFocusTail"
+    tail_exif[274] = 8
+    pre = tmp_path / "pre.png"
+    Image.fromarray(rgb, "RGB").save(pre, format="PNG", exif=tail_exif.tobytes())
+    tail_path = tmp_path / "tail.png"
+    tail_path.write_bytes(_move_png_exif_to_tail(pre.read_bytes()))
+    native_t, meta_n_t, prof_n_t = _scan_png(str(tail_path))
+    assert native_t is not None and native_t[0][0].orientation == 8
+    python_t, meta_p_t, prof_p_t = _scan_png(str(tail_path), monkeypatch)
+    _assert_same_scan(native_t, python_t, meta_n_t, meta_p_t, prof_n_t, prof_p_t)
+
+
+def test_native_png_unsupported_and_malformed_fail_closed(tmp_path, monkeypatch):
+    _native_module()
+    rgba = tmp_path / "rgba.png"
+    palette = tmp_path / "palette.png"
+    rgb = tmp_path / "rgb.png"
+    Image.new("RGBA", (10, 8), (10, 20, 30, 128)).save(rgba, format="PNG")
+    Image.new("P", (10, 8), 0).save(palette, format="PNG", transparency=0)
+    Image.fromarray(np.zeros((10, 12, 3), dtype=np.uint8), "RGB").save(rgb, format="PNG")
+    raw = rgb.read_bytes()
+    malformed = tmp_path / "malformed.png"
+    malformed.write_bytes(b"not a png")
+    truncated = tmp_path / "truncated.png"
+    truncated.write_bytes(raw[:40])
+    bad_ihdr = tmp_path / "bad_ihdr.png"
+    patched = bytearray(raw)
+    patched[16:20] = struct.pack(">I", 0)
+    bad_ihdr.write_bytes(bytes(patched))
+
+    for path in (rgba, palette, malformed, truncated, bad_ihdr):
+        assert _scan_png(str(path))[0] is None
+        assert _scan_png(str(path), monkeypatch)[0] is None
+
+
+def test_native_dng_tiff_parity_and_dispatch(tmp_path, monkeypatch):
+    _native_module()
+    pixels = np.zeros((8, 12), dtype=np.uint16)
+    plain = str(tmp_path / "plain.tif")
+    dng = str(tmp_path / "dng.tif")
+    tifffile.imwrite(plain, pixels, metadata=None)
+    tifffile.imwrite(dng, pixels, metadata=None, extratags=[(50706, "B", 4, (1, 4, 0, 0), True)])
+
+    monkeypatch.setattr(fhs, "_fast_is_dng_tiff_python", lambda *a, **kw: pytest.fail("native DNG path not used"))
+    assert _scan_dng(plain) is False
+    assert _scan_dng(dng) is True
+    monkeypatch.undo()
+    assert _scan_dng(plain, monkeypatch) is False
+    assert _scan_dng(dng, monkeypatch) is True
+
+    big = str(tmp_path / "big.tif")
+    tifffile.imwrite(big, pixels, bigtiff=True, metadata=None)
+    assert _scan_dng(big) is None and _scan_dng(big, monkeypatch) is None
+
+    short = tmp_path / "short.tif"
+    short.write_bytes(b"II*\x00")
+    garbage = tmp_path / "garbage.tif"
+    garbage.write_bytes(b"not a tiff")
+    empty_ifd = tmp_path / "empty_ifd.tif"
+    empty_ifd.write_bytes(b"II*\x00\x08\x00\x00\x00\x00\x00")
+    for path in (short, garbage):
+        assert _scan_dng(str(path)) is False
+        assert _scan_dng(str(path), monkeypatch) is False
+    assert _scan_dng(str(empty_ifd)) is None
+    assert _scan_dng(str(empty_ifd), monkeypatch) is None
+    missing = str(tmp_path / "missing.tif")
+    assert _scan_dng(missing) is False and _scan_dng(missing, monkeypatch) is False
+
+
 def test_native_absent_keeps_python_header_scan_working(tmp_path, monkeypatch):
     rgb = np.arange(16 * 24 * 3, dtype=np.uint8).reshape(16, 24, 3)
     jpg = str(tmp_path / "fallback.jpg")
     Image.fromarray(rgb).save(jpg, format="JPEG", quality=90)
     tif = str(tmp_path / "fallback.tif")
     tifffile.imwrite(tif, rgb, photometric="rgb", metadata=None)
+    png = str(tmp_path / "fallback.png")
+    Image.fromarray(rgb, "RGB").save(png, format="PNG")
     monkeypatch.setattr(fhs, "_native_header_module", lambda: None)
     assert fhs.fast_scan_jpeg_header(jpg, 1.0, None, None, None) is not None
     assert fhs.fast_scan_tiff_header(tif, 1.0, None, None, None, None) is not None
+    assert fhs.fast_scan_png_header(png, 1.0, None, None, None) is not None
+    assert fhs.fast_is_dng_tiff(tif) is False
     assert sf.scan_source(jpg, header_only=True)[0].shape == (16, 24, 3)
     assert sf.scan_source(tif, header_only=True)[0].shape == (16, 24, 3)
+    assert sf.scan_source(png, header_only=True)[0].shape == (16, 24, 3)
