@@ -17,12 +17,6 @@ from utils.file_modes import apply_destination_mode
 from utils.image_utils import _serialize_export_exif, export_exif, to_display_uint8
 from utils.layered_tiff import protect_sources, source_paths
 
-try:
-    import imagecodecs as _imagecodecs
-    _IMAGECODECS_PACKBITS_ENCODE = getattr(_imagecodecs, "packbits_encode", None)
-except Exception:
-    _IMAGECODECS_PACKBITS_ENCODE = None
-
 _NATIVE_MODULE = None
 _NATIVE_MODULE_RESOLVED = False
 
@@ -150,8 +144,6 @@ def packbits_encode(data: bytes | bytearray | memoryview | np.ndarray) -> bytes:
         source = mv
     if (native := _native_packbits_encode()) is not None:
         return bytes(native(arr))
-    if _IMAGECODECS_PACKBITS_ENCODE is not None:
-        return _IMAGECODECS_PACKBITS_ENCODE(source)
     return _packbits_encode_numpy(source)
 
 def packbits_decode(data: bytes | bytearray | memoryview, expected_length: Optional[int] = None) -> bytes:

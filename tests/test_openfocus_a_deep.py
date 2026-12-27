@@ -225,3 +225,14 @@ def test_mapped_jpeg_warp_reclaims_source_cache_before_rejecting(monkeypatch, tm
         gc.collect()
     finally:
         SOURCE_CACHE.clear()
+
+
+@pytest.mark.parametrize("dtype", [np.uint8, np.uint16])
+def test_a_python_fallback_matches_native_kernels(dtype, monkeypatch):
+    rng = np.random.default_rng(733)
+    limit = 256 if dtype is np.uint8 else 65536
+    frames = [rng.integers(0, limit, (24, 28, 3), dtype=dtype) for _ in range(2)]
+    native = openfocus_a.openfocus_a_impl(frames, thread_count=1, use_gpu=False)
+    monkeypatch.setattr("core._native.load_native", lambda: None)
+    fallback = openfocus_a.openfocus_a_impl(frames, thread_count=1, use_gpu=False)
+    np.testing.assert_array_equal(fallback, native)

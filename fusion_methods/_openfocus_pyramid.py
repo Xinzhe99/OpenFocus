@@ -6,7 +6,6 @@ from fusion_methods._openfocus_execution import run_bands
 
 _EVEN = np.array([0.019027505, 0.318410337, 0.559359729, 0.103202470, 0], dtype=np.float32)
 _ODD = _EVEN[::-1].copy()
-_DOWN = np.array([0.125, 0.375, 0.375, 0.125], dtype=np.float32)
 _PYRAMID_BAND = 64
 _L0_NOISE_FLOOR = 0
 
@@ -15,7 +14,6 @@ _D0, _D1 = np.float32(0.125), np.float32(0.375)
 _E0, _E1, _E2, _E3 = np.float32(0.019027505), np.float32(0.318410337), np.float32(0.559359729), np.float32(0.103202470)
 _THREE, _ONE_HALF = np.float32(3), np.float32(1.5)
 _W_SCALE, _F65535, _INV257 = np.float32(21845), np.float32(65535), np.float32(1.0 / 257.0)
-_INV65535, _SOFT_EPS = np.float32(1.0 / 65535.0), np.float32(1e-4)
 _QUARTER = np.float32(0.25)
 
 
@@ -347,26 +345,6 @@ def _merge_rows(detail, weight, accumulator, best, first, start, stop, winner=No
             else:
                 for c in range(channels):
                     accumulator[y, x, c] = detail[y, x, c]
-
-
-def _merge_soft_rows(detail, weight, accumulator, wsum, first, start, stop):
-    width, channels = weight.shape[1], detail.shape[2]
-    for y in range(start, stop):
-        for x in range(width):
-            wn = np.float32(np.float32(weight[y, x]) * _INV65535 + _SOFT_EPS)
-            wn2 = np.float32(wn * wn)
-            w = np.float32(wn2 * wn2)
-            if first:
-                wsum[y, x] = w
-                for c in range(channels):
-                    accumulator[y, x, c] = detail[y, x, c]
-            else:
-                total = np.float32(wsum[y, x] + w)
-                wsum[y, x] = total
-                alpha = np.float32(w / total)
-                for c in range(channels):
-                    cur = accumulator[y, x, c]
-                    accumulator[y, x, c] = np.float32(cur + np.float32(np.float32(detail[y, x, c] - cur) * alpha))
 
 
 def _output_rows(source, output, is_u8, start, stop):

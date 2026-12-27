@@ -156,6 +156,35 @@ def test_packbits_decode_roundtrip_and_edge_cases():
     assert dst[:got].tobytes() == bytes([10, 20, 77, 77, 77])
 
 
+def test_packbits_fallback_without_native_matches_canonical_numpy_bytes(monkeypatch):
+    from core import _native
+
+    rng = np.random.default_rng(29)
+    raw_cases = (
+        b"\xaa" * 130,
+        b"\x01\x02" + b"\xbb" * 130,
+        bytes(range(256)) * 3,
+        rng.integers(0, 256, size=4096, dtype=np.uint8).tobytes(),
+    )
+    monkeypatch.setattr(psd_export, "_native_packbits_encode", lambda: None)
+    monkeypatch.setattr(psd_export, "_native_packbits_encode_rows", lambda: None)
+    for raw in raw_cases:
+        expected = psd_export._packbits_encode_numpy(raw)
+        assert psd_export.packbits_encode(raw) == expected
+        assert psd_export.packbits_decode(expected, expected_length=len(raw)) == raw
+
+    strip = np.stack([np.zeros(777, dtype=np.uint8), np.arange(777, dtype=np.uint8) & 0xFF,
+                      rng.integers(0, 256, size=777, dtype=np.uint8)])
+    rows = [psd_export._packbits_encode_numpy(row.tobytes()) for row in strip]
+    expected_counts = np.array([len(row) for row in rows], dtype=">u2").tobytes()
+    assert psd_export._encode_rle_strip(strip) == (expected_counts, b"".join(rows))
+
+    monkeypatch.setattr(_native, "load_native", lambda: None)
+    for raw in raw_cases:
+        encoded = psd_export._packbits_encode_numpy(raw)
+        assert psd_export.packbits_decode(encoded, expected_length=len(raw)) == raw
+
+
 @pytest.mark.parametrize("spec", [
     {"dtype": np.uint16, "byteorder": ">", "compression": None, "predictor": 1},
     {"dtype": np.uint8, "byteorder": "<", "compression": "packbits", "predictor": 1},
