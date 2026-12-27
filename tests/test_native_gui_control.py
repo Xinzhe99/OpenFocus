@@ -670,6 +670,70 @@ def test_native_gui_control_raster_stack_render_export_and_errors(tmp_path: Path
             call("project.open", path=str(target_project), force=True)
         assert "label" in target_exc.value.message.lower()
 
+        # Watermark custom position + font family project compatibility with
+        # Python utils.watermark and fail-closed project guard.
+        from utils.watermark import normalize_config
+        watermark_root = json.loads(json.dumps(saved_root))
+        watermark = watermark_root["settings"]["watermark"]
+        watermark_style_keys = {
+            "text", "font_family", "size_percent", "opacity", "color", "angle",
+            "density", "copyright_enabled", "copyright_position", "mode",
+            "position", "custom_x", "custom_y",
+        }
+        watermark_style = {
+            key: value for key, value in watermark.items() if key in watermark_style_keys
+        }
+        watermark_style.update({
+            "text": "Custom Watermark",
+            "font_family": "DejaVu Sans",
+            "position": "custom",
+            "custom_x": 0.25,
+            "custom_y": 0.40,
+        })
+        watermark.update(watermark_style)
+        watermark.update({"enabled": True, "targets": ["output"], "output": watermark_style})
+        parsed_watermark = normalize_config(watermark_style)
+        assert parsed_watermark.font_family == "DejaVu Sans"
+        assert parsed_watermark.position == "custom"
+        assert parsed_watermark.custom_x == pytest.approx(0.25)
+        assert parsed_watermark.custom_y == pytest.approx(0.40)
+        watermark_project = tmp_path / "raster_watermark_custom.ofproj"
+        watermark_project.write_text(json.dumps(watermark_root), encoding="utf-8")
+        project_ok, project_error, _ = validate_project(str(watermark_project))
+        assert project_ok, project_error
+        assert call("project.open", path=str(watermark_project), force=True)["loading"] is True
+        assert render_to_done()["shape"] == [64, 48, 3]
+        watermark_path = tmp_path / "raster_watermark_custom.png"
+        assert call("output.export", index=0, path=str(watermark_path))["written"] is True
+        with Image.open(watermark_path) as watermark_image:
+            with Image.open(exported_path) as baseline_image:
+                assert np.any(np.asarray(watermark_image) != np.asarray(baseline_image))
+        saved_watermark_project = tmp_path / "raster_watermark_saved.ofproj"
+        assert call("project.save", path=str(saved_watermark_project))["saved"] is True
+        saved_style = json.loads(saved_watermark_project.read_text(encoding="utf-8"))[
+            "settings"]["watermark"]["output"]
+        assert saved_style["font_family"] == "DejaVu Sans"
+        assert saved_style["position"] == "custom"
+        assert saved_style["custom_x"] == pytest.approx(0.25)
+        assert saved_style["custom_y"] == pytest.approx(0.40)
+        assert normalize_config(saved_style).font_family == "DejaVu Sans"
+        invalid_watermark_root = json.loads(json.dumps(watermark_root))
+        invalid_watermark_root["settings"]["watermark"]["output"]["custom_x"] = 1.5
+        invalid_watermark_project = tmp_path / "raster_watermark_invalid.ofproj"
+        invalid_watermark_project.write_text(json.dumps(invalid_watermark_root), encoding="utf-8")
+        with pytest.raises(ControlError) as invalid_watermark_exc:
+            call("project.open", path=str(invalid_watermark_project), force=True)
+        assert invalid_watermark_exc.value.message
+        assert call("stack.frames")["count"] == 3
+        unknown_watermark_root = json.loads(json.dumps(watermark_root))
+        unknown_watermark_root["settings"]["watermark"]["output"]["unknown_field"] = True
+        unknown_watermark_project = tmp_path / "raster_watermark_unknown.ofproj"
+        unknown_watermark_project.write_text(json.dumps(unknown_watermark_root), encoding="utf-8")
+        with pytest.raises(ControlError) as unknown_watermark_exc:
+            call("project.open", path=str(unknown_watermark_project), force=True)
+        assert unknown_watermark_exc.value.message
+        assert call("stack.frames")["count"] == 3
+
         # Missing and unsupported/malformed raster projects fail closed clearly.
         missing_root = json.loads(json.dumps(saved_root))
         missing_root["sources"][0] = "raster_stack/missing.png"

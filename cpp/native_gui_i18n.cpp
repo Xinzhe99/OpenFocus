@@ -99,6 +99,16 @@ const QHash<QString, QString>& translations() {
         add("Top Right", "右上");
         add("Top Left", "左上");
         add("Center", "居中");
+        add("Custom", "自定义");
+        add("Custom X", "自定义 X");
+        add("Custom Y", "自定义 Y");
+        add("Qt default", "Qt 默认");
+        add("Optional font family; empty uses the Qt default font with fallback.",
+            "可选字体族；留空则使用 Qt 默认字体及其回退。");
+        add("Custom single-mode horizontal position: 0 is left, 1 is right.",
+            "自定义单模式水平位置：0 为最左，1 为最右。");
+        add("Custom single-mode vertical position: 0 is top, 1 is bottom.",
+            "自定义单模式垂直位置：0 为最上，1 为最下。");
         add("Identity — no watermark overlay", "恒等 — 无水印叠加");
         add("Preview active — overlay applies to exports", "预览已启用 — 叠加将应用于导出");
         add("Enter watermark text to enable overlay.", "请输入水印文本以启用叠加。");

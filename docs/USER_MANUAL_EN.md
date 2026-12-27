@@ -2158,9 +2158,14 @@ settings.
 Native text watermarks keep the legacy single-position mode by default and
 add an incremental **Tiled** mode with rotation angle −60..60° and
 sparse/standard/dense density, modeled on the Python watermark layout. Single
-mode with default angle 0 keeps existing bytes and legacy QSettings defaults;
-font families, custom positions, EXIF macros, copyright prefix/suffix, and
-source/registered scopes remain unsupported and are rejected fail-closed.
+mode also supports **Custom** position with normalized X/Y coordinates
+(0–1, default 0.95) that place the stamp at `custom_x * (width - stamp_w)`
+and `custom_y * (height - stamp_h)`, plus an optional **Font family** field
+(empty uses the Qt default font; missing families fall back through Qt).
+Single mode with default angle 0 and empty font family keeps existing bytes
+and legacy QSettings defaults. EXIF macros, copyright prefix/suffix, and
+source/registered scopes remain unsupported and are rejected fail-closed,
+including out-of-range custom coordinates and unknown project fields.
 Native TIFF exports carry output microscopy calibration when a positive plausible
 value (1e-4..1e3 µm/px) is known: an enabled or disabled scale-bar calibration
 (manual or filled by **From metadata**) takes precedence, otherwise the first
