@@ -70,6 +70,8 @@ constexpr int kMaxFindVisited = 20000;
 constexpr int kMaxFindMatches = 256;
 constexpr int kMaxPathSearchDepth = 64;
 constexpr int kMaxPathSearchVisited = 4096;
+constexpr int kMaxWidgetPathChars = 4096;
+constexpr int kMaxWidgetPathSegments = 64;
 const QString kSchema = QStringLiteral("openfocus/control/1");
 const QStringList kCommands = {
     QStringLiteral("ping"), QStringLiteral("app.info"), QStringLiteral("app.state"),
@@ -100,7 +102,7 @@ const QStringList kSupported = {
     QStringLiteral("batch.state"), QStringLiteral("batch.cancel"),
     QStringLiteral("dialog.list"), QStringLiteral("dialog.close"),
     QStringLiteral("ui.actions"), QStringLiteral("ui.trigger"), QStringLiteral("ui.tree"),
-    QStringLiteral("ui.find"), QStringLiteral("ui.context"),
+    QStringLiteral("ui.find"), QStringLiteral("ui.context"), QStringLiteral("ui.click"),
 };
 
 QString expand_home(QString path) {
@@ -1173,6 +1175,121 @@ ControlCommandResult window_failure(const QString& code, const QString& message)
     return result;
 }
 
+QWidget* resolve_widget_path(QObject* window, const QString& path, QString* code,
+                             QString* message) {
+    if (path.size() > kMaxWidgetPathChars) {
+        *code = QStringLiteral("invalid_argument");
+        *message = QStringLiteral("path is too long (max %1 characters)").arg(kMaxWidgetPathChars);
+        return nullptr;
+    }
+    const QStringList segments = path.split(QLatin1Char('/'));
+    if (segments.size() > kMaxWidgetPathSegments) {
+        *code = QStringLiteral("invalid_argument");
+        *message = QStringLiteral("path has too many segments (max %1)").arg(kMaxWidgetPathSegments);
+        return nullptr;
+    }
+    for (const QString& segment : segments) {
+        if (segment.isEmpty()) {
+            *code = QStringLiteral("invalid_argument");
+            *message = QStringLiteral("path contains an empty segment");
+            return nullptr;
+        }
+    }
+    const QList<WidgetRoot> roots = widget_roots(window);
+    QWidget* current = widget_root_named(roots, segments.first());
+    if (!current) {
+        *code = QStringLiteral("not_found");
+        *message = QStringLiteral("Unknown window: ") + segments.first();
+        return nullptr;
+    }
+    for (int index = 1; index < segments.size(); ++index) {
+        QWidget* next = nullptr;
+        for (const WidgetChild& child : widget_children(current)) {
+            if (child.segment == segments.at(index)) {
+                next = child.widget;
+                break;
+            }
+        }
+        if (!next) {
+            *code = QStringLiteral("not_found");
+            *message = QStringLiteral("Unknown widget path: ") + path;
+            return nullptr;
+        }
+        current = next;
+    }
+    return current;
+}
+
+ControlCommandResult click_widget_command(QObject* window, const QJsonObject& args) {
+    QString path;
+    bool pathPresent = false;
+    QString key;
+    bool keyPresent = false;
+    QString parseError;
+    if (!read_optional_widget_string(args, QStringLiteral("path"), &path, &pathPresent, &parseError)
+        || !read_optional_widget_string(args, QStringLiteral("key"), &key, &keyPresent, &parseError)) {
+        return window_failure(QStringLiteral("invalid_argument"), parseError);
+    }
+    if (pathPresent == keyPresent) {
+        return window_failure(QStringLiteral("invalid_argument"),
+                              pathPresent ? QStringLiteral("Provide either path or key, not both")
+                                          : QStringLiteral("path or key is required"));
+    }
+    const QJsonValue asyncValue = args.value(QStringLiteral("async"));
+    if (!asyncValue.isUndefined() && !asyncValue.isNull()) {
+        if (!asyncValue.isBool()) {
+            return window_failure(QStringLiteral("invalid_argument"),
+                                  QStringLiteral("async must be a boolean"));
+        }
+        if (!asyncValue.toBool()) {
+            return window_failure(
+                QStringLiteral("invalid_argument"),
+                QStringLiteral("Native ui.click always schedules; omit async or pass true"));
+        }
+    }
+    if (keyPresent) {
+        QAction* action = menu_action_for_key(window, key);
+        if (!action) {
+            return window_failure(QStringLiteral("not_found"), QStringLiteral("Unknown action: ") + key);
+        }
+        if (!action->isEnabled()) {
+            return window_failure(QStringLiteral("busy"), QStringLiteral("Action is disabled: ") + key);
+        }
+        QPointer<QAction> guard(action);
+        QTimer::singleShot(100, action, [guard]() {
+            if (guard && guard->isEnabled()) guard->trigger();
+        });
+        ControlCommandResult result;
+        result.result = QJsonObject{{QStringLiteral("scheduled"), true}};
+        return result;
+    }
+    QString code;
+    QString message;
+    QWidget* widget = resolve_widget_path(window, path, &code, &message);
+    if (!widget) return window_failure(code, message);
+    auto* button = qobject_cast<QAbstractButton*>(widget);
+    if (!button) {
+        return window_failure(
+            QStringLiteral("invalid_argument"),
+            QStringLiteral("Cannot click %1; only QAbstractButton widgets are supported")
+                .arg(top_level_class_name(widget)));
+    }
+    if (!widget->isEnabled()) {
+        return window_failure(QStringLiteral("busy"), QStringLiteral("Widget is disabled: ") + path);
+    }
+    if (!widget->isVisible()) {
+        return window_failure(QStringLiteral("invalid_argument"),
+                              QStringLiteral("Widget is not visible: ") + path);
+    }
+    QPointer<QAbstractButton> guard(button);
+    QTimer::singleShot(100, button, [guard]() {
+        if (guard && guard->isEnabled() && guard->isVisible()) guard->click();
+    });
+    ControlCommandResult result;
+    result.result = QJsonObject{{QStringLiteral("scheduled"), true}};
+    return result;
+}
+
 ControlCommandResult close_visible_window(QObject* window, const QJsonObject& args) {
     bool indexPresent = false;
     int index = 0;
@@ -1490,6 +1607,13 @@ struct ControlServer::Impl {
                 if (guard && guard->isEnabled()) guard->trigger();
             });
             result = QJsonObject{{QStringLiteral("scheduled"), true}};
+        } else if (command == QStringLiteral("ui.click")) {
+            const ControlCommandResult clickResult = click_widget_command(window, args);
+            if (!clickResult.ok) {
+                return error_response(id, clickResult.errorCode, clickResult.errorMessage,
+                                      clickResult.errorHint);
+            }
+            result = clickResult.result;
         } else if (command == QStringLiteral("ui.tree")) {
             QString windowName;
             bool windowPresent = false;

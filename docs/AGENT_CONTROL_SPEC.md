@@ -105,7 +105,7 @@ write/workflow subset `stack.load`, `stack.clear`, `stack.include`,
 `render.cancel`, `render.result`, `output.select`, `output.display`,
 `output.export`, `output.delete`, `project.save`, `project.open`,
 `batch.cancel`, `dialog.list`, `dialog.close`, `ui.actions`, `ui.trigger`,
-`ui.tree`, `ui.find`, and `ui.context`. `app.info.control.commands` lists only
+`ui.tree`, `ui.find`, `ui.context`, and `ui.click`. `app.info.control.commands` lists only
 those supported commands. Native status values map the loaded stack, excluded
 frames, selected method/alignment, session render progress/state, retained
 fused outputs, and batch activity; `output.list` reports the bounded native
@@ -208,10 +208,22 @@ bound is reached. `ui.context` reports `level` (`main`, `dialog`, `popup`, or
 `modal`), `active` (`root`, `path`, `title`, `class`), `focus` (`path`,
 `class`, `object_name`/`objectName`, `control_id`/`controlId`, `text`),
 `roots`, `dialogs`, `view`, `stack`, and `render`, so an agent can see whether
-input is aimed at the main window, a dialog, or a modal box. Video, scaled,
+input is aimed at the main window, a dialog, or a modal box. Native `ui.click`
+accepts either a non-empty `path` (a current `ui.tree`/`ui.find` widget path) or
+a non-empty `key` (a `ui.actions` menu key), never both, and optional boolean
+`async` that must be omitted or `true` because the native implementation always
+queues the click. It resolves paths through the current roots with a 4096
+character/64-segment bound, accepts only enabled and visible
+`QAbstractButton` widgets (`QPushButton`, `QToolButton`, `QCheckBox`,
+`QRadioButton`) or enabled menu actions, schedules the click or
+`action->trigger()` after 100 ms via `QTimer::singleShot` with a `QPointer`
+lifetime guard, and returns `{scheduled:true}` before the slot runs. Malformed
+or oversized paths, unsupported widget classes, hidden widgets, and `async:false`
+fail with `invalid_argument`; unknown paths/keys fail with `not_found`; disabled
+widgets/actions fail with `busy`. Video, scaled,
 appended, or linear-RAW loads, alignment parameters, and the remaining dialog/ui
 write and input automation (`dialog.open`, `dialog.accept`, `dialog.reject`,
-`dialog.file`, `dialog.color`, `ui.click`, `ui.set`, `ui.grab`, `ui.focus`,
+`dialog.file`, `dialog.color`, `ui.set`, `ui.grab`, `ui.focus`,
 `ui.mouse`, `ui.key`, `ui.type`, and `ui.menu`) remain unsupported or rejected;
 commands outside the protocol return `not_found`.
 `openfocus gui --native-gui --control` and `--socket NAME` wait for discovery
