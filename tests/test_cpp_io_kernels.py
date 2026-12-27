@@ -249,6 +249,41 @@ def test_layered_psd_bytes_match_canonical_numpy_encoder(monkeypatch):
     assert native_bytes.startswith(b"8BPS\x00\x01")
 
 
+def test_layered_psd_gray_layers_reuse_gray_plane(monkeypatch):
+    """Grayscale composites/layers expand to three channel views over one plane, byte-identically."""
+    rng = np.random.default_rng(2718)
+    h, w = 59, 71
+    comp_gray = np.ascontiguousarray(rng.integers(0, 256, (h, w), dtype=np.uint8))
+    layer_grays = [np.ascontiguousarray(rng.integers(0, 256, (h, w), dtype=np.uint8))
+                   for _ in range(2)]
+    mask = np.where(np.arange(w)[None, :] < w // 2, 255, 0).astype(np.uint8)
+
+    comp_rgb, comp_alpha = psd_export._to_color_uint8(comp_gray, rgb=True)
+    assert comp_rgb.shape == (h, w, 3) and comp_alpha is None
+    assert np.shares_memory(comp_rgb, comp_gray)
+    assert np.shares_memory(comp_rgb[..., 0], comp_rgb[..., 2])
+    layers = []
+    for i, gray in enumerate(layer_grays):
+        rgb, alpha = psd_export._to_color_uint8(gray, rgb=True)
+        assert np.shares_memory(rgb, gray)
+        layers.append(psd_export.PsdLayerSpec(
+            name=f"Gray {i}", rgb=rgb, visible=(i == 0),
+            alpha=alpha, user_mask=mask if i == 0 else None))
+
+    native_bytes = psd_export.write_psd_bytes(comp_rgb, layers, icc_profile=b"profile")
+    ref_layers = [psd_export.PsdLayerSpec(
+        name=spec.name, rgb=np.repeat(gray[..., None], 3, axis=2), visible=spec.visible,
+        alpha=spec.alpha, user_mask=spec.user_mask)
+        for spec, gray in zip(layers, layer_grays)]
+    ref_bytes = psd_export.write_psd_bytes(
+        np.repeat(comp_gray[..., None], 3, axis=2), ref_layers, icc_profile=b"profile")
+    assert native_bytes == ref_bytes
+
+    monkeypatch.setattr(psd_export, "_native_packbits_encode", lambda: None)
+    monkeypatch.setattr(psd_export, "_native_packbits_encode_rows", lambda: None)
+    assert psd_export.write_psd_bytes(comp_rgb, layers, icc_profile=b"profile") == ref_bytes
+
+
 @pytest.mark.parametrize("spec", [
     {"dtype": np.uint16, "byteorder": ">", "compression": None, "predictor": 1},
     {"dtype": np.uint8, "byteorder": "<", "compression": "packbits", "predictor": 1},
