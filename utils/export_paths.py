@@ -4,7 +4,6 @@ import re
 import errno
 import tempfile
 
-from utils.file_modes import apply_default_mode
 from utils.logging_setup import get_logger
 
 
@@ -69,6 +68,7 @@ def publish_unique(path, writer, *, start=2, should_cancel=None, preserve_writer
         if should_cancel and should_cancel():
             raise InterruptedError('Export cancelled')
         if not preserve_writer_permissions:
+            from utils.file_modes import apply_default_mode
             apply_default_mode(staging, path)
         number, candidate = start, path
         while True:

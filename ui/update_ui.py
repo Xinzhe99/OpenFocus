@@ -22,7 +22,6 @@ from ui._main_hooks import (
 )
 from ui._qt_builders import make_button, make_hbox, make_vbox
 from ui.window_shutdown import _WORKER_DICT_ATTRS
-from utils import recovery
 from utils.logging_setup import get_logger
 from utils.settings_store import get_settings
 
@@ -270,6 +269,7 @@ class UpdateUIMixin:
         if getattr(self, "_project_dirty", False) and not self._confirm_discard_project_changes(
                 "msg_discard_unsaved_project_quit"):
             return False
+        from utils import recovery
         try:
             self.persist_settings()
             ok = recovery.write_snapshot(self)

@@ -115,16 +115,30 @@ def _is_project_root(base_path: str) -> bool:
     return os.path.exists(os.path.join(base_path, "README.md"))
 
 
+_RESOURCE_BASE_CACHE: tuple[tuple[bool, str | None, str], str] | None = None
+
+
+def _resource_base() -> str:
+    """Resolve the resource root once per process/configuration."""
+    global _RESOURCE_BASE_CACHE
+    frozen = bool(getattr(sys, "frozen", False))
+    meipass = getattr(sys, "_MEIPASS", None)
+    if frozen and meipass is not None:
+        return str(meipass)
+    key = (frozen, meipass if isinstance(meipass, str) else None, __file__)
+    if _RESOURCE_BASE_CACHE is not None and _RESOURCE_BASE_CACHE[0] == key:
+        return _RESOURCE_BASE_CACHE[1]
+    original_base = base_path = os.path.dirname(os.path.abspath(__file__))
+    while not _is_project_root(base_path):
+        parent = os.path.dirname(base_path)
+        if parent == base_path:
+            base_path = original_base
+            break
+        base_path = parent
+    _RESOURCE_BASE_CACHE = (key, base_path)
+    return base_path
+
+
 def resource_path(*relative_parts: str) -> str:
     """Get the absolute path for resources, compatible with PyInstaller."""
-    if getattr(sys, "frozen", False) and hasattr(sys, "_MEIPASS"):
-        base_path = str(getattr(sys, "_MEIPASS"))
-    else:
-        original_base = base_path = os.path.dirname(os.path.abspath(__file__))
-        while not _is_project_root(base_path):
-            parent = os.path.dirname(base_path)
-            if parent == base_path:
-                base_path = original_base
-                break
-            base_path = parent
-    return os.path.normpath(os.path.join(base_path, *relative_parts))
+    return os.path.normpath(os.path.join(_resource_base(), *relative_parts))

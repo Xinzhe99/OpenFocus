@@ -10,7 +10,6 @@ from collections import deque
 from functools import lru_cache
 from typing import Iterable, Optional
 
-from utils.file_modes import atomic_temp_write
 from utils.logging_setup import get_logger
 
 class _Deferred:  # module stand-in importing its module on first attribute use
@@ -1088,6 +1087,7 @@ def _write_streamed_tiff(path, image, should_cancel=None, exif=None, icc_profile
         return True
 
     from core.registration import RegistrationCancelled
+    from utils.file_modes import atomic_temp_write
     try:
         return atomic_temp_write(path, write_pages, prefix='tmp', suffix='.tif', mode='w+b',
                                  should_cancel=should_cancel, cancel_error=RegistrationCancelled)
@@ -1412,6 +1412,7 @@ def imwrite_auto(
             _export_guards.resave_webp_metadata(part, image, encoded_exif, profile)
         return True
 
+    from utils.file_modes import atomic_temp_write
     try:
         return atomic_temp_write(path, write_image, prefix='tmp', suffix=ext,
                                  should_cancel=should_cancel, cancel_error=RegistrationCancelled)

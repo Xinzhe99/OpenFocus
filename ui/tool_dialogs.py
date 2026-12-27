@@ -20,8 +20,6 @@ from ui._main_hooks import (
     show_warning_box,
 )
 from ui.algorithm_combo import desktop_alignment_lock_reason
-from utils import recovery
-from ui.file_dialogs import FileDialog
 from utils.logging_setup import get_logger
 from utils.settings_store import get_last_dialog_dir, set_last_dialog_dir
 
@@ -54,7 +52,7 @@ class ToolDialogsMixin:
 
     def remove_watermark(self, where: str) -> None:
         """Clear one watermark scope, leaving the other scopes intact."""
-        from utils import watermark
+        from utils import recovery, watermark
         previous = self._capture_watermark_state()
         item = getattr(self, "output_list", None)
         selected = (self.output_manager.record_for_item(item.currentItem())
@@ -203,6 +201,7 @@ class ToolDialogsMixin:
 
         show_message_box(self, trans.t("standalone_retouch_action"),
                          trans.t("standalone_retouch_intro"), "", QMessageBox.Icon.Information)
+        from ui.file_dialogs import FileDialog
         image_filter = "PNG / TIFF / JPEG / BMP (*.png *.tif *.tiff *.jpg *.jpeg *.bmp)"
         result_path, _ = FileDialog.getOpenFileName(
             self, trans.t("standalone_retouch_result"), get_last_dialog_dir(), image_filter)
@@ -276,6 +275,7 @@ class ToolDialogsMixin:
         from utils.feature_telemetry import is_feature_telemetry_enabled, profile_stack_inputs
         profile = (profile_stack_inputs(frames=[image] if image is not None else ())
                    if is_feature_telemetry_enabled() else {})
+        from utils import recovery
         try:
             self.output_manager.add_retouched_output(base_record, image)
             self.statusBar().showMessage(f"{trans.t('retouch_applied')} · {trans.t('retouch_unexported')}", 8000)

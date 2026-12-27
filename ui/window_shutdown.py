@@ -15,7 +15,6 @@ from ui._main_hooks import (
     peek_lazy_attr,
     save_window_layout,
 )
-from utils import recovery
 from utils.logging_setup import get_logger
 
 _ACTIVE_DIALOG_SPECS = (
@@ -405,6 +404,7 @@ class WindowShutdownMixin:
         except Exception:
             get_logger(__name__).exception("Unable to persist settings during shutdown")
 
+        from utils import recovery
         if getattr(self, "raw_images", None) and getattr(self, "restore_last_stack", False):
             recovery.write_snapshot(self)
         for attr in ("roi_alignment_worker", "_aligned_preview_worker"):
