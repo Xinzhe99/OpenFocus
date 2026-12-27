@@ -201,7 +201,15 @@ bool is_tiff_extension(const std::filesystem::path& p) {
     return ext == ".tif" || ext == ".tiff";
 }
 
-std::vector<std::string> expand_input_paths(const std::vector<std::string>& raw_inputs) {
+std::vector<std::string> expand_input_paths(const std::vector<std::string>& raw_inputs,
+                                            size_t max_files = 0) {
+    auto too_many = [&]() {
+        throw std::runtime_error(
+            "input expands to more than " + std::to_string(max_files) + " files");
+    };
+    if (max_files > 0u && raw_inputs.size() > max_files) {
+        too_many();
+    }
     std::vector<std::string> expanded;
     expanded.reserve(raw_inputs.size());
     for (const std::string& arg : raw_inputs) {
@@ -226,6 +234,9 @@ std::vector<std::string> expand_input_paths(const std::vector<std::string>& raw_
                 if (!is_tiff_extension(ep)) {
                     continue;
                 }
+                if (max_files > 0u && expanded.size() + entries.size() >= max_files) {
+                    too_many();
+                }
                 entries.emplace_back(fname, ep.u8string());
             }
             if (entries.empty()) {
@@ -242,6 +253,9 @@ std::vector<std::string> expand_input_paths(const std::vector<std::string>& raw_
                 expanded.push_back(std::move(item.second));
             }
         } else {
+            if (max_files > 0u && expanded.size() >= max_files) {
+                too_many();
+            }
             expanded.push_back(arg);
         }
     }
@@ -295,6 +309,111 @@ int resolve_threads(int requested, std::string_view method = {}, int64_t pixels 
         return available;
     }
     return std::min(available, openfocus::kMaxAutoPoolThreads);
+}
+
+constexpr size_t kMaxInspectFiles = 65536u;
+
+bool argv_wants_json(const std::vector<std::string>& args) noexcept {
+    for (const std::string& arg : args) {
+        if (arg == "--") {
+            break;
+        }
+        if (arg == "--json") {
+            return true;
+        }
+    }
+    return false;
+}
+
+void emit_cli_json_error(const std::string& command, int exit_code,
+                         const std::string& code, const std::string& message) {
+    std::cout << "{\"schema\":\"openfocus/error/1\",\"ok\":false,\"exit_code\":"
+              << exit_code << ",\"error\":{\"code\":\"" << json_escape(code)
+              << "\",\"message\":\"" << json_escape(message) << "\"},\"command\":\""
+              << json_escape(command) << "\"}\n";
+}
+
+const char* simd_name() noexcept {
+    return openfocus::simd::use_avx512() ? "AVX-512"
+        : openfocus::simd::use_avx2() ? "AVX2"
+        : openfocus::simd::use_neon() ? "NEON"
+        : "Scalar";
+}
+
+const char* platform_name() noexcept {
+#if defined(_WIN32)
+    return "windows";
+#elif defined(__APPLE__)
+    return "macos";
+#elif defined(__linux__)
+    return "linux";
+#else
+    return "unknown";
+#endif
+}
+
+const char* machine_name() noexcept {
+#if defined(_M_X64) || defined(__x86_64__)
+    return "x86_64";
+#elif defined(_M_ARM64) || defined(__aarch64__)
+    return "arm64";
+#else
+    return "unknown";
+#endif
+}
+
+std::string tiff_dtype_name(const openfocus::native_cli::TiffImageInfo& info) {
+    const char* prefix = info.sample_format == 2u ? "int"
+        : info.sample_format == 3u ? "float"
+        : "uint";
+    return std::string(prefix) + std::to_string(info.bits_per_sample);
+}
+
+struct RamSnapshot {
+    uint64_t total_bytes = 0;
+    uint64_t available_bytes = 0;
+};
+
+RamSnapshot query_ram() noexcept {
+    RamSnapshot ram{};
+#if defined(_WIN32)
+    MEMORYSTATUSEX status{};
+    status.dwLength = sizeof(status);
+    if (GlobalMemoryStatusEx(&status)) {
+        ram.total_bytes = status.ullTotalPhys;
+        ram.available_bytes = status.ullAvailPhys;
+    }
+#elif defined(__linux__)
+    std::ifstream meminfo("/proc/meminfo");
+    std::string line;
+    uint64_t total_kib = 0;
+    uint64_t available_kib = 0;
+    while (std::getline(meminfo, line)) {
+        auto read_kib = [&](const char* key, uint64_t& out) {
+            const size_t key_len = std::strlen(key);
+            if (line.compare(0u, key_len, key) == 0) {
+                std::istringstream iss(line.substr(key_len));
+                iss >> out;
+                return true;
+            }
+            return false;
+        };
+        if (read_kib("MemTotal:", total_kib)) {
+            continue;
+        }
+        if (read_kib("MemAvailable:", available_kib)) {
+            continue;
+        }
+        if (total_kib > 0u && available_kib > 0u) {
+            break;
+        }
+    }
+    if (total_kib > 0u) {
+        ram.total_bytes = total_kib * 1024u;
+        ram.available_bytes = available_kib * 1024u;
+    }
+#endif
+    return ram;
 }
 
 struct RingPlan {
@@ -765,6 +884,8 @@ void print_help() {
         << "  openfocus-native --version | --help\n"
         << "  openfocus-native devices [--json]\n"
         << "  openfocus-native info [--json] <file.tif|dir> [file2.tif ...]\n"
+        << "  openfocus-native inspect [--json] <file.tif|dir> [file2.tif ...]\n"
+        << "  openfocus-native doctor [--json]\n"
         << "  openfocus-native fuse [options] --output <out.tif> <frame1.tif ... | dir>\n\n"
         << "Fuse options:\n"
         << "  -m, --method <a|b|c>             Fusion method: a (OpenFocus A), b (OpenFocus B), c (OpenFocus C)\n"
@@ -890,6 +1011,319 @@ int run_info(const std::vector<std::string>& args) {
         }
     }
     return kExitOk;
+}
+
+int run_inspect(const std::vector<std::string>& args) {
+    bool json_mode = argv_wants_json(args);
+    bool end_of_opts = false;
+    std::vector<std::string> raw_inputs;
+    auto fail_usage = [&](const std::string& message) {
+        if (json_mode) {
+            emit_cli_json_error("inspect", kExitUsage, "usage_error", message);
+        } else {
+            std::cerr << "error: " << message << "\n";
+        }
+        return kExitUsage;
+    };
+    for (const std::string& arg : args) {
+        if (!end_of_opts && arg == "--") {
+            end_of_opts = true;
+            continue;
+        }
+        if (!end_of_opts && (arg == "-h" || arg == "--help")) {
+            std::cout << "Usage: openfocus-native inspect [--json] <file.tif|dir> [file2.tif ...]\n";
+            return kExitOk;
+        }
+        if (!end_of_opts && arg == "--json") {
+            json_mode = true;
+            continue;
+        }
+        if (!end_of_opts && !arg.empty() && arg[0] == '-') {
+            return fail_usage("unknown option for inspect: " + arg);
+        }
+        raw_inputs.push_back(arg);
+    }
+    if (raw_inputs.empty()) {
+        return fail_usage("inspect requires at least one TIFF file or directory path");
+    }
+
+    try {
+        std::error_code ec;
+        const bool single_dir = raw_inputs.size() == 1u
+            && std::filesystem::is_directory(std::filesystem::u8path(raw_inputs[0]), ec) && !ec;
+        const std::string input_kind = single_dir ? "folder" : "files";
+        const std::string frame_order = single_dir ? "name" : "explicit";
+        const std::vector<std::string> files = expand_input_paths(raw_inputs, kMaxInspectFiles);
+
+        std::vector<std::pair<uint32_t, uint32_t>> sizes;
+        std::vector<std::string> dtypes;
+        std::vector<uint16_t> channels;
+        sizes.reserve(files.size());
+        dtypes.reserve(files.size());
+        channels.reserve(files.size());
+        size_t streamable_count = 0u;
+        size_t multi_page_count = 0u;
+        openfocus::native_cli::TiffImageInfo first{};
+        for (size_t i = 0u; i < files.size(); ++i) {
+            const auto info = openfocus::native_cli::inspect_tiff(files[i]);
+            if (i == 0u) {
+                first = info;
+            }
+            sizes.emplace_back(info.height, info.width);
+            dtypes.push_back(tiff_dtype_name(info));
+            channels.push_back(info.samples_per_pixel);
+            if (info.multi_page) {
+                ++multi_page_count;
+            }
+            if (openfocus::native_cli::is_streamable_tiff(info)) {
+                ++streamable_count;
+            }
+        }
+
+        auto sort_unique = [](auto& values) {
+            std::sort(values.begin(), values.end());
+            values.erase(std::unique(values.begin(), values.end()), values.end());
+        };
+        sort_unique(sizes);
+        sort_unique(dtypes);
+        sort_unique(channels);
+        const bool uniform_size = sizes.size() == 1u;
+        const bool has_alpha = std::find(channels.begin(), channels.end(), uint16_t{4})
+            != channels.end();
+        const std::string dtype = tiff_dtype_name(first);
+
+        std::vector<std::string> notes;
+        if (!uniform_size) {
+            notes.emplace_back(
+                "Mixed frame dimensions detected; openfocus-native fuse requires uniform frame dimensions.");
+        }
+        if (streamable_count < files.size()) {
+            notes.emplace_back(
+                std::to_string(files.size() - streamable_count)
+                + " file(s) are not directly streamable by openfocus-native fuse; run info for per-file reasons.");
+        }
+
+        if (json_mode) {
+            std::cout << "{\"schema\":\"openfocus-native/inspect/1\",\"ok\":true,"
+                      << "\"input_kind\":\"" << input_kind << "\","
+                      << "\"inputs\":[";
+            for (size_t i = 0u; i < raw_inputs.size(); ++i) {
+                if (i > 0u) {
+                    std::cout << ",";
+                }
+                std::cout << "\"" << json_escape(raw_inputs[i]) << "\"";
+            }
+            std::cout << "],"
+                      << "\"file_count\":" << files.size() << ","
+                      << "\"frame_count\":" << files.size() << ","
+                      << "\"frame_order\":\"" << frame_order << "\","
+                      << "\"width\":" << first.width << ","
+                      << "\"height\":" << first.height << ","
+                      << "\"uniform_size\":" << (uniform_size ? "true" : "false") << ","
+                      << "\"unique_sizes\":[";
+            for (size_t i = 0u; i < sizes.size(); ++i) {
+                if (i > 0u) {
+                    std::cout << ",";
+                }
+                std::cout << "{\"height\":" << sizes[i].first
+                          << ",\"width\":" << sizes[i].second << "}";
+            }
+            std::cout << "],"
+                      << "\"dtype\":\"" << dtype << "\","
+                      << "\"dtypes\":[";
+            for (size_t i = 0u; i < dtypes.size(); ++i) {
+                if (i > 0u) {
+                    std::cout << ",";
+                }
+                std::cout << "\"" << json_escape(dtypes[i]) << "\"";
+            }
+            std::cout << "],"
+                      << "\"bit_depth\":" << first.bits_per_sample << ","
+                      << "\"channels\":[";
+            for (size_t i = 0u; i < channels.size(); ++i) {
+                if (i > 0u) {
+                    std::cout << ",";
+                }
+                std::cout << channels[i];
+            }
+            std::cout << "],"
+                      << "\"has_alpha\":" << (has_alpha ? "true" : "false") << ","
+                      << "\"raw_file_count\":0,"
+                      << "\"multi_page_file_count\":" << multi_page_count << ","
+                      << "\"streamable_count\":" << streamable_count << ","
+                      << "\"storage_estimate\":null,"
+                      << "\"recommendation\":{\"method\":\"b\",\"align\":\"none\",\"notes\":[";
+            for (size_t i = 0u; i < notes.size(); ++i) {
+                if (i > 0u) {
+                    std::cout << ",";
+                }
+                std::cout << "\"" << json_escape(notes[i]) << "\"";
+            }
+            std::cout << "]}}\n";
+        } else {
+            std::cout << "Stack:       " << input_kind << " (" << files.size() << " frames, "
+                      << files.size() << " files)\n"
+                      << "Geometry:    " << first.width << "x" << first.height
+                      << " (" << (uniform_size ? "uniform" : "mixed") << "), "
+                      << first.bits_per_sample << "-bit (" << dtype << "), channels=[";
+            for (size_t i = 0u; i < channels.size(); ++i) {
+                if (i > 0u) {
+                    std::cout << ", ";
+                }
+                std::cout << channels[i];
+            }
+            std::cout << "]\n"
+                      << "Order / RAW: " << frame_order << " | RAW files: 0 | Alpha: "
+                      << (has_alpha ? "yes" : "no") << "\n"
+                      << "Native:      header-only IFD0 scan; " << streamable_count << "/"
+                      << files.size() << " streamable";
+            if (multi_page_count > 0u) {
+                std::cout << ", " << multi_page_count << " multi-page file(s)";
+            }
+            std::cout << "\n";
+            for (const std::string& note : notes) {
+                std::cout << "Note:        " << note << "\n";
+            }
+        }
+        return kExitOk;
+    } catch (const std::exception& exc) {
+        if (json_mode) {
+            emit_cli_json_error("inspect", kExitError, "processing_error", exc.what());
+        } else {
+            std::cerr << "error: " << exc.what() << "\n";
+        }
+        return kExitError;
+    }
+}
+
+int run_doctor(const std::vector<std::string>& args) {
+    bool json_mode = argv_wants_json(args);
+    auto fail_usage = [&](const std::string& message) {
+        if (json_mode) {
+            emit_cli_json_error("doctor", kExitUsage, "usage_error", message);
+        } else {
+            std::cerr << "error: " << message << "\n";
+        }
+        return kExitUsage;
+    };
+    for (const std::string& arg : args) {
+        if (arg == "-h" || arg == "--help") {
+            std::cout << "Usage: openfocus-native doctor [--json]\n";
+            return kExitOk;
+        }
+        if (arg == "--json") {
+            json_mode = true;
+            continue;
+        }
+        if (!arg.empty() && arg[0] == '-') {
+            return fail_usage("unknown option for doctor: " + arg);
+        }
+        return fail_usage("unexpected positional argument for doctor: " + arg);
+    }
+
+    try {
+        const auto devices = openfocus::of_gpu_discover_devices();
+        const bool ocl_available = !devices.empty();
+        size_t gpu_count = 0u;
+        for (const auto& dev : devices) {
+            if (dev.device_type == openfocus::gpu::DeviceType::GPU) {
+                ++gpu_count;
+            }
+        }
+        const unsigned int hw_threads = std::thread::hardware_concurrency();
+        const int cpu_count = hw_threads > 0u ? static_cast<int>(hw_threads) : 1;
+        const int auto_threads = resolve_threads(0);
+        const RamSnapshot ram = query_ram();
+        const bool has_ram = ram.total_bytes > 0u;
+        const uint64_t available_bytes = std::min(ram.available_bytes, ram.total_bytes);
+        const double percent_used = has_ram
+            ? 100.0 * static_cast<double>(ram.total_bytes - available_bytes)
+                / static_cast<double>(ram.total_bytes)
+            : 0.0;
+        const uint64_t total_mb = ram.total_bytes / (1024u * 1024u);
+        const uint64_t available_mb = available_bytes / (1024u * 1024u);
+
+        if (json_mode) {
+            std::ostringstream pct_stream;
+            pct_stream.setf(std::ios::fixed);
+            pct_stream.precision(1);
+            pct_stream << percent_used;
+            std::cout << "{\"schema\":\"openfocus-native/doctor/1\",\"ok\":true,"
+                      << "\"version\":\"" << json_escape(OPENFOCUS_NATIVE_VERSION) << "\","
+                      << "\"platform\":\"" << platform_name() << "\","
+                      << "\"machine\":\"" << machine_name() << "\","
+                      << "\"cpu_count\":" << cpu_count << ","
+                      << "\"cpu\":{\"simd\":\"" << simd_name() << "\","
+                      << "\"threads\":" << auto_threads << "},"
+                      << "\"ram\":{";
+            if (has_ram) {
+                std::cout << "\"total_mb\":" << total_mb << ","
+                          << "\"available_mb\":" << available_mb << ","
+                          << "\"percent_used\":" << pct_stream.str();
+            }
+            std::cout << "},"
+                      << "\"native_extension\":{\"available\":true,"
+                      << "\"simd\":\"" << simd_name() << "\"},"
+                      << "\"opencl\":{\"available\":" << (ocl_available ? "true" : "false")
+                      << ",\"device_count\":" << devices.size()
+                      << ",\"gpu_devices\":[";
+            bool first_gpu = true;
+            for (const auto& dev : devices) {
+                if (dev.device_type != openfocus::gpu::DeviceType::GPU) {
+                    continue;
+                }
+                if (!first_gpu) {
+                    std::cout << ",";
+                }
+                first_gpu = false;
+                std::cout << "{\"platform\":\"" << json_escape(dev.platform_name)
+                          << "\",\"name\":\"" << json_escape(dev.device_name)
+                          << "\",\"vram_mb\":"
+                          << (dev.global_mem_bytes / (1024u * 1024u)) << "}";
+            }
+            std::cout << "]}}\n";
+        } else {
+            std::cout << "OpenFocus " << OPENFOCUS_NATIVE_VERSION
+                      << " | standalone native C++17 CLI | " << platform_name()
+                      << " (" << machine_name() << ", " << cpu_count << " CPUs)\n";
+            if (has_ram) {
+                std::cout << "[OK]   RAM: " << available_mb << " MB free / " << total_mb
+                          << " MB total (" << static_cast<unsigned int>(percent_used + 0.5)
+                          << "% used)\n";
+            } else {
+                std::cout << "[INFO] RAM: unavailable on this platform\n";
+            }
+            std::cout << "[OK]   Native C++17 kernels: built-in (" << simd_name()
+                      << ", " << auto_threads << " auto threads)\n";
+            if (gpu_count > 0u) {
+                std::cout << "[OK]   OpenCL GPU: ";
+                bool first_gpu = true;
+                for (const auto& dev : devices) {
+                    if (dev.device_type != openfocus::gpu::DeviceType::GPU) {
+                        continue;
+                    }
+                    if (!first_gpu) {
+                        std::cout << ", ";
+                    }
+                    first_gpu = false;
+                    std::cout << dev.device_name << " ("
+                              << (dev.global_mem_bytes / (1024u * 1024u)) << " MB)";
+                }
+                std::cout << "\n";
+            } else {
+                std::cout << "[INFO] OpenCL GPU: none (CPU mode active)\n";
+            }
+            std::cout << "[INFO] Python dependencies: none (standalone native binary)\n";
+        }
+        return kExitOk;
+    } catch (const std::exception& exc) {
+        if (json_mode) {
+            emit_cli_json_error("doctor", kExitError, "processing_error", exc.what());
+        } else {
+            std::cerr << "error: " << exc.what() << "\n";
+        }
+        return kExitError;
+    }
 }
 
 int run_fuse(const std::vector<std::string>& args) {
@@ -1359,11 +1793,17 @@ int main(int argc, char** argv) {
         if (cmd == "info") {
             return run_info(rest);
         }
+        if (cmd == "inspect") {
+            return run_inspect(rest);
+        }
+        if (cmd == "doctor") {
+            return run_doctor(rest);
+        }
         if (cmd == "fuse") {
             return run_fuse(rest);
         }
         std::cerr << "error: unknown command '" << cmd
-                  << "' (expected devices, info, fuse, --version, or --help)\n";
+                  << "' (expected devices, info, inspect, doctor, fuse, --version, or --help)\n";
         return kExitUsage;
     } catch (const std::exception& exc) {
         std::cerr << "error: " << exc.what() << "\n";
