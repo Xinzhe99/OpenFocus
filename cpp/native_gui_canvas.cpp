@@ -202,6 +202,11 @@ void CanvasWidget::paintEvent(QPaintEvent*) {
             }
         }
     }
+    if (m_sourcePreview || !m_hasOutput) {
+        paintSourceLabelsOverlay(painter, false);
+    } else if (!m_outputCompare && m_wipeEnabled) {
+        paintSourceLabelsOverlay(painter, true);
+    }
     if (m_cropSelecting && !m_selection.isNull() && !m_selection.isEmpty()) {
         const QRectF overlay(sourceToCanvas(m_selection.topLeft()),
                              sourceToCanvas(m_selection.bottomRight()));
@@ -407,6 +412,28 @@ bool CanvasWidget::renderSourceInto(int vw, int vh, QByteArray* out_rgba, quint3
     return renderIntoImpl(vw, vh, true, out_rgba, out_checksum);
 }
 
+QImage CanvasWidget::renderSourcePreviewSnapshot(int vw, int vh) {
+    if (!m_session || m_frameCount <= 0 || m_outputW <= 0 || m_outputH <= 0
+            || vw <= 0 || vh <= 0) return {};
+    const int viewW = viewWidth(), viewH = viewHeight();
+    if (viewW <= 0 || viewH <= 0) return {};
+    const double zoom = std::min(vw / static_cast<double>(viewW), vh / static_cast<double>(viewH));
+    if (!(zoom > 0.0) || !std::isfinite(zoom)) return {};
+    m_zoom = std::clamp(zoom, 0.05, 64.0);
+    m_srcX = (viewW - vw / m_zoom) / 2.0;
+    m_srcY = (viewH - vh / m_zoom) / 2.0;
+    if (!prepareFrame(vw, vh, true)) return {};
+    const QImage source(reinterpret_cast<const uchar*>(m_rgba.constData()), vw, vh,
+                        static_cast<qsizetype>(vw) * 4, QImage::Format_RGBA8888);
+    if (source.isNull()) return {};
+    QImage snapshot = source.convertToFormat(QImage::Format_ARGB32);
+    if (snapshot.isNull()) return {};
+    QPainter painter(&snapshot);
+    paintSourceLabelsOverlay(painter, false);
+    painter.end();
+    return snapshot;
+}
+
 bool CanvasWidget::prepareFrame(int vw, int vh, bool forceSource) {
     if (!m_session || m_frameCount <= 0 || vw <= 0 || vh <= 0) return false;
     if (!ensureBuffer(static_cast<size_t>(vw) * static_cast<size_t>(vh) * 4u)) return false;
@@ -508,6 +535,43 @@ bool CanvasWidget::renderIntoImpl(int vw, int vh, bool forceSource, QByteArray* 
 void CanvasWidget::paintMessage(QPainter& painter, const QString& message) const {
     painter.setPen(openfocus::native_gui::theme_tokens(m_uiTheme).canvasText);
     painter.drawText(rect(), Qt::AlignCenter, openfocus::native_gui::translate_text(message));
+}
+
+QRectF CanvasWidget::sourceTargetRect() const {
+    if (m_outputW <= 0 || m_outputH <= 0) return QRectF();
+    return QRectF(sourceToCanvas(QPointF(0.0, 0.0)),
+                  sourceToCanvas(QPointF(static_cast<double>(m_outputW),
+                                         static_cast<double>(m_outputH)))).normalized();
+}
+
+int CanvasWidget::sourceFrameIndex() const {
+    return std::clamp(m_wipeFrame, 0, std::max(0, m_frameCount - 1));
+}
+
+void CanvasWidget::paintSourceLabelsOverlay(QPainter& painter, bool wipeSource) const {
+    if (!openfocus::native_gui::input_labels_active(m_labels)) return;
+    const QRectF target = sourceTargetRect();
+    if (target.width() <= 0.0 || target.height() <= 0.0) return;
+    if (wipeSource) {
+        const double split = std::clamp(m_wipeSplit, 0.0, 1.0);
+        painter.save();
+        if (m_orientation == 1) {
+            const int splitY = std::clamp(static_cast<int>(std::lround(split * height())),
+                                          0, height());
+            painter.setClipRect(QRectF(0.0, 0.0, static_cast<double>(width()),
+                                       static_cast<double>(std::max(0, splitY - 1))),
+                                Qt::IntersectClip);
+        } else {
+            const int splitX = std::clamp(static_cast<int>(std::lround(split * width())),
+                                          0, width());
+            painter.setClipRect(QRectF(0.0, 0.0, static_cast<double>(std::max(0, splitX - 1)),
+                                       static_cast<double>(height())),
+                                Qt::IntersectClip);
+        }
+    }
+    openfocus::native_gui::paint_input_labels_overlay(
+        painter, target, m_labels, m_outputW, m_outputH, sourceFrameIndex());
+    if (wipeSource) painter.restore();
 }
 
 int CanvasWidget::viewWidth() const { return m_cropActive ? m_crop.width() : m_outputW; }

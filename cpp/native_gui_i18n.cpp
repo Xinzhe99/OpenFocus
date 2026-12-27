@@ -136,6 +136,9 @@ const QHash<QString, QString>& translations() {
         add("Reset Labels", "重置标签");
         add("Labels", "标签");
         add("Enabled", "启用");
+        add("Target", "目标");
+        add("Output", "输出");
+        add("Input", "输入");
         add("Format", "格式");
         add("Starting value", "起始值");
         add("Interval", "间隔");
@@ -147,8 +150,8 @@ const QHash<QString, QString>& translations() {
         add("Fallback literal text when Format is empty.", "格式为空时使用的备用文本。");
         add("Invalid font color; use #rrggbb.", "字体颜色无效；请使用 #rrggbb。");
         add("Invalid background color; use #rrggbb.", "背景颜色无效；请使用 #rrggbb。");
-        add("Add, edit, remove, enable, and style output text labels.",
-            "添加、编辑、移除、启用输出文本标签并设置样式。");
+        add("Add, edit, remove, enable, and style output and source-frame input text labels.",
+            "添加、编辑、移除、启用输出及源帧输入文本标签并设置样式。");
         add("Scale Bar...", "比例尺...");
         add("Reset Scale Bar", "重置比例尺");
         add("Scale Bar", "比例尺");

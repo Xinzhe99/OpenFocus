@@ -7,6 +7,7 @@
 
 #include <QAction>
 #include <QCheckBox>
+#include <QComboBox>
 #include <QCoreApplication>
 #include <QDialog>
 #include <QFile>
@@ -184,6 +185,12 @@ bool parse_label_object(const QJsonObject& object, int index, LabelSpec* out,
     spec.id = id;
     if (!read_json_bool(object, QStringLiteral("enabled"), true, &spec.enabled, error)) return false;
 
+    const bool hasTargetStack = object.contains(QStringLiteral("target_stack"));
+    int targetStack = 1;
+    if (hasTargetStack
+            && !read_json_int(object, QStringLiteral("target_stack"), 1, 0, 1, &targetStack, error)) {
+        return false;
+    }
     if (object.contains(QStringLiteral("target"))) {
         const QJsonValue value = object.value(QStringLiteral("target"));
         if (!value.isString()) {
@@ -191,20 +198,29 @@ bool parse_label_object(const QJsonObject& object, int index, LabelSpec* out,
             return false;
         }
         const QString target = value.toString().trimmed().toLower();
-        if (target != QStringLiteral("output") && target != QStringLiteral("result")
-                && target != QStringLiteral("fusion")) {
-            set_error(error, QStringLiteral("Unsupported label target '%1'; native GUI supports output labels only.")
-                                 .arg(value.toString()));
+        if (target == QStringLiteral("input") || target == QStringLiteral("source")) {
+            spec.target = LabelTarget::Input;
+        } else if (target == QStringLiteral("output") || target == QStringLiteral("result")
+                || target == QStringLiteral("fusion")) {
+            spec.target = LabelTarget::Output;
+        } else {
+            set_error(error, QStringLiteral(
+                "Unsupported label target '%1'; native GUI supports output and input labels only.")
+                .arg(value.toString()));
             return false;
         }
+    } else {
+        // Preserve legacy native output labels (missing target defaults to output)
+        // while mapping Python's target_stack=0 legacy input slot to input.
+        spec.target = (hasTargetStack && targetStack == 0) ? LabelTarget::Input : LabelTarget::Output;
     }
-    int targetStack = 1;
-    if (!read_json_int(object, QStringLiteral("target_stack"), 1, 0, 1, &targetStack, error)) {
-        return false;
-    }
-    if (object.contains(QStringLiteral("target_stack")) && targetStack != 1) {
-        set_error(error, QStringLiteral("Unsupported label target_stack %1; native GUI supports output labels (target_stack=1) only.")
-                             .arg(targetStack));
+    const int expectedStack = spec.target == LabelTarget::Input ? 0 : 1;
+    if (hasTargetStack && targetStack != expectedStack) {
+        set_error(error, QStringLiteral("Unsupported label target_stack %1 for target '%2'; expected %3.")
+                             .arg(targetStack)
+                             .arg(spec.target == LabelTarget::Input ? QStringLiteral("input")
+                                                                    : QStringLiteral("output"))
+                             .arg(expectedStack));
         return false;
     }
     if (!read_json_string(object, QStringLiteral("format"), QStringLiteral("{value}"),
@@ -294,6 +310,69 @@ LabelsSettings normalized_settings(const LabelsSettings& input) {
     return out;
 }
 
+bool target_labels_active(const LabelsSettings& settings, LabelTarget target) {
+    for (const LabelSpec& label : normalized_settings(settings).labels) {
+        if (label.enabled && label.target == target
+                && !label_text_for(label).trimmed().isEmpty()) {
+            return true;
+        }
+    }
+    return false;
+}
+
+void paint_target_labels_overlay(
+    QPainter& painter,
+    const QRectF& targetRect,
+    const LabelsSettings& settings,
+    LabelTarget target,
+    int logicalWidth,
+    int logicalHeight,
+    int frameIndex) {
+    if (!target_labels_active(settings, target) || targetRect.width() <= 0.0
+            || targetRect.height() <= 0.0) return;
+    painter.save();
+    if (logicalWidth > 0 && logicalHeight > 0
+            && (std::abs(targetRect.width() - logicalWidth) > 0.5
+                || std::abs(targetRect.height() - logicalHeight) > 0.5)) {
+        painter.setClipRect(targetRect, Qt::IntersectClip);
+        painter.translate(targetRect.topLeft());
+        painter.scale(targetRect.width() / static_cast<double>(logicalWidth),
+                      targetRect.height() / static_cast<double>(logicalHeight));
+    } else {
+        painter.setClipRect(targetRect, Qt::IntersectClip);
+        painter.translate(targetRect.topLeft());
+    }
+    painter.setRenderHint(QPainter::Antialiasing, true);
+    painter.setRenderHint(QPainter::TextAntialiasing, true);
+    for (const LabelSpec& label : normalized_settings(settings).labels) {
+        if (!label.enabled || label.target != target) continue;
+        const QString text = label_text_for(label, frameIndex);
+        if (text.isEmpty()) continue;
+        QFont font(label.fontFamily);
+        font.setPixelSize(std::max(1, label.fontSize));
+        const QFontMetricsF metrics(font);
+        const QStringList lines = text.split(QLatin1Char('\n'));
+        double textWidth = 0.0;
+        for (const QString& line : lines) textWidth = std::max(textWidth, metrics.horizontalAdvance(line));
+        const double lineHeight = metrics.height();
+        const double textHeight = std::max(1.0, lineHeight * lines.size());
+        const double x = static_cast<double>(label.xLocation);
+        const double top = static_cast<double>(label.yLocation) - textHeight;
+        if (!label.transparentBg) {
+            const double pad = std::max(3.0, static_cast<double>(label.fontSize) / 10.0);
+            painter.fillRect(QRectF(x - pad, top - pad, textWidth + pad * 2.0, textHeight + pad * 2.0),
+                             label.bgColor);
+        }
+        painter.setFont(font);
+        painter.setPen(label.fontColor);
+        for (int i = 0; i < lines.size(); ++i) {
+            const double baseline = top + i * lineHeight + metrics.ascent();
+            painter.drawText(QPointF(x, baseline), lines.at(i));
+        }
+    }
+    painter.restore();
+}
+
 void apply_to_canvas(QWidget* parent, const LabelsSettings& settings) {
     if (!parent) return;
     if (auto* canvas = parent->findChild<::CanvasWidget*>()) {
@@ -331,6 +410,11 @@ public:
         auto* form = new QFormLayout();
         m_enabled = new QCheckBox(translate_text(QStringLiteral("Enabled")), this);
         form->addRow(QString(), m_enabled);
+        m_target = new QComboBox(this);
+        m_target->setObjectName(QStringLiteral("labelsTarget"));
+        m_target->addItem(translate_text(QStringLiteral("Output")));
+        m_target->addItem(translate_text(QStringLiteral("Input")));
+        form->addRow(translate_text(QStringLiteral("Target")), m_target);
         m_format = new QPlainTextEdit(this);
         m_format->setMaximumHeight(64);
         m_format->setToolTip(translate_text(QStringLiteral("Label text with optional {value} placeholder.")));
@@ -386,6 +470,8 @@ public:
             loadFields(row);
         });
         connect(m_enabled, &QCheckBox::toggled, this, [this](bool) { commitFields(); });
+        connect(m_target, QOverload<int>::of(&QComboBox::currentIndexChanged), this,
+                [this](int) { commitFields(); });
         connect(m_format, &QPlainTextEdit::textChanged, this, [this]() { commitFields(); });
         connect(m_text, &QPlainTextEdit::textChanged, this, [this]() { commitFields(); });
         for (QSpinBox* spinBox : {m_starting, m_interval, m_x, m_y, m_fontSize}) {
@@ -418,7 +504,8 @@ private:
     }
 
     void setFieldsEnabled(bool enabled) {
-        for (QWidget* widget : {static_cast<QWidget*>(m_enabled), static_cast<QWidget*>(m_format),
+        for (QWidget* widget : {static_cast<QWidget*>(m_enabled), static_cast<QWidget*>(m_target),
+                                static_cast<QWidget*>(m_format),
                                 static_cast<QWidget*>(m_text), static_cast<QWidget*>(m_starting),
                                 static_cast<QWidget*>(m_interval), static_cast<QWidget*>(m_x),
                                 static_cast<QWidget*>(m_y), static_cast<QWidget*>(m_fontSize),
@@ -433,7 +520,11 @@ private:
     QString summary(const LabelSpec& spec) const {
         QString text = label_text_for(spec).simplified();
         if (text.isEmpty()) text = QStringLiteral("(empty)");
-        return QStringLiteral("%1 %2").arg(spec.enabled ? QStringLiteral("[x]") : QStringLiteral("[ ]"), text);
+        const QString target = spec.target == LabelTarget::Input
+            ? translate_text(QStringLiteral("Input"))
+            : translate_text(QStringLiteral("Output"));
+        return QStringLiteral("%1 %2 %3")
+            .arg(spec.enabled ? QStringLiteral("[x]") : QStringLiteral("[ ]"), target, text);
     }
 
     void rebuildList(int selectRow) {
@@ -458,10 +549,11 @@ private:
         const bool previous = m_loading;
         m_loading = true;
         const LabelSpec& spec = m_working.labels.at(row);
-        const QSignalBlocker b1(m_enabled), b2(m_format), b3(m_text), b4(m_starting),
-            b5(m_interval), b6(m_x), b7(m_y), b8(m_fontSize), b9(m_fontFamily),
-            b10(m_fontColor), b11(m_transparent), b12(m_bgColor);
+        const QSignalBlocker b1(m_enabled), b2(m_target), b3(m_format), b4(m_text), b5(m_starting),
+            b6(m_interval), b7(m_x), b8(m_y), b9(m_fontSize), b10(m_fontFamily),
+            b11(m_fontColor), b12(m_transparent), b13(m_bgColor);
         m_enabled->setChecked(spec.enabled);
+        m_target->setCurrentIndex(spec.target == LabelTarget::Input ? 1 : 0);
         m_format->setPlainText(spec.format);
         m_text->setPlainText(spec.text);
         m_starting->setValue(spec.startingValue);
@@ -484,6 +576,7 @@ private:
         if (row < 0 || row >= m_working.labels.size()) return;
         LabelSpec spec = m_working.labels.at(row);
         spec.enabled = m_enabled->isChecked();
+        spec.target = m_target->currentIndex() == 1 ? LabelTarget::Input : LabelTarget::Output;
         spec.format = m_format->toPlainText();
         spec.text = m_text->toPlainText();
         spec.startingValue = m_starting->value();
@@ -546,6 +639,7 @@ private:
     QPushButton* m_add = nullptr;
     QPushButton* m_remove = nullptr;
     QCheckBox* m_enabled = nullptr;
+    QComboBox* m_target = nullptr;
     QPlainTextEdit* m_format = nullptr;
     QPlainTextEdit* m_text = nullptr;
     QSpinBox* m_starting = nullptr;
@@ -573,7 +667,7 @@ public:
         auto* labelsAction = new QAction(translate_text(QStringLiteral("Labels...")), this);
         labelsAction->setObjectName(QStringLiteral("renderLabelsAction"));
         labelsAction->setToolTip(translate_text(QStringLiteral(
-            "Add, edit, remove, enable, and style output text labels.")));
+            "Add, edit, remove, enable, and style output and source-frame input text labels.")));
         connect(labelsAction, &QAction::triggered, this, [this]() { openDialog(); });
         menu->addAction(labelsAction);
         m_resetAction = new QAction(translate_text(QStringLiteral("Reset Labels")), this);
@@ -652,7 +746,8 @@ bool same_labels_settings(const LabelsSettings& a, const LabelsSettings& b) {
     for (int i = 0; i < left.labels.size(); ++i) {
         const LabelSpec& l = left.labels.at(i);
         const LabelSpec& r = right.labels.at(i);
-        if (l.id != r.id || l.enabled != r.enabled || l.format != r.format || l.text != r.text
+        if (l.id != r.id || l.enabled != r.enabled || l.target != r.target
+                || l.format != r.format || l.text != r.text
                 || l.startingValue != r.startingValue || l.interval != r.interval
                 || l.xLocation != r.xLocation || l.yLocation != r.yLocation
                 || l.fontSize != r.fontSize || l.fontFamily != r.fontFamily
@@ -665,30 +760,35 @@ bool same_labels_settings(const LabelsSettings& a, const LabelsSettings& b) {
     return true;
 }
 
-QString label_text_for(const LabelSpec& label) {
+QString label_text_for(const LabelSpec& label, int frameIndex) {
     QString fmt = label.format.trimmed();
     if (fmt.isEmpty()) fmt = label.text.trimmed();
     if (fmt.isEmpty()) return QString();
-    fmt.replace(QStringLiteral("{value}"), QString::number(label.startingValue));
+    const qint64 value = static_cast<qint64>(label.startingValue)
+        + static_cast<qint64>(frameIndex) * static_cast<qint64>(label.interval);
+    fmt.replace(QStringLiteral("{value}"), QString::number(value));
     return fmt.trimmed();
 }
 
 bool labels_active(const LabelsSettings& settings) {
-    for (const LabelSpec& label : normalized_settings(settings).labels) {
-        if (label.enabled && !label_text_for(label).trimmed().isEmpty()) return true;
-    }
-    return false;
+    return target_labels_active(settings, LabelTarget::Output);
+}
+
+bool input_labels_active(const LabelsSettings& settings) {
+    return target_labels_active(settings, LabelTarget::Input);
 }
 
 QJsonObject labels_settings_to_project_json(const LabelsSettings& settings) {
     QJsonArray items;
     const LabelsSettings normalized = normalized_settings(settings);
     for (const LabelSpec& spec : normalized.labels) {
+        const bool inputTarget = spec.target == LabelTarget::Input;
         items.append(QJsonObject{
             {QStringLiteral("label_id"), spec.id},
             {QStringLiteral("enabled"), spec.enabled},
-            {QStringLiteral("target"), QStringLiteral("output")},
-            {QStringLiteral("target_stack"), 1},
+            {QStringLiteral("target"), inputTarget ? QStringLiteral("input")
+                                                   : QStringLiteral("output")},
+            {QStringLiteral("target_stack"), inputTarget ? 0 : 1},
             {QStringLiteral("format"), spec.format},
             {QStringLiteral("starting_value"), spec.startingValue},
             {QStringLiteral("interval"), spec.interval},
@@ -838,48 +938,19 @@ void paint_labels_overlay(
     const LabelsSettings& settings,
     int logicalWidth,
     int logicalHeight) {
-    if (!labels_active(settings) || targetRect.width() <= 0.0 || targetRect.height() <= 0.0) return;
-    painter.save();
-    if (logicalWidth > 0 && logicalHeight > 0
-            && (std::abs(targetRect.width() - logicalWidth) > 0.5
-                || std::abs(targetRect.height() - logicalHeight) > 0.5)) {
-        painter.setClipRect(targetRect, Qt::IntersectClip);
-        painter.translate(targetRect.topLeft());
-        painter.scale(targetRect.width() / static_cast<double>(logicalWidth),
-                      targetRect.height() / static_cast<double>(logicalHeight));
-    } else {
-        painter.setClipRect(targetRect, Qt::IntersectClip);
-        painter.translate(targetRect.topLeft());
-    }
-    painter.setRenderHint(QPainter::Antialiasing, true);
-    painter.setRenderHint(QPainter::TextAntialiasing, true);
-    for (const LabelSpec& label : normalized_settings(settings).labels) {
-        if (!label.enabled) continue;
-        const QString text = label_text_for(label);
-        if (text.isEmpty()) continue;
-        QFont font(label.fontFamily);
-        font.setPixelSize(std::max(1, label.fontSize));
-        const QFontMetricsF metrics(font);
-        const QStringList lines = text.split(QLatin1Char('\n'));
-        double textWidth = 0.0;
-        for (const QString& line : lines) textWidth = std::max(textWidth, metrics.horizontalAdvance(line));
-        const double lineHeight = metrics.height();
-        const double textHeight = std::max(1.0, lineHeight * lines.size());
-        const double x = static_cast<double>(label.xLocation);
-        const double top = static_cast<double>(label.yLocation) - textHeight;
-        if (!label.transparentBg) {
-            const double pad = std::max(3.0, static_cast<double>(label.fontSize) / 10.0);
-            painter.fillRect(QRectF(x - pad, top - pad, textWidth + pad * 2.0, textHeight + pad * 2.0),
-                             label.bgColor);
-        }
-        painter.setFont(font);
-        painter.setPen(label.fontColor);
-        for (int i = 0; i < lines.size(); ++i) {
-            const double baseline = top + i * lineHeight + metrics.ascent();
-            painter.drawText(QPointF(x, baseline), lines.at(i));
-        }
-    }
-    painter.restore();
+    paint_target_labels_overlay(painter, targetRect, settings, LabelTarget::Output,
+                                logicalWidth, logicalHeight, 0);
+}
+
+void paint_input_labels_overlay(
+    QPainter& painter,
+    const QRectF& targetRect,
+    const LabelsSettings& settings,
+    int logicalWidth,
+    int logicalHeight,
+    int frameIndex) {
+    paint_target_labels_overlay(painter, targetRect, settings, LabelTarget::Input,
+                                logicalWidth, logicalHeight, frameIndex);
 }
 
 QImage apply_labels_overlay(QImage image, const LabelsSettings& settings) {
@@ -933,6 +1004,8 @@ bool run_labels_smoke_or_exit(
             QFile::remove(basePath + QStringLiteral(".off.") + suffix);
             QFile::remove(basePath + QStringLiteral(".on.") + suffix);
             QFile::remove(basePath + QStringLiteral(".off2.") + suffix);
+            QFile::remove(basePath + QStringLiteral(".input.") + suffix);
+            QFile::remove(basePath + QStringLiteral(".both.") + suffix);
         }
         QFile::remove(basePath + QStringLiteral(".ini"));
     };
@@ -967,6 +1040,7 @@ bool run_labels_smoke_or_exit(
     if (!same_labels_settings(labels_snapshot(parent), normalized_labels_settings(test))) {
         return fail(QStringLiteral("label settings did not roundtrip"));
     }
+    QList<QByteArray> outputOnBytes;
     for (int i = 0; i < suffixes.size(); ++i) {
         const QString suffix = suffixes.at(i);
         const QString onPath = basePath + QStringLiteral(".on.") + suffix;
@@ -976,6 +1050,7 @@ bool run_labels_smoke_or_exit(
         if (onBytes.isEmpty() || onBytes == baselineBytes.at(i)) {
             return fail(QStringLiteral("label did not change output bytes for ") + suffix);
         }
+        outputOnBytes.append(onBytes);
         if (suffix == QStringLiteral("png")) {
             const QImage offImage = QImageReader(basePath + QStringLiteral(".off.png")).read();
             const QImage onImage = QImageReader(onPath).read();
@@ -1022,6 +1097,118 @@ bool run_labels_smoke_or_exit(
     if (!same_labels_settings(snapshot.labels, normalized_labels_settings(test))) {
         return fail(QStringLiteral("label batch snapshot did not roundtrip"));
     }
+
+    LabelSpec inputLabel;
+    inputLabel.id = QStringLiteral("smoke-input-label");
+    inputLabel.target = LabelTarget::Input;
+    inputLabel.enabled = true;
+    inputLabel.format = QStringLiteral("Input {value}");
+    inputLabel.startingValue = 7;
+    inputLabel.interval = 2;
+    inputLabel.xLocation = 10;
+    inputLabel.yLocation = 42;
+    inputLabel.fontSize = 24;
+    inputLabel.fontFamily = QStringLiteral("Arial");
+    inputLabel.transparentBg = false;
+    inputLabel.bgColor = QColor(8, 20, 35);
+    inputLabel.fontColor = QColor(250, 210, 40);
+    inputLabel.extractTimeFromFilename = false;
+    LabelsSettings inputTest;
+    inputTest.labels.append(inputLabel);
+    set_labels_settings(parent, inputTest);
+    if (!same_labels_settings(labels_snapshot(parent), normalized_labels_settings(inputTest))) {
+        return fail(QStringLiteral("input label settings did not roundtrip"));
+    }
+    const QJsonObject inputProject = labels_project_json(parent);
+    {
+        const QJsonArray items = inputProject.value(QStringLiteral("labels_v2")).toArray();
+        const QJsonObject item = items.isEmpty() ? QJsonObject() : items.at(0).toObject();
+        if (items.size() != 1
+                || item.value(QStringLiteral("target")).toString() != QStringLiteral("input")
+                || item.value(QStringLiteral("target_stack")).toInt(-1) != 0) {
+            return fail(QStringLiteral("input label project JSON target mismatch"));
+        }
+    }
+    set_labels_settings(parent, default_labels_settings());
+    if (!restore_labels_project_settings(parent, inputProject, &projectError)
+            || !same_labels_settings(labels_snapshot(parent), normalized_labels_settings(inputTest))) {
+        return fail(QStringLiteral("input label project JSON did not roundtrip"));
+    }
+    {
+        QSettings settings(iniPath, QSettings::IniFormat);
+        set_labels_settings(parent, inputTest);
+        settings.setValue(QStringLiteral("native-gui/labels"), labels_preference_string(parent));
+        settings.sync();
+    }
+    {
+        QSettings settings(iniPath, QSettings::IniFormat);
+        set_labels_settings(parent, default_labels_settings());
+        restore_labels_preference(parent, settings.value(QStringLiteral("native-gui/labels")).toString());
+        if (!same_labels_settings(labels_snapshot(parent), normalized_labels_settings(inputTest))) {
+            return fail(QStringLiteral("input label preference did not roundtrip through QSettings"));
+        }
+    }
+    for (int i = 0; i < suffixes.size(); ++i) {
+        const QString suffix = suffixes.at(i);
+        set_labels_settings(parent, inputTest);
+        const QString inputPath = basePath + QStringLiteral(".input.") + suffix;
+        if (!exportFn(inputPath)) return fail(QStringLiteral("input-label export failed for ") + suffix);
+        if (read_bytes(inputPath) != baselineBytes.at(i)) {
+            return fail(QStringLiteral("input label changed output bytes for ") + suffix);
+        }
+    }
+    LabelsSettings both = test;
+    both.labels.append(inputLabel);
+    for (int i = 0; i < suffixes.size(); ++i) {
+        const QString suffix = suffixes.at(i);
+        set_labels_settings(parent, both);
+        const QString bothPath = basePath + QStringLiteral(".both.") + suffix;
+        if (!exportFn(bothPath)) return fail(QStringLiteral("combined label export failed for ") + suffix);
+        if (read_bytes(bothPath) != outputOnBytes.at(i)) {
+            return fail(QStringLiteral("input label changed combined output bytes for ") + suffix);
+        }
+    }
+    const BatchJob bothSnapshot = batch_job_snapshot(
+        QStringList() << QStringLiteral("input.tif"), 0, 90, false, 0, 0, 0, 0,
+        of_fuse_options_t{}, of_tone_settings_t{}, AnnotationSettings{}, ScaleBarSettings{},
+        BrushSettings{}, QList<int>(), both);
+    if (!same_labels_settings(bothSnapshot.labels, normalized_labels_settings(both))) {
+        return fail(QStringLiteral("combined label batch snapshot did not roundtrip"));
+    }
+    CanvasWidget* canvas = parent ? parent->findChild<CanvasWidget*>() : nullptr;
+    if (!canvas) return fail(QStringLiteral("source preview canvas is unavailable"));
+    set_labels_settings(parent, default_labels_settings());
+    const QImage sourceOff = canvas->renderSourcePreviewSnapshot(320, 200);
+    if (sourceOff.isNull()) return fail(QStringLiteral("source preview snapshot failed"));
+    set_labels_settings(parent, inputTest);
+    const QImage sourceInput = canvas->renderSourcePreviewSnapshot(320, 200);
+    if (!image_differs(sourceOff, sourceInput)) {
+        return fail(QStringLiteral("input label did not visibly change source preview pixels"));
+    }
+    set_labels_settings(parent, test);
+    const QImage sourceOutputOnly = canvas->renderSourcePreviewSnapshot(320, 200);
+    if (image_differs(sourceOff, sourceOutputOnly)) {
+        return fail(QStringLiteral("output label leaked into the source preview"));
+    }
+    {
+        QJsonObject root = inputProject;
+        QJsonArray items = root.value(QStringLiteral("labels_v2")).toArray();
+        QJsonObject item = items.at(0).toObject();
+        item.insert(QStringLiteral("target_stack"), 1);
+        items[0] = item;
+        root.insert(QStringLiteral("labels_v2"), items);
+        LabelsSettings parsed;
+        QString inputError;
+        if (parse_labels_project_json(root, &parsed, &inputError) || inputError.isEmpty()) {
+            return fail(QStringLiteral("conflicting input label target_stack was accepted"));
+        }
+        QJsonObject whole{{QStringLiteral("labels"), root}};
+        QString guardError;
+        if (validate_labels_project_guard(whole, &guardError) || guardError.isEmpty()) {
+            return fail(QStringLiteral("input label project guard accepted conflicting target_stack"));
+        }
+    }
+    set_labels_settings(parent, test);
 
     auto rejected = [&](const QString& field, const QJsonValue& value) {
         QJsonObject root = projectLabels;

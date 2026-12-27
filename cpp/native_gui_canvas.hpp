@@ -52,6 +52,7 @@ public:
     void zoomBy(double factor);
     bool renderInto(int vw, int vh, QByteArray* out_rgba, quint32* out_checksum);
     bool renderSourceInto(int vw, int vh, QByteArray* out_rgba, quint32* out_checksum);
+    QImage renderSourcePreviewSnapshot(int vw, int vh);
     void setUiTheme(openfocus::native_gui::ResolvedTheme theme);
     openfocus::native_gui::ResolvedTheme uiTheme() const;
     void setAnnotationSettings(const openfocus::native_gui::AnnotationSettings& settings);
@@ -81,6 +82,9 @@ private:
     bool renderStoredImagesToBuffer(int vw, int vh, bool compare);
     bool renderIntoImpl(int vw, int vh, bool forceSource, QByteArray* out_rgba, quint32* out_checksum);
     void paintMessage(QPainter& painter, const QString& message) const;
+    void paintSourceLabelsOverlay(QPainter& painter, bool wipeSource) const;
+    QRectF sourceTargetRect() const;
+    int sourceFrameIndex() const;
     int viewWidth() const;
     int viewHeight() const;
     double viewOriginX() const;
