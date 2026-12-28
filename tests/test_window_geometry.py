@@ -308,6 +308,38 @@ def test_workspace_splitter_stretch_prioritizes_preview_pane_on_fit_and_maximize
             qapp.processEvents()
 
 
+def test_workspace_controller_lets_events_pass_once_collection_cleared_it():
+    """A closed workspace dialog deleted by garbage collection does not abort the app.
+
+    The window and its controller refer to each other. Collecting them can clear
+    the controller's attributes first; the window's destructor then hides it,
+    and that event still passes through the controller's filter. PyQt aborts
+    the process on an exception there, so this runs in a child process.
+    """
+    import os
+    import subprocess
+    import sys
+    from pathlib import Path
+
+    script = "\n".join([
+        "import sys",
+        "from PyQt6 import sip",
+        "from PyQt6.QtWidgets import QApplication, QDialog",
+        "app = QApplication(sys.argv[:1])",
+        "from widgets.workspace import enable_workspace_window",
+        "dialog = QDialog()",
+        "controller = enable_workspace_window(dialog)",
+        "dialog.show()",
+        "app.processEvents()",
+        "controller.__dict__.clear()",
+        "sip.delete(dialog)",
+        "print('window deleted')",
+    ])
+    result = subprocess.run([sys.executable, "-c", script], cwd=Path(__file__).resolve().parents[1],
+                            capture_output=True, text=True, timeout=120,
+                            env={**os.environ, "QT_QPA_PLATFORM": "offscreen"})
+    assert result.returncode == 0 and "window deleted" in result.stdout, result.stderr[-2000:]
+
 def test_workspace_window_fullscreen_round_trip_and_escape_exits_first(qapp):
     from PyQt6.QtCore import Qt
     from PyQt6.QtTest import QTest
