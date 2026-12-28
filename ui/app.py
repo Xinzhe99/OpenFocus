@@ -145,9 +145,10 @@ class OpenFocusApplication(QApplication):
     """QApplication subclass handling file open events from platform sources."""
 
     def __init__(self, *args, **kwargs):
-        from ui.qt_runtime import install_qt_bridges
+        from ui.qt_runtime import install_qt_bridges, native_picker_theme
         install_qt_bridges()
-        super().__init__(*args, **kwargs)
+        with native_picker_theme():
+            super().__init__(*args, **kwargs)
         self.main_window = self._tray_icon = None
         self._pending: List[str] = []
         self._ready = self._import_processing = False
