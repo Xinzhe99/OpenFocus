@@ -47,11 +47,6 @@ before being added, so pruning never breaks
   pruning inside pyopencl (its type stubs and other sources still go), and
   ``packaging/runtime_resources.json`` includes plus LICENSE/NOTICE/COPYING
   files always survive.
-* The standalone ONNX Runtime C API library (``onnxruntime.dll`` on Windows,
-  ``libonnxruntime*.so*`` on Linux and ``libonnxruntime*.dylib`` on macOS)
-  duplicates the runtime embedded in ``onnxruntime_pybind11_state``; no
-  bundled binary links or loads it. Windows already pruned it; macOS and Linux
-  now prune the same dead library.
 * Once ``PIL._avif`` is pruned, Pillow's bundled ``libavif`` shared library has
   no consumer and is pruned from ``pillow.libs`` and ``PIL/__dot__dylibs``.
   OpenCV's separately required ``libavif`` stays untouched.
@@ -220,11 +215,6 @@ PIL_PRUNE_STEMS = frozenset({"_avif"})
 # NumPy test-only extension modules; OpenFocus never imports these.
 NUMPY_UNUSED_MODULE_STEMS = frozenset({"_multiarray_tests"})
 
-# Standalone ONNX Runtime C API libraries. The bundled pybind11 state extension
-# embeds ORT directly and no payload binary links or loads these libraries.
-ONNXRUNTIME_PACKAGE_DIR = "onnxruntime"
-ONNXRUNTIME_CAPI_DIR = "capi"
-
 # Bundled library directories used by wheel delocate/packaging layouts.
 DYLIB_BUNDLE_DIRECTORIES = frozenset({"__dot__dylibs", ".dylibs"})
 # Pillow's bundled libavif is only linked by the pruned PIL._avif extension.
@@ -338,15 +328,6 @@ def _is_numba_runtime_dir(name: str) -> bool:
     return (lower.endswith(".dist-info")
             and lower.startswith(NUMBA_RUNTIME_DIST_INFO_PREFIXES))
 
-
-
-def _is_standalone_onnxruntime_library(name: str, directory: Path) -> bool:
-    """True for the standalone ORT C API library beside the pybind extension."""
-    if directory.name != ONNXRUNTIME_CAPI_DIR:
-        return False
-    if directory.parent.name != ONNXRUNTIME_PACKAGE_DIR:
-        return False
-    return _library_stem(name) == "onnxruntime"
 
 
 def _is_pil_unused_libavif(name: str, directory: Path) -> bool:
@@ -617,8 +598,7 @@ def collect_removals(root: Path, platform: str):
                 elif (current.name == "_core" and current.parent.name == "numpy"
                         and name.split(".", 1)[0].lower() in NUMPY_UNUSED_MODULE_STEMS):
                     category = "unused-python-modules"
-                elif (_is_standalone_onnxruntime_library(name, current)
-                        or _is_pil_unused_libavif(name, current)):
+                elif _is_pil_unused_libavif(name, current):
                     category = "unused-package-libs"
                 elif ("rawpy" in relative.parts[:-1]
                         and _is_rawpy_duplicate_alias(name, lower_names, platform)):

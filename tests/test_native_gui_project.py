@@ -33,7 +33,7 @@ def _guard_executable() -> Path:
     except FileNotFoundError:
         pass
     root = Path(__file__).resolve().parents[1]
-    for folder in (".tmp/build-gui-agent13", ".tmp/build-gui-gcc13", ".tmp/build-gui", "build/native", "build/native-gui"):
+    for folder in (".tmp/build-gui", "build/native", "build/native-gui"):
         candidates.append(root / folder / "openfocus-gui-project-guard-test.exe")
         candidates.append(root / folder / "openfocus-gui-project-guard-test")
     for candidate in candidates:

@@ -116,7 +116,6 @@ private:
                           QString* error);
     QString buildLabel(const of_fuse_options_t& opts, int id) const;
     static QString formatFromIndex(int index);
-    static QString extensionFromIndex(int index);
     static int selectedBits(of_session_t* session);
 
     of_session_t* m_session = nullptr;

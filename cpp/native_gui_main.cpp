@@ -813,15 +813,7 @@ public:
             error(QString("Export"), QString("Render a stack before exporting."));
             return;
         }
-        QString defaultSuffix = QString(".tif");
-        switch (export_format_code(m_format)) {
-            case 1: defaultSuffix = QString(".png"); break;
-            case 2: defaultSuffix = QString(".jpg"); break;
-            case 3: defaultSuffix = QString(".bmp"); break;
-            case 4: defaultSuffix = QString(".webp"); break;
-            case 5: defaultSuffix = QString(".psd"); break;
-            default: break;
-        }
+        const QString defaultSuffix = QString(".") + output_format_suffix(export_format_code(m_format));
         QString path = QFileDialog::getSaveFileName(this,
             translate_text(QString("Export Output Image")),
             m_lastSaveDir.isEmpty() ? QDir::homePath() : m_lastSaveDir,

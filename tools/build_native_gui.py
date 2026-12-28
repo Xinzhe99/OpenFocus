@@ -43,7 +43,7 @@ _IMPORT_COMPILER_DLL_RE = re.compile(
 _PE_MACHINE_NAMES = {0x8664: "x64", 0x86: "x86", 0xAA64: "arm64"}
 _VS_FIXED_FILE_INFO_SIGNATURE = struct.pack("<I", 0xFEEF04BD)
 
-# openfocus-gui links only Qt6::Core, Qt6::Gui and Qt6::Widgets (see
+# openfocus-gui links Qt6::Core, Qt6::Gui, Qt6::Widgets and Qt6::Network (see
 # CMakeLists.txt). windeployqt still copies optional Qt modules and the plugins
 # that belong to them; each module below is removed only after scanning the
 # built executable and the kept Qt runtime libraries and finding no reference

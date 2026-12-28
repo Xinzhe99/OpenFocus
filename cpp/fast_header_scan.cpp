@@ -739,10 +739,6 @@ OptInt read_tiff_int(const FdReader& reader, const std::map<uint16_t, RawTag>& t
     return result;
 }
 
-bool has_tag(const std::map<uint16_t, RawTag>& tags, uint16_t tag_id) {
-    return tags.find(tag_id) != tags.end();
-}
-
 bool is_exif_tag(uint16_t tag) noexcept {
     switch (tag) {
         case 270u:
