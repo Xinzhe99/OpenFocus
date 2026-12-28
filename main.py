@@ -81,6 +81,12 @@ if __name__ == "__main__":
         import multiprocessing
         multiprocessing.freeze_support()
     if sys.platform == "win32" and "--shell-server" in sys.argv[1:]:
+        if getattr(sys, "frozen", False):
+            try:
+                from core.native_gui import launch_native_gui
+                sys.exit(launch_native_gui(sys.argv[1:]))
+            except FileNotFoundError:
+                pass
         from core.windows_shell import run_drop_target
         try:
             run_drop_target()

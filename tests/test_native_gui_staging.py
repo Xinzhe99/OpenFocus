@@ -452,10 +452,12 @@ def test_installer_cleans_native_gui_on_upgrade_and_uninstall():
     assert r'Name: "{app}\native-gui"' in install_block
     assert r'Name: "{app}\native-gui"' in uninstall_block
     assert r'Name: "{app}\_openfocus_runtime_*"' in uninstall_block
-    assert (
-        r'Filename: "{app}\_openfocus_runtime_{#APP_VERSION}\PyQt6\Qt6\bin\openfocus-gui.exe"'
-        in icons_block
-    )
+    native_shortcut = [line for line in icons_block.splitlines() if "Native C++ UI" in line]
+    assert len(native_shortcut) == 1
+    assert r'Filename: "{app}\{#MyAppExeName}"' in native_shortcut[0]
+    assert 'Parameters: "--native-gui"' in native_shortcut[0]
+    assert r"Check: FileExists(ExpandConstant('{app}\OpenFocus.exe'))" in native_shortcut[0]
+    assert "_openfocus_runtime_" not in native_shortcut[0]
 
 
 def test_installer_explorer_drop_target_registers_native_shell_server():
@@ -467,10 +469,9 @@ def test_installer_explorer_drop_target_registers_native_shell_server():
         if local_server_marker in line
     ]
     assert len(local_server) == 1
-    assert (
-        r'ValueData: """{app}\_openfocus_runtime_{#APP_VERSION}\PyQt6\Qt6\bin\openfocus-gui.exe"" --shell-server"'
-        in local_server[0]
-    )
+    assert r'ValueData: """{app}\{#MyAppExeName}"" --shell-server"' in local_server[0]
+    assert r"Check: FileExists(ExpandConstant('{app}\OpenFocus.exe'))" in local_server[0]
+    assert "_openfocus_runtime_" not in local_server[0]
     assert "Tasks: explorercontext" in local_server[0]
     drop_targets = [
         line for line in iss.splitlines()
@@ -479,7 +480,6 @@ def test_installer_explorer_drop_target_registers_native_shell_server():
     assert len(drop_targets) == 2
     drop_clsid = 'ValueData: "{{' + clsid + '}"'
     assert all(drop_clsid in line for line in drop_targets)
-    assert r'LocalServer32"; ValueType: string; ValueData: """{app}\{#MyAppExeName}""' not in iss
 
 
 def test_native_gui_target_links_qt_widgets_with_network_only():
