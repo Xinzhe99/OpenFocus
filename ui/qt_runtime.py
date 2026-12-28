@@ -5,10 +5,72 @@ at desktop startup or in test fixtures preserves OpenFocus's lazy startup budget
 """
 from __future__ import annotations
 
+from contextlib import contextmanager
+import os
 from pathlib import Path
+import sys
 from typing import Optional
 
 _INSTALLED = False
+_PLATFORM_THEME = "QT_QPA_PLATFORMTHEME"
+_PORTAL_THEME = "xdgdesktopportal"
+# Desktops on which Qt picks its GTK theme, and so a native picker, by itself.
+_GTK_DESKTOPS = {"gnome", "x-cinnamon", "unity", "mate", "xfce", "lxde", "pantheon"}
+
+
+def _has_platform_theme(name: str) -> bool:
+    """Whether the Qt libraries in use have a plugin for the theme ``name``.
+
+    PyQt does not expose plugin metadata, and file names need not match the
+    theme name, so look for the key that Qt embeds in the plugin.
+    """
+    from PyQt6.QtCore import QCoreApplication
+
+    key = name.encode()
+    for root in QCoreApplication.libraryPaths():
+        for plugin in Path(root, "platformthemes").glob("*.so"):
+            try:
+                if key in plugin.read_bytes().lower():
+                    return True
+            except OSError:
+                continue
+    return False
+
+
+def _needs_portal_theme() -> bool:
+    if not sys.platform.startswith("linux"):
+        return False
+    if os.environ.get("QT_QPA_PLATFORM", "").split(":")[0] in ("offscreen", "minimal"):
+        return False
+    requested = os.environ.get(_PLATFORM_THEME, "").strip().lower()
+    desktops = os.environ.get("XDG_CURRENT_DESKTOP", "").lower().split(":")
+    if not requested and _GTK_DESKTOPS.intersection(desktops):
+        return False
+    if requested and _has_platform_theme(requested):
+        return False
+    return _has_platform_theme(_PORTAL_THEME)
+
+
+@contextmanager
+def native_picker_theme():
+    """Construct the application with a platform theme that has file pickers.
+
+    A desktop may request a theme that only the system Qt has a plugin for.
+    Bundled Qt then loads none, and has no native file dialog. The variable is
+    restored so that programs started from OpenFocus keep the desktop's theme.
+    """
+    if not _needs_portal_theme():
+        yield
+        return
+    previous = os.environ.get(_PLATFORM_THEME)
+    os.environ[_PLATFORM_THEME] = _PORTAL_THEME
+    try:
+        yield
+    finally:
+        if previous is None:
+            os.environ.pop(_PLATFORM_THEME, None)
+        else:
+            os.environ[_PLATFORM_THEME] = previous
 
 
 def _create_qt_settings(mode: str, target: str, organization: str, application: str):

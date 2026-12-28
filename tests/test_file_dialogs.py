@@ -644,3 +644,29 @@ def test_native_picker_context_suspends_native_faulthandler(monkeypatch):
         assert events == ["enter"]
     assert events == ["enter", "exit"]
     assert file_dialogs.native_picker_active() is False
+
+
+@pytest.mark.parametrize("requested,desktop,platform,plugins,expected", [
+    ("qtengine", "Hyprland", "wayland;xcb", {"gtk3", "xdgdesktopportal"}, "xdgdesktopportal"),
+    (None, "KDE", "", {"gtk3", "xdgdesktopportal"}, "xdgdesktopportal"),
+    (None, "ubuntu:GNOME", "", {"gtk3", "xdgdesktopportal"}, None),
+    ("gtk3", "Hyprland", "", {"gtk3", "xdgdesktopportal"}, "gtk3"),
+    ("qtengine", "Hyprland", "", {"qtengine", "xdgdesktopportal"}, "qtengine"),
+    ("qtengine", "Hyprland", "", {"gtk3"}, "qtengine"),
+    ("qtengine", "Hyprland", "offscreen", {"xdgdesktopportal"}, "qtengine"),
+])
+def test_missing_platform_theme_uses_portal_only_during_startup(
+        monkeypatch, requested, desktop, platform, plugins, expected):
+    from ui import qt_runtime
+
+    monkeypatch.setattr(qt_runtime.sys, "platform", "linux")
+    monkeypatch.setattr(qt_runtime, "_has_platform_theme", plugins.__contains__)
+    monkeypatch.setenv("XDG_CURRENT_DESKTOP", desktop)
+    monkeypatch.setenv("QT_QPA_PLATFORM", platform)
+    if requested is None:
+        monkeypatch.delenv("QT_QPA_PLATFORMTHEME", raising=False)
+    else:
+        monkeypatch.setenv("QT_QPA_PLATFORMTHEME", requested)
+    with qt_runtime.native_picker_theme():
+        assert os.environ.get("QT_QPA_PLATFORMTHEME") == expected
+    assert os.environ.get("QT_QPA_PLATFORMTHEME") == requested
