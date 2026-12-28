@@ -77,7 +77,10 @@ class _WorkspaceWindowController(QObject):
         QTimer.singleShot(0, self._notify_state_changed)
 
     def eventFilter(self, watched, event):  # noqa: N802
-        if watched is self._window:
+        # The window and this controller refer to each other. Garbage
+        # collection can clear this controller's attributes before it deletes
+        # the window, whose destructor still sends events through this filter.
+        if watched is getattr(self, "_window", None):
             etype = event.type()
             if etype == QEvent.Type.KeyPress:
                 if event.key() == Qt.Key.Key_F11:
