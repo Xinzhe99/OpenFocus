@@ -41,6 +41,15 @@ Format based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   helper aliases; retained controlled NumPy/cv2 fallbacks for native-absent
   environments with native-vs-fallback parity tests.
 
+### Fixed
+- **Fullscreen dialog close abort**: OpenFocus no longer aborts when Python
+  garbage collection deletes a closed dialog with fullscreen controls (F11),
+  such as Batch Processing, RAW Develop, depth map, scale bar, watermark or
+  labels. The dialog and its fullscreen controller refer to each other, and
+  collecting them could clear the controller first; the dialog's last events
+  then raised an error inside a Qt event filter, which ends the process
+  (0xC0000409 on Windows).
+
 ## [2.2.3] - 2026-12-24
 
 ### Added
