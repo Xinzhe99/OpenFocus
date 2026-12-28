@@ -93,7 +93,7 @@ class _RotatingFileHandler(logging.FileHandler):
             if not pos:
                 return False
             message = f"{self.format(record)}\n"
-            if pos + len(message) >= self.max_bytes:
+            if pos + len(message.encode(self.encoding or "utf-8")) >= self.max_bytes:
                 return os.path.exists(self.baseFilename) and os.path.isfile(self.baseFilename)
         return False
 

@@ -857,7 +857,8 @@ class OpenFocus(
             method = self.combo_fusion.currentData()
             if (spec := get_fusion_or_none(method)) is not None and spec.linear_neural:
                 capability = neural_runtime.prefer_v4_device(capability)
-            result = self.render_manager.last_result if self.render_manager.last_state == 'done' else None
+            manager = _peek_lazy_attr(self, 'render_manager', '_render_manager_instance')
+            result = manager.last_result if manager is not None and manager.last_state == 'done' else None
             unadmitted, capability = neural_runtime.unadmitted_accelerator(), neural_runtime.admitted_kind(capability)
             state, device = 'selected', 'CPU'
             if getattr(self, 'use_gpu', True):
