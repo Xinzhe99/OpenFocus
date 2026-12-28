@@ -304,9 +304,8 @@ void gauss_resample_u16(
     const float* hw = h_plan.weights.data();
 
     parallel_bands(dh, kRowBand, num_threads, [&](int64_t y0, int64_t y1) {
-        std::unique_ptr<float[]> vtmp(new float[static_cast<size_t>((y1 - y0) * src_row_elems)]);
+        std::unique_ptr<float[]> vrow(new float[static_cast<size_t>(src_row_elems)]);
         for (int64_t y = y0; y < y1; ++y) {
-            float* vrow = vtmp.get() + (y - y0) * src_row_elems;
             const size_t vbase = static_cast<size_t>(y) * static_cast<size_t>(vt);
             for (int64_t i = 0; i < src_row_elems; ++i) {
                 float acc = 0.0f;
@@ -355,9 +354,8 @@ void gauss_resample_f32(
     const float* hw = h_plan.weights.data();
 
     parallel_bands(dh, kRowBand, num_threads, [&](int64_t y0, int64_t y1) {
-        std::unique_ptr<float[]> vtmp(new float[static_cast<size_t>((y1 - y0) * src_row_elems)]);
+        std::unique_ptr<float[]> vrow(new float[static_cast<size_t>(src_row_elems)]);
         for (int64_t y = y0; y < y1; ++y) {
-            float* vrow = vtmp.get() + (y - y0) * src_row_elems;
             const size_t vbase = static_cast<size_t>(y) * static_cast<size_t>(vt);
             for (int64_t i = 0; i < src_row_elems; ++i) {
                 float acc = 0.0f;
@@ -407,9 +405,8 @@ void gauss_resample_u16_to_f32(
     const float* hw = h_plan.weights.data();
 
     parallel_bands(dh, kRowBand, num_threads, [&](int64_t y0, int64_t y1) {
-        std::unique_ptr<float[]> vtmp(new float[static_cast<size_t>((y1 - y0) * src_row_elems)]);
+        std::unique_ptr<float[]> vrow(new float[static_cast<size_t>(src_row_elems)]);
         for (int64_t y = y0; y < y1; ++y) {
-            float* vrow = vtmp.get() + (y - y0) * src_row_elems;
             const size_t vbase = static_cast<size_t>(y) * static_cast<size_t>(vt);
             for (int64_t i = 0; i < src_row_elems; ++i) {
                 float acc = 0.0f;
@@ -530,11 +527,9 @@ void OpenFocusCGammaSession::process_frame(const ArrayView& frame, int64_t frame
         const uint16_t idx16 = static_cast<uint16_t>(frame_index & 0xFFFF);
 
         parallel_bands(lh, kRowBand, threads, [&](int64_t y0, int64_t y1) {
-            const int64_t rows = y1 - y0;
-            std::unique_ptr<float[]> vtmp(new float[static_cast<size_t>(rows * src_row_elems)]);
-            for (int64_t yy = 0; yy < rows; ++yy) {
-                const int64_t y = y0 + yy;
-                float* vrow = vtmp.get() + yy * src_row_elems;
+            std::unique_ptr<float[]> vrow(new float[static_cast<size_t>(src_row_elems)]);
+            float srcf[4];
+            for (int64_t y = y0; y < y1; ++y) {
                 const size_t vbase = static_cast<size_t>(y) * static_cast<size_t>(vt);
                 for (int64_t i = 0; i < src_row_elems; ++i) {
                     float acc_f = 0.0f;
@@ -544,11 +539,6 @@ void OpenFocusCGammaSession::process_frame(const ArrayView& frame, int64_t frame
                     }
                     vrow[i] = acc_f;
                 }
-            }
-            float srcf[4];
-            for (int64_t yy = 0; yy < rows; ++yy) {
-                const int64_t y = y0 + yy;
-                const float* vrow = vtmp.get() + yy * src_row_elems;
                 for (int64_t x = 0; x < lw; ++x) {
                     const int64_t p = y * lw + x;
                     const int64_t pix = p * channels_;
@@ -647,12 +637,9 @@ void OpenFocusCGammaSession::finalize(const ArrayView& out, bool is_u8, int num_
         const int64_t src_row_elems = nw * stride_acc;
         const int64_t row_elems = lw * stride_acc;
         parallel_bands(lh, kRowBand, threads, [&](int64_t y0, int64_t y1) {
-            const int64_t rows = y1 - y0;
-            std::unique_ptr<float[]> vtmp(new float[static_cast<size_t>(rows * src_row_elems)]);
-            std::unique_ptr<float[]> bg(new float[static_cast<size_t>(rows * row_elems)]);
-            for (int64_t yy = 0; yy < rows; ++yy) {
-                const int64_t y = y0 + yy;
-                float* vrow = vtmp.get() + yy * src_row_elems;
+            std::unique_ptr<float[]> vrow(new float[static_cast<size_t>(src_row_elems)]);
+            std::unique_ptr<float[]> brow(new float[static_cast<size_t>(row_elems)]);
+            for (int64_t y = y0; y < y1; ++y) {
                 const size_t vbase = static_cast<size_t>(y) * static_cast<size_t>(vt);
                 for (int64_t i = 0; i < src_row_elems; ++i) {
                     float acc_f = 0.0f;
@@ -662,7 +649,6 @@ void OpenFocusCGammaSession::finalize(const ArrayView& out, bool is_u8, int num_
                     }
                     vrow[i] = acc_f;
                 }
-                float* brow = bg.get() + yy * row_elems;
                 for (int64_t x = 0; x < lw; ++x) {
                     const size_t hbase = static_cast<size_t>(x) * static_cast<size_t>(ht);
                     for (int64_t c = 0; c < channels_; ++c) {
@@ -674,10 +660,6 @@ void OpenFocusCGammaSession::finalize(const ArrayView& out, bool is_u8, int num_
                         brow[x * stride_acc + c] = acc_f;
                     }
                 }
-            }
-            for (int64_t yy = 0; yy < rows; ++yy) {
-                const int64_t y = y0 + yy;
-                const float* brow = bg.get() + yy * row_elems;
                 for (int64_t x = 0; x < lw; ++x) {
                     const int64_t p = (y * lw + x) * stride_acc;
                     const int64_t b = x * stride_acc;
