@@ -91,15 +91,6 @@
 
 using namespace openfocus::native_gui;
 
-namespace {
-
-struct SessionDeleter {
-    void operator()(of_session_t* session) const noexcept { of_session_destroy(session); }
-};
-using SessionPtr = std::unique_ptr<of_session_t, SessionDeleter>;
-
-}  // namespace
-
 class MainWindow final : public QMainWindow {
 public:
     explicit MainWindow(const QString& settingsFile = QString())
@@ -129,7 +120,7 @@ public:
     bool openPaths(const QStringList& paths, const QList<int>& requestedExcluded = QList<int>(), bool recordRecent = true, const QList<int>& explicitPages = QList<int>()) {
         if (paths.isEmpty()) {
             if (m_session) of_session_set_stack_paths(m_session.get(), nullptr, 0);
-            m_stackPaths.clear(); m_stackPages.clear(); m_excludedFrames.clear(); m_frameCount = 0; m_stackList->clear(); m_canvas->setFrameCount(0); m_canvas->setOutputReady(false); m_outputReady = false; if (m_outputs) m_outputs->clear(); clearCrop(); m_startButton->setEnabled(false); m_cancelButton->setEnabled(false); m_exportButton->setEnabled(false); m_projectPath.clear(); m_projectDirty = false; m_loadError.clear(); m_loadFinished = true; set_annotation_macro_context(this, AnnotationMacroContext{}); set_localized_text(m_statusLabel, QString("Ready — open a TIFF stack")); updateWipeLabels(); updateBatchUi(); return true;
+            m_stackPaths.clear(); m_stackPages.clear(); m_excludedFrames.clear(); m_frameCount = 0; m_stackList->clear(); m_canvas->setFrameCount(0); m_canvas->setOutputReady(false); m_outputReady = false; if (m_outputs) m_outputs->clear(); clearCrop(); m_startButton->setEnabled(false); m_cancelButton->setEnabled(false); m_exportButton->setEnabled(false); m_projectPath.clear(); m_projectDirty = false; m_loadError.clear(); m_loadFinished = true; set_annotation_macro_context(this, AnnotationMacroContext{}); set_localized_text(m_statusLabel, QString("Ready — open a stack")); updateWipeLabels(); updateBatchUi(); return true;
         }
         if (!m_session) return false;
         QStringList originalPaths;
@@ -221,7 +212,7 @@ public:
         set_localized_text(m_statusLabel, count > 0
             ? (excluded.isEmpty() ? QString("Stack: %1 frames — ready to render").arg(count)
                                   : QString("Stack: %1 frames (%2 excluded) — ready to render").arg(count).arg(excluded.size()))
-            : QString("Ready — open a TIFF stack"));
+            : QString("Ready — open a stack"));
         setWindowTitle(QString("OpenFocus Native — %1 frames · ").arg(count)
                         + QString::fromUtf8(of_engine_version()));
         set_exclude_stack(this, m_stackPaths, excluded);
@@ -380,7 +371,7 @@ public:
         if (of_session_get_render_state(m_session.get(), &state) != OF_STATUS_OK) return;
         switch (state.state) {
         case OF_SESSION_STATE_IDLE:
-            if (m_frameCount == 0) set_localized_text(m_statusLabel, "Ready — open a TIFF stack");
+            if (m_frameCount == 0) set_localized_text(m_statusLabel, "Ready — open a stack");
             break;
         case OF_SESSION_STATE_RUNNING: {
             const int total = std::max(1, state.total_frames);
@@ -686,9 +677,11 @@ public:
             error(QString("Open Project"), QString("Native GUI does not yet support alignment-ROI projects."));
             return false;
         }
-        QString labelsError;
-        if (!restore_labels_project_settings(this, root.value(QString("labels")).toObject(), &labelsError)) {
-            error(QString("Open Project"), labelsError.isEmpty() ? QString("Native GUI does not support this label project configuration.") : labelsError); return false;
+        NativeProjectUiSettings projectUi;
+        QString projectUiError;
+        if (!parse_native_project_ui_settings(root, &projectUi, &projectUiError)) {
+            error(QString("Open Project"), projectUiError);
+            return false;
         }
         const QJsonObject settings = root.value(QString("settings")).toObject();
         if (settings.value(QString("sensor_denoise")).toBool(false)
@@ -703,10 +696,6 @@ public:
             error(QString("Open Project"), excludedError);
             return false;
         }
-        if (!restore_annotation_project_settings(this, settings.value(QString("watermark")).toObject())) { error(QString("Open Project"), QString("Native GUI does not support this watermark project configuration.")); return false; }
-        if (!restore_scalebar_project_settings(this, settings)) { error(QString("Open Project"), QString("Native GUI does not support this scale-bar project configuration.")); return false; }
-        if (!restore_brush_project_settings(this, settings)) { error(QString("Open Project"), QString("Native GUI does not support this retouch brush project configuration.")); return false; }
-        load_render_settings_project(m_renderSettings, settings);
         const QString method = settings.value(QString("fusion_method")).toString();
         const int methodIndex = fusion_method_index(method);
         if (methodIndex < 0) {
@@ -777,12 +766,13 @@ public:
             error(QString("Open Project"), QString("Project contains no readable image frames."));
             return false;
         }
-        if (!restore_tone_project_settings(m_session.get(), settings)) { error(QString("Open Project"), QString("Project tone settings are invalid.")); return false; }
         if (roiActive && (roiFullW != m_canvas->outputWidth() || roiFullH != m_canvas->outputHeight()
                 || !applyCropRect(roiX, roiY, roiW, roiH))) {
             error(QString("Open Project"), QString("Project ROI selection does not match the loaded image."));
             return false;
         }
+        if (!apply_native_project_ui_settings(this, m_session.get(), projectUi)) { error(QString("Open Project"), QString("Project tone settings are invalid.")); return false; }
+        load_render_settings_project(m_renderSettings, settings);
         m_method->setCurrentIndex(methodIndex);
         m_radius->setValue(static_cast<int>(std::llround(radius)));
         m_feather->setValue(static_cast<int>(std::llround(feather)));
@@ -1694,7 +1684,7 @@ private:
         m_exportButton->setText("Export Image");
         m_exportButton->setObjectName("primary");
         m_exportButton->setEnabled(false);
-        m_exportButton->setToolTip("Write the fused output as TIFF, PNG, JPEG, BMP, or WebP (Ctrl+E).");
+        m_exportButton->setToolTip("Write the fused output as TIFF, PNG, JPEG, BMP, WebP, or PSD (Ctrl+E).");
         connect(m_exportButton, &QPushButton::clicked, this, [this]() { exportImage(); });
         column->addWidget(m_exportButton);
 
@@ -1849,7 +1839,7 @@ private:
         connect(wipeKeys, &QShortcut::activated, this, [this]() { toggleWipe(); });
 
         m_statusLabel = new QLabel(this);
-        set_localized_text(m_statusLabel, "Ready — open a TIFF stack");
+        set_localized_text(m_statusLabel, "Ready — open a stack");
         m_statusLabel->setObjectName(QString("mutedLabel"));
         statusBar()->addWidget(m_statusLabel, 1);
         m_progress = new QProgressBar(this);
@@ -1958,7 +1948,10 @@ private:
 };
 
 int main(int argc, char** argv) {
-    if (shell_server_args_requested(argc, argv)) return run_shell_server(shell_server_executable_path()); QApplication app(argc, argv);
+    const int infoExit = handle_info_args(argc, argv);
+    if (infoExit >= 0) return infoExit;
+    if (shell_server_args_requested(argc, argv)) return run_shell_server(shell_server_executable_path());
+    QApplication app(argc, argv);
     configure_raster_decode_limits();
     QCoreApplication::setOrganizationName(QString("OpenFocus"));
     QCoreApplication::setApplicationName(QString("OpenFocus"));

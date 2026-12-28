@@ -49,6 +49,12 @@ struct AnnotationMacroContext {
     QString time;
     QString timeMs;
     QString datetime;
+    // Filename-derived timestamp fields are merged during expansion only when
+    // extract_time_from_filename is enabled (labels support opting out per label).
+    QString filenameDate;
+    QString filenameTime;
+    QString filenameTimeMs;
+    QString filenameDatetime;
     QString camera;
     QString lens;
     QString aperture;
@@ -71,9 +77,11 @@ AnnotationSettings resolved_annotation_settings(
     const AnnotationSettings& settings, const AnnotationMacroContext& context);
 // Expands the bounded EXIF/file macro subset in text from context. When
 // preserveValueToken is true the {value} token is preserved for callers
-// (labels) that expand per-frame values themselves.
+// (labels) that expand per-frame values themselves. When
+// extractTimeFromFilename is false the filename timestamp fields are ignored.
 QString annotation_expand_macro_text(const QString& text, const AnnotationMacroContext& context,
-                                     bool preserveValueToken = false);
+                                     bool preserveValueToken = false,
+                                     bool extractTimeFromFilename = true);
 
 bool annotation_is_active(const QWidget* parent);
 AnnotationSettings annotation_snapshot(const QWidget* parent);
@@ -86,6 +94,8 @@ void install_annotation_controls(QWidget* parent, QMenu* menu);
 QString annotation_preference_string(const QWidget* parent);
 void restore_annotation_preference(QWidget* parent, const QString& value);
 void store_annotation_project_settings(QWidget* parent, QJsonObject* settings);
+bool parse_annotation_project_settings(const QJsonObject& watermark, AnnotationSettings* out,
+                                      bool* unsupported = nullptr);
 bool restore_annotation_project_settings(QWidget* parent, const QJsonObject& watermark);
 
 void paint_annotation_overlay(

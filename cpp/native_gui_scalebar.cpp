@@ -1008,10 +1008,15 @@ void store_scalebar_project_settings(QWidget* parent, QJsonObject* settings) {
     settings->insert(QStringLiteral("scale_bar_calibration_mode"), QStringLiteral("manual"));
 }
 
+bool parse_scalebar_project_settings(const QJsonObject& settings, ScaleBarSettings* out,
+                                     bool* unsupported) {
+    return parse_project_scalebar(settings, out, unsupported);
+}
+
 bool restore_scalebar_project_settings(QWidget* parent, const QJsonObject& settings) {
     ScaleBarSettings parsed;
     bool unsupported = false;
-    if (!parse_project_scalebar(settings, &parsed, &unsupported)) return false;
+    if (!parse_scalebar_project_settings(settings, &parsed, &unsupported)) return false;
     set_scalebar_settings(parent, parsed);
     return true;
 }

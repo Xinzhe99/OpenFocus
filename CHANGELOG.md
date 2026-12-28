@@ -20,10 +20,15 @@ Format based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - **Native C++ file/CLI coverage**: JPEG/TIFF/PNG/DNG fast header scanning,
   streamable RGB and grayscale TIFF frames with orientations 1–8, native CLI
   PNG output (`--format` override), and native CLI inspect/doctor diagnostics.
+- **Multi-page TIFF stacks (C ABI 1.10.0)**: `of_tiff_source_pages` /
+  `of_session_set_stack_tiff_pages` plus native GUI frame expansion, project
+  `frame_order[].page` mapping/persistence, exclusions and batch propagation.
 - **Packaging controls**: safe payload pruning rules (standalone ONNX Runtime,
-  redundant Pillow/rawpy/Windows runtime payloads, dangling symlinks) and a
-  release packaging budget gate with a published v2.2.3 baseline; native GUI
-  shares the PyQt6/Qt6 runtime to remove the duplicate Qt payload.
+  redundant Pillow/rawpy/Windows runtime payloads, dangling symlinks,
+  host-runner OpenSSL x64 DLLs, generic Qt input/egldevice plugins, NumPy
+  test extension and pyopencl stubs) and a release packaging budget gate with
+  a published v2.2.3 baseline; native GUI shares the PyQt6/Qt6 runtime to
+  remove the duplicate Qt payload.
 - **Linux desktop file picker fallback** (#1084): uses Qt's bundled
   `xdgdesktopportal` theme when the desktop-requested platform theme plugin is
   unavailable and restores `QT_QPA_PLATFORMTHEME` after startup.
@@ -31,15 +36,45 @@ Format based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 ### Changed
 - **Fusion memory and throughput**: per-row-band OpenFocus B/C fusion and
   row-level Gaussian/OpenFocus C scratch with exact output parity; OpenFocus C
-  4K uint8 peak RSS −28.5% and uint16 −25.9%; automatic native CLI thread caps
-  (A 32, B 16, C 32 up to 12 MP, uncapped for larger frames) with identical
-  output hashes.
+  4K uint8 peak RSS −28.5% and uint16 −25.9% (and 4K −84–90 MiB / 8K −647 MiB
+  for the later per-row scratch); restored OpenFocus C disk-TIFF ring priority
+  and OpenFocus B inactive-frame skipping in native merge; automatic native CLI
+  thread caps (A 32, B 16, C 32 up to 12 MP, uncapped for larger frames) with
+  identical output hashes.
 - **Export and startup paths**: word-level PSD PackBits encoding, gray-plane
   reuse, and bounded PSD plane prefetch; SourceFrame lazy lifetime keys; lazy
   render-queue/managers and deferred standard-library imports in GUI startup.
-- **Fallback cleanup**: removed redundant Python-only fallback loops and unused
-  helper aliases; retained controlled NumPy/cv2 fallbacks for native-absent
+- **Fallback cleanup**: removed redundant Python-only fallback loops, unused
+  helper aliases, dead C++ native helpers/locals, and unused migration
+  leftovers; retained controlled NumPy/cv2 fallbacks for native-absent
   environments with native-vs-fallback parity tests.
+
+### Fixed
+- **Fullscreen dialog close abort**: OpenFocus no longer aborts when Python
+  garbage collection deletes a closed dialog with fullscreen controls (F11),
+  such as Batch Processing, RAW Develop, depth map, scale bar, watermark or
+  labels. The dialog and its fullscreen controller refer to each other, and
+  collecting them could clear the controller first; the dialog's last events
+  then raised an error inside a Qt event filter, which ends the process
+  (0xC0000409 on Windows).
+- **Native GUI and I/O safety**: PSD export accepts neutral RGB content but
+  rejects grayscale formats/overflowing dimensions; raster frames check
+  advertised size and decode allocation bounds before reading; TIFF/PNG
+  parser/writer arithmetic, missing PhotometricInterpretation, and offset-stored
+  ResolutionUnit tags fail closed; project open commits settings atomically;
+  `method.set` clamps retained parameters; label/watermark validation and
+  filename timestamp patterns match Python.
+- **Release and runtime regressions**: imagecodecs dylib pruning now preserves
+  Mach-O dependencies required by surviving codec extensions; neural device
+  selection falls back to the built-in CPU StackMFF engine when ONNX Runtime is
+  absent; Explorer import/native shortcuts use stable root launcher paths that
+  survive in-app updates; `build_native_gui.py --clean` refuses unsafe targets;
+  native GUI `--help`/`--version` exit before QApplication; the shared C API
+  library version matches 1.10.0.
+- **Lifecycle and DNG correctness**: lazy render/export/output/analytics
+  managers stay unmaterialized during status, close, and shutdown checks;
+  rotating logs count encoded bytes; DNG LinearRaw gain maps honor crop
+  origins, replicate monochrome gain across BGR, and map CMY/White CFA codes.
 
 ## [2.2.3] - 2026-12-24
 

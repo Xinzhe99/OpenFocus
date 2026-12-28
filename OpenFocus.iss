@@ -76,7 +76,7 @@ Source: "EULA.txt"; DestDir: "{app}"; Flags: ignoreversion
 
 [Icons]
 Name: "{group}\{#MyAppName}"; Filename: "{app}\{#MyAppExeName}"
-Name: "{group}\{#MyAppName} Native C++ UI"; Filename: "{app}\_openfocus_runtime_{#APP_VERSION}\PyQt6\Qt6\bin\openfocus-gui.exe"; Check: FileExists(ExpandConstant('{app}\_openfocus_runtime_{#APP_VERSION}\PyQt6\Qt6\bin\openfocus-gui.exe'))
+Name: "{group}\{#MyAppName} Native C++ UI"; Filename: "{app}\{#MyAppExeName}"; Parameters: "--native-gui"; Check: FileExists(ExpandConstant('{app}\OpenFocus.exe'))
 Name: "{group}\{cm:UninstallProgram,{#MyAppName}}"; Filename: "{uninstallexe}"
 Name: "{autodesktop}\{#MyAppName}"; Filename: "{app}\{#MyAppExeName}"; Tasks: desktopicon
 
@@ -87,7 +87,7 @@ Root: HKA; Subkey: "Software\Classes\CLSID\{{08A1D5C2-DB59-4A62-AC2B-ED9E960A986
 Root: HKA; Subkey: "Software\Classes\Directory\shell\OpenFocus.Import"; Flags: deletekey; Check: not WizardIsTaskSelected('explorercontext')
 Root: HKA; Subkey: "Software\Classes\*\shell\OpenFocus.Import"; Flags: deletekey; Check: not WizardIsTaskSelected('explorercontext')
 Root: HKA; Subkey: "Software\Classes\CLSID\{{08A1D5C2-DB59-4A62-AC2B-ED9E960A986E}"; ValueType: string; ValueData: "OpenFocus Explorer import"; Flags: uninsdeletekey; Tasks: explorercontext
-Root: HKA; Subkey: "Software\Classes\CLSID\{{08A1D5C2-DB59-4A62-AC2B-ED9E960A986E}\LocalServer32"; ValueType: string; ValueData: """{app}\_openfocus_runtime_{#APP_VERSION}\PyQt6\Qt6\bin\openfocus-gui.exe"" --shell-server"; Tasks: explorercontext
+Root: HKA; Subkey: "Software\Classes\CLSID\{{08A1D5C2-DB59-4A62-AC2B-ED9E960A986E}\LocalServer32"; ValueType: string; ValueData: """{app}\{#MyAppExeName}"" --shell-server"; Check: FileExists(ExpandConstant('{app}\OpenFocus.exe')); Tasks: explorercontext
 Root: HKA; Subkey: "Software\Classes\Directory\shell\OpenFocus.Import"; ValueType: string; ValueData: "Import into OpenFocus"; Flags: uninsdeletekey; Tasks: explorercontext
 Root: HKA; Subkey: "Software\Classes\Directory\shell\OpenFocus.Import"; ValueType: string; ValueName: "Icon"; ValueData: "{app}\{#MyAppExeName},0"; Tasks: explorercontext
 Root: HKA; Subkey: "Software\Classes\Directory\shell\OpenFocus.Import"; ValueType: string; ValueName: "MultiSelectModel"; ValueData: "Player"; Tasks: explorercontext

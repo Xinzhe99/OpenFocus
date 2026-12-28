@@ -13,6 +13,7 @@ import importlib.util
 import json
 import os
 import re
+import struct
 import subprocess
 import sys
 from pathlib import Path
@@ -64,6 +65,28 @@ SHIPPED_RESOURCES = ("LICENSE", "NOTICE", "COPYING", "weights/stackmff_final.onn
 def _write(path: Path, content: str = "payload") -> Path:
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(content, encoding="utf-8")
+    return path
+
+
+def _macho_with_dylibs(*dependencies: str) -> bytes:
+    """Minimal little-endian Mach-O 64-bit image loading ``dependencies``."""
+    commands = bytearray()
+    for dependency in dependencies:
+        payload = dependency.encode("utf-8") + b"\x00"
+        name_offset = 24
+        cmdsize = (name_offset + len(payload) + 7) & ~7
+        commands += struct.pack(
+            "<IIIIII", 0x0C, cmdsize, name_offset, 2, 0x10000, 0x10000)
+        commands += payload.ljust(cmdsize - name_offset, b"\x00")
+    header = struct.pack(
+        "<IIIIIIII", 0xFEEDFACF, 0x0100000C, 0, 2, len(dependencies),
+        len(commands), 0, 0)
+    return header + bytes(commands)
+
+
+def _write_macho(path: Path, *dependencies: str) -> Path:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_bytes(_macho_with_dylibs(*dependencies))
     return path
 
 
@@ -559,12 +582,24 @@ def test_macos_imagecodecs_orphan_dylibs_pruned_while_lcms_and_modules_survive(
         _write(libs / "libaom.3.15.3.dylib"),
         _write(libs / "libjxl.0.13.0.dylib"),
         _write(libs / "libtiff.6.3.0.dylib"),
+        _write(libs / "libpng16.16.59.0.dylib"),
+        _write_macho(
+            payload / "imagecodecs" / "_avif.abi3.so",
+            "@loader_path/.dylibs/libaom.3.15.3.dylib"),
     )
     kept = (
         _write(libs / "liblcms2.2.dylib"),
+        _write_macho(libs / "libjpeg.8.3.2.dylib"),
+        _write_macho(libs / "libspng.0.7.2.dylib",
+                     "@loader_path/libz.1.4.dylib"),
+        _write_macho(libs / "libz.1.4.dylib"),
         _write(libs / "LICENSE"),
         _write(payload / "imagecodecs" / "_cms.abi3.so"),
         _write(payload / "imagecodecs" / "_imcd.abi3.so"),
+        _write_macho(payload / "imagecodecs" / "_jpeg8.abi3.so",
+                     "@loader_path/.dylibs/libjpeg.8.3.2.dylib"),
+        _write_macho(payload / "imagecodecs" / "_spng.abi3.so",
+                     "@loader_path/.dylibs/libspng.0.7.2.dylib"),
         _write(payload / "imagecodecs.libs" / "liblcms2-03c3bb3d.so.2.0.20"),
     )
     summary = prune(root, "macos")

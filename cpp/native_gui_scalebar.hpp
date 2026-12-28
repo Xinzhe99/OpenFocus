@@ -60,6 +60,8 @@ double session_output_calibration_um(const of_session_t* session);
 QString scalebar_preference_string(const QWidget* parent);
 void restore_scalebar_preference(QWidget* parent, const QString& value);
 void store_scalebar_project_settings(QWidget* parent, QJsonObject* settings);
+bool parse_scalebar_project_settings(const QJsonObject& settings, ScaleBarSettings* out,
+                                     bool* unsupported = nullptr);
 bool restore_scalebar_project_settings(QWidget* parent, const QJsonObject& settings);
 
 void paint_scalebar_overlay(

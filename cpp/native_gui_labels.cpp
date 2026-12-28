@@ -46,6 +46,7 @@ namespace openfocus::native_gui {
 namespace {
 
 constexpr int kMaxLabelTextLength = 4096;
+constexpr int kMaxLabelFontFamily = 256;
 constexpr int kMaxLabels = 256;
 
 void set_error(QString* error, const QString& message) {
@@ -253,8 +254,8 @@ bool parse_label_object(const QJsonObject& object, int index, LabelSpec* out,
                        &spec.yLocation, error)) return false;
     if (!read_json_int(object, QStringLiteral("font_size"), 80, 1, 4096,
                        &spec.fontSize, error)) return false;
-    if (!read_json_string(object, QStringLiteral("font_family"), QStringLiteral("Arial"), 256,
-                          &spec.fontFamily, error)) return false;
+    if (!read_json_string(object, QStringLiteral("font_family"), QStringLiteral("Arial"),
+                          kMaxLabelFontFamily, &spec.fontFamily, error)) return false;
     if (spec.fontFamily.trimmed().isEmpty()) spec.fontFamily = QStringLiteral("Arial");
 
     if (object.contains(QStringLiteral("range"))) {
@@ -429,10 +430,12 @@ public:
         m_target->addItem(translate_text(QStringLiteral("Input")));
         form->addRow(translate_text(QStringLiteral("Target")), m_target);
         m_format = new QPlainTextEdit(this);
+        m_format->setObjectName(QStringLiteral("labelsFormat"));
         m_format->setMaximumHeight(64);
         m_format->setToolTip(translate_text(QStringLiteral("Label text with optional {value} placeholder.")));
         form->addRow(translate_text(QStringLiteral("Format")), m_format);
         m_text = new QPlainTextEdit(this);
+        m_text->setObjectName(QStringLiteral("labelsText"));
         m_text->setMaximumHeight(48);
         m_text->setToolTip(translate_text(QStringLiteral("Fallback literal text when Format is empty.")));
         form->addRow(translate_text(QStringLiteral("Text")), m_text);
@@ -442,14 +445,17 @@ public:
         m_y = spin(-100000, 100000, 80, translate_text(QStringLiteral("Y")));
         m_fontSize = spin(1, 4096, 80, translate_text(QStringLiteral("Font size (px)")));
         m_fontFamily = new QLineEdit(this);
+        m_fontFamily->setObjectName(QStringLiteral("labelsFontFamily"));
         m_fontFamily->setText(QStringLiteral("Arial"));
         form->addRow(translate_text(QStringLiteral("Font family")), m_fontFamily);
         m_fontColor = new QLineEdit(this);
+        m_fontColor->setObjectName(QStringLiteral("labelsFontColor"));
         m_fontColor->setText(QStringLiteral("#ffffff"));
         form->addRow(translate_text(QStringLiteral("Font color")), m_fontColor);
         m_transparent = new QCheckBox(translate_text(QStringLiteral("Transparent background")), this);
         form->addRow(QString(), m_transparent);
         m_bgColor = new QLineEdit(this);
+        m_bgColor->setObjectName(QStringLiteral("labelsBgColor"));
         m_bgColor->setText(QStringLiteral("#000000"));
         form->addRow(translate_text(QStringLiteral("Background color")), m_bgColor);
         layout->addLayout(form);
@@ -469,13 +475,14 @@ public:
         auto* cancel = new QPushButton(translate_text(QStringLiteral("Cancel")), this);
         connect(cancel, &QPushButton::clicked, this, [this]() { reject(); });
         buttons->addWidget(cancel);
-        auto* apply = new QPushButton(translate_text(QStringLiteral("Apply")), this);
-        apply->setObjectName(QStringLiteral("primary"));
-        connect(apply, &QPushButton::clicked, this, [this]() {
+        m_apply = new QPushButton(translate_text(QStringLiteral("Apply")), this);
+        m_apply->setObjectName(QStringLiteral("primary"));
+        connect(m_apply, &QPushButton::clicked, this, [this]() {
+            if (!m_valid) return;
             if (m_applyCallback) m_applyCallback(normalized_settings(m_working));
             accept();
         });
-        buttons->addWidget(apply);
+        buttons->addWidget(m_apply);
         layout->addLayout(buttons);
 
         connect(m_list, &QListWidget::currentRowChanged, this, [this](int row) {
@@ -530,6 +537,11 @@ private:
         m_add->setEnabled(m_working.labels.size() < kMaxLabels);
     }
 
+    void setFieldsValid(bool valid) {
+        m_valid = valid;
+        if (m_apply) m_apply->setEnabled(valid);
+    }
+
     QString summary(const LabelSpec& spec) const {
         QString text = label_text_for(spec).simplified();
         if (text.isEmpty()) text = QStringLiteral("(empty)");
@@ -553,6 +565,8 @@ private:
             loadFields(row);
         } else {
             setFieldsEnabled(false);
+            setFieldsValid(true);
+            m_status->clear();
         }
         m_loading = false;
     }
@@ -579,6 +593,7 @@ private:
         m_transparent->setChecked(spec.transparentBg);
         m_bgColor->setText(color_text(spec.bgColor));
         setFieldsEnabled(true);
+        setFieldsValid(true);
         m_status->clear();
         m_loading = previous;
     }
@@ -602,10 +617,25 @@ private:
         QColor bgColor;
         if (!parse_color_text(m_fontColor->text(), &fontColor)) {
             m_status->setText(translate_text(QStringLiteral("Invalid font color; use #rrggbb.")));
+            setFieldsValid(false);
             return;
         }
         if (!parse_color_text(m_bgColor->text(), &bgColor)) {
             m_status->setText(translate_text(QStringLiteral("Invalid background color; use #rrggbb.")));
+            setFieldsValid(false);
+            return;
+        }
+        QString error;
+        if (!validate_template_text(spec.format, QStringLiteral("format"), &error)
+                || !validate_template_text(spec.text, QStringLiteral("text"), &error)) {
+            m_status->setText(error);
+            setFieldsValid(false);
+            return;
+        }
+        if (spec.fontFamily.size() > kMaxLabelFontFamily) {
+            m_status->setText(QStringLiteral("Label field 'font_family' must be a string of at most %1 characters.")
+                                  .arg(kMaxLabelFontFamily));
+            setFieldsValid(false);
             return;
         }
         spec.fontColor = fontColor;
@@ -616,6 +646,7 @@ private:
         m_loading = true;
         if (QListWidgetItem* item = m_list->item(row)) item->setText(summary(m_working.labels.at(row)));
         m_loading = previous;
+        setFieldsValid(true);
         m_status->clear();
         emitPreview();
     }
@@ -665,9 +696,11 @@ private:
     QCheckBox* m_transparent = nullptr;
     QLineEdit* m_bgColor = nullptr;
     QLabel* m_status = nullptr;
+    QPushButton* m_apply = nullptr;
     PreviewCallback m_onPreview;
     ApplyCallback m_applyCallback;
     bool m_loading = false;
+    bool m_valid = true;
     int m_nextId = 1;
 };
 
@@ -796,10 +829,12 @@ LabelsSettings resolved_labels_settings(const LabelsSettings& settings,
     LabelsSettings resolved = settings;
     for (LabelSpec& spec : resolved.labels) {
         if (template_has_context_macro(spec.format)) {
-            spec.format = annotation_expand_macro_text(spec.format, context, true);
+            spec.format = annotation_expand_macro_text(spec.format, context, true,
+                                                      spec.extractTimeFromFilename);
         }
         if (template_has_context_macro(spec.text)) {
-            spec.text = annotation_expand_macro_text(spec.text, context, true);
+            spec.text = annotation_expand_macro_text(spec.text, context, true,
+                                                     spec.extractTimeFromFilename);
         }
     }
     return resolved;
@@ -1295,6 +1330,60 @@ bool run_labels_smoke_or_exit(
         return fail(QStringLiteral("non-macro label setting changed"));
     }
     {
+        LabelsSettings optOut;
+        LabelSpec withFilenameTime = tokenLabel;
+        withFilenameTime.extractTimeFromFilename = true;
+        withFilenameTime.format = QStringLiteral("{date}|{time}|{time_ms}|{datetime}");
+        optOut.labels.append(withFilenameTime);
+        LabelSpec withoutFilenameTime = withFilenameTime;
+        withoutFilenameTime.extractTimeFromFilename = false;
+        optOut.labels.append(withoutFilenameTime);
+        const AnnotationMacroContext mixed = [&]() {
+            AnnotationMacroContext value = synthetic;
+            value.filenameDate = QStringLiteral("2026-01-02");
+            value.filenameTime = QStringLiteral("03:04:05");
+            value.filenameTimeMs = QStringLiteral("03:04:05.123");
+            value.filenameDatetime = QStringLiteral("2026-01-02 03:04:05");
+            return value;
+        }();
+        const LabelsSettings resolvedOptOut = resolved_labels_settings(optOut, mixed);
+        if (resolvedOptOut.labels.size() != 2
+                || resolvedOptOut.labels.at(0).format
+                    != QStringLiteral("2024-05-06 07:08:09|03:04:05|03:04:05.123|2026-01-02 03:04:05")
+                || resolvedOptOut.labels.at(1).format
+                    != QStringLiteral("2024-05-06 07:08:09|07:08:09|07:08:09.123|2024-05-06 07:08:09")) {
+            return fail(QStringLiteral("label extract_time_from_filename opt-out mismatch"));
+        }
+        struct TimestampCase {
+            const char* filename;
+            const char* date;
+            const char* time;
+            const char* timeMs;
+            const char* datetime;
+        };
+        const TimestampCase cases[] = {
+            {"2026-12-03_133634.tif", "2026-12-03", "13:36:34", "13:36:34", "2026-12-03 13:36:34"},
+            {"20261203_13-36-34.tif", "2026-12-03", "13:36:34", "13:36:34", "2026-12-03 13:36:34"},
+            {"20261203T13-36-34.tif", "2026-12-03", "13:36:34", "13:36:34", "2026-12-03 13:36:34"},
+            {"2026-12-03_133634_343.tif", "2026-12-03", "13:36:34", "13:36:34.343", "2026-12-03 13:36:34"},
+            {"IMG_20261203_133634.jpg", "2026-12-03", "13:36:34", "13:36:34", "2026-12-03 13:36:34"},
+            {"2026-12-03_13-36.34.tif", "2026-12-03", "", "", ""},
+            {"2026-12_03_13-36-34.tif", "", "12:03:13", "12:03:13", ""},
+            {"2025-02-29_10-00-00.tif", "", "", "", ""},
+        };
+        for (const TimestampCase& entry : cases) {
+            const AnnotationMacroContext context = annotation_macro_context_for_files(
+                QStringList() << QString::fromLatin1(entry.filename), 1, 1);
+            if (context.filenameDate != QString::fromLatin1(entry.date)
+                    || context.filenameTime != QString::fromLatin1(entry.time)
+                    || context.filenameTimeMs != QString::fromLatin1(entry.timeMs)
+                    || context.filenameDatetime != QString::fromLatin1(entry.datetime)) {
+                return fail(QStringLiteral("filename timestamp layout mismatch for ")
+                            + QString::fromLatin1(entry.filename));
+            }
+        }
+    }
+    {
         QJsonObject root = projectLabels;
         QJsonArray items = root.value(QStringLiteral("labels_v2")).toArray();
         QJsonObject item = items.at(0).toObject();
@@ -1405,6 +1494,46 @@ bool run_labels_smoke_or_exit(
             || !rejected(QStringLiteral("font_color"), QJsonArray{0, 300, 0})
             || !rejected(QStringLiteral("__unknown"), true)) {
         return fail(QStringLiteral("unsupported label project configuration was accepted"));
+    }
+    {
+        LabelDialog dialog(parent);
+        LabelSpec dialogLabel = label;
+        dialogLabel.format = QStringLiteral("Spec {value}");
+        LabelsSettings dialogSettings;
+        dialogSettings.labels.append(dialogLabel);
+        dialog.syncFrom(dialogSettings);
+        bool applied = false;
+        LabelsSettings appliedSettings;
+        dialog.setCallbacks({}, [&](const LabelsSettings& value) {
+            applied = true;
+            appliedSettings = value;
+        });
+        auto* formatEdit = dialog.findChild<QPlainTextEdit*>(QStringLiteral("labelsFormat"));
+        auto* fontEdit = dialog.findChild<QLineEdit*>(QStringLiteral("labelsFontFamily"));
+        auto* applyButton = dialog.findChild<QPushButton*>(QStringLiteral("primary"));
+        if (!formatEdit || !fontEdit || !applyButton) {
+            return fail(QStringLiteral("label dialog controls unavailable"));
+        }
+        formatEdit->setPlainText(QStringLiteral("{FILENAME}"));
+        applyButton->click();
+        if (applied || applyButton->isEnabled()) {
+            return fail(QStringLiteral("invalid label macro edit was applied"));
+        }
+        formatEdit->setPlainText(QStringLiteral("Spec {value}"));
+        fontEdit->setText(QString(kMaxLabelFontFamily + 1, QLatin1Char('A')));
+        applyButton->click();
+        if (applied || applyButton->isEnabled()) {
+            return fail(QStringLiteral("overlong label font family edit was applied"));
+        }
+        fontEdit->setText(QStringLiteral("Arial"));
+        if (!applyButton->isEnabled()) {
+            return fail(QStringLiteral("valid label dialog edit did not re-enable Apply"));
+        }
+        applyButton->click();
+        if (!applied || appliedSettings.labels.size() != 1
+                || appliedSettings.labels.at(0).format != QStringLiteral("Spec {value}")) {
+            return fail(QStringLiteral("valid label dialog edit did not apply"));
+        }
     }
 
     set_labels_settings(parent, original);

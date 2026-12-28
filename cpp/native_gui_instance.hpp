@@ -16,6 +16,10 @@ bool single_instance_disabled(const QStringList& args);
 bool single_instance_control_mode(const QStringList& args);
 QStringList single_instance_forward_paths(const QStringList& args);
 
+// Prints usage for --help/-h or OPENFOCUS_NATIVE_VERSION for --version/-v
+// without constructing QApplication. Returns 0 when handled, or -1 otherwise.
+int handle_info_args(int argc, char** argv);
+
 struct ShellImportLaunch {
     bool isShellImport = false;
     bool handled = false;

@@ -1624,6 +1624,154 @@ def test_native_gui_control_raster_stack_render_export_and_errors(tmp_path: Path
             process.stderr.close()
 
 
+@pytest.mark.skipif(sys.platform != "win32", reason="native control integration is currently validated on Windows")
+def test_native_gui_control_method_limits_and_failed_project_open(tmp_path: Path):
+    executable = _native_executable()
+    stack = tmp_path / "stack"
+    stack.mkdir()
+    frame_paths = []
+    for index in range(2):
+        path = stack / f"f{index:02d}.png"
+        Image.fromarray(np.full((16, 20, 3), 80 + index * 60, dtype=np.uint8), mode="RGB").save(path)
+        frame_paths.append(path)
+    bad_png = tmp_path / "bad.png"
+    bad_png.write_bytes(b"not a png")
+
+    discovery = tmp_path / "control-loadfix.json"
+    socket_name = f"OpenFocus-control-loadfix-{os.getpid()}-{uuid.uuid4().hex[:8]}"
+    env = _single_instance_env(executable, tmp_path, discovery)
+    process = subprocess.Popen(
+        [str(executable), "--control", "--socket", socket_name],
+        env=env, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE,
+    )
+    try:
+        payload = _wait_for_discovery(discovery, socket_name, process)
+        call = lambda cmd, **args: require_ok(request(cmd, args or None, timeout=12, discovery=payload))
+        started = call("stack.load", files=[str(p) for p in frame_paths])
+        assert started["loading"] is True
+        frames = call("stack.frames")
+        assert frames["count"] == 2 and frames["load"]["finished"] is True and not frames["load"]["error"]
+
+        method = call("method.set", id="openfocus_b",
+                      parameters={"radius": 42, "smoothing": 34.0, "feather": 7})
+        assert method["parameters"] == {"radius": 42, "smoothing": 34.0, "feather": 7}
+        method = call("method.set", id="openfocus_a")
+        assert method["id"] == "openfocus_a"
+        assert method["parameters"] == {"radius": 42, "smoothing": pytest.approx(10.0)}
+        saved_a = tmp_path / "clamped_a.ofproj"
+        assert call("project.save", path=str(saved_a))["saved"] is True
+        saved_a_params = json.loads(saved_a.read_text(encoding="utf-8"))[
+            "settings"]["method_parameters"]["openfocus_a"]
+        assert saved_a_params["radius"] == 42
+        assert saved_a_params["smoothing"] == pytest.approx(10.0)
+
+        call("method.set", id="openfocus_b", parameters={"smoothing": 34.0})
+        method = call("method.set", id="openfocus_c")
+        assert method["id"] == "openfocus_c"
+        assert method["parameters"] == {"smoothing": pytest.approx(14.0)}
+        saved_c = tmp_path / "clamped_c.ofproj"
+        assert call("project.save", path=str(saved_c))["saved"] is True
+        saved_c_params = json.loads(saved_c.read_text(encoding="utf-8"))[
+            "settings"]["method_parameters"]["openfocus_c"]
+        assert saved_c_params["smoothing"] == pytest.approx(14.0)
+
+        call("method.set", id="openfocus_a", parameters={"radius": 12, "smoothing": 4.0})
+        with pytest.raises(ControlError) as bad_smoothing:
+            call("method.set", id="openfocus_a", parameters={"smoothing": 10.5})
+        assert bad_smoothing.value.code == "invalid_argument"
+        assert call("method.parameters")["parameters"] == {"radius": 12, "smoothing": 4.0}
+
+        call("method.set", id="openfocus_b", parameters={"radius": 8, "smoothing": 4.0, "feather": 3})
+        baseline_path = tmp_path / "baseline.ofproj"
+        assert call("project.save", path=str(baseline_path))["saved"] is True
+        baseline_root = json.loads(baseline_path.read_text(encoding="utf-8"))
+
+        def snapshot_ui(data: dict) -> dict:
+            settings = data["settings"]
+            return {
+                "labels": data["labels"],
+                "watermark": settings["watermark"],
+                "scalebar": {key: settings.get(key) for key in (
+                    "scale_bar_enabled", "scale_um_per_px_manual", "scale_bar_position",
+                    "scale_bar_color", "scale_bar_font_size", "scale_bar_font_bold",
+                    "scale_bar_calibration_mode", "scale_bar_target",
+                )},
+                "brush": settings["native_gui_brush"],
+                "tone": settings["native_gui_tone"],
+                "method_parameters": settings["method_parameters"],
+            }
+
+        baseline_ui = snapshot_ui(baseline_root)
+        dirty_root = json.loads(json.dumps(baseline_root))
+        watermark = dirty_root["settings"]["watermark"]
+        style = {key: watermark[key] for key in (
+            "text", "font_family", "size_percent", "opacity", "color", "angle",
+            "density", "copyright_enabled", "copyright_position", "mode",
+            "position", "custom_x", "custom_y",
+        )}
+        style["text"] = "Dirty watermark"
+        watermark.update({
+            "text": "Dirty watermark", "enabled": True, "targets": ["output"], "output": style,
+        })
+        dirty_root["labels"] = {
+            "version": 2,
+            "labels_v2": [{
+                "label_id": "dirty-label",
+                "enabled": True,
+                "target": "output",
+                "format": "Dirty {value}",
+            }],
+        }
+        dirty_root["settings"]["scale_bar_enabled"] = True
+        dirty_root["settings"]["scale_um_per_px_manual"] = 0.25
+        dirty_root["settings"]["native_gui_brush"]["diameter"] = 0.12
+        dirty_root["settings"]["native_gui_tone"]["exposure"] = 0.5
+
+        def write_project(name: str, root: dict) -> Path:
+            path = tmp_path / f"{name}.ofproj"
+            path.write_text(json.dumps(root), encoding="utf-8")
+            return path
+
+        def reject_without_mutation(name: str, path: Path) -> None:
+            with pytest.raises(ControlError) as exc:
+                call("project.open", path=str(path), force=True)
+            assert exc.value.message
+            assert call("stack.frames")["count"] == 2
+            current_path = tmp_path / f"current_{name}.ofproj"
+            assert call("project.save", path=str(current_path))["saved"] is True
+            current = snapshot_ui(json.loads(current_path.read_text(encoding="utf-8")))
+            assert current == baseline_ui
+
+        bad_method = json.loads(json.dumps(dirty_root))
+        bad_method["settings"]["fusion_method"] = "openfocus_z"
+        reject_without_mutation("bad_method", write_project("bad_method", bad_method))
+
+        corrupt_source = json.loads(json.dumps(dirty_root))
+        corrupt_source["sources"][0] = str(bad_png)
+        reject_without_mutation("corrupt_source", write_project("corrupt_source", corrupt_source))
+
+        bad_tone = json.loads(json.dumps(dirty_root))
+        bad_tone["settings"]["native_gui_tone"]["exposure"] = "bad"
+        reject_without_mutation("bad_tone", write_project("bad_tone", bad_tone))
+
+        bad_roi = json.loads(json.dumps(dirty_root))
+        bad_roi["roi_selection"] = {"active": True, "size": [99, 99], "rect": [0, 0, 10, 10]}
+        reject_without_mutation("bad_roi", write_project("bad_roi", bad_roi))
+
+        assert call("app.quit", force=True)["quitting"] is True
+        assert process.wait(timeout=10) == 0
+    finally:
+        if process.poll() is None:
+            process.terminate()
+            try:
+                process.wait(timeout=5)
+            except subprocess.TimeoutExpired:
+                process.kill()
+                process.wait(timeout=5)
+        if process.stderr:
+            process.stderr.close()
+
+
 def test_native_gui_single_instance_forwards_files_and_env_bypass(tmp_path: Path):
     executable = _native_executable()
     frames_dir = tmp_path / "frames"
@@ -2125,6 +2273,63 @@ def test_native_gui_control_watermark_tiff_macros(tmp_path: Path):
         label_literal_png = tmp_path / "labels_literal_tagged.png"
         assert call("output.export", index=0, path=str(label_literal_png))["written"] is True
         assert label_literal_png.read_bytes() == label_macro_png.read_bytes()
+
+        # Filename timestamp layout from the frame name plus per-label opt-out.
+        timestamp_stack = tmp_path / "timestamp_stack"
+        timestamp_stack.mkdir()
+        timestamp_frame = timestamp_stack / "2026-12-03_133634.tif"
+        timestamp_second = timestamp_stack / "second.tif"
+        for index, path in enumerate((timestamp_frame, timestamp_second)):
+            tifffile.imwrite(path, np.full((64, 80, 3), 100 + index * 20, dtype=np.uint8),
+                             photometric="rgb")
+        assert call("stack.load", files=[str(timestamp_frame), str(timestamp_second)])[
+            "loading"] is True
+        render_done()
+        timestamp_base = tmp_path / "timestamp_base.ofproj"
+        assert call("project.save", path=str(timestamp_base))["saved"] is True
+        timestamp_root = json.loads(timestamp_base.read_text(encoding="utf-8"))
+        timestamp_root["labels"] = {"version": 2, "labels_v2": []}
+        timestamp_base.write_text(json.dumps(timestamp_root), encoding="utf-8")
+        assert call("project.open", path=str(timestamp_base), force=True)["loading"] is True
+        render_done()
+        timestamp_base_png = tmp_path / "timestamp_base.png"
+        assert call("output.export", index=0, path=str(timestamp_base_png))["written"] is True
+        timestamp_base_bytes = timestamp_base_png.read_bytes()
+        timestamp_label = {
+            "label_id": "filename-time-label", "enabled": True, "target": "output",
+            "target_stack": 1, "format": "{date_compact} {time_short}", "starting_value": 1,
+            "interval": 1, "x_location": 4, "y_location": 40, "font_size": 14,
+            "font_family": "Arial", "text": "", "range": "All", "frame_ids": None,
+            "output_id": "", "transparent_bg": False, "bg_color": [12, 34, 56],
+            "font_color": [230, 220, 40], "extract_time_from_filename": True,
+        }
+        timestamp_macro_root = json.loads(json.dumps(timestamp_root))
+        timestamp_macro_root["labels"] = {"version": 2, "labels_v2": [timestamp_label]}
+        timestamp_macro_project = tmp_path / "timestamp_macro.ofproj"
+        timestamp_macro_project.write_text(json.dumps(timestamp_macro_root), encoding="utf-8")
+        assert call("project.open", path=str(timestamp_macro_project), force=True)["loading"] is True
+        render_done()
+        timestamp_macro_png = tmp_path / "timestamp_macro.png"
+        assert call("output.export", index=0, path=str(timestamp_macro_png))["written"] is True
+        timestamp_literal_root = json.loads(json.dumps(timestamp_macro_root))
+        timestamp_literal_root["labels"]["labels_v2"][0]["format"] = "20261203 13:36"
+        timestamp_literal_project = tmp_path / "timestamp_literal.ofproj"
+        timestamp_literal_project.write_text(json.dumps(timestamp_literal_root), encoding="utf-8")
+        assert call("project.open", path=str(timestamp_literal_project), force=True)["loading"] is True
+        render_done()
+        timestamp_literal_png = tmp_path / "timestamp_literal.png"
+        assert call("output.export", index=0, path=str(timestamp_literal_png))["written"] is True
+        assert timestamp_macro_png.read_bytes() == timestamp_literal_png.read_bytes()
+        assert timestamp_macro_png.read_bytes() != timestamp_base_bytes
+        timestamp_optout_root = json.loads(json.dumps(timestamp_macro_root))
+        timestamp_optout_root["labels"]["labels_v2"][0]["extract_time_from_filename"] = False
+        timestamp_optout_project = tmp_path / "timestamp_optout.ofproj"
+        timestamp_optout_project.write_text(json.dumps(timestamp_optout_root), encoding="utf-8")
+        assert call("project.open", path=str(timestamp_optout_project), force=True)["loading"] is True
+        render_done()
+        timestamp_optout_png = tmp_path / "timestamp_optout.png"
+        assert call("output.export", index=0, path=str(timestamp_optout_png))["written"] is True
+        assert timestamp_optout_png.read_bytes() == timestamp_base_bytes
     finally:
         if process.poll() is None:
             if payload is not None:

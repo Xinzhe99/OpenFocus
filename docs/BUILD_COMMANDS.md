@@ -1,11 +1,11 @@
 # Build commands
 
-The authoritative release build commands are in [release.yml](../.github/workflows/release.yml). They install `requirements.txt`, check the ONNX Runtime CPU provider and the three ONNX checkpoints, then build Windows, macOS and Linux desktop applications with PyInstaller. Consult the platform-specific job for its exact options, assets and signing steps.
+The authoritative release build commands are in [release.yml](../.github/workflows/release.yml). They install `requirements.txt`, build the native extension and verify the built-in StackMFF inference engine plus the four shipped `.onnx` checkpoints, then build Windows, macOS and Linux desktop applications with PyInstaller. Consult the platform-specific job for its exact options, assets and signing steps.
 
 The release publisher waits for a newly created GitHub draft to become visible
 before uploading; an unexpected or missing draft still stops publication.
 
-For a local build, use a supported Python environment, install the requirements and PyInstaller, and adapt the corresponding release job to the target platform. The package must collect `onnxruntime`, place the three `.onnx` inference checkpoints in `weights`, and exclude `torch` from the frozen application. The Windows x64 requirements select ONNX Runtime DirectML; the other declared platforms use ONNX Runtime. A provider being installed or available does not establish that a real inference ran on a GPU; see [GPU support](GPU_SUPPORT.md).
+For a local build, use a supported Python environment, install the requirements and PyInstaller, and adapt the corresponding release job to the target platform. The package must include the built native extension (`stackmff_native_logits`), place the four `.onnx` inference checkpoints in `weights`, and exclude `torch` and `onnxruntime` from the frozen application. OpenCL remains optional for classical methods; see [GPU support](GPU_SUPPORT.md).
 
 OpenFocus B uses PyOpenCL for depth processing and source merging. Desktop release jobs install its binary wheel and
 collect the native extension, package resources, loader libraries and license
@@ -16,12 +16,12 @@ headless PyPI CLI declares it as a dependency. A suitable vendor OpenCL GPU
 driver is required on the target machine; see [GPU support](GPU_SUPPORT.md).
 Package presence alone does not verify GPU execution.
 
-Stable desktop builds and GPU variants share [runtime_resources.json](../packaging/runtime_resources.json), collected by the PyInstaller hook. It lists runtime icons and SVGs, the support dialog's Alipay and PayPal images, the six demo frames, the twelve user manuals and linked documentation, licenses, and three ONNX models. Update the manifest when runtime resources change; keep paths relative to the bundle root. The release jobs verify bundled resource hashes against the source and upload packaging reports for all three desktop builds.
+Stable desktop builds and GPU variants share [runtime_resources.json](../packaging/runtime_resources.json), collected by the PyInstaller hook. It lists runtime icons and SVGs, the support dialog's Alipay and PayPal images, the six demo frames, the twelve user manuals and linked documentation, licenses, and four ONNX plus four PyTorch checkpoints. Update the manifest when runtime resources change; keep paths relative to the bundle root. The release jobs verify bundled resource hashes against the source and upload packaging reports for all three desktop builds.
 
 ## Native Qt6 GUI
 
 The optional native Qt6 frontend is built separately from the Python desktop
-package. It links the zero-Python C++ core and Qt6 Core/Gui/Widgets only:
+package. It links the zero-Python C++ core and Qt6 Core/Gui/Widgets/Network:
 
 ```bash
 cmake -S . -B .tmp/build-gui -G "Ninja" \

@@ -1567,9 +1567,13 @@ openfocus retouch replay CHECKPOINT --base BASE --sources … --output RESULT
 
 `openfocus gui` 会分离启动；`--control` 会等待控制通道建立并打印连接 JSON。
 `--native-gui` 启动可选的 Qt6 C++ 原生前端；同时传入 `--control` 或
-`--socket NAME` 时会开启原生只读状态子集（`ping`、`app.info`、`app.state`、
-`stack.frames`、`render.state`、`output.list`、`batch.state`、`app.quit`），
-等待控制通道就绪，其他已文档化的命令返回 `unsupported` 错误。
+`--socket NAME` 时会开启原生 `openfocus/control/1` 服务，支持文档化的状态/握手
+命令以及工作流子集（`stack.load`/`clear`/`include`、`method.set`/`parameters`、
+`align.set`、`option.set`、`render.start`/`cancel`/`result`、
+`output.list`/`display`/`delete`/`export`、`batch.cancel`、`project.save`/`open`、
+`ui.actions`/`trigger`/`tree`/`find`/`context`/`click`/`set` 和
+`dialog.list`/`close`）；完整契约与错误行为见
+[AGENT_CONTROL_SPEC.md](AGENT_CONTROL_SPEC.md)。
 原生项目保存/加载会写入 Python v4 默认值，并拒绝无法保留的非默认项目
 字段（包括修饰/恢复数据），避免静默丢失；`native_gui_tone`/`native_gui_brush`
 设置仅属于原生前端，PyQt 桌面会忽略它们。
