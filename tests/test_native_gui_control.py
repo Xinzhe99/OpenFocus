@@ -477,6 +477,13 @@ def test_native_gui_control_ui_actions_and_dialog_windows(tmp_path: Path):
                 break
             time.sleep(0.03)
         assert any("Save Processing Template" in action["text"] for action in actions)
+        language_menu = next(action for action in actions
+                             if action["text"] == "System"
+                             and action["menu"].endswith("Language"))
+        language_items = [action["text"] for action in actions
+                          if action["menu"] == language_menu["menu"]]
+        assert language_items == ["System", "English", "简体中文", "日本語", "한국어",
+                                  "Français", "Deutsch", "Español"]
         japanese = next(action for action in actions if action["text"] == "日本語")
         assert call("ui.trigger", key=japanese["key"]) == {"scheduled": True}
         deadline = time.monotonic() + 5
@@ -486,6 +493,9 @@ def test_native_gui_control_ui_actions_and_dialog_windows(tmp_path: Path):
                 break
             time.sleep(0.03)
         assert any(action["text"] == "処理テンプレートを保存…" for action in actions)
+        assert any("プロジェクトを保存" in action["text"]
+                   and action["menu"].startswith("ファイル") for action in actions)
+        assert any(action["text"] == "システム設定に従う" for action in actions)
         assert any(action["text"] == "English" and action["menu"] == "View / 言語"
                    for action in actions)
         assert any(action["text"] == "&Start Render" for action in actions)

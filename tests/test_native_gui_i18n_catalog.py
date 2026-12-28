@@ -26,13 +26,20 @@ def test_native_gui_catalog_mapping_is_explicit_and_complete():
     native = gen.native_add_strings()
     packs = gen.load_packs()
     mapping = gen.NATIVE_CATALOG_KEYS
-    assert len(mapping) >= 50
-    assert len(set(mapping.values())) == len(mapping)
-    for english, key in mapping.items():
+    aliases = gen.NATIVE_CATALOG_ALIAS_KEYS
+    items = gen.mapping_items()
+    assert len(items) >= 80
+    assert len(items) == len(set(gen.NATIVE_CATALOG_KEYS) | set(aliases))
+    assert len(mapping) >= 70
+    for english, key in items:
         assert english in native
-        assert gen.normalize(packs["en"][key]) == gen.normalize(english)
         for code in gen.LANGUAGES:
             assert packs[code][key]
+    for english, key in mapping.items():
+        assert gen.canonical(packs["en"][key]) == gen.canonical(english)
+    for english, (key, expected) in aliases.items():
+        assert gen.normalize(packs["en"][key]) == gen.normalize(expected)
     # Native strings without an explicit mapping stay English fallbacks.
     assert "Start Render" in native and "Start Render" not in mapping
     assert "Reset Parameters" in native and "Reset Parameters" not in mapping
+    assert "Start Render" not in aliases and "Reset Parameters" not in aliases

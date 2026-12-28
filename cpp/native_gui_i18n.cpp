@@ -13,7 +13,9 @@
 #include <QLabel>
 #include <QLineEdit>
 #include <QLocale>
+#include <QMainWindow>
 #include <QMenu>
+#include <QMenuBar>
 #include <QObject>
 #include <QPointer>
 #include <QRegularExpression>
@@ -648,7 +650,6 @@ QString strip_mnemonic(const QString& text, bool* hasMnemonic, QChar* mnemonic) 
             }
             marker = text.at(i + 1);
             found = true;
-            ++i;
             continue;
         }
         out += ch;
@@ -1094,6 +1095,13 @@ void translate_widget(QWidget* widget) {
 
 void translate_tree(QObject* root) {
     if (!root) return;
+    // Top-level QMenuBar menu actions may not be QObject children of the window,
+    // so translate them explicitly (e.g. File -> ファイル / Fichier / Datei).
+    if (auto* main = qobject_cast<QMainWindow*>(root)) {
+        if (QMenuBar* bar = main->menuBar()) {
+            for (QAction* action : bar->actions()) translate_action(action);
+        }
+    }
     QList<QObject*> objects;
     objects << root;
     objects.append(root->findChildren<QObject*>());
