@@ -94,6 +94,8 @@ void install_annotation_controls(QWidget* parent, QMenu* menu);
 QString annotation_preference_string(const QWidget* parent);
 void restore_annotation_preference(QWidget* parent, const QString& value);
 void store_annotation_project_settings(QWidget* parent, QJsonObject* settings);
+bool parse_annotation_project_settings(const QJsonObject& watermark, AnnotationSettings* out,
+                                      bool* unsupported = nullptr);
 bool restore_annotation_project_settings(QWidget* parent, const QJsonObject& watermark);
 
 void paint_annotation_overlay(

@@ -1361,10 +1361,15 @@ void store_annotation_project_settings(QWidget* parent, QJsonObject* settings) {
     settings->insert(QStringLiteral("watermark"), watermark);
 }
 
+bool parse_annotation_project_settings(const QJsonObject& watermark, AnnotationSettings* out,
+                                      bool* unsupported) {
+    return parse_watermark_project(watermark, out, unsupported);
+}
+
 bool restore_annotation_project_settings(QWidget* parent, const QJsonObject& watermark) {
     AnnotationSettings parsed;
     bool unsupported = false;
-    if (!parse_watermark_project(watermark, &parsed, &unsupported)) return false;
+    if (!parse_annotation_project_settings(watermark, &parsed, &unsupported)) return false;
     set_annotation_settings(parent, parsed);
     return true;
 }

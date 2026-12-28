@@ -36,6 +36,7 @@ private:
 
 // Project/settings persistence helpers for current session tone settings.
 void store_tone_project_settings(of_session_t* session, QJsonObject* settings);
+bool parse_tone_project_settings(const QJsonObject& settings, of_tone_settings_t* out);
 bool restore_tone_project_settings(of_session_t* session, const QJsonObject& settings);
 QString tone_preference_string(const of_session_t* session);
 void restore_tone_preference(of_session_t* session, const QString& value);
