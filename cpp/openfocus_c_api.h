@@ -13,7 +13,7 @@
 #include <stdint.h>
 
 #define OF_C_API_VERSION_MAJOR 1
-#define OF_C_API_VERSION_MINOR 9
+#define OF_C_API_VERSION_MINOR 10
 #define OF_C_API_VERSION_PATCH 0
 
 #if defined(_WIN32) || defined(__CYGWIN__)
@@ -143,6 +143,24 @@ typedef struct of_tiff_info_t {
  * other layouts report is_streamable=0.
  */
 OF_API of_status_t of_inspect_tiff(const char* path, of_tiff_info_t* out_info);
+
+/*
+ * Lists the physical TIFF page indices that are source frames (skipping
+ * thumbnail/mask/reduced-overview pages, matching Python's loader) for a
+ * multi-page classic TIFF/BigTIFF (additive since C ABI 1.10.0).
+ * *out_count receives the total page count on success. Pass out_pages == NULL
+ * (or capacity == 0) to query the count; otherwise capacity must be at least
+ * the count, and the indices are written to out_pages. Single-page TIFFs yield
+ * one index (0). Returns OF_STATUS_INVALID_ARG for null/empty path or null
+ * out_count, OF_STATUS_IO_ERROR for unreadable/non-TIFF files, and
+ * OF_STATUS_UNSUPPORTED if the file has no source pages.
+ */
+OF_API of_status_t of_tiff_source_pages(
+    const char* path,
+    int32_t* out_pages,
+    int32_t capacity,
+    int32_t* out_count
+);
 
 /*
  * Detects TIFF IFD0 microscopy calibration in micrometres per pixel using the
@@ -543,6 +561,21 @@ OF_API void of_session_destroy(of_session_t* session);
 OF_API of_status_t of_session_set_stack_paths(
     of_session_t* session,
     const char* const* paths,
+    int32_t count
+);
+
+/*
+ * Replaces the session's loaded TIFF stack with `count` explicit
+ * (path, page) frames (additive since C ABI 1.10.0). `pages[i]` selects the
+ * 0-based physical TIFF page (IFD chain index) of `paths[i]`; paths must be
+ * regular TIFF files (no directory expansion) and pages must be >= 0. All
+ * frames must share oriented dimensions and bits per sample. Passing
+ * count == 0 clears the stack cleanly (paths/pages may be NULL).
+ */
+OF_API of_status_t of_session_set_stack_tiff_pages(
+    of_session_t* session,
+    const char* const* paths,
+    const int32_t* pages,
     int32_t count
 );
 

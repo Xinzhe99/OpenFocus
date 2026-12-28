@@ -173,9 +173,11 @@ BatchJob batch_job_snapshot(
     const QList<int>& excludedFrames,
     const LabelsSettings& labels,
     double outputCalibrationUmPerPixel,
-    const QString& filenameTemplate) {
+    const QString& filenameTemplate,
+    const QList<int>& inputPages) {
     BatchJob job;
     job.inputs = inputs;
+    job.inputPages = inputPages;
     job.format = format;
     job.quality = quality;
     job.cropActive = cropActive;
@@ -355,15 +357,29 @@ BatchJobState runBatchJob(
     if (job.inputs.isEmpty()) return fail(QString("Batch job has no input paths."));
     if (job.outputPath.trimmed().isEmpty()) return fail(QString("Batch job has no output path."));
 
-    QStringList originalPaths;
+    QStringList resolvedPaths;
     QString pathError;
-    if (!resolve_stack_frames(job.inputs, &originalPaths, &pathError)) return fail(pathError);
+    if (!resolve_stack_frames(job.inputs, &resolvedPaths, &pathError)) return fail(pathError);
+    QStringList originalPaths;
+    QList<int> originalPages;
+    if (job.inputPages.size() == resolvedPaths.size()) {
+        originalPaths = resolvedPaths;
+        originalPages = job.inputPages;
+    } else if (!expand_stack_pages(resolvedPaths, &originalPaths, &originalPages, &pathError)) {
+        return fail(pathError);
+    }
     QStringList includedPaths;
     if (!included_paths_for_exclusions(originalPaths, job.excludedFrames, &includedPaths, &pathError)) {
         return fail(pathError);
     }
+    QList<int> includedPages;
+    for (qsizetype i = 0; i < originalPaths.size(); ++i) {
+        if (!is_excluded_frame(job.excludedFrames, static_cast<int>(i))) {
+            includedPages.append(originalPages.value(i, 0));
+        }
+    }
     QString loadError;
-    if (!load_session_stack_from_paths(session, includedPaths, &loadError)) return fail(loadError);
+    if (!load_session_stack_from_paths(session, includedPaths, &loadError, includedPages)) return fail(loadError);
     const int frameCount = of_session_frame_count(session);
     const AnnotationMacroContext macroContext =
         annotation_macro_context_for_files(includedPaths, frameCount, job.fuse.method);

@@ -31,11 +31,21 @@ struct TiffImageInfo {
     std::vector<uint64_t> strip_offsets;
     std::vector<uint64_t> strip_byte_counts;
     uint64_t total_strip_bytes = 0;
+    bool is_reduced = false;  // NewSubfileType reduced bit / old SubfileType=2
 };
 
 // Parses IFD0 of a classic TIFF or BigTIFF file without decoding pixel data.
 // Throws std::runtime_error on I/O errors or malformed TIFF headers.
 TiffImageInfo inspect_tiff(const std::string& path);
+
+// Parses the 0-based physical TIFF page (IFD chain index) without decoding
+// pixels. Throws std::runtime_error when the page is missing or malformed.
+TiffImageInfo inspect_tiff_page(const std::string& path, uint32_t page_index);
+
+// Returns the physical page indices that Python exposes as source frames:
+// pages whose IFD chain entry is not an auxiliary thumbnail, mask, or reduced
+// overview (same bounded heuristic as utils/image_loader.py).
+std::vector<uint32_t> tiff_source_page_indices(const std::string& path);
 
 // Validates that ``info`` can be streamed directly by openfocus_core's TIFF
 // reader (uncompressed or PackBits chunky RGB 8-bit/16-bit TIFF, or

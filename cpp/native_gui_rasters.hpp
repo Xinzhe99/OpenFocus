@@ -22,15 +22,17 @@ bool is_raster_stack_path(const QString& path);
 bool is_supported_stack_path(const QString& path);
 bool is_supported_stack_extension(const std::filesystem::path& path);
 
-// Installs `includedPaths` into `session`: all-TIFF uses
-// of_session_set_stack_paths, raster/mixed decodes 8-bit RGB/grayscale or
+// Installs `includedPaths` into `session`: all-TIFF uses the native TIFF stack
+// API (with per-frame physical page indices from `includedPages` when provided,
+// otherwise page 0 per path); raster/mixed decodes 8-bit RGB/grayscale or
 // exact 16-bit frames (no alpha; bounded dimensions/frame count/total bytes)
 // and calls of_session_set_stack_rgb with the original source paths.
 // Returns false with a clear localized-ready error in *error on failure.
 bool load_session_stack_from_paths(
     of_session_t* session,
     const QStringList& includedPaths,
-    QString* error);
+    QString* error,
+    const QList<int>& includedPages = QList<int>());
 
 // Smoke coverage for GUI raster input: writes 3 PNG/JPEG fixtures, opens
 // them through the GUI stack loader, verifies baseline/excluded/restored

@@ -81,6 +81,7 @@
 #include "native_gui_instance.hpp"
 #include "native_gui_shell_server.hpp"
 #include "native_gui_profiles.hpp"
+#include "native_gui_project_guard.hpp"
 #include "native_gui_psd.hpp"
 #include "native_gui_rasters.hpp"
 #include "native_gui_support.hpp"
@@ -125,23 +126,37 @@ public:
         }
     }
 
-    bool openPaths(const QStringList& paths, const QList<int>& requestedExcluded = QList<int>(), bool recordRecent = true) {
+    bool openPaths(const QStringList& paths, const QList<int>& requestedExcluded = QList<int>(), bool recordRecent = true, const QList<int>& explicitPages = QList<int>()) {
         if (paths.isEmpty()) {
             if (m_session) of_session_set_stack_paths(m_session.get(), nullptr, 0);
-            m_stackPaths.clear(); m_excludedFrames.clear(); m_frameCount = 0; m_stackList->clear(); m_canvas->setFrameCount(0); m_canvas->setOutputReady(false); m_outputReady = false; if (m_outputs) m_outputs->clear(); clearCrop(); m_startButton->setEnabled(false); m_cancelButton->setEnabled(false); m_exportButton->setEnabled(false); m_projectPath.clear(); m_projectDirty = false; m_loadError.clear(); m_loadFinished = true; set_annotation_macro_context(this, AnnotationMacroContext{}); set_localized_text(m_statusLabel, QString("Ready — open a TIFF stack")); updateWipeLabels(); updateBatchUi(); return true;
+            m_stackPaths.clear(); m_stackPages.clear(); m_excludedFrames.clear(); m_frameCount = 0; m_stackList->clear(); m_canvas->setFrameCount(0); m_canvas->setOutputReady(false); m_outputReady = false; if (m_outputs) m_outputs->clear(); clearCrop(); m_startButton->setEnabled(false); m_cancelButton->setEnabled(false); m_exportButton->setEnabled(false); m_projectPath.clear(); m_projectDirty = false; m_loadError.clear(); m_loadFinished = true; set_annotation_macro_context(this, AnnotationMacroContext{}); set_localized_text(m_statusLabel, QString("Ready — open a TIFF stack")); updateWipeLabels(); updateBatchUi(); return true;
         }
         if (!m_session) return false;
         QStringList originalPaths;
         QString resolveError;
         if (!resolve_stack_frames(paths, &originalPaths, &resolveError)) { error(QString("Open Stack"), resolveError); return false; }
+        QList<int> pages;
+        if (explicitPages.size() == originalPaths.size()) {
+            pages = explicitPages;
+        } else {
+            QStringList expandedPaths;
+            QString expandError;
+            if (!expand_stack_pages(originalPaths, &expandedPaths, &pages, &expandError)) { error(QString("Open Stack"), expandError); return false; }
+            originalPaths = expandedPaths;
+        }
         QList<int> excluded;
         QString excludeError;
         if (!normalize_excluded_frames(requestedExcluded, static_cast<int>(originalPaths.size()), &excluded, &excludeError)) { error(QString("Open Stack"), excludeError); return false; }
         QStringList includedPaths;
         if (!included_paths_for_exclusions(originalPaths, excluded, &includedPaths, &excludeError)) { error(QString("Open Stack"), excludeError); return false; }
+        QList<int> includedPages;
+        for (qsizetype i = 0; i < originalPaths.size(); ++i) {
+            if (!is_excluded_frame(excluded, static_cast<int>(i))) includedPages.append(pages.value(i, 0));
+        }
         QString loadError;
-        if (!load_session_stack_from_paths(m_session.get(), includedPaths, &loadError)) { error(QString("Open Stack"), loadError); return false; }
+        if (!load_session_stack_from_paths(m_session.get(), includedPaths, &loadError, includedPages)) { error(QString("Open Stack"), loadError); return false; }
         m_stackPaths = originalPaths;
+        m_stackPages = pages;
         m_excludedFrames = excluded;
         set_annotation_macro_context(this, annotation_macro_context_for_stack(m_stackPaths, m_excludedFrames, m_method ? m_method->currentIndex() : 1));
         const int count = of_session_frame_count(m_session.get());
@@ -156,15 +171,19 @@ public:
         for (qsizetype originalIndex = 0; originalIndex < m_stackPaths.size(); ++originalIndex) {
             const QString path = m_stackPaths.at(originalIndex);
             const QFileInfo file(path);
+            const int page = m_stackPages.value(originalIndex, 0);
+            const QString displayName = page > 0
+                ? QString("%1 [page %2]").arg(file.fileName()).arg(page + 1)
+                : file.fileName();
             if (is_excluded_frame(excluded, static_cast<int>(originalIndex))) {
-                auto* item = new QListWidgetItem(file.fileName() + QString(" — ") + translate_text(QString("Excluded")), m_stackList);
+                auto* item = new QListWidgetItem(displayName + QString(" — ") + translate_text(QString("Excluded")), m_stackList);
                 item->setFlags(item->flags() & ~(Qt::ItemIsEnabled | Qt::ItemIsSelectable));
                 continue;
             }
             if (sessionIndex >= count) break;
             of_tiff_info_t info{};
             if (of_session_frame_info(m_session.get(), sessionIndex, &info) != OF_STATUS_OK) { ++sessionIndex; continue; }
-            const QString label = QString("%1 — %2×%3 · %4-bit").arg(file.fileName()).arg(info.width).arg(info.height).arg(info.bits_per_sample);
+            const QString label = QString("%1 — %2×%3 · %4-bit").arg(displayName).arg(info.width).arg(info.height).arg(info.bits_per_sample);
             m_stackList->addItem(new QListWidgetItem(label, m_stackList));
             if (sessionIndex == 0) m_canvas->setOutputDimensions(info.width, info.height);
             ++sessionIndex;
@@ -212,7 +231,7 @@ public:
         return true;
     }
 
-    bool applyStackExclusions(const QList<int>& excluded) { return openPaths(m_stackPaths, excluded, false); }
+    bool applyStackExclusions(const QList<int>& excluded) { return openPaths(m_stackPaths, excluded, false, m_stackPages); }
 
     ControlSnapshot controlSnapshot() {
         if (m_session && !m_batchActive) { of_session_render_state_t st{}; if (of_session_get_render_state(m_session.get(), &st) == OF_STATUS_OK && st.state == OF_SESSION_STATE_COMPLETED && m_reportedState != st.state) pollState(); }
@@ -451,15 +470,7 @@ public:
         QJsonObject methodParams;
         methodParams.insert(method, params);
         QJsonArray sources, sourceFolders, frameOrder;
-        for (qsizetype i = 0; i < m_stackPaths.size(); ++i) {
-            const QString absolute = QFileInfo(m_stackPaths.at(i)).absoluteFilePath();
-            sources.append(absolute);
-            sourceFolders.append(QFileInfo(absolute).absolutePath());
-            QJsonObject frame;
-            frame.insert(QString("source"), static_cast<int>(i));
-            frame.insert(QString("name"), QFileInfo(absolute).fileName());
-            frameOrder.append(frame);
-        }
+        build_native_project_frame_order(m_stackPaths, m_stackPages, &sources, &sourceFolders, &frameOrder);
         QJsonObject settings;
         settings.insert(QString("fusion_method"), method);
         settings.insert(QString("alignment_method"), alignment_method_name(m_align->currentIndex()));
@@ -596,6 +607,7 @@ public:
         }
         const QJsonArray frameOrder = root.value(QString("frame_order")).toArray();
         QStringList paths;
+        QList<int> framePages;
         if (!frameOrder.isEmpty()) {
             for (qsizetype i = 0; i < frameOrder.size(); ++i) {
                 const QJsonObject frame = frameOrder.at(i).toObject();
@@ -604,13 +616,19 @@ public:
                     error(QString("Open Project"), QString("Project frame order references an invalid source."));
                     return false;
                 }
-                if (frame.value(QString("page")).toInt(0) != 0
-                        || frame.value(QString("snapshot")).toBool(false)
+                if (frame.value(QString("snapshot")).toBool(false)
                         || !frame.value(QString("transforms")).toArray().isEmpty()) {
-                    error(QString("Open Project"), QString("Native GUI does not yet support multi-page, snapshot, or transformed frames."));
+                    error(QString("Open Project"), QString("Native GUI does not yet support snapshot or transformed frames."));
+                    return false;
+                }
+                int page = 0;
+                QString pageError;
+                if (!parse_native_frame_page(frame.value(QString("page")), &page, &pageError)) {
+                    error(QString("Open Project"), pageError);
                     return false;
                 }
                 paths << resolvedSources.at(source);
+                framePages << page;
             }
         } else {
             paths = resolvedSources;
@@ -755,7 +773,7 @@ public:
             error(QString("Open Project"), QString("Invalid project thread count."));
             return false;
         }
-        if (!openPaths(paths, excludedFrames)) {
+        if (!openPaths(paths, excludedFrames, true, framePages)) {
             error(QString("Open Project"), QString("Project contains no readable image frames."));
             return false;
         }
@@ -835,19 +853,19 @@ public:
         return false;
     }
 
-    BatchJob makeBatchJob(const QStringList& inputs, const QList<int>& excludedFrames = QList<int>()) const {
+    BatchJob makeBatchJob(const QStringList& inputs, const QList<int>& excludedFrames = QList<int>(), const QList<int>& inputPages = QList<int>()) const {
         of_fuse_options_t fuse{};
         captureFuseOptions(&fuse); sync_session_output_calibration(this, m_session.get(), m_stackPaths.isEmpty() ? QString() : m_stackPaths.first());
         return batch_job_snapshot(inputs,
             export_format_code(m_format),
             m_quality ? m_quality->value() : 90,
             m_cropActive && m_cropW > 0 && m_cropH > 0,
-            m_cropX, m_cropY, m_cropW, m_cropH, fuse, tone_settings_for_snapshot(m_session.get()), annotation_snapshot(this), scalebar_snapshot(this), brush_snapshot(this), excludedFrames, labels_snapshot(this), session_output_calibration_um(m_session.get()), m_batchFilenameTemplate);
+            m_cropX, m_cropY, m_cropW, m_cropH, fuse, tone_settings_for_snapshot(m_session.get()), annotation_snapshot(this), scalebar_snapshot(this), brush_snapshot(this), excludedFrames, labels_snapshot(this), session_output_calibration_um(m_session.get()), m_batchFilenameTemplate, inputPages);
     }
 
-    bool appendBatchInputs(const QStringList& inputs, QString* outError, const QList<int>& excludedFrames = QList<int>()) {
+    bool appendBatchInputs(const QStringList& inputs, QString* outError, const QList<int>& excludedFrames = QList<int>(), const QList<int>& inputPages = QList<int>()) {
         if (m_batchActive || inputs.isEmpty()) return false;
-        BatchJob job = makeBatchJob(inputs, excludedFrames);
+        BatchJob job = makeBatchJob(inputs, excludedFrames, inputPages);
         if (job.fuse.struct_size != static_cast<uint32_t>(sizeof(job.fuse))) {
             if (outError) *outError = QString("Could not initialize fusion parameters.");
             return false;
@@ -867,9 +885,9 @@ public:
         return true;
     }
 
-    bool addBatchInputs(const QStringList& inputs, const QList<int>& excludedFrames = QList<int>()) {
+    bool addBatchInputs(const QStringList& inputs, const QList<int>& excludedFrames = QList<int>(), const QList<int>& inputPages = QList<int>()) {
         QString message;
-        if (appendBatchInputs(inputs, &message, excludedFrames)) return true;
+        if (appendBatchInputs(inputs, &message, excludedFrames, inputPages)) return true;
         if (!message.isEmpty()) error(QString("Batch Queue"), message);
         return false;
     }
@@ -880,7 +898,7 @@ public:
             error(QString("Batch Queue"), QString("Open at least two TIFF or raster frames before adding a batch job."));
             return false;
         }
-        return addBatchInputs(m_stackPaths, m_excludedFrames);
+        return addBatchInputs(m_stackPaths, m_excludedFrames, m_stackPages);
     }
 
     void addBatchFolder() {
@@ -1897,6 +1915,7 @@ private:
     QComboBox* m_format = nullptr;
     QSpinBox* m_quality = nullptr;
     QStringList m_stackPaths;
+    QList<int> m_stackPages;
     QList<int> m_excludedFrames;
     QPushButton* m_startButton = nullptr;
     QPushButton* m_cancelButton = nullptr;

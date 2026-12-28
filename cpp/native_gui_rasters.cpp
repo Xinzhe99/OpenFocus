@@ -54,6 +54,7 @@ bool rgba64_is_opaque_rgb(const QImage& image) {
 
 bool decode_raster_frame(
     const QString& path,
+    int page,
     std::vector<uint8_t>* packed,
     int* out_width,
     int* out_height,
@@ -65,6 +66,10 @@ bool decode_raster_frame(
         QString detail = reader.errorString();
         if (detail.isEmpty()) detail = QStringLiteral("unsupported or unreadable image format");
         set_error(error, QStringLiteral("Could not read raster frame '%1': %2").arg(path, detail));
+        return false;
+    }
+    if (page > 0 && !reader.jumpToImage(page)) {
+        set_error(error, QStringLiteral("Could not select TIFF page %1 of '%2'.").arg(page + 1).arg(path));
         return false;
     }
     const QSize advertised = reader.size();
@@ -194,7 +199,9 @@ bool is_supported_stack_extension(const std::filesystem::path& path) {
 bool load_session_stack_from_paths(
     of_session_t* session,
     const QStringList& includedPaths,
-    QString* error) {
+    QString* error,
+    const QList<int>& includedPages) {
+    const bool havePages = includedPages.size() == includedPaths.size();
     if (!session) {
         set_error(error, QStringLiteral("Native session unavailable."));
         return false;
@@ -223,8 +230,16 @@ bool load_session_stack_from_paths(
         std::vector<const char*> pointers;
         pointers.reserve(storage.size());
         for (const QByteArray& bytes : storage) pointers.push_back(bytes.constData());
-        const of_status_t rc = of_session_set_stack_paths(
-            session, pointers.data(), static_cast<int32_t>(pointers.size()));
+        std::vector<int32_t> pageValues;
+        pageValues.reserve(static_cast<size_t>(includedPaths.size()));
+        for (int i = 0; i < includedPaths.size(); ++i) {
+            pageValues.push_back(havePages ? std::max(0, includedPages.at(i)) : 0);
+        }
+        const of_status_t rc = havePages
+            ? of_session_set_stack_tiff_pages(
+                session, pointers.data(), pageValues.data(), static_cast<int32_t>(pointers.size()))
+            : of_session_set_stack_paths(
+                session, pointers.data(), static_cast<int32_t>(pointers.size()));
         if (rc != OF_STATUS_OK) {
             const char* msg = of_last_error_message();
             set_error(error, QString::fromUtf8(msg ? msg : "Could not open TIFF stack"));
@@ -255,7 +270,8 @@ bool load_session_stack_from_paths(
         std::vector<uint8_t> packed;
         int frame_w = 0, frame_h = 0, frame_bits = 0;
         QString decode_error;
-        if (!decode_raster_frame(path, &packed, &frame_w, &frame_h, &frame_bits, &decode_error)) {
+        const int page = havePages ? std::max(0, includedPages.at(i)) : 0;
+        if (!decode_raster_frame(path, page, &packed, &frame_w, &frame_h, &frame_bits, &decode_error)) {
             set_error(error, decode_error);
             return false;
         }

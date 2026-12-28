@@ -52,6 +52,8 @@ constexpr uint16_t kTagImageLength = 257;
 constexpr uint16_t kTagBitsPerSample = 258;
 constexpr uint16_t kTagCompression = 259;
 constexpr uint16_t kTagPhotometric = 262;
+constexpr uint16_t kTagNewSubfileType = 254;
+constexpr uint16_t kTagSubfileType = 255;
 constexpr uint16_t kTagStripOffsets = 273;
 constexpr uint16_t kTagXResolution = 282;
 constexpr uint16_t kTagYResolution = 283;
@@ -325,7 +327,7 @@ void replace_file_atomic(const std::filesystem::path& src, const std::filesystem
 
 }  // namespace
 
-TiffImageInfo inspect_tiff(const std::string& path) {
+TiffImageInfo inspect_tiff_page(const std::string& path, uint32_t page_index) {
     const std::filesystem::path fs_path = std::filesystem::u8path(path);
     std::error_code ec;
     if (!std::filesystem::exists(fs_path, ec) || ec) {
@@ -383,9 +385,37 @@ TiffImageInfo inspect_tiff(const std::string& path) {
     const uint64_t count_bytes = info.is_bigtiff ? 8u : 2u;
     const uint64_t entry_bytes = info.is_bigtiff ? 20u : 12u;
     const uint64_t next_bytes = info.is_bigtiff ? 8u : 4u;
-    if (ifd_offset < (info.is_bigtiff ? 16u : 8u) || ifd_offset > file_size
+    const uint64_t first_ifd = info.is_bigtiff ? 16u : 8u;
+    for (uint32_t step = 0u; step < page_index; ++step) {
+        if (ifd_offset < first_ifd || ifd_offset > file_size
+                || count_bytes > file_size - ifd_offset) {
+            throw std::runtime_error("TIFF IFD offset out of bounds: '" + path + "'");
+        }
+        uint8_t walk_cnt[8]{};
+        read_exact(in, ifd_offset, walk_cnt, static_cast<size_t>(count_bytes), path);
+        const uint64_t walk_entries = info.is_bigtiff
+            ? read_u64(walk_cnt, info.big_endian)
+            : static_cast<uint64_t>(read_u16(walk_cnt, info.big_endian));
+        if (walk_entries == 0u || walk_entries > 4096u) {
+            throw std::runtime_error("TIFF IFD entry count invalid: '" + path + "'");
+        }
+        const uint64_t next_pos = ifd_offset + count_bytes + walk_entries * entry_bytes;
+        if (next_pos > file_size || next_bytes > file_size - next_pos) {
+            throw std::runtime_error("TIFF IFD extends past end of file: '" + path + "'");
+        }
+        uint8_t walk_next[8]{};
+        read_exact(in, next_pos, walk_next, static_cast<size_t>(next_bytes), path);
+        const uint64_t next_offset = info.is_bigtiff
+            ? read_u64(walk_next, info.big_endian)
+            : static_cast<uint64_t>(read_u32(walk_next, info.big_endian));
+        if (next_offset == 0u) {
+            throw std::runtime_error("TIFF page index out of range: '" + path + "'");
+        }
+        ifd_offset = next_offset;
+    }
+    if (ifd_offset < first_ifd || ifd_offset > file_size
             || count_bytes > file_size - ifd_offset) {
-        throw std::runtime_error("TIFF IFD0 offset out of bounds: '" + path + "'");
+        throw std::runtime_error("TIFF IFD offset out of bounds: '" + path + "'");
     }
 
     uint8_t cnt_buf[8]{};
@@ -394,11 +424,11 @@ TiffImageInfo inspect_tiff(const std::string& path) {
         ? read_u64(cnt_buf, info.big_endian)
         : static_cast<uint64_t>(read_u16(cnt_buf, info.big_endian));
     if (n_entries == 0u || n_entries > 4096u) {
-        throw std::runtime_error("TIFF IFD0 entry count invalid: '" + path + "'");
+        throw std::runtime_error("TIFF IFD entry count invalid: '" + path + "'");
     }
     const uint64_t table_bytes = n_entries * entry_bytes + next_bytes;
     if (table_bytes > file_size - (ifd_offset + count_bytes)) {
-        throw std::runtime_error("TIFF IFD0 extends past end of file: '" + path + "'");
+        throw std::runtime_error("TIFF IFD extends past end of file: '" + path + "'");
     }
 
     std::vector<uint8_t> table(static_cast<size_t>(table_bytes));
@@ -457,6 +487,9 @@ TiffImageInfo inspect_tiff(const std::string& path) {
     }
     info.width = static_cast<uint32_t>(w64);
     info.height = static_cast<uint32_t>(h64);
+    const uint64_t new_subfile = read_single(kTagNewSubfileType, 0u, false);
+    const uint64_t old_subfile = read_single(kTagSubfileType, 0u, false);
+    info.is_reduced = ((new_subfile & 1u) != 0u) || old_subfile == 2u;
     info.samples_per_pixel = static_cast<uint16_t>(read_single(kTagSamplesPerPixel, 1u, false));
     info.compression = static_cast<uint16_t>(read_single(kTagCompression, 1u, false));
     info.photometric = static_cast<uint16_t>(read_single(kTagPhotometric, 0u, false));
@@ -521,6 +554,48 @@ TiffImageInfo inspect_tiff(const std::string& path) {
     }
 
     return info;
+}
+
+TiffImageInfo inspect_tiff(const std::string& path) {
+    return inspect_tiff_page(path, 0u);
+}
+
+std::vector<uint32_t> tiff_source_page_indices(const std::string& path) {
+    std::vector<uint32_t> pages;
+    bool have_primary = false;
+    uint32_t primary_w = 0u;
+    uint32_t primary_h = 0u;
+    for (uint32_t index = 0u; index < 65536u; ++index) {
+        const TiffImageInfo info = inspect_tiff_page(path, index);
+        bool auxiliary = info.is_reduced;
+        if (!auxiliary && have_primary && info.width < primary_w && info.height < primary_h) {
+            if (info.compression == 6u) {
+                auxiliary = true;
+            } else if (std::max(info.width, info.height) <= 512u
+                    && static_cast<uint64_t>(info.width) * 4u <= primary_w
+                    && static_cast<uint64_t>(info.height) * 4u <= primary_h) {
+                auxiliary = true;
+            } else if (static_cast<uint64_t>(info.width) * 2u <= primary_w
+                    && static_cast<uint64_t>(info.height) * 2u <= primary_h) {
+                const double lhs = static_cast<double>(info.width) * primary_h;
+                const double rhs = static_cast<double>(info.height) * primary_w;
+                const double tolerance = static_cast<double>(std::max(primary_w, primary_h)) * 2.0;
+                auxiliary = std::abs(lhs - rhs) <= tolerance;
+            }
+        }
+        if (!auxiliary) {
+            if (!have_primary) {
+                have_primary = true;
+                primary_w = info.width;
+                primary_h = info.height;
+            }
+            pages.push_back(index);
+        }
+        if (!info.multi_page) {
+            return pages;
+        }
+    }
+    throw std::runtime_error("TIFF page count exceeds maximum of 65536: '" + path + "'");
 }
 
 bool is_streamable_tiff(const TiffImageInfo& info, std::string* reason) {

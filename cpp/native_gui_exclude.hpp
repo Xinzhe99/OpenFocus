@@ -21,6 +21,16 @@ bool resolve_stack_frames(
     QStringList* originalPaths,
     QString* error = nullptr);
 
+// Expands resolved file paths into one entry per source frame: multi-page TIFF
+// files contribute their non-auxiliary physical pages (via the native TIFF
+// page API) and other files contribute page 0. `framePaths` keeps `resolvedPaths`
+// order, repeating a TIFF path once per selected page.
+bool expand_stack_pages(
+    const QStringList& resolvedPaths,
+    QStringList* framePaths,
+    QList<int>* framePages,
+    QString* error = nullptr);
+
 // Strictly validates and normalizes original stack indices: integers only,
 // no out-of-range entries, sorted/unique, and at least one frame included.
 bool normalize_excluded_frames(

@@ -368,6 +368,37 @@ def test_native_gui_control_workflow_roundtrip(tmp_path: Path):
         assert bad_include.value.code == "invalid_argument"
         assert call("stack.frames")["included"] == [0, 2]
         assert call("stack.include", indices=[1], include=True)["included"] == [0, 1, 2]
+
+        multi = tmp_path / "multi.tif"
+        with tifffile.TiffWriter(multi) as writer:
+            writer.write(np.full((64, 80, 3), 1000, dtype=np.uint16), photometric="rgb")
+            writer.write(np.full((64, 80, 3), 5000, dtype=np.uint16), photometric="rgb")
+        started_multi = call("stack.load", files=[str(multi)])
+        assert started_multi["loading"] is True
+        for _ in range(100):
+            frames = call("stack.frames")
+            if frames["load"]["finished"]:
+                break
+            time.sleep(0.05)
+        assert frames["count"] == 2 and frames["included"] == [0, 1]
+        assert frames["shape"] == [64, 80, 3] and frames["dtype"] == "uint16"
+        multi_project = tmp_path / "multipage.ofproj"
+        assert call("project.save", path=str(multi_project))["saved"] is True
+        project_data = json.loads(multi_project.read_text(encoding="utf-8"))
+        assert [frame["page"] for frame in project_data["frame_order"]] == [0, 1]
+        assert len(project_data["sources"]) == 1
+        project_data["frame_order"] = [project_data["frame_order"][1], project_data["frame_order"][0]]
+        swapped_project = tmp_path / "multipage-swapped.ofproj"
+        swapped_project.write_text(json.dumps(project_data), encoding="utf-8")
+        opened_multi = call("project.open", path=str(swapped_project), force=True)
+        assert opened_multi["loading"] is True
+        for _ in range(100):
+            frames = call("stack.frames")
+            if frames["load"]["finished"]:
+                break
+            time.sleep(0.05)
+        assert frames["count"] == 2 and frames["included"] == [0, 1]
+        assert frames["load"]["finished"] is True and not frames["load"].get("error")
         assert call("stack.clear") == {"cleared": True}
         frames = call("stack.frames")
         assert frames["count"] == 0 and frames["names"] == [] and frames["included"] == []

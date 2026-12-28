@@ -2,6 +2,7 @@
 #include "native_gui_annotation_macros.hpp"
 #include "native_gui_labels.hpp"
 
+#include <QFileInfo>
 #include <QJsonArray>
 #include <QJsonValue>
 #include <QSet>
@@ -241,8 +242,12 @@ bool validate_frame_order(const QJsonObject& root, QString* error) {
         }
         if (frame.contains(QStringLiteral("page"))) {
             const QJsonValue page = frame.value(QStringLiteral("page"));
-            if (!page.isNull() && !integral_number(page, 0.0)) {
-                return reject_field(error, prefix + QStringLiteral(".page"));
+            if (!page.isNull()) {
+                const double value = page.toDouble();
+                if (!page.isDouble() || !std::isfinite(value) || std::floor(value) != value
+                        || value < 0.0 || value > 2147483647.0) {
+                    return reject_field(error, prefix + QStringLiteral(".page"));
+                }
             }
         }
         if (frame.contains(QStringLiteral("scale"))
@@ -455,7 +460,9 @@ void apply_native_project_save_defaults(QJsonObject* root, QJsonObject* settings
         frame.remove(QStringLiteral("fusion_mask"));
         frame.remove(QStringLiteral("snapshot"));
         frame.remove(QStringLiteral("snapshot_scale"));
-        frame.insert(QStringLiteral("page"), QJsonValue::Null);
+        if (!frame.contains(QStringLiteral("page"))) {
+            frame.insert(QStringLiteral("page"), QJsonValue::Null);
+        }
         frame.insert(QStringLiteral("scale"), 1.0);
         frame.insert(QStringLiteral("transforms"), QJsonArray());
         updatedFrames.append(frame);
@@ -467,6 +474,63 @@ void apply_native_project_save_defaults(QJsonObject* root, QJsonObject* settings
     root->remove(QStringLiteral("retouch_session"));
     root->insert(QStringLiteral("settings"), updatedSettings);
     *settings = updatedSettings;
+}
+
+void build_native_project_frame_order(
+        const QStringList& stackPaths,
+        const QList<int>& stackPages,
+        QJsonArray* sources,
+        QJsonArray* sourceFolders,
+        QJsonArray* frameOrder) {
+    if (!sources || !sourceFolders || !frameOrder) return;
+    QStringList absolutePaths;
+    absolutePaths.reserve(stackPaths.size());
+    for (const QString& path : stackPaths) {
+        absolutePaths.append(QFileInfo(path).absoluteFilePath());
+    }
+    QStringList uniqueSources;
+    for (qsizetype i = 0; i < absolutePaths.size(); ++i) {
+        const QString& absolute = absolutePaths.at(i);
+        int sourceIndex = uniqueSources.indexOf(absolute);
+        if (sourceIndex < 0) {
+            sourceIndex = static_cast<int>(uniqueSources.size());
+            uniqueSources.append(absolute);
+            sources->append(absolute);
+            sourceFolders->append(QFileInfo(absolute).absolutePath());
+        }
+        int samePathCount = 0;
+        for (const QString& other : absolutePaths) {
+            if (other == absolute) ++samePathCount;
+        }
+        const QString suffix = QFileInfo(absolute).suffix().toLower();
+        const bool tiff = suffix == QStringLiteral("tif") || suffix == QStringLiteral("tiff");
+        const int page = stackPages.value(i, 0);
+        QJsonObject frame;
+        frame.insert(QStringLiteral("source"), sourceIndex);
+        if (samePathCount > 1 && tiff) {
+            const QString stem = QFileInfo(absolute).completeBaseName();
+            frame.insert(QStringLiteral("name"),
+                QStringLiteral("%1_page_%2.tif").arg(stem).arg(page + 1, 3, 10, QLatin1Char('0')));
+        } else {
+            frame.insert(QStringLiteral("name"), QFileInfo(absolute).fileName());
+        }
+        frame.insert(QStringLiteral("page"), page);
+        frameOrder->append(frame);
+    }
+}
+
+bool parse_native_frame_page(const QJsonValue& value, int* outPage, QString* error) {
+    if (!outPage) return false;
+    *outPage = 0;
+    if (value.isUndefined() || value.isNull()) return true;
+    const double real = value.toDouble();
+    if (!value.isDouble() || !std::isfinite(real) || std::floor(real) != real
+            || real < 0.0 || real > 2147483647.0) {
+        if (error) *error = QStringLiteral("Project frame order has an invalid TIFF page index.");
+        return false;
+    }
+    *outPage = static_cast<int>(real);
+    return true;
 }
 
 } // namespace openfocus::native_gui
