@@ -784,6 +784,41 @@ def fuse_pyramid(frames, shape, img_resize, smoothing, should_cancel, progress_c
     job = _current.get()
     n_threads = job.workers if (job is not None and job.row_mode) else 1
 
+    scratch_pool = None
+    level_iir = []
+    if (use_fused_native and stream_raw_l0 and detail_levels and output_hooks_default
+            and live_preview is None
+            and _select_coarsest is _DEFAULT_SELECT_COARSEST
+            and _pool_weight_2x2 is _DEFAULT_POOL_WEIGHT_2X2
+            and hasattr(native, 'of_fuse_openfocus_c_tiff_ring')):
+        from fusion_methods._cpp_tiff_ring import extract_tiff_ring_plan, run_tiff_ring
+        ring_plan = extract_tiff_ring_plan(frames, shape)
+        if ring_plan is not None:
+            cancel()
+            total = len(frames) + 1
+            if progress_callback is not None:
+                progress_callback(0, total)
+            output = create_frame((ring_plan.out_h, ring_plan.out_w, 3),
+                                  np.uint8 if is_u8 else np.float32)
+            winner_ring = (create_frame((ring_plan.out_h, ring_plan.out_w), np.uint16)
+                           if focus_callback is not None else None)
+            level_iir = _compute_level_iir(detail_levels[:1], parameter, _depth_mod._weight)
+            q0, t0, fc0 = level_iir[0]
+            if run_tiff_ring(
+                native, 'of_fuse_openfocus_c_tiff_ring', ring_plan, output, n_threads,
+                float(smoothing * 0.6),
+                progress_callback=progress_callback, progress_total=total,
+                should_cancel=should_cancel,
+                extra_kwargs={'winner': _as_ndarray(winner_ring), 'q0': q0, 't0': t0, 'fc0': fc0},
+            ):
+                cancel()
+                if progress_callback is not None:
+                    progress_callback(total, total)
+                if focus_callback is not None:
+                    focus_callback(winner_ring, len(frames) - 1)
+                return output
+            del output, winner_ring
+
     if (hooks_default and output_hooks_default
             and native is not None and hasattr(native, 'OpenFocusCGammaSession')
             and channels in (1, 3, 4)):
@@ -840,41 +875,9 @@ def fuse_pyramid(frames, shape, img_resize, smoothing, should_cancel, progress_c
             focus_callback(winner, max(1, len(frames) - 1))
         return output
 
-    scratch_pool = None
-    level_iir = []
     if use_fused_native:
-        level_iir = _compute_level_iir(detail_levels[:1], parameter, _depth_mod._weight)
-        if (stream_raw_l0 and detail_levels and output_hooks_default
-                and live_preview is None
-                and _select_coarsest is _DEFAULT_SELECT_COARSEST
-                and _pool_weight_2x2 is _DEFAULT_POOL_WEIGHT_2X2
-                and hasattr(native, 'of_fuse_openfocus_c_tiff_ring')):
-            from fusion_methods._cpp_tiff_ring import extract_tiff_ring_plan, run_tiff_ring
-            ring_plan = extract_tiff_ring_plan(frames, shape)
-            if ring_plan is not None:
-                cancel()
-                total = len(frames) + 1
-                if progress_callback is not None:
-                    progress_callback(0, total)
-                output = create_frame((ring_plan.out_h, ring_plan.out_w, 3),
-                                      np.uint8 if is_u8 else np.float32)
-                winner_ring = (create_frame((ring_plan.out_h, ring_plan.out_w), np.uint16)
-                               if focus_callback is not None else None)
-                q0, t0, fc0 = level_iir[0]
-                if run_tiff_ring(
-                    native, 'of_fuse_openfocus_c_tiff_ring', ring_plan, output, n_threads,
-                    float(smoothing * 0.6),
-                    progress_callback=progress_callback, progress_total=total,
-                    should_cancel=should_cancel,
-                    extra_kwargs={'winner': _as_ndarray(winner_ring), 'q0': q0, 't0': t0, 'fc0': fc0},
-                ):
-                    cancel()
-                    if progress_callback is not None:
-                        progress_callback(total, total)
-                    if focus_callback is not None:
-                        focus_callback(winner_ring, len(frames) - 1)
-                    return output
-                del output, winner_ring
+        if not level_iir:
+            level_iir = _compute_level_iir(detail_levels[:1], parameter, _depth_mod._weight)
         scratch_floats = max(16, int(native.of_pyr_worker_scratch_floats(shape[0], shape[1], channels)))
         scratch_pool = np.empty((max(1, n_threads), scratch_floats), dtype=np.float32)
 
