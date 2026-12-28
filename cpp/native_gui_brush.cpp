@@ -783,15 +783,20 @@ void store_brush_project_settings(QWidget* parent, QJsonObject* settings) {
     settings->insert(QStringLiteral("native_gui_brush"), settings_to_json(brush_snapshot(parent)));
 }
 
-bool restore_brush_project_settings(QWidget* parent, const QJsonObject& settings) {
+bool parse_brush_project_settings(const QJsonObject& settings, BrushSettings* out) {
+    if (!out) return false;
     if (!settings.contains(QStringLiteral("native_gui_brush"))) {
-        set_brush_settings(parent, default_brush_settings());
+        *out = default_brush_settings();
         return true;
     }
     const QJsonValue value = settings.value(QStringLiteral("native_gui_brush"));
     if (!value.isObject()) return false;
+    return parse_settings_json(value.toObject(), out);
+}
+
+bool restore_brush_project_settings(QWidget* parent, const QJsonObject& settings) {
     BrushSettings parsed;
-    if (!parse_settings_json(value.toObject(), &parsed)) return false;
+    if (!parse_brush_project_settings(settings, &parsed)) return false;
     set_brush_settings(parent, parsed);
     return true;
 }

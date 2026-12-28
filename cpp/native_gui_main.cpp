@@ -686,9 +686,11 @@ public:
             error(QString("Open Project"), QString("Native GUI does not yet support alignment-ROI projects."));
             return false;
         }
-        QString labelsError;
-        if (!restore_labels_project_settings(this, root.value(QString("labels")).toObject(), &labelsError)) {
-            error(QString("Open Project"), labelsError.isEmpty() ? QString("Native GUI does not support this label project configuration.") : labelsError); return false;
+        NativeProjectUiSettings projectUi;
+        QString projectUiError;
+        if (!parse_native_project_ui_settings(root, &projectUi, &projectUiError)) {
+            error(QString("Open Project"), projectUiError);
+            return false;
         }
         const QJsonObject settings = root.value(QString("settings")).toObject();
         if (settings.value(QString("sensor_denoise")).toBool(false)
@@ -703,10 +705,6 @@ public:
             error(QString("Open Project"), excludedError);
             return false;
         }
-        if (!restore_annotation_project_settings(this, settings.value(QString("watermark")).toObject())) { error(QString("Open Project"), QString("Native GUI does not support this watermark project configuration.")); return false; }
-        if (!restore_scalebar_project_settings(this, settings)) { error(QString("Open Project"), QString("Native GUI does not support this scale-bar project configuration.")); return false; }
-        if (!restore_brush_project_settings(this, settings)) { error(QString("Open Project"), QString("Native GUI does not support this retouch brush project configuration.")); return false; }
-        load_render_settings_project(m_renderSettings, settings);
         const QString method = settings.value(QString("fusion_method")).toString();
         const int methodIndex = fusion_method_index(method);
         if (methodIndex < 0) {
@@ -777,12 +775,13 @@ public:
             error(QString("Open Project"), QString("Project contains no readable image frames."));
             return false;
         }
-        if (!restore_tone_project_settings(m_session.get(), settings)) { error(QString("Open Project"), QString("Project tone settings are invalid.")); return false; }
         if (roiActive && (roiFullW != m_canvas->outputWidth() || roiFullH != m_canvas->outputHeight()
                 || !applyCropRect(roiX, roiY, roiW, roiH))) {
             error(QString("Open Project"), QString("Project ROI selection does not match the loaded image."));
             return false;
         }
+        if (!apply_native_project_ui_settings(this, m_session.get(), projectUi)) { error(QString("Open Project"), QString("Project tone settings are invalid.")); return false; }
+        load_render_settings_project(m_renderSettings, settings);
         m_method->setCurrentIndex(methodIndex);
         m_radius->setValue(static_cast<int>(std::llround(radius)));
         m_feather->setValue(static_cast<int>(std::llround(feather)));

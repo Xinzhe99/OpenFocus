@@ -420,13 +420,21 @@ void store_tone_project_settings(of_session_t* session, QJsonObject* settings) {
     settings->insert(QString("native_gui_tone"), tone_to_json(tone));
 }
 
-bool restore_tone_project_settings(of_session_t* session, const QJsonObject& settings) {
-    if (session == nullptr) return false;
+bool parse_tone_project_settings(const QJsonObject& settings, of_tone_settings_t* out) {
+    if (out == nullptr) return false;
     of_tone_settings_t tone = identity_tones();
     if (settings.contains(QString("native_gui_tone"))) {
         const QJsonValue value = settings.value(QString("native_gui_tone"));
         if (!value.isObject() || !tone_from_json(value.toObject(), &tone)) return false;
     }
+    *out = tone;
+    return true;
+}
+
+bool restore_tone_project_settings(of_session_t* session, const QJsonObject& settings) {
+    if (session == nullptr) return false;
+    of_tone_settings_t tone = identity_tones();
+    if (!parse_tone_project_settings(settings, &tone)) return false;
     return of_session_set_tone_settings(session, &tone) == OF_STATUS_OK;
 }
 

@@ -49,6 +49,7 @@ void install_brush_controls(QWidget* parent, QMenu* menu);
 QString brush_preference_string(const QWidget* parent);
 void restore_brush_preference(QWidget* parent, const QString& value);
 void store_brush_project_settings(QWidget* parent, QJsonObject* settings);
+bool parse_brush_project_settings(const QJsonObject& settings, BrushSettings* out);
 bool restore_brush_project_settings(QWidget* parent, const QJsonObject& settings);
 
 // Applies all strokes sequentially to a copy of image (ARGB32 for exports;
