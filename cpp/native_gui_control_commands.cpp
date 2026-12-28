@@ -244,8 +244,6 @@ ControlCommandResult success(const QJsonObject& result) {
 
 }  // namespace
 
-QJsonObject control_stack_info(const ControlSnapshot& snap) { return stack_info_for(snap); }
-
 QJsonValue control_option_value(const ControlSnapshot& snap, const QString& name) {
     if (name == QStringLiteral("base_correct")) return snap.baseCorrect;
     if (name == QStringLiteral("exposure_match")) return snap.exposureMatch;

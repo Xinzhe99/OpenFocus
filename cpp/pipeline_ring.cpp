@@ -1205,16 +1205,6 @@ void read_rgb_tiff_into(
     swap_tiff_channels_inplace(dst, expected_bytes, itemsize, swap_bytes, spec.swap_rb && apply_swap_rb, warp_threads);
 }
 
-void read_uncompressed_rgb_tiff_into(
-    const TiffFrameSpec& spec,
-    uint8_t* dst,
-    size_t expected_bytes,
-    int itemsize,
-    int warp_threads,
-    bool apply_swap_rb
-) {
-    read_rgb_tiff_into(spec, dst, expected_bytes, itemsize, 0, 0, warp_threads, apply_swap_rb);
-}
 
 bool is_identity_warp(
     const double* minv,

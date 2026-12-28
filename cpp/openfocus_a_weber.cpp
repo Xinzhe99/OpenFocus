@@ -546,8 +546,6 @@ OpenFocusARingSummary fuse_openfocus_a_ring_impl(
     }
     const bool is_u8 = (itemsize == 1);
     const int fuse_workers = fuse_threads > 0 ? fuse_threads : 1;
-    const size_t frame_bytes = static_cast<size_t>(height) * static_cast<size_t>(width)
-        * 3u * static_cast<size_t>(itemsize);
     const size_t slot_bytes = static_cast<size_t>(out_h) * static_cast<size_t>(out_w)
         * 3u * static_cast<size_t>(itemsize);
 

@@ -835,7 +835,7 @@ void active_bboxes_i32_rows(const ArrayView& idx, int64_t num_imgs, int64_t y0, 
             || xmin.ndim != 1 || xmin.itemsize != 4 || xmax.ndim != 1 || xmax.itemsize != 4) {
         throw std::invalid_argument("bbox outputs need int64 wins and int32 bounds");
     }
-    const int64_t h = idx.shape[0], w = idx.shape[1];
+    const int64_t w = idx.shape[1];
     const int32_t* idm = static_cast<const int32_t*>(idx.data);
     int64_t* wins_p = static_cast<int64_t*>(wins.data);
     int32_t* ymin_p = static_cast<int32_t*>(ymin.data);

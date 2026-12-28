@@ -58,7 +58,6 @@ public:
     bool saveProfile(const QString& name, QString* error = nullptr);
     bool applyProfile(const QString& name, QString* error = nullptr);
     bool deleteProfile(const QString& name, QString* error = nullptr);
-    bool reloadProfiles(QString* error = nullptr);
 
     QStringList profileNames() const;
     int profileCount() const;
