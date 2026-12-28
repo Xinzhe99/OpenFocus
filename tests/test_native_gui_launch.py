@@ -3,8 +3,11 @@ from __future__ import annotations
 
 import json
 from pathlib import Path
+import subprocess
 from types import SimpleNamespace
 import sys
+
+import pytest
 
 import core.native_gui as native_gui
 
@@ -236,3 +239,47 @@ def test_openfocus_gui_native_control_socket_only_activates_channel(monkeypatch,
     assert ctl._run_gui(["--native-gui", "--socket", "only-socket", image.name]) == ctl.EXIT_OK
     assert seen["command"] == [str(native_exe), "--socket", "only-socket", str(image)]
     assert json.loads(seen["out"])["ready"] is True
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="Windows root launcher routing")
+def test_frozen_root_launcher_routes_native_flags_before_python_shell():
+    root = Path(__file__).resolve().parents[1]
+    script = r'''
+import json, multiprocessing, runpy, sys
+import core.native_gui as native_gui
+import core.windows_shell as windows_shell
+mode = sys.argv[1]
+args = json.loads(sys.argv[2])
+main_path = json.loads(sys.argv[3])
+if mode != "source":
+    sys.frozen = True
+    multiprocessing.freeze_support = lambda: None
+calls = []
+def missing(args):
+    calls.append(["native", list(args)])
+    raise FileNotFoundError("native gui missing")
+native_gui.launch_native_gui = missing if mode == "missing" else (
+    lambda args: calls.append(["native", list(args)]) or 7)
+windows_shell.run_drop_target = lambda: calls.append(["python"])
+sys.argv = ["OpenFocus.exe", *args]
+try:
+    runpy.run_path(main_path, run_name="__main__")
+except SystemExit as exc:
+    code = exc.code
+else:
+    code = None
+print(json.dumps({"calls": calls, "code": code}))
+'''
+    cases = [
+        ("exit", ["--shell-server"], [["native", ["--shell-server"]]], 7),
+        ("missing", ["--shell-server"], [["native", ["--shell-server"]], ["python"]], 0),
+        ("source", ["--shell-server"], [["python"]], 0),
+        ("exit", ["--native-gui", "stack.tif"], [["native", ["stack.tif"]]], 7),
+    ]
+    for mode, argv, expected_calls, expected_code in cases:
+        result = subprocess.run(
+            [sys.executable, "-c", script, mode, json.dumps(argv), json.dumps(str(root / "main.py"))],
+            cwd=root, capture_output=True, text=True, timeout=60,
+        )
+        assert result.returncode == 0, result.stderr
+        assert json.loads(result.stdout) == {"calls": expected_calls, "code": expected_code}, (mode, argv)
