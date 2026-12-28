@@ -5,6 +5,42 @@ Format based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+### Added
+- **Native Qt6 GUI progress toward PyQt retirement**: in-memory raster
+  stacks and raster project/watch-folder support, output history with
+  select/rename/remove/export and stored-output compare, processing templates
+  (`.oftemplate` v2), tiled/rotated/custom-position watermarks with EXIF/file
+  macros, output and input label overlays with macros and input preview,
+  TIFF calibration metadata detection/export, batch output filename templates,
+  Explorer OLE drop target server (`--shell-server`), scheduled native control
+  commands (`ui.actions`, `ui.trigger`, `ui.tree`, `ui.find`, `ui.context`,
+  `ui.click`, bounded synchronous `ui.set` widget writes, `dialog.*`, output,
+  batch and project controls), and catalog-backed Japanese/Korean/French/
+  German/Spanish localization with translated top-level menu mnemonics.
+- **Native C++ file/CLI coverage**: JPEG/TIFF/PNG/DNG fast header scanning,
+  streamable RGB and grayscale TIFF frames with orientations 1–8, native CLI
+  PNG output (`--format` override), and native CLI inspect/doctor diagnostics.
+- **Packaging controls**: safe payload pruning rules (standalone ONNX Runtime,
+  redundant Pillow/rawpy/Windows runtime payloads, dangling symlinks) and a
+  release packaging budget gate with a published v2.2.3 baseline; native GUI
+  shares the PyQt6/Qt6 runtime to remove the duplicate Qt payload.
+- **Linux desktop file picker fallback** (#1084): uses Qt's bundled
+  `xdgdesktopportal` theme when the desktop-requested platform theme plugin is
+  unavailable and restores `QT_QPA_PLATFORMTHEME` after startup.
+
+### Changed
+- **Fusion memory and throughput**: per-row-band OpenFocus B/C fusion and
+  row-level Gaussian/OpenFocus C scratch with exact output parity; OpenFocus C
+  4K uint8 peak RSS −28.5% and uint16 −25.9%; automatic native CLI thread caps
+  (A 32, B 16, C 32 up to 12 MP, uncapped for larger frames) with identical
+  output hashes.
+- **Export and startup paths**: word-level PSD PackBits encoding, gray-plane
+  reuse, and bounded PSD plane prefetch; SourceFrame lazy lifetime keys; lazy
+  render-queue/managers and deferred standard-library imports in GUI startup.
+- **Fallback cleanup**: removed redundant Python-only fallback loops and unused
+  helper aliases; retained controlled NumPy/cv2 fallbacks for native-absent
+  environments with native-vs-fallback parity tests.
+
 ## [2.2.3] - 2026-12-24
 
 ### Added

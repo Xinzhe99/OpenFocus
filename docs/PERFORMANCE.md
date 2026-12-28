@@ -1531,8 +1531,8 @@ Local Windows x64 measurements from the current tree:
 | --- | ---: | ---: |
 | Python wheel (cp313 win_amd64) | 10,938,313 | 10.4 MiB |
 | Source distribution (tar.gz) | 11,959,968 | 11.4 MiB |
-| Standalone pruned native GUI stage | 36,742,335 | 35.0 MiB |
-| Native GUI executable (staged) | 4,771,840 | 4.6 MiB |
+| Standalone pruned native GUI stage | 36,759,231 | 35.1 MiB |
+| Native GUI executable (staged) | 4,788,736 | 4.6 MiB |
 
 The standalone native stage duplicates Qt6 Core/Gui/Widgets/Network and plugins
 already shipped with PyQt6. The latest stage (multi-output history, control
@@ -1542,9 +1542,11 @@ input/projects/watch, output/batch control, Explorer shell-import, output-label
 overlays, TIFF calibration metadata export, batch output filename templates,
 custom watermark position/font family, native Windows OLE Explorer drop server,
 tiled watermark macros, input-target labels, label EXIF/file macros, scheduled
-`ui.click`, multi-language catalog-backed i18n (JA/KO/FR/DE/ES), read-only
-native UI tree/context controls, PNG/DNG fast headers, native CLI
-inspect/doctor diagnostics, MinGW GUI strip/gc, and smoke race fixes) passes
+`ui.click`, bounded synchronous `ui.set` widget writes, multi-language
+catalog-backed i18n (JA/KO/FR/DE/ES) with translated top-level menu mnemonics,
+read-only native UI tree/context controls, Linux portal file-picker fallback,
+PNG/DNG fast headers, native CLI inspect/doctor diagnostics and PNG output,
+MinGW GUI strip/gc, and smoke race fixes) passes
 the full 3-frame smoke marker set including
 `outputs=ok psd=ok scalebar_meta=ok tiff_cal=ok template=ok
 batch_name=ok annotation_tile=ok annotation_custom=ok annotation_macro=ok
