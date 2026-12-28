@@ -364,7 +364,7 @@ def apply_fix_vignette_radial(image, params):
     return result
 
 
-def _parse_area_spec_payload(params, expected_count_label):
+def _parse_area_spec_payload(params):
     try:
         payload = bytes(params)
     except (TypeError, ValueError) as exc:
@@ -395,7 +395,7 @@ def _scale_opcode(image, params, *, per_row: bool):
     if not np.issubdtype(array.dtype, np.floating):
         raise ValueError("Scale opcode expects a floating-point image")
     (_payload, top, left, bottom, right, plane, planes,
-     row_pitch, col_pitch, count, factors) = _parse_area_spec_payload(params, 'count')
+     row_pitch, col_pitch, count, factors) = _parse_area_spec_payload(params)
     height, width = array.shape[:2]
     if bottom > height or right > width:
         raise ValueError("Scale opcode area exceeds image bounds")
