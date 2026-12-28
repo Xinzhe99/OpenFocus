@@ -213,6 +213,10 @@ def resolve_device(use_gpu):
     native_cl = _probe_native_opencl()
     if native_cl and native_cl[0]:
         return 'OPENCL'
+    if _native_stackmff_logits_fn() is not None:
+        with _LOCK:
+            _STATE.device = 'CPU'
+        return 'CPU'
     return resolve_ort_device()
 
 
@@ -246,7 +250,15 @@ def resolve_ort_device():
         if _STATE.device is None:
             _STATE.unadmitted = None
             _STATE.adapter_name = ''
-            import onnxruntime as ort
+            try:
+                import onnxruntime as ort
+            except (ImportError, OSError):
+                _STATE.available_providers = ()
+                _STATE.hardware_adapters = ()
+                _STATE.probe_errors = ()
+                _STATE.device = 'CPU'
+                _LOG.debug('ONNX Runtime is unavailable; falling back to CPU', exc_info=True)
+                return _STATE.device
             from core.resource_policy import directml_adapters
             from utils.weights import weights_path
 
