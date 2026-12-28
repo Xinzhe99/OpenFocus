@@ -851,8 +851,13 @@ ScanStatus scan_tiff(const FdReader& reader, uint64_t file_size, bool want_metad
     };
 
     bool ok = true;
-    const int64_t photometric = defaulted(262u, 0, ok);
-    if (!ok || !(photometric == 0 || photometric == 1 || photometric == 2)) {
+    const OptInt photometric_opt = read_tiff_int(reader, tags, 262u, be, file_size, status);
+    if (status != ScanStatus::Ok) return status;
+    if (!photometric_opt.present || !photometric_opt.valid) {
+        return ScanStatus::Unsupported;
+    }
+    const int64_t photometric = photometric_opt.value;
+    if (!(photometric == 0 || photometric == 1 || photometric == 2)) {
         return ScanStatus::Unsupported;
     }
     const int64_t samples = defaulted(277u, 1, ok);
