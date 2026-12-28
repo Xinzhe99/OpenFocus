@@ -87,6 +87,8 @@ def close_main_window():
     windows = [window for window in QApplication.topLevelWidgets()
                if isinstance(window, QMainWindow)]
     assert len(windows) == 1
+    # Materialize the lazy reporter so shutdown exercises its slow flush.
+    windows[0].usage_analytics.enabled()
     windows[0].close()
 
 def run_event_loop():

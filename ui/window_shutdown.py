@@ -94,9 +94,9 @@ class WindowShutdownMixin:
             running.append(bool(rq.is_running() or rq.pending_count() > 0))
         if (bm := peek_lazy_attr(self, "batch_manager", "_batch_manager_instance")) is not None and getattr(bm, "_thread", None):
             running.append(bm._thread.isRunning())
-        if (em := getattr(self, "export_manager", None)) is not None:
+        if (em := peek_lazy_attr(self, "export_manager", "_export_manager_instance")) is not None:
             running.extend(w.isRunning() for w in em.active_workers())
-        om, sm = getattr(self, "output_manager", None), getattr(self, "source_manager", None)
+        om, sm = peek_lazy_attr(self, "output_manager", "_output_manager_instance"), getattr(self, "source_manager", None)
         if sm is not None:
             running.extend(w.isRunning() for w in getattr(sm, "_retiring_review_workers", ()))
         if (gallery := peek_lazy_attr(self, "gallery_controller", "_gallery_controller")) is not None:
@@ -244,7 +244,7 @@ class WindowShutdownMixin:
                     worker.next_request = None
                 worker.request_cancel()
                 busy = worker.isRunning() or busy
-        output_manager = getattr(self, "output_manager", None)
+        output_manager = peek_lazy_attr(self, "output_manager", "_output_manager_instance")
         for cancel_attr in ("cancel_stack_thumbnails", "cancel_registration_preview"):
             if callable(fn := getattr(output_manager, cancel_attr, None)):
                 busy = fn() or busy
@@ -263,7 +263,7 @@ class WindowShutdownMixin:
             if worker is not None and worker.isRunning():
                 worker.cancel()
                 busy = True
-        export_manager = getattr(self, "export_manager", None)
+        export_manager = peek_lazy_attr(self, "export_manager", "_export_manager_instance")
         if export_manager is not None and any(w.isRunning() for w in export_manager.active_workers()):
             export_manager.cancel_active_exports()
             busy = True

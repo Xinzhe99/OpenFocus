@@ -173,6 +173,21 @@ def test_excerpt_reads_this_sessions_retained_rotations_in_order(log_folder, mon
     assert logs.session_log_excerpt(0) == ""
 
 
+def test_rollover_uses_encoded_byte_length_for_multibyte_records(tmp_path):
+    path = tmp_path / "rotating.log"
+    handler = logs._RotatingFileHandler(str(path), max_bytes=20, backup_count=1, encoding="utf-8")
+    handler.setFormatter(logging.Formatter("%(message)s"))
+    try:
+        handler.emit(logging.LogRecord("test", logging.INFO, __file__, 0, "é" * 6, None, None))
+        handler.emit(logging.LogRecord("test", logging.INFO, __file__, 0, "é" * 4, None, None))
+        backup = tmp_path / "rotating.log.1"
+        assert backup.exists()
+        assert ("é" * 6) in backup.read_text(encoding="utf-8")
+        assert ("é" * 4) in path.read_text(encoding="utf-8")
+    finally:
+        handler.close()
+
+
 def test_retention_keeps_active_and_unrelated_files(log_folder):
     stale = log_folder / "openfocus-20000101T000000_000000-2147483647.log"
     active = log_folder / f"openfocus-20000101T000000_000000-{os.getpid()}.log"
