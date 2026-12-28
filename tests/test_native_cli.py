@@ -747,6 +747,99 @@ def test_fuse_parity_with_python_reference(native_cli_binary: Path, tmp_path: Pa
         assert mean_diff <= 0.25
 
 
+@pytest.mark.parametrize("dtype", (np.uint8, np.uint16), ids=("u8", "u16"))
+def test_fuse_png_output_parity_with_tiff(native_cli_binary: Path, tmp_path: Path, dtype):
+    import cv2
+
+    frames = _make_synthetic_focus_stack(num_frames=3, height=64, width=80, dtype=np.dtype(dtype))
+    frame_paths = []
+    for idx, img in enumerate(frames):
+        path = tmp_path / f"png_frame_{idx:02d}.tif"
+        tifffile.imwrite(path, img, photometric="rgb", compression=None)
+        frame_paths.append(path)
+
+    out_tif = tmp_path / f"fused_{np.dtype(dtype).name}.tif"
+    out_png = tmp_path / f"fused_{np.dtype(dtype).name}.png"
+    for out_path, expected_format in ((out_tif, "tiff"), (out_png, "png")):
+        res = subprocess.run(
+            [
+                str(native_cli_binary), "fuse", "--method", "b",
+                "--threads", "2", "--json", "--output", str(out_path),
+                *(str(p) for p in frame_paths),
+            ],
+            capture_output=True, text=True, check=False,
+        )
+        assert res.returncode == 0, f"stderr: {res.stderr}"
+        payload = json.loads(res.stdout)
+        assert payload["format"] == expected_format
+        assert payload["width"] == 80 and payload["height"] == 64
+        assert payload["bits_per_sample"] == (8 if dtype == np.uint8 else 16)
+        assert not list(tmp_path.glob(".*.tmp.*"))
+
+    tif_pixels = tifffile.imread(out_tif)
+    assert out_png.read_bytes()[:8] == b"\x89PNG\r\n\x1a\n"
+    png_bgr = cv2.imread(str(out_png), cv2.IMREAD_UNCHANGED)
+    assert png_bgr is not None
+    png_pixels = png_bgr[:, :, ::-1]
+    assert png_pixels.dtype == np.dtype(dtype)
+    assert png_pixels.shape == tif_pixels.shape
+    np.testing.assert_array_equal(png_pixels, tif_pixels)
+
+
+def test_fuse_explicit_format_selection_and_rejection(native_cli_binary: Path, tmp_path: Path):
+    import cv2
+
+    frames = _make_synthetic_focus_stack(num_frames=2, height=32, width=48, dtype=np.dtype(np.uint8))
+    frame_paths = []
+    for idx, img in enumerate(frames):
+        path = tmp_path / f"fmt_frame_{idx}.tif"
+        tifffile.imwrite(path, img, photometric="rgb", compression=None)
+        frame_paths.append(path)
+    inputs = [str(p) for p in frame_paths]
+
+    inferred_png = tmp_path / "inferred.png"
+    explicit_png = tmp_path / "explicit.dat"
+    inferred_tif = tmp_path / "inferred.tif"
+    for out_path, extra_args, expected_format in (
+        (inferred_png, [], "png"),
+        (explicit_png, ["--format", "PNG"], "png"),
+        (inferred_tif, ["--format", "tif"], "tiff"),
+    ):
+        res = subprocess.run(
+            [
+                str(native_cli_binary), "fuse", "--method", "b", *extra_args,
+                "--threads", "2", "--json", "--output", str(out_path), *inputs,
+            ],
+            capture_output=True, text=True, check=False,
+        )
+        assert res.returncode == 0, res.stderr
+        assert json.loads(res.stdout)["format"] == expected_format
+
+    assert explicit_png.read_bytes() == inferred_png.read_bytes()
+    np.testing.assert_array_equal(
+        cv2.imread(str(explicit_png), cv2.IMREAD_UNCHANGED),
+        cv2.imread(str(inferred_png), cv2.IMREAD_UNCHANGED),
+    )
+    np.testing.assert_array_equal(
+        tifffile.imread(inferred_tif),
+        cv2.imread(str(inferred_png), cv2.IMREAD_UNCHANGED)[:, :, ::-1],
+    )
+
+    for args, needle in (
+        (["--format", "jpg", "-o", str(tmp_path / "bad.png")], "unsupported output format"),
+        (["-o", str(tmp_path / "bad.jpg")], "unsupported output extension"),
+    ):
+        res = subprocess.run(
+            [str(native_cli_binary), "fuse", "--method", "b", *args, *inputs],
+            capture_output=True, text=True, check=False,
+        )
+        assert res.returncode == 2
+        assert needle in res.stderr.lower()
+        assert "png" in res.stderr.lower() and "tif" in res.stderr.lower()
+    assert not list(tmp_path.glob("bad.*"))
+    assert not list(tmp_path.glob(".*.tmp.*"))
+
+
 def test_cold_start_latency_vs_python_cli(native_cli_binary: Path):
     def _measure(cmd: list[str], runs: int) -> float:
         samples = []
