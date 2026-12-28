@@ -53,7 +53,6 @@ _INTEGER_PROFILE_TAGS = frozenset((50778, 50779, 50879, 50937, 50941, 50981, 511
 _SCALAR_INTEGER_PROFILE_TAGS = frozenset((50778, 50779, 50879, 50941, 51110))
 _POSITIVE_RATIONAL_PROFILE_TAGS = frozenset((50727, 50728))
 _MATRIX_PROFILE_TAGS = frozenset((50721, 50722, 50723, 50724, 50725, 50726, 50964, 50965))
-_COLOR_RATIONAL_PROFILE_TAGS = frozenset((50727, 50728))
 _DNG_VERSION_1_4 = (1, 4, 0, 0)
 
 
@@ -198,7 +197,7 @@ def normalize_dng_profile_tag(code: int, canonical: str, tag):
             raise ValueError(f"Invalid DNG profile rational tag {code}")
         if code in _POSITIVE_RATIONAL_PROFILE_TAGS and np.any(values <= 0.0):
             raise ValueError(f"Invalid DNG profile rational tag {code}")
-        if code in _COLOR_RATIONAL_PROFILE_TAGS and count != 3:
+        if code in _POSITIVE_RATIONAL_PROFILE_TAGS and count != 3:
             raise ValueError(f"Invalid DNG profile color tag {code}")
         if code in _MATRIX_PROFILE_TAGS and count != 9:
             raise ValueError(f"Invalid DNG profile matrix tag {code}")

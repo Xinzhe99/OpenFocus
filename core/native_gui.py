@@ -50,7 +50,6 @@ def native_gui_candidates() -> list[Path]:
     candidates.extend([
         root / "build" / "native" / executable_name,
         root / "build" / "native-gui" / executable_name,
-        root / ".tmp" / "build-gui-gcc13" / executable_name,
         root / ".tmp" / "build-gui" / executable_name,
     ])
     return candidates

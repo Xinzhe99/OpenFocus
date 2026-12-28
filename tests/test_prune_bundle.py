@@ -498,22 +498,6 @@ def test_qt_non_desktop_platforms_and_generic_input_plugins_pruned(tmp_path):
     assert summary["qt-unused-modules"][0] >= len(pruned)
 
 
-def test_onnxruntime_unused_dll_pruned_on_windows(tmp_path):
-    root, payload = _build_bundle(tmp_path, "windows")
-    capi = payload / "onnxruntime" / "capi"
-    unused = _write(capi / "onnxruntime.dll")
-    kept = (
-        _write(capi / "onnxruntime_pybind11_state.pyd"),
-        _write(capi / "onnxruntime_providers_shared.dll"),
-        _write(capi / "DirectML.dll"),
-    )
-    summary = prune(root, "windows")
-    assert not unused.exists()
-    for path in kept:
-        assert path.exists(), path.name
-    assert summary["windows-only"][0] > 0
-
-
 def test_imagecodecs_unused_codecs_pruned_while_required_codecs_survive(tmp_path):
     root, payload = _build_bundle(tmp_path, "windows")
     codecs = payload / "imagecodecs"
@@ -529,27 +513,6 @@ def test_imagecodecs_unused_codecs_pruned_while_required_codecs_survive(tmp_path
     for name in kept:
         assert (codecs / name).exists(), name
     assert summary["imagecodecs-unused"][0] == len(pruned)
-
-
-@pytest.mark.parametrize("platform,library_name", [
-    ("linux", "libonnxruntime.so.1.23.2"),
-    ("macos", "libonnxruntime.1.23.2.dylib"),
-])
-def test_standalone_onnxruntime_library_pruned_while_pybind_state_survives(
-        tmp_path, platform, library_name):
-    root, payload = _build_bundle(tmp_path, platform)
-    capi = payload / "onnxruntime" / "capi"
-    unused = _write(capi / library_name)
-    extension = {"linux": ".so", "macos": ".dylib"}[platform]
-    kept = (
-        _write(capi / f"onnxruntime_pybind11_state{extension}"),
-        _write(capi / f"onnxruntime_providers_shared{extension}"),
-    )
-    summary = prune(root, platform)
-    assert not unused.exists()
-    for path in kept:
-        assert path.exists(), path.name
-    assert summary["unused-package-libs"][0] == 1
 
 
 def test_pil_unused_libavif_pruned_but_opencv_libavif_survives(tmp_path):

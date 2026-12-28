@@ -36,17 +36,6 @@
 
 namespace openfocus::native_gui {
 
-QString batch_format_suffix(int format) {
-    switch (format) {
-        case 1: return QString("png");
-        case 2: return QString("jpg");
-        case 3: return QString("bmp");
-        case 4: return QString("webp");
-        case 5: return QString("psd");
-        default: return QString("tif");
-    }
-}
-
 namespace {
 
 QString batch_method_token(int method) {
@@ -134,7 +123,7 @@ QString batch_default_output_path(
     const QString base = first.isDir() ? first.fileName() : first.completeBaseName();
     const QString stem = base.isEmpty() ? QString("stack") : base;
     const QString dir = outputDir.isEmpty() ? first.absolutePath() : QDir(outputDir).absolutePath();
-    const QString ext = batch_format_suffix(format);
+    const QString ext = output_format_suffix(format);
     const QDir host(dir);
     auto taken = [&](const QString& path) {
         if (QFileInfo::exists(path)) return true;

@@ -770,13 +770,6 @@ LabelController* active_controller() {
     return static_cast<LabelController*>(g_label_controller.data());
 }
 
-bool restore_labels_json(QWidget* parent, const QJsonObject& labels, QString* error) {
-    LabelsSettings parsed;
-    if (!parse_labels_project_json(labels, &parsed, error)) return false;
-    set_labels_settings(parent, parsed);
-    return true;
-}
-
 }  // namespace
 
 LabelsSettings default_labels_settings() { return LabelsSettings{}; }

@@ -98,6 +98,17 @@ inline QList<QStringList> parse_recent_stacks(const QString& value, int limit = 
     return stacks;
 }
 
+inline QString output_format_suffix(int index) {
+    switch (index) {
+        case 1: return QString("png");
+        case 2: return QString("jpg");
+        case 3: return QString("bmp");
+        case 4: return QString("webp");
+        case 5: return QString("psd");
+        default: return QString("tif");
+    }
+}
+
 inline QString fusion_method_name(int index) {
     switch (index) {
         case 0: return QString("openfocus_a");
@@ -179,17 +190,6 @@ inline bool apply_native_project_ui_settings(
     set_scalebar_settings(parent, settings.scalebar);
     set_brush_settings(parent, settings.brush);
     return true;
-}
-
-inline std::vector<const char*> utf8_pointers(
-    const QStringList& items, std::vector<QByteArray>& storage) {
-    storage.clear();
-    storage.reserve(items.size());
-    for (const QString& item : items) storage.push_back(item.toUtf8());
-    std::vector<const char*> pointers;
-    pointers.reserve(storage.size());
-    for (const QByteArray& encoded : storage) pointers.push_back(encoded.constData());
-    return pointers;
 }
 
 }  // namespace openfocus::native_gui

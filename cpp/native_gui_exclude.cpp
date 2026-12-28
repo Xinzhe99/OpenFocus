@@ -52,11 +52,6 @@ char lower_ascii_char(char ch) noexcept {
     return (ch >= 'A' && ch <= 'Z') ? static_cast<char>(ch - 'A' + 'a') : ch;
 }
 
-std::string lower_ascii(std::string text) {
-    for (char& ch : text) ch = lower_ascii_char(ch);
-    return text;
-}
-
 bool natural_less(const std::string& a, const std::string& b) noexcept {
     size_t ia = 0u, ib = 0u;
     const size_t na = a.size(), nb = b.size();

@@ -7,6 +7,7 @@
 #include "native_gui_control.hpp"
 #include "native_gui_i18n.hpp"
 #include "native_gui_scalebar.hpp"
+#include "native_gui_support.hpp"
 
 #include <QAction>
 #include <QCheckBox>
@@ -461,25 +462,7 @@ int OutputController::selectedBits(of_session_t* session) {
 }
 
 QString OutputController::formatFromIndex(int index) {
-    switch (index) {
-        case 1: return QStringLiteral("png");
-        case 2: return QStringLiteral("jpg");
-        case 3: return QStringLiteral("bmp");
-        case 4: return QStringLiteral("webp");
-        case 5: return QStringLiteral("psd");
-        default: return QStringLiteral("tif");
-    }
-}
-
-QString OutputController::extensionFromIndex(int index) {
-    switch (index) {
-        case 1: return QStringLiteral("png");
-        case 2: return QStringLiteral("jpg");
-        case 3: return QStringLiteral("bmp");
-        case 4: return QStringLiteral("webp");
-        case 5: return QStringLiteral("psd");
-        default: return QStringLiteral("tif");
-    }
+    return output_format_suffix(index);
 }
 
 QString OutputController::buildLabel(const of_fuse_options_t& opts, int id) const {
@@ -844,7 +827,7 @@ bool OutputController::exportAll(const QString& folder, int formatIndex, int qua
         if (error) *error = QStringLiteral("Could not create output folder: %1").arg(root);
         return false;
     }
-    const QString format = normalizeFormat(extensionFromIndex(formatIndex));
+    const QString format = normalizeFormat(formatFromIndex(formatIndex));
     if (format.isEmpty()) {
         if (error) *error = QStringLiteral("Unsupported image format.");
         return false;
@@ -853,7 +836,7 @@ bool OutputController::exportAll(const QString& folder, int formatIndex, int qua
     int written = 0;
     for (const Entry& entry : m_outputs) {
         const QString name = QStringLiteral("output-%1.%2")
-            .arg(entry.id, 3, 10, QLatin1Char('0')).arg(extensionFromIndex(formatIndex));
+            .arg(entry.id, 3, 10, QLatin1Char('0')).arg(formatFromIndex(formatIndex));
         const QString path = QDir(root).filePath(name);
         QString entryError;
         if (!exportEntryImage(entry, path, format, quality, cropActive, cropX, cropY, cropW, cropH,

@@ -1,8 +1,6 @@
 """Lazy per-window manager properties resolved on first use."""
 from __future__ import annotations
 
-import sys
-
 
 class LazyManagersMixin:
     """Defer non-critical controller imports/construction until a feature uses them."""
@@ -10,15 +8,8 @@ class LazyManagersMixin:
     def _lazy_manager(self, attr: str, name: str):
         instance = self.__dict__.get(attr)
         if instance is None:
-            module = sys.modules.get("main") or sys.modules.get("__main__")
-            resolve = getattr(module, "_resolve_lazy", None)
-            if resolve is None:
-                from controllers import ExportManager, LabelManager, OutputManager, TransformManager
-                resolve = lambda key: {
-                    "OutputManager": OutputManager, "LabelManager": LabelManager,
-                    "ExportManager": ExportManager, "TransformManager": TransformManager,
-                }[key]
-            instance = resolve(name)(self)
+            from ui._main_hooks import resolve_lazy
+            instance = resolve_lazy(name)(self)
             self.__dict__[attr] = instance
         return instance
 
