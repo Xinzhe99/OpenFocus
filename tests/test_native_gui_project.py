@@ -138,7 +138,7 @@ CASES = [
     ("fusion_mask", _set(("frame_order", 0, "fusion_mask"), [{"x": 0.5, "y": 0.5}]), "fusion_mask"),
     ("scale", _set(("frame_order", 0, "scale"), 0.5), "scale"),
     ("snapshot_scale", _set(("frame_order", 0, "snapshot_scale"), 0.5), "snapshot_scale"),
-    ("page", _set(("frame_order", 0, "page"), 1), "page"),
+    ("page", _set(("frame_order", 0, "page"), -1), "page"),
     ("source_px_um", _set(("source_px_um",), 0.25), "source_px_um"),
     ("sharpen_strength", _set(("settings", "sharpen_strength"), 201), "sharpen_strength"),
     ("defect_mask_sha256", _set(("settings", "defect_mask_sha256"), "a" * 64), "defect_mask_sha256"),
@@ -203,6 +203,20 @@ def test_supported_render_settings_fields_roundtrip(tmp_path: Path):
     assert _run_guard("validate", saved_path).returncode == 0
     ok, error, _ = validate_project(str(saved_path), require_sources=True)
     assert ok, error
+
+
+def test_multipage_frame_order_page_is_preserved_by_native_guard(tmp_path: Path):
+    project = _base_project(tmp_path)
+    project["frame_order"][0]["page"] = 1
+    project["frame_order"][1]["page"] = 0
+    input_path = tmp_path / "multipage.ofproj"
+    input_path.write_text(json.dumps(project), encoding="utf-8")
+    assert _run_guard("validate", input_path).returncode == 0
+    saved_path = tmp_path / "multipage-saved.ofproj"
+    saved = _run_guard("save-defaults", input_path, saved_path)
+    assert saved.returncode == 0, saved.stdout + saved.stderr
+    data = json.loads(saved_path.read_text(encoding="utf-8"))
+    assert [frame["page"] for frame in data["frame_order"]] == [1, 0]
 
 
 def test_watermark_macros_support_single_and_tiled_and_reject_wrong_case(tmp_path: Path):

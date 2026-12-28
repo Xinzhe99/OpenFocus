@@ -1,4 +1,4 @@
-"""End-to-end tests for C++17 NativeSession, C11 ABI v1.9.0 (of_session_* & of_gpu_*)."""
+"""End-to-end tests for C++17 NativeSession, C11 ABI v1.10.0 (of_session_* & of_gpu_*)."""
 from __future__ import annotations
 
 import ctypes
@@ -135,6 +135,22 @@ def _bind_session_c_api(lib_path: Path) -> ctypes.CDLL:
         ctypes.c_int32,
     ]
     lib.of_session_set_stack_paths.restype = ctypes.c_int
+
+    lib.of_session_set_stack_tiff_pages.argtypes = [
+        ctypes.c_void_p,
+        ctypes.POINTER(ctypes.c_char_p),
+        ctypes.POINTER(ctypes.c_int32),
+        ctypes.c_int32,
+    ]
+    lib.of_session_set_stack_tiff_pages.restype = ctypes.c_int
+
+    lib.of_tiff_source_pages.argtypes = [
+        ctypes.c_char_p,
+        ctypes.POINTER(ctypes.c_int32),
+        ctypes.c_int32,
+        ctypes.POINTER(ctypes.c_int32),
+    ]
+    lib.of_tiff_source_pages.restype = ctypes.c_int
 
     lib.of_session_set_stack_rgb.argtypes = [
         ctypes.c_void_p,
@@ -356,7 +372,7 @@ int main(int argc, char** argv) {
         fprintf(stderr, "usage: c11_session_consumer <stack_dir> <out.tif>\n");
         return 2;
     }
-    if (strcmp(of_c_api_version(), "1.9.0") != 0) {
+    if (strcmp(of_c_api_version(), "1.10.0") != 0) {
         fprintf(stderr, "unexpected api version: %s\n", of_c_api_version());
         return 3;
     }
@@ -522,6 +538,86 @@ int main(int argc, char** argv) {
     exported = tifffile.imread(out_path)
     assert exported.shape == (64, 80, 3)
     assert exported.dtype == np.uint8
+
+
+def test_session_multipage_tiff_page_selection_matches_single_page_files(
+        session_api: ctypes.CDLL, tmp_path: Path):
+    page_pixels = [np.full((24, 32, 3), value, dtype=np.uint16) for value in (1000, 5000)]
+    multi = tmp_path / "multi.tif"
+    with tifffile.TiffWriter(multi) as writer:
+        for pixels in page_pixels:
+            writer.write(pixels, photometric="rgb")
+    reduced = tmp_path / "reduced.tif"
+    with tifffile.TiffWriter(reduced) as writer:
+        for pixels in page_pixels:
+            writer.write(pixels, photometric="rgb")
+        writer.write(np.full((6, 8, 3), 33, dtype=np.uint8), photometric="rgb", subfiletype=1)
+
+    count = ctypes.c_int32(0)
+    assert session_api.of_tiff_source_pages(os.fsencode(str(multi)), None, 0, ctypes.byref(count)) == OF_STATUS_OK
+    assert count.value == 2
+    pages = (ctypes.c_int32 * 2)()
+    assert session_api.of_tiff_source_pages(os.fsencode(str(multi)), pages, 2, ctypes.byref(count)) == OF_STATUS_OK
+    assert list(pages) == [0, 1]
+    one = (ctypes.c_int32 * 1)()
+    assert session_api.of_tiff_source_pages(os.fsencode(str(multi)), one, 1, ctypes.byref(count)) == OF_STATUS_INVALID_ARG
+    assert count.value == 2
+    assert session_api.of_tiff_source_pages(os.fsencode(str(reduced)), one, 1, ctypes.byref(count)) == OF_STATUS_INVALID_ARG
+    assert count.value == 2
+    assert session_api.of_tiff_source_pages(None, None, 0, ctypes.byref(count)) == OF_STATUS_INVALID_ARG
+    assert session_api.of_tiff_source_pages(os.fsencode(str(multi)), None, 0, None) == OF_STATUS_INVALID_ARG
+
+    # Selected pages in reversed order must render identically to two single-page
+    # TIFF files holding the same pages, and out-of-range pages must be rejected.
+    single_paths = []
+    for index, (page, pixels) in enumerate(((1, page_pixels[1]), (0, page_pixels[0]))):
+        path = tmp_path / f"single_{index}.tif"
+        tifffile.imwrite(path, pixels, photometric="rgb")
+        single_paths.append(path)
+    c_multi_paths, keep_multi = _make_c_paths([multi, multi])
+    c_single_paths, keep_single = _make_c_paths(single_paths)
+    c_pages = (ctypes.c_int32 * 2)(1, 0)
+    outputs = []
+    for use_pages in (True, False):
+        sess = session_api.of_session_create()
+        assert sess is not None
+        try:
+            if use_pages:
+                assert session_api.of_session_set_stack_tiff_pages(sess, c_multi_paths, c_pages, 2) == OF_STATUS_OK
+            else:
+                assert session_api.of_session_set_stack_paths(sess, c_single_paths, 2) == OF_STATUS_OK
+            assert session_api.of_session_frame_count(sess) == 2
+            info = OfTiffInfo()
+            assert session_api.of_session_frame_info(sess, 0, ctypes.byref(info)) == OF_STATUS_OK
+            assert (info.width, info.height, info.bits_per_sample) == (32, 24, 16)
+            opts = OfFuseOptions()
+            assert session_api.of_fuse_options_init_defaults(ctypes.byref(opts)) == OF_STATUS_OK
+            opts.method = OF_METHOD_C
+            opts.num_threads = 2
+            assert session_api.of_session_start_render(sess, ctypes.byref(opts)) == OF_STATUS_OK
+            state = OfSessionRenderState()
+            assert session_api.of_session_wait_render(sess, -1, ctypes.byref(state)) == OF_STATUS_OK
+            assert state.state == OF_SESSION_STATE_COMPLETED, state.last_error
+            out_path = tmp_path / f"out_{'pages' if use_pages else 'single'}.tif"
+            assert session_api.of_session_export_output_tiff(sess, os.fsencode(str(out_path))) == OF_STATUS_OK
+            outputs.append(tifffile.imread(out_path))
+        finally:
+            session_api.of_session_destroy(sess)
+    np.testing.assert_array_equal(outputs[0], outputs[1])
+
+    sess = session_api.of_session_create()
+    assert sess is not None
+    try:
+        bad_high = (ctypes.c_int32 * 1)(7)
+        assert session_api.of_session_set_stack_tiff_pages(sess, c_multi_paths, bad_high, 1) == OF_STATUS_IO_ERROR
+        bad_low = (ctypes.c_int32 * 1)(-1)
+        assert session_api.of_session_set_stack_tiff_pages(sess, c_multi_paths, bad_low, 1) == OF_STATUS_INVALID_ARG
+        assert session_api.of_session_set_stack_tiff_pages(sess, c_multi_paths, None, 1) == OF_STATUS_INVALID_ARG
+        assert session_api.of_session_set_stack_tiff_pages(sess, None, None, 0) == OF_STATUS_OK
+        assert session_api.of_session_frame_count(sess) == 0
+    finally:
+        session_api.of_session_destroy(sess)
+    assert keep_multi is not None and keep_single is not None
 
 
 def test_session_oriented_tiff_frame_info_and_render_dimensions(session_api: ctypes.CDLL, tmp_path: Path):

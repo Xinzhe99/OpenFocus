@@ -37,6 +37,7 @@ enum class BatchJobState {
 struct BatchJob {
     QString label;
     QStringList inputs;
+    QList<int> inputPages;  // Parallel TIFF page indices when inputs are an expanded stack.
     QString outputPath;
     int format = 0;  // Matches the GUI export-format selector: 0 tif, 1 png, 2 jpg, 3 bmp, 4 webp.
     int quality = 90;
@@ -91,7 +92,8 @@ BatchJob batch_job_snapshot(
     const QList<int>& excludedFrames = QList<int>(),
     const LabelsSettings& labels = LabelsSettings{},
     double outputCalibrationUmPerPixel = 0.0,
-    const QString& filenameTemplate = QString());
+    const QString& filenameTemplate = QString(),
+    const QList<int>& inputPages = QList<int>());
 
 QString batch_input_summary(const QStringList& inputs);
 

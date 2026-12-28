@@ -318,6 +318,54 @@ OF_API of_status_t of_inspect_tiff(const char* path, of_tiff_info_t* out_info) {
     }
 }
 
+OF_API of_status_t of_tiff_source_pages(
+    const char* path,
+    int32_t* out_pages,
+    int32_t capacity,
+    int32_t* out_count
+) {
+    clear_last_error();
+    if (path == nullptr || path[0] == '\0') {
+        set_last_error("of_tiff_source_pages: path must be a non-empty string");
+        return OF_STATUS_INVALID_ARG;
+    }
+    if (out_count == nullptr) {
+        set_last_error("of_tiff_source_pages: out_count must not be NULL");
+        return OF_STATUS_INVALID_ARG;
+    }
+    *out_count = 0;
+    if (capacity < 0 || (capacity > 0 && out_pages == nullptr)) {
+        set_last_error("of_tiff_source_pages: capacity must be >= 0 and match out_pages");
+        return OF_STATUS_INVALID_ARG;
+    }
+    try {
+        const std::vector<uint32_t> pages =
+            openfocus::native_cli::tiff_source_page_indices(std::string(path));
+        if (pages.empty()) {
+            set_last_error("of_tiff_source_pages: TIFF contains no source pages");
+            return OF_STATUS_UNSUPPORTED;
+        }
+        if (pages.size() > static_cast<size_t>(std::numeric_limits<int32_t>::max())) {
+            set_last_error("of_tiff_source_pages: page count exceeds int32 range");
+            return OF_STATUS_UNSUPPORTED;
+        }
+        *out_count = static_cast<int32_t>(pages.size());
+        if (out_pages == nullptr || capacity == 0) {
+            return OF_STATUS_OK;
+        }
+        if (static_cast<size_t>(capacity) < pages.size()) {
+            set_last_error("of_tiff_source_pages: capacity is smaller than the page count");
+            return OF_STATUS_INVALID_ARG;
+        }
+        for (size_t i = 0; i < pages.size(); ++i) {
+            out_pages[i] = static_cast<int32_t>(pages[i]);
+        }
+        return OF_STATUS_OK;
+    } catch (...) {
+        return translate_current_exception(/*runtime_is_io=*/true);
+    }
+}
+
 OF_API void of_image_buffer_destroy(of_image_buffer_t* image) {
     if (image == nullptr) {
         return;

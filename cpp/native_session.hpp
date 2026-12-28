@@ -174,6 +174,13 @@ public:
     // stale outputs / pyramids. Empty input clears the session cleanly.
     void set_stack_paths(const std::vector<std::string>& raw_paths);
 
+    // Loads one frame per (path, physical TIFF page index) entry. Paths must be
+    // regular TIFF files (no directory expansion); pages[i] selects the 0-based
+    // IFD chain page for frame i. Empty input clears the stack.
+    void set_stack_pages(
+        const std::vector<std::string>& paths,
+        const std::vector<int32_t>& pages);
+
     // Installs pre-decoded packed RGB frames held in memory (native-endian
     // uint8/uint16 chunky RGB). `source_paths` are optional original source
     // labels (empty, or one non-empty entry per frame). All frames must share

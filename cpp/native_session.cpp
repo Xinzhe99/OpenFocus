@@ -1069,18 +1069,39 @@ NativeSession::~NativeSession() noexcept {
 }
 
 void NativeSession::set_stack_paths(const std::vector<std::string>& raw_paths) {
-    // Stage 1: expand & inspect completely outside all locks (strong exception safety).
     std::vector<std::string> expanded;
+    if (!raw_paths.empty()) {
+        expanded = expand_tiff_paths(raw_paths);
+    }
+    set_stack_pages(expanded, std::vector<int32_t>(expanded.size(), 0));
+}
+
+void NativeSession::set_stack_pages(
+    const std::vector<std::string>& paths,
+    const std::vector<int32_t>& pages
+) {
+    if (paths.size() != pages.size()) {
+        throw std::invalid_argument("frame paths and page indices must have equal length");
+    }
+    // Stage 1: inspect completely outside all locks (strong exception safety).
+    std::vector<std::string> expanded = paths;
     std::vector<openfocus::native_cli::TiffImageInfo> infos;
     std::vector<openfocus::TiffFrameSpec> specs;
     uint32_t width = 0u;
     uint32_t height = 0u;
     uint16_t bps = 0u;
 
-    if (!raw_paths.empty()) {
-        expanded = expand_tiff_paths(raw_paths);
+    if (!expanded.empty()) {
         if (expanded.size() > 65536u) {
             throw std::invalid_argument("stack exceeds maximum of 65536 frames");
+        }
+        for (size_t i = 0u; i < expanded.size(); ++i) {
+            if (expanded[i].empty()) {
+                throw std::invalid_argument("frame path must be a non-empty string");
+            }
+            if (pages[i] < 0) {
+                throw std::invalid_argument("TIFF page index must be >= 0");
+            }
         }
         infos.resize(expanded.size());
         specs.reserve(expanded.size());
@@ -1094,7 +1115,8 @@ void NativeSession::set_stack_paths(const std::vector<std::string>& raw_paths) {
                 for (int64_t index = start; index < stop; ++index) {
                     const size_t i = static_cast<size_t>(index);
                     try {
-                        infos[i] = openfocus::native_cli::inspect_tiff(expanded[i]);
+                        infos[i] = openfocus::native_cli::inspect_tiff_page(
+                            expanded[i], static_cast<uint32_t>(pages[i]));
                     } catch (...) {
                         inspect_errors[i] = std::current_exception();
                     }
@@ -1112,7 +1134,8 @@ void NativeSession::set_stack_paths(const std::vector<std::string>& raw_paths) {
             const openfocus::native_cli::TiffImageInfo& info = infos[i];
             std::string reason;
             if (!openfocus::native_cli::is_streamable_tiff(info, &reason)) {
-                throw UnsupportedError("Unsupported TIFF '" + frame_path + "': " + reason);
+                throw UnsupportedError("Unsupported TIFF '" + frame_path + "' page "
+                    + std::to_string(pages[i]) + ": " + reason);
             }
             auto spec = openfocus::native_cli::make_tiff_frame_spec(info, /*swap_rb=*/false);
             const uint32_t frame_width = openfocus::native_cli::tiff_oriented_width(info);

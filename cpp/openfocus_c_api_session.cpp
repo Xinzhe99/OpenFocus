@@ -162,6 +162,49 @@ OF_API of_status_t of_session_set_stack_paths(
     }
 }
 
+OF_API of_status_t of_session_set_stack_tiff_pages(
+    of_session_t* session,
+    const char* const* paths,
+    const int32_t* pages,
+    int32_t count
+) {
+    clear_last_error();
+    if (session == nullptr) {
+        set_last_error("of_session_set_stack_tiff_pages: session must not be NULL");
+        return OF_STATUS_INVALID_ARG;
+    }
+    if (count < 0) {
+        set_last_error("of_session_set_stack_tiff_pages: count must be >= 0");
+        return OF_STATUS_INVALID_ARG;
+    }
+    if (count > 0 && (paths == nullptr || pages == nullptr)) {
+        set_last_error("of_session_set_stack_tiff_pages: paths and pages must not be NULL when count > 0");
+        return OF_STATUS_INVALID_ARG;
+    }
+    try {
+        std::vector<std::string> rawPaths;
+        std::vector<int32_t> rawPages;
+        rawPaths.reserve(static_cast<size_t>(count));
+        rawPages.reserve(static_cast<size_t>(count));
+        for (int32_t i = 0; i < count; ++i) {
+            if (paths[i] == nullptr || paths[i][0] == '\0') {
+                throw std::invalid_argument(
+                    "of_session_set_stack_tiff_pages: path entries must be non-empty strings");
+            }
+            if (pages[i] < 0) {
+                throw std::invalid_argument(
+                    "of_session_set_stack_tiff_pages: page indices must be >= 0");
+            }
+            rawPaths.emplace_back(paths[i]);
+            rawPages.push_back(pages[i]);
+        }
+        session->impl.set_stack_pages(rawPaths, rawPages);
+        return OF_STATUS_OK;
+    } catch (...) {
+        return translate_current_exception(/*runtime_is_io=*/true);
+    }
+}
+
 OF_API of_status_t of_session_set_stack_rgb(
     of_session_t* session,
     int32_t count,
