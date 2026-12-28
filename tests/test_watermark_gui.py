@@ -332,6 +332,17 @@ def test_dialog_cancel_never_commits(qapp):
     assert wm.config_from_window(window) is None
 
 
+def test_macro_text_previews_its_expansion(qapp):
+    from dialogs.watermark import WatermarkDialog
+
+    dialog = WatermarkDialog(_DialogHost(source=_image()))
+    dialog.text_edit.setText("Creator {iso}")
+    dialog._refresh_preview()
+    assert not dialog.macro_preview_label.isHidden()
+    assert "Creator" in dialog.macro_preview_label.text()
+    dialog.close()
+
+
 def test_copyright_controls_update_preview_and_commit(qapp):
     from dialogs.watermark import WatermarkDialog
     from ui.qt_image_utils import pixmap_to_cv2
