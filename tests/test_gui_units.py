@@ -2196,6 +2196,36 @@ def test_cancel_shutdown_skips_finished_context_and_retiring_workers(monkeypatch
     assert fake.render_manager.context_worker is None
 
 
+def test_shutdown_checks_do_not_construct_lazy_managers(monkeypatch):
+    import sys
+    from ui.lazy_managers import LazyManagersMixin
+    from ui.window_shutdown import WindowShutdownMixin
+
+    constructed = []
+
+    class FakeWindow(WindowShutdownMixin, LazyManagersMixin):
+        def _lazy_manager(self, attr, name):
+            constructed.append((attr, name))
+            return None
+
+        def _opened_dialogs(self, *_args):
+            return ()
+
+        @staticmethod
+        def _retiring_dialog_workers():
+            return ()
+
+    for name in ("dialogs.account", "ui.sensor_cleanup", "dialogs.depthmap", "dialogs.retouch",
+                 "dialogs.roi", "dialogs._batch_range_worker", "dialogs.batch",
+                 "dialogs.raw_develop", "dialogs.live_preview", "dialogs.watch_folder"):
+        monkeypatch.setitem(sys.modules, name, None)
+
+    fake = FakeWindow()
+    assert fake._has_work_in_flight() is False
+    assert fake._cancel_shutdown_activities(frozen_windows=True) is False
+    assert constructed == []
+
+
 def test_shutdown_drain_times_out_and_continues_teardown(qapp, tmp_path, monkeypatch):
     import ui.window_shutdown as ws
 

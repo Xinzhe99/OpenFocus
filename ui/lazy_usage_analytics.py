@@ -21,7 +21,8 @@ class LazyUsageAnalytics(QObject):
         return self._reporter().enabled()
 
     def set_enabled(self, enabled):
-        return self._reporter().set_enabled(enabled)
+        if (impl := self._impl) is not None:
+            return impl.set_enabled(enabled)
 
     def start(self):
         return self._reporter().start()
@@ -30,4 +31,5 @@ class LazyUsageAnalytics(QObject):
         return self._reporter().start_heartbeat(**kwargs)
 
     def shutdown(self, **kwargs):
-        return self._reporter().shutdown(**kwargs)
+        if (impl := self._impl) is not None:
+            return impl.shutdown(**kwargs)

@@ -11,6 +11,7 @@ import pytest
 from tools import build_native_gui
 from tools.build_native_gui import (
     STAGE_MANIFEST_NAME,
+    clean_build_dir,
     clean_stage_dir,
     prune_stage,
     stage_shared_runtime,
@@ -250,6 +251,48 @@ def test_clean_stage_dir_refuses_unrelated_nonempty_directory(tmp_path):
     keep = _write(victim / "important.txt", "do not delete")
     with pytest.raises(ValueError):
         clean_stage_dir(victim)
+    assert keep.read_text(encoding="utf-8") == "do not delete"
+
+
+def test_clean_build_dir_removes_stale_cmake_build(tmp_path):
+    build = tmp_path / "build"
+    _write(build / "CMakeCache.txt", "cache")
+    _write(build / "CMakeFiles" / "stale" / "leftover.txt", "old")
+
+    clean_build_dir(build)
+
+    assert build.is_dir()
+    assert list(build.iterdir()) == []
+
+    fresh = tmp_path / "fresh-build"
+    clean_build_dir(fresh)
+    assert fresh.is_dir()
+    assert list(fresh.iterdir()) == []
+
+
+def test_clean_build_dir_refuses_source_tree_and_non_cmake_directory(monkeypatch, tmp_path):
+    keep = _write(tmp_path / "keep.txt")
+    monkeypatch.setattr(build_native_gui, "ROOT", tmp_path)
+    with pytest.raises(ValueError, match="source tree"):
+        clean_build_dir(tmp_path)
+    assert keep.is_file()
+
+    victim = tmp_path / "unrelated"
+    important = _write(victim / "important.txt", "do not delete")
+    with pytest.raises(ValueError, match="non-CMake build"):
+        clean_build_dir(victim)
+    assert important.read_text(encoding="utf-8") == "do not delete"
+
+
+def test_build_native_gui_clean_refuses_non_cmake_build_dir(tmp_path, monkeypatch):
+    qt = tmp_path / "Qt"
+    _write(qt / "lib" / "cmake" / "Qt6" / "Qt6Config.cmake", "# marker")
+    victim = tmp_path / "victim-build"
+    keep = _write(victim / "important.txt", "do not delete")
+    monkeypatch.setattr(build_native_gui, "_resolve_qt_prefix", lambda explicit: qt.resolve())
+
+    with pytest.raises(ValueError, match="non-CMake build"):
+        build_native_gui.build_native_gui(qt_prefix=qt, build_dir=victim, clean=True)
     assert keep.read_text(encoding="utf-8") == "do not delete"
 
 

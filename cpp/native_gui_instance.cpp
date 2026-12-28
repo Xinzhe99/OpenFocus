@@ -18,7 +18,13 @@
 #include <QSharedPointer>
 #include <QTimer>
 
+#include <cstdio>
+#include <cstring>
 #include <utility>
+
+#ifndef OPENFOCUS_NATIVE_VERSION
+#define OPENFOCUS_NATIVE_VERSION "0.0.0"
+#endif
 
 namespace openfocus::native_gui {
 namespace {
@@ -125,6 +131,33 @@ bool has_control_arg(const QStringList& args) {
 }
 
 }  // namespace
+
+int handle_info_args(int argc, char** argv) {
+    for (int i = 1; i < argc; ++i) {
+        if (!argv[i]) continue;
+        if (std::strcmp(argv[i], "--version") == 0 || std::strcmp(argv[i], "-v") == 0) {
+            std::printf("openfocus-gui %s\n", OPENFOCUS_NATIVE_VERSION);
+            return 0;
+        }
+        if (std::strcmp(argv[i], "--help") == 0 || std::strcmp(argv[i], "-h") == 0) {
+            std::printf(
+                "openfocus-gui %s - native Qt6 desktop frontend\n\n"
+                "Usage:\n"
+                "  openfocus-gui [options] [files or folders...]\n"
+                "  openfocus-gui --help | -h\n"
+                "  openfocus-gui --version | -v\n\n"
+                "Options:\n"
+                "  --control              Start the control channel\n"
+                "  --socket NAME          Control channel socket name\n"
+                "  --shell-import FILE    Open a validated Explorer drop request\n"
+                "  --smoke, --shot        Run built-in self checks\n"
+                "  --no-single-instance   Disable single-instance forwarding\n",
+                OPENFOCUS_NATIVE_VERSION);
+            return 0;
+        }
+    }
+    return -1;
+}
 
 bool single_instance_control_mode(const QStringList& args) {
     return has_control_arg(args);

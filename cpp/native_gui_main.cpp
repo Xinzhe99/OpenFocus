@@ -91,15 +91,6 @@
 
 using namespace openfocus::native_gui;
 
-namespace {
-
-struct SessionDeleter {
-    void operator()(of_session_t* session) const noexcept { of_session_destroy(session); }
-};
-using SessionPtr = std::unique_ptr<of_session_t, SessionDeleter>;
-
-}  // namespace
-
 class MainWindow final : public QMainWindow {
 public:
     explicit MainWindow(const QString& settingsFile = QString())
@@ -1957,7 +1948,10 @@ private:
 };
 
 int main(int argc, char** argv) {
-    if (shell_server_args_requested(argc, argv)) return run_shell_server(shell_server_executable_path()); QApplication app(argc, argv);
+    const int infoExit = handle_info_args(argc, argv);
+    if (infoExit >= 0) return infoExit;
+    if (shell_server_args_requested(argc, argv)) return run_shell_server(shell_server_executable_path());
+    QApplication app(argc, argv);
     configure_raster_decode_limits();
     QCoreApplication::setOrganizationName(QString("OpenFocus"));
     QCoreApplication::setApplicationName(QString("OpenFocus"));
