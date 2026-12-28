@@ -31,11 +31,9 @@ public:
     explicit CanvasWidget(of_session_t* session, QWidget* parent = nullptr);
 
     void setOutputReady(bool ready);
-    QImage fullOutputImage();
     void setStoredOutput(const QImage& image);
     void setOutputComparison(const QImage& first, const QImage& second, bool enabled,
                              int orientation, double split);
-    void setOutputComparisonSplit(double split, int orientation);
     bool outputComparisonActive() const;
     void setOutputDimensions(int width, int height);
     void setFrameCount(int count);

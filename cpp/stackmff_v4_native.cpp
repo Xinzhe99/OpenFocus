@@ -1095,7 +1095,7 @@ struct V4OpenClEngine {
         const int H4 = (H2 + 1) / 2, W4 = (W2 + 1) / 2;
         const int H8 = (H4 + 1) / 2, W8 = (W4 + 1) / 2;
         const int H16 = (H8 + 1) / 2, W16 = (W8 + 1) / 2;
-        const int np1 = H * Ww, np2 = H2 * W2, np4 = H4 * W4, np8 = H8 * W8, np16 = H16 * W16;
+        const int np1 = H * Ww, np2 = H2 * W2, np4 = H4 * W4;
 
         int pref_chunk = (np1 <= 512 * 512) ? 8 : ((np1 <= 1024 * 1024) ? 4 : ((np1 <= 2500000) ? 2 : 1));
         const int BcMax = std::min(N, std::max(1, pref_chunk));

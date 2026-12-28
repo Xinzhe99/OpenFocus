@@ -28,19 +28,6 @@ void gauss_resample_u16(
     std::vector<float>& tmp_vert, int num_threads
 );
 
-void gauss_resample_f32(
-    const float* src, int64_t sh, int64_t sw, int64_t channels,
-    float* dst, int64_t dh, int64_t dw,
-    const GaussAxisPlan& v_plan, const GaussAxisPlan& h_plan,
-    std::vector<float>& tmp_vert, int num_threads
-);
-
-void gauss_resample_u16_to_f32(
-    const uint16_t* src, int64_t sh, int64_t sw, int64_t channels,
-    float* dst, int64_t dh, int64_t dw,
-    const GaussAxisPlan& v_plan, const GaussAxisPlan& h_plan,
-    std::vector<float>& tmp_vert, int num_threads
-);
 
 // Streaming O(1)-memory accumulator for multi-scale power-law gamma pyramid fusion (OpenFocus C).
 class OpenFocusCGammaSession {

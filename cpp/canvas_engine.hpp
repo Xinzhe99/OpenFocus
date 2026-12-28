@@ -170,7 +170,6 @@ public:
     size_t memory_bytes() const noexcept;
 
     const PyramidLevel& level(int32_t index) const;
-    PyramidLevel& level_mut(int32_t index);
 
     // Selects the optimal mipmap level for the requested zoom factor (screen px / image px).
     int32_t select_level(double zoom) const noexcept;
