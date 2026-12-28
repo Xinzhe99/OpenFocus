@@ -189,19 +189,32 @@ def _sample_gain_tile(gm: GainMapOpcode, map_plane: int, row_axis, col_axis,
     return tile.astype(np.float32, copy=False), mask
 
 
+# CFAPattern codes: 0 R, 1 G, 2 B, 3 Cyan, 4 Magenta, 5 Yellow, 6 White.
+_CFA_RGB_TARGETS = ((0,), (1,), (2,), (1, 2), (0, 2), (0, 1), (0, 1, 2))
+
+
 def _targets_by_channel(
     gain_maps: tuple[GainMapOpcode, ...],
     cfa_pattern: np.ndarray | None,
     is_bgr: bool,
+    monochrome: bool = False,
 ):
     """Build RGB-color targets; CFA maps average per color, LinearRaw maps compose."""
     targets = {0: [], 1: [], 2: []}
+    if monochrome:
+        for gm in gain_maps:
+            if gm.plane <= 0 < gm.plane + gm.planes:
+                for color in (0, 1, 2):
+                    targets[color].append((gm, 0, 'multiply'))
+        return targets
     if cfa_pattern is not None:
         cfa = np.asarray(cfa_pattern, dtype=np.uint8)
         for gm in gain_maps:
             if gm.row_pitch == 2 and gm.col_pitch == 2:
                 color = int(cfa[gm.top % 2, gm.left % 2])
-                targets[color].append((gm, 0, 'average'))
+                if 0 <= color < len(_CFA_RGB_TARGETS):
+                    for target in _CFA_RGB_TARGETS[color]:
+                        targets[target].append((gm, 0, 'average'))
             elif gm.row_pitch == 1 and gm.col_pitch == 1 and gm.map_planes == 1:
                 for color in (0, 1, 2):
                     targets[color].append((gm, 0, 'average'))
@@ -227,6 +240,7 @@ def apply_gain_maps_bgr_u16(
     cfa_pattern: np.ndarray | None = None,
     orientation: int = 1,
     is_bgr: bool = True,
+    monochrome: bool = False,
     should_cancel=None,
 ) -> np.ndarray:
     """Apply GainMap opcodes in bounded row strips to an oriented uint16 image."""
@@ -260,7 +274,7 @@ def apply_gain_maps_bgr_u16(
     if crop_w <= 0 or crop_h <= 0:
         raise ValueError("Invalid crop size for DNG GainMap")
 
-    targets = _targets_by_channel(gain_maps, cfa_pattern, is_bgr)
+    targets = _targets_by_channel(gain_maps, cfa_pattern, is_bgr, monochrome)
     if not any(targets.values()):
         return image_bgr
 

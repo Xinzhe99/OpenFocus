@@ -81,6 +81,12 @@ if __name__ == "__main__":
         import multiprocessing
         multiprocessing.freeze_support()
     if sys.platform == "win32" and "--shell-server" in sys.argv[1:]:
+        if getattr(sys, "frozen", False):
+            try:
+                from core.native_gui import launch_native_gui
+                sys.exit(launch_native_gui(sys.argv[1:]))
+            except FileNotFoundError:
+                pass
         from core.windows_shell import run_drop_target
         try:
             run_drop_target()
@@ -857,7 +863,8 @@ class OpenFocus(
             method = self.combo_fusion.currentData()
             if (spec := get_fusion_or_none(method)) is not None and spec.linear_neural:
                 capability = neural_runtime.prefer_v4_device(capability)
-            result = self.render_manager.last_result if self.render_manager.last_state == 'done' else None
+            manager = _peek_lazy_attr(self, 'render_manager', '_render_manager_instance')
+            result = manager.last_result if manager is not None and manager.last_state == 'done' else None
             unadmitted, capability = neural_runtime.unadmitted_accelerator(), neural_runtime.admitted_kind(capability)
             state, device = 'selected', 'CPU'
             if getattr(self, 'use_gpu', True):

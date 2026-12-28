@@ -570,13 +570,20 @@ def _decode_linear_dng_direct(path, scale_factor, before_decode, should_cancel, 
         if arr.dtype != np.uint16 or not arr.flags.c_contiguous:
             arr = np.ascontiguousarray(arr, dtype=np.uint16)
         is_bgr = False
-    if arr.ndim == 2:
+    monochrome = arr.ndim == 2
+    if monochrome:
         arr, is_bgr = cv2.cvtColor(arr, cv2.COLOR_GRAY2BGR), True
     if opcode_context is not None and opcode_context.gain_maps:
+        y0, x0, y1, x1 = direct_info.crop_box
+        active_top, active_left = (
+            (int(opcode_context.active_area[0]), int(opcode_context.active_area[1]))
+            if opcode_context.active_area is not None else (0, 0))
         arr = apply_gain_maps_bgr_u16(
             arr, opcode_context.gain_maps, active_area=opcode_context.active_area,
+            crop_origin=(x0 - active_left, y0 - active_top),
+            crop_size=(x1 - x0, y1 - y0),
             cfa_pattern=opcode_context.cfa_pattern, orientation=1,
-            is_bgr=is_bgr, should_cancel=should_cancel)
+            is_bgr=is_bgr, monochrome=monochrome, should_cancel=should_cancel)
     if direct_info.orientation != 1:
         from core.image_loader import _apply_orientation_value
         arr = _apply_orientation_value(arr, direct_info.orientation)
@@ -698,7 +705,7 @@ def load_linear_raw(path, scale_factor=1.0, *, before_decode=None, develop_setti
         rgb = apply_gain_maps_bgr_u16(
             rgb, opcode_context.gain_maps, active_area=opcode_context.active_area,
             cfa_pattern=opcode_context.cfa_pattern, orientation=orientation,
-            is_bgr=is_bgr, should_cancel=should_cancel)
+            is_bgr=is_bgr, monochrome=mono_bgr, should_cancel=should_cancel)
     if need_resize:
         rgb = cv2.resize(rgb, (resize_width, resize_height), interpolation=cv2.INTER_AREA)
     return (rgb if is_bgr else _to_bgr_u16(rgb)), metadata

@@ -11,6 +11,7 @@ import pytest
 from tools import build_native_gui
 from tools.build_native_gui import (
     STAGE_MANIFEST_NAME,
+    clean_build_dir,
     clean_stage_dir,
     prune_stage,
     stage_shared_runtime,
@@ -253,6 +254,48 @@ def test_clean_stage_dir_refuses_unrelated_nonempty_directory(tmp_path):
     assert keep.read_text(encoding="utf-8") == "do not delete"
 
 
+def test_clean_build_dir_removes_stale_cmake_build(tmp_path):
+    build = tmp_path / "build"
+    _write(build / "CMakeCache.txt", "cache")
+    _write(build / "CMakeFiles" / "stale" / "leftover.txt", "old")
+
+    clean_build_dir(build)
+
+    assert build.is_dir()
+    assert list(build.iterdir()) == []
+
+    fresh = tmp_path / "fresh-build"
+    clean_build_dir(fresh)
+    assert fresh.is_dir()
+    assert list(fresh.iterdir()) == []
+
+
+def test_clean_build_dir_refuses_source_tree_and_non_cmake_directory(monkeypatch, tmp_path):
+    keep = _write(tmp_path / "keep.txt")
+    monkeypatch.setattr(build_native_gui, "ROOT", tmp_path)
+    with pytest.raises(ValueError, match="source tree"):
+        clean_build_dir(tmp_path)
+    assert keep.is_file()
+
+    victim = tmp_path / "unrelated"
+    important = _write(victim / "important.txt", "do not delete")
+    with pytest.raises(ValueError, match="non-CMake build"):
+        clean_build_dir(victim)
+    assert important.read_text(encoding="utf-8") == "do not delete"
+
+
+def test_build_native_gui_clean_refuses_non_cmake_build_dir(tmp_path, monkeypatch):
+    qt = tmp_path / "Qt"
+    _write(qt / "lib" / "cmake" / "Qt6" / "Qt6Config.cmake", "# marker")
+    victim = tmp_path / "victim-build"
+    keep = _write(victim / "important.txt", "do not delete")
+    monkeypatch.setattr(build_native_gui, "_resolve_qt_prefix", lambda explicit: qt.resolve())
+
+    with pytest.raises(ValueError, match="non-CMake build"):
+        build_native_gui.build_native_gui(qt_prefix=qt, build_dir=victim, clean=True)
+    assert keep.read_text(encoding="utf-8") == "do not delete"
+
+
 def test_stage_manifest_round_trip_and_detects_drift(tmp_path):
     stage, exe = _windows_stage(tmp_path)
     manifest = prune_stage(stage, exe)
@@ -452,10 +495,12 @@ def test_installer_cleans_native_gui_on_upgrade_and_uninstall():
     assert r'Name: "{app}\native-gui"' in install_block
     assert r'Name: "{app}\native-gui"' in uninstall_block
     assert r'Name: "{app}\_openfocus_runtime_*"' in uninstall_block
-    assert (
-        r'Filename: "{app}\_openfocus_runtime_{#APP_VERSION}\PyQt6\Qt6\bin\openfocus-gui.exe"'
-        in icons_block
-    )
+    native_shortcut = [line for line in icons_block.splitlines() if "Native C++ UI" in line]
+    assert len(native_shortcut) == 1
+    assert r'Filename: "{app}\{#MyAppExeName}"' in native_shortcut[0]
+    assert 'Parameters: "--native-gui"' in native_shortcut[0]
+    assert r"Check: FileExists(ExpandConstant('{app}\OpenFocus.exe'))" in native_shortcut[0]
+    assert "_openfocus_runtime_" not in native_shortcut[0]
 
 
 def test_installer_explorer_drop_target_registers_native_shell_server():
@@ -467,10 +512,9 @@ def test_installer_explorer_drop_target_registers_native_shell_server():
         if local_server_marker in line
     ]
     assert len(local_server) == 1
-    assert (
-        r'ValueData: """{app}\_openfocus_runtime_{#APP_VERSION}\PyQt6\Qt6\bin\openfocus-gui.exe"" --shell-server"'
-        in local_server[0]
-    )
+    assert r'ValueData: """{app}\{#MyAppExeName}"" --shell-server"' in local_server[0]
+    assert r"Check: FileExists(ExpandConstant('{app}\OpenFocus.exe'))" in local_server[0]
+    assert "_openfocus_runtime_" not in local_server[0]
     assert "Tasks: explorercontext" in local_server[0]
     drop_targets = [
         line for line in iss.splitlines()
@@ -479,7 +523,6 @@ def test_installer_explorer_drop_target_registers_native_shell_server():
     assert len(drop_targets) == 2
     drop_clsid = 'ValueData: "{{' + clsid + '}"'
     assert all(drop_clsid in line for line in drop_targets)
-    assert r'LocalServer32"; ValueType: string; ValueData: """{app}\{#MyAppExeName}""' not in iss
 
 
 def test_native_gui_target_links_qt_widgets_with_network_only():

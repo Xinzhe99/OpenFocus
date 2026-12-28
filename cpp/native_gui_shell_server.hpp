@@ -8,8 +8,9 @@
 namespace openfocus::native_gui {
 
 // Windows Explorer out-of-process drop target. The installed LocalServer32
-// registration launches `openfocus-gui.exe --shell-server`; main handles that
-// flag before constructing QApplication so no GUI platform plugin is loaded.
+// registration launches the stable root `OpenFocus.exe --shell-server`, which
+// forwards to `openfocus-gui.exe --shell-server`; main handles that flag before
+// constructing QApplication so no GUI platform plugin is loaded.
 constexpr const char* kShellServerClsid = "{08A1D5C2-DB59-4A62-AC2B-ED9E960A986E}";
 
 bool shell_server_args_requested(int argc, char** argv);
