@@ -215,10 +215,13 @@ def _build_bundle(tmp_path: Path, platform: str):
 
     _write(payload / "numpy" / "__init__.py")
     _write(payload / "numpy" / "linalg" / "__init__.py")
+    _write(payload / "numpy" / "_core" / "_multiarray_tests.pyd")
+    _write(payload / "numpy" / "_core" / "_multiarray_umath.pyd")
     _write(payload / "imagecodecs" / "_avif.pyd")
     _write(payload / "imagecodecs" / "_jpeg8.pyd")
     extension = "_cl.pyd" if platform == "windows" else "_cl.so"
     _write(payload / "pyopencl" / extension)
+    _write(payload / "pyopencl" / "_cl.pyi", "type stub")
     _write(payload / "pyopencl" / "cl" / "pyopencl-complex.h", "// kernel header")
     _write(payload / "pyopencl" / "cl" / "pyopencl-random123" / "array.h", "// header")
     _write(payload / "pyopencl" / "cl" / "pyopencl-airy.cl", "kernel __kernel void f() {}")
@@ -232,6 +235,11 @@ def _build_bundle(tmp_path: Path, platform: str):
 
 def test_windows_only_removals(tmp_path):
     root, payload = _build_bundle(tmp_path, "windows")
+    # Host-runner OpenSSL x64 copies are pruned; Python's own SSL pair stays.
+    for host_copy in ("libssl-3-x64.dll", "libcrypto-3-x64.dll"):
+        _write(payload / host_copy)
+    for python_copy in ("libssl-3.dll", "libcrypto-3.dll"):
+        _write(payload / python_copy)
     prune(root, "windows")
     qt_bin = payload / "PyQt6" / "Qt6" / "bin"
     for name in ("opengl32sw.dll", "Qt6DBus.dll"):
@@ -246,6 +254,10 @@ def test_windows_only_removals(tmp_path):
         assert (qt_bin / name).exists(), name
     for name in ("Qt6WebSockets.dll", "Qt6Bluetooth.dll", "Qt6Xml.dll"):
         assert not (qt_bin / name).exists(), name
+    for host_copy in ("libssl-3-x64.dll", "libcrypto-3-x64.dll"):
+        assert not (payload / host_copy).exists(), host_copy
+    for python_copy in ("libssl-3.dll", "libcrypto-3.dll"):
+        assert (payload / python_copy).exists(), python_copy
     platforms = payload / "PyQt6" / "Qt6" / "plugins" / "platforms"
     assert (platforms / "qoffscreen.dll").exists()
     assert (platforms / "qwindows.dll").exists()
@@ -389,10 +401,12 @@ def test_stray_dev_files_pruned_but_runtime_headers_kept(tmp_path, platform):
         assert not (stray / name).exists(), name
     # Every file of the synthetic package was stray, so the emptied tree goes.
     assert not stray.exists()
-    # pyopencl's OpenCL kernels #include their .h headers at runtime.
+    # pyopencl's OpenCL kernels #include their .h headers at runtime; its
+    # type stub is still a stray source and goes.
     assert (payload / "pyopencl" / "cl" / "pyopencl-complex.h").exists()
     assert (payload / "pyopencl" / "cl" / "pyopencl-random123" / "array.h").exists()
     assert (payload / "pyopencl" / "cl" / "pyopencl-airy.cl").exists()
+    assert not (payload / "pyopencl" / "_cl.pyi").exists()
     for name in SHIPPED_RESOURCES:
         assert (payload / name).exists(), name
     assert (payload / "numpy" / "linalg" / "__init__.py").exists()
@@ -418,6 +432,47 @@ def test_qt_ffmpeg_and_shadertools_pruned_only_inside_qt(tmp_path, platform):
     for name in pruned:
         assert not (lib_dir / name).exists(), name
     assert keeper.exists()
+
+
+@pytest.mark.parametrize("platform", PLATFORMS)
+def test_numpy_test_only_extension_pruned_while_math_extensions_survive(
+        tmp_path, platform):
+    root, payload = _build_bundle(tmp_path, platform)
+    summary = prune(root, platform)
+    core = payload / "numpy" / "_core"
+    assert not (core / "_multiarray_tests.pyd").exists()
+    assert (core / "_multiarray_umath.pyd").exists()
+    assert summary["unused-python-modules"][0] == 1
+
+
+def test_qt_non_desktop_platforms_and_generic_input_plugins_pruned(tmp_path):
+    root, payload = _build_bundle(tmp_path, "linux")
+    qt = payload / "PyQt6" / "Qt6"
+    lib_dir = qt / "lib"
+    plugins = qt / "plugins"
+    pruned = (
+        _write(lib_dir / "libQt6EglFSDeviceIntegration.so.6"),
+        _write(plugins / "platforms" / "libqeglfs.so"),
+        _write(plugins / "platforms" / "libqlinuxfb.so"),
+        _write(plugins / "platforms" / "libqminimalegl.so"),
+        _write(plugins / "platforms" / "libqvkkhrdisplay.so"),
+        _write(plugins / "platforms" / "libqvnc.so"),
+        _write(plugins / "egldeviceintegrations" / "libqeglfs-emu-integration.so"),
+        _write(plugins / "generic" / "libqevdevkeyboardplugin.so"),
+        _write(plugins / "generic" / "libqtuiotouchplugin.so"),
+    )
+    kept = (
+        _write(plugins / "platforms" / "libqxcb.so"),
+        _write(plugins / "platforms" / "libqwayland.so"),
+        _write(plugins / "platforms" / "libqoffscreen.so"),
+        _write(plugins / "platforms" / "libqminimal.so"),
+    )
+    summary = prune(root, "linux")
+    for path in pruned:
+        assert not path.exists(), path.name
+    for path in kept:
+        assert path.exists(), path.name
+    assert summary["qt-unused-modules"][0] >= len(pruned)
 
 
 def test_onnxruntime_unused_dll_pruned_on_windows(tmp_path):
