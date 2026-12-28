@@ -2125,9 +2125,13 @@ openfocus retouch replay CHECKPOINT --base BASE --sources … --output RESULT
 `openfocus gui` launches detached; `--control` waits for the control channel and
 prints its connection JSON. `--native-gui` launches the optional native Qt6 C++
 frontend when available; with `--control` or `--socket NAME` it starts the
-native read-only status subset (`ping`, `app.info`, `app.state`,
-`stack.frames`, `render.state`, `output.list`, `batch.state`, `app.quit`),
-waits for it, and answers other documented commands with `unsupported`.
+native `openfocus/control/1` server and supports the documented status/handshake
+commands plus the workflow subset (`stack.load`/`clear`/`include`,
+`method.set`/`parameters`, `align.set`, `option.set`, `render.start`/`cancel`/`result`,
+`output.list`/`display`/`delete`/`export`, `batch.cancel`, `project.save`/`open`,
+`ui.actions`/`trigger`/`tree`/`find`/`context`/`click`/`set`, and
+`dialog.list`/`close`); see [AGENT_CONTROL_SPEC.md](AGENT_CONTROL_SPEC.md) for
+the full contract and error behavior.
 Native project save/load writes Python v4 defaults and rejects non-default
 project fields it cannot preserve (including retouch/recovery data) instead of
 silently dropping them; `native_gui_tone`/`native_gui_brush` settings are
