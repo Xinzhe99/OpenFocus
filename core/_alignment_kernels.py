@@ -10,7 +10,6 @@ import numpy as np
 
 from core._native import load_native
 
-prange = range
 _INT_SRC_DTYPES = (np.uint8, np.uint16)
 _INT_DST_DTYPES = (np.uint8, np.uint16, np.uint32)
 _FLT_DTYPES = (np.float32, np.float64)

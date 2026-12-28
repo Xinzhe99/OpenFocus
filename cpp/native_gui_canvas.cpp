@@ -49,36 +49,7 @@ void CanvasWidget::setOutputComparison(const QImage& first, const QImage& second
     update();
 }
 
-void CanvasWidget::setOutputComparisonSplit(double split, int orientation) {
-    m_compareSplit = std::clamp(split, 0.0, 1.0);
-    m_compareOrientation = orientation == 1 ? 1 : 0;
-    if (m_outputCompare) update();
-}
-
 bool CanvasWidget::outputComparisonActive() const { return m_outputCompare; }
-
-QImage CanvasWidget::fullOutputImage() {
-    if (!m_session || !m_hasOutput || m_outputW <= 0 || m_outputH <= 0) return {};
-    const int w = viewWidth(), h = viewHeight();
-    if (w <= 0 || h <= 0) return {};
-    std::vector<uint8_t> bgra;
-    try {
-        bgra.assign(static_cast<size_t>(w) * static_cast<size_t>(h) * 4u, 0u);
-    } catch (...) {
-        return {};
-    }
-    of_viewport_spec_t vp = viewportSpec(w, h);
-    vp.interp = OF_INTERP_NEAREST;
-    vp.src_x = m_cropActive ? static_cast<double>(m_crop.x()) : 0.0;
-    vp.src_y = m_cropActive ? static_cast<double>(m_crop.y()) : 0.0;
-    vp.zoom = 1.0;
-    if (of_session_render_output_viewport_bgra(m_session, bgra.data(), w, h,
-            static_cast<int64_t>(w) * 4, &vp, 0) != OF_STATUS_OK) {
-        return {};
-    }
-    const QImage view(bgra.data(), w, h, w * 4, QImage::Format_ARGB32);
-    return view.copy();
-}
 
 void CanvasWidget::setOutputDimensions(int width, int height) {
     m_outputW = width;

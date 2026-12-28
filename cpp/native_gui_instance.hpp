@@ -48,7 +48,6 @@ public:
 
     void setRaiseCallback(std::function<void()> raise);
     bool start(const std::function<void(const QStringList&)>& onPaths, QString* error = nullptr);
-    QString serverName() const;
 
 private:
     struct Impl;

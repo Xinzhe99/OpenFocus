@@ -568,15 +568,6 @@ QString theme_to_name(UiTheme selection) {
     return QStringLiteral("system");
 }
 
-QString resolved_theme_name(ResolvedTheme resolved) {
-    switch (resolved) {
-        case ResolvedTheme::Light: return QStringLiteral("light");
-        case ResolvedTheme::NeutralGray: return QStringLiteral("gray");
-        case ResolvedTheme::Dark: break;
-    }
-    return QStringLiteral("dark");
-}
-
 ThemeTokens theme_tokens(ResolvedTheme resolved) {
     switch (resolved) {
         case ResolvedTheme::Light: return light_tokens();

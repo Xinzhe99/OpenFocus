@@ -324,7 +324,7 @@ def _gauss_pyramid_dims(height: int, width: int, min_size: int = 16):
     return dims
 
 
-def _make_gauss_axis_plan(in_len: int, out_len: int, *, corner_aligned: bool = False):
+def _make_gauss_axis_plan(in_len: int, out_len: int):
     in_len = int(in_len)
     out_len = int(out_len)
     if out_len == in_len:

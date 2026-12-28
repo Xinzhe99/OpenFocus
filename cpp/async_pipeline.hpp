@@ -339,15 +339,6 @@ void read_rgb_tiff_into(
     bool apply_swap_rb = true
 );
 
-// Backward-compatible entry point for single-strip uncompressed RGB TIFFs.
-void read_uncompressed_rgb_tiff_into(
-    const TiffFrameSpec& spec,
-    uint8_t* dst,
-    size_t expected_bytes,
-    int itemsize,
-    int warp_threads = 1,
-    bool apply_swap_rb = true
-);
 
 // Exact identity 3x3 inverse warp and matching input/output dimensions allow a
 // frame to bypass the Lanczos warp completely; a unit BGR gain additionally

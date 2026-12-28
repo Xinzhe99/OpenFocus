@@ -165,14 +165,6 @@ def argmax_update_blocks(var_map, max_var, best_idx, frame_idx):
     _np_argmax_update_blocks(var_map, max_var, best_idx, frame_idx)
 
 
-def median_filter_i32_band(src, dst, ksize, y_start, y_stop):
-    native = _native.misc_kernel("of_dct_median_filter_i32_band")
-    if native is not None:
-        native(src, dst, ksize, y_start, y_stop)
-        return
-    _np_median_filter_i32_band(src, dst, ksize, y_start, y_stop)
-
-
 def median_filter_i32(src, dst, ksize):
     native = _native.misc_kernel("of_dct_median_filter_i32_band")
     if native is not None:

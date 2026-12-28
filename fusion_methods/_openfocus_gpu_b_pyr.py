@@ -467,10 +467,10 @@ class GpuBPyramidMerge(GpuBase):
             for l in range(nlev - 1):
                 lh, lw = dims[l]
                 nh, nw = dims[l + 1]
-                dvi, dvw = _make_gauss_axis_plan(lh, nh, corner_aligned=False)
-                dhi, dhw = _make_gauss_axis_plan(lw, nw, corner_aligned=False)
-                uvi, uvw = _make_gauss_axis_plan(nh, lh, corner_aligned=False)
-                uhi, uhw = _make_gauss_axis_plan(nw, lw, corner_aligned=False)
+                dvi, dvw = _make_gauss_axis_plan(lh, nh)
+                dhi, dhw = _make_gauss_axis_plan(lw, nw)
+                uvi, uvw = _make_gauss_axis_plan(nh, lh)
+                uhi, uhw = _make_gauss_axis_plan(nw, lw)
                 p_b = tuple(self._ro(a) for a in (dvi, dvw, dhi, dhw, uvi, uvw, uhi, uhw))
                 plan_bufs.extend(p_b)
                 level_plans.append(p_b)
