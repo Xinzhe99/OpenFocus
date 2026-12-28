@@ -25,7 +25,10 @@ before being added, so pruning never breaks
   xdg-desktop-portal folder picker (``utils/file_dialogs.py``), so QtTest
   is always kept, QtDBus is kept on Linux (xdg-desktop-portal) and macOS
   (linked at load time by ``QtGui.framework`` via ``@rpath/QtDBus``), and
-  pruned on Windows.
+  pruned on Windows. Generic input plugins (evdev/tuiotouch) and the
+  non-desktop Linux platform plugins (EGLFS, LinuxFB, minimal EGL, VNC,
+  VKKHR display) plus the EglFS device integration library are also never
+  loaded by the desktop application and are pruned.
 * OpenFocus translates its own UI through ``locales`` and never installs a
   ``QTranslator``; Qt standard dialogs intentionally remain English. Every
   ``*.qm`` catalog under a Qt ``translations`` directory is therefore dead
@@ -40,9 +43,10 @@ before being added, so pruning never breaks
   ``pydoc``, ``unittest``, ``numpy.f2py``, ``numpy.testing``, ``yaml``,
   and ``pyreadline3`` are also excluded at build time.
 * pyopencl's ``.cl`` kernels ``#include`` their ``.h`` headers when the
-  OpenCL driver compiles them, stray-source pruning never enters a pyopencl
-  directory, and ``packaging/runtime_resources.json`` includes plus
-  LICENSE/NOTICE/COPYING files always survive.
+  OpenCL driver compiles them, so those headers are exempt from stray-source
+  pruning inside pyopencl (its type stubs and other sources still go), and
+  ``packaging/runtime_resources.json`` includes plus LICENSE/NOTICE/COPYING
+  files always survive.
 * The standalone ONNX Runtime C API library (``onnxruntime.dll`` on Windows,
   ``libonnxruntime*.so*`` on Linux and ``libonnxruntime*.dylib`` on macOS)
   duplicates the runtime embedded in ``onnxruntime_pybind11_state``; no
@@ -56,6 +60,14 @@ before being added, so pruning never breaks
   links ``liblcms2`` and ``_imcd``/``_shared``/``_shared_cython`` link no
   bundled codec dylibs, so every other bundled codec dylib under
   ``imagecodecs/__dot__dylibs`` is removed.
+* NumPy's ``_core/_multiarray_tests`` extension exists only for NumPy's own
+  test suite and is never imported by OpenFocus; it is pruned on every
+  platform.
+* Windows PyInstaller builds can resolve ``libssl-3-x64.dll`` and
+  ``libcrypto-3-x64.dll`` from an unrelated host installation for Qt's
+  optional OpenSSL TLS backend. Python's ``_ssl``/``_hashlib`` link the
+  ``libssl-3.dll``/``libcrypto-3.dll`` pair and QtNetwork uses Schannel on
+  Windows (its default backend), so the x64 host copies are dead weight.
 * rawpy stages three identical libraw copies under SONAME aliases on Linux and
   newer macOS wheels. When the short SONAME (``libraw_r.so.25`` /
   ``libraw_r.25.dylib``) exists, the unversioned and full-version aliases are
@@ -87,6 +99,7 @@ CATEGORIES = (
     "scipy-subpackages",
     "numba-runtime",
     "imagecodecs-unused",
+    "unused-python-modules",
     "unused-package-libs",
     "duplicate-libs",
     "stray-dev-files",
@@ -101,6 +114,8 @@ WINDOWS_ONLY_REMOVALS = frozenset({
     "qicns.dll",             # Apple icon image format plugin
     "qtuiotouchplugin.dll",  # the qwindows platform plugin handles pointer input
     "onnxruntime.dll",       # unused standalone DLL; pybind11_state embeds/loads DirectML directly
+    "libssl-3-x64.dll",      # host-runner OpenSSL copy; Python uses libssl-3.dll
+    "libcrypto-3-x64.dll",   # host-runner OpenSSL copy; Python uses libcrypto-3.dll
 })
 
 # Files staged by tools/build_native_gui.py into the shared PyQt6/Qt6/bin
@@ -128,6 +143,9 @@ QT_UNUSED_MODULE_PREFIXES = (
     "qt6remoteobjects", "qtremoteobjects", "qt6statemachine", "qtstatemachine",
     "qt6nfc", "qtnfc", "qt6serialport", "qtserialport",
     "qt6dbus", "qtdbus",
+    # Non-desktop Linux platform plugins and the EglFS integration library.
+    "qeglfs", "qlinuxfb", "qminimalegl", "qvkkhrdisplay", "qvnc",
+    "qt6eglfsdeviceintegration",
 )
 
 # Lowercased basename prefixes of the FFmpeg shared libraries that ride along
@@ -142,6 +160,7 @@ QT_UNUSED_PLUGIN_CATEGORIES = frozenset({
     "sceneparsers", "assetimporters", "renderers", "texttospeech",
     "geometryloaders", "webview", "scxmldatamodel", "help",
     "canbus", "designer",
+    "generic", "egldeviceintegrations",
 })
 
 # Unused Qt imageformat plugin stems removed everywhere (plus qicns off macOS).
@@ -196,6 +215,9 @@ IMAGECODECS_PRUNE_STEMS = frozenset({
 # Optional Pillow codec extensions guarded by try/except ImportError upstream
 # (PIL.AvifImagePlugin sets SUPPORTED = False when _avif is absent).
 PIL_PRUNE_STEMS = frozenset({"_avif"})
+
+# NumPy test-only extension modules; OpenFocus never imports these.
+NUMPY_UNUSED_MODULE_STEMS = frozenset({"_multiarray_tests"})
 
 # Standalone ONNX Runtime C API libraries. The bundled pybind11 state extension
 # embeds ORT directly and no payload binary links or loads these libraries.
@@ -399,7 +421,8 @@ def _is_stray_dev_file(name: str, relative: Path, patterns) -> bool:
     lower = name.lower()
     if not lower.endswith(STRAY_DEV_SUFFIXES):
         return False
-    if any(part in PROTECTED_PATH_COMPONENTS for part in relative.parts[:-1]):
+    if (any(part in PROTECTED_PATH_COMPONENTS for part in relative.parts[:-1])
+            and lower.endswith((".h", ".hpp"))):
         return False
     if lower.split(".", 1)[0].startswith(PROTECTED_BASENAME_PREFIXES):
         return False
@@ -459,6 +482,9 @@ def collect_removals(root: Path, platform: str):
                             and name.split(".", 1)[0].lower() in PIL_PRUNE_STEMS)
                         or _is_imagecodecs_orphan_dylib(name, current)):
                     category = "imagecodecs-unused"
+                elif (current.name == "_core" and current.parent.name == "numpy"
+                        and name.split(".", 1)[0].lower() in NUMPY_UNUSED_MODULE_STEMS):
+                    category = "unused-python-modules"
                 elif (_is_standalone_onnxruntime_library(name, current)
                         or _is_pil_unused_libavif(name, current)):
                     category = "unused-package-libs"
