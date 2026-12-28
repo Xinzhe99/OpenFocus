@@ -1173,6 +1173,68 @@ def test_detect_tiff_calibration_malformed_tags_are_graceful(c_api: ctypes.CDLL,
     assert c_api.of_detect_tiff_calibration_um(os.fsencode(str(invalid)), None) == OF_STATUS_INVALID_ARG
 
 
+def test_detect_tiff_calibration_rejects_offset_stored_resolution_unit(
+    c_api: ctypes.CDLL, tmp_path: Path
+) -> None:
+    from utils.scalebar import detect_px_size_um
+
+    path = tmp_path / "multi_resunit.tif"
+    _write_calibration_fixture(path, "plain", (25, 1), 3)
+    data = bytearray(path.read_bytes())
+    assert data[:2] == b"II"
+    ifd = struct.unpack_from("<I", data, 4)[0]
+    count = struct.unpack_from("<H", data, ifd)[0]
+    unit_entry = None
+    for index in range(count):
+        offset = ifd + 2 + index * 12
+        if struct.unpack_from("<H", data, offset)[0] == 296:
+            unit_entry = offset
+            break
+    assert unit_entry is not None
+    # Offset storage for count=3: low 16 bits equal 3, but the stored values are 0.
+    values_offset = ((len(data) + 0xFFFF) // 0x10000) * 0x10000 + 3
+    data.extend(b"\x00" * (values_offset - len(data)))
+    data.extend(struct.pack("<HHH", 0, 0, 0))
+    struct.pack_into("<I", data, unit_entry + 4, 3)
+    struct.pack_into("<I", data, unit_entry + 8, values_offset)
+    malformed = tmp_path / "offset_resunit.tif"
+    malformed.write_bytes(bytes(data))
+    out = ctypes.c_double(123.0)
+    assert c_api.of_detect_tiff_calibration_um(os.fsencode(str(malformed)), ctypes.byref(out)) == OF_STATUS_NOT_FOUND
+    assert out.value == 0.0
+    info = OfTiffInfo()
+    assert c_api.of_inspect_tiff(os.fsencode(str(malformed)), ctypes.byref(info)) == OF_STATUS_OK
+    import warnings
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore", UserWarning)
+        assert detect_px_size_um(str(malformed)) is None
+
+
+def test_image_buffer_write_tiff_rejects_overflowing_layout(
+    c_api: ctypes.CDLL, tmp_path: Path
+) -> None:
+    pixels = ctypes.create_string_buffer(64 * 1024)
+    data = ctypes.cast(ctypes.addressof(pixels) + 1024, ctypes.POINTER(ctypes.c_uint8))
+    max_stride = (1 << (8 * ctypes.sizeof(ctypes.c_size_t))) - 1
+    layouts = [
+        # (3 * width) * height wraps modulo 2**64 to 4394 bytes.
+        (1432163965, 4293443238, 3 * 1432163965),
+        # Row offset (height - 1) * stride wraps past SIZE_MAX.
+        (1, 3, max_stride),
+    ]
+    for index, (width, height, stride) in enumerate(layouts):
+        image = OfImageBuffer()
+        image.width = width
+        image.height = height
+        image.channels = 3
+        image.bits_per_sample = 8
+        image.row_stride_bytes = stride
+        image.data = data
+        out = tmp_path / f"overflow_{index}.tif"
+        assert c_api.of_image_buffer_write_tiff(ctypes.byref(image), os.fsencode(str(out))) == OF_STATUS_IO_ERROR
+        assert not out.exists()
+
+
 def test_inspect_tiff_variants_and_errors(c_api: ctypes.CDLL, tmp_path: Path):
     rgb8 = np.zeros((32, 48, 3), dtype=np.uint8)
     rgb16 = np.zeros((40, 24, 3), dtype=np.uint16)
