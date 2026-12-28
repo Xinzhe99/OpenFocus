@@ -201,6 +201,18 @@ bool is_tiff_extension(const std::filesystem::path& p) {
     return ext == ".tif" || ext == ".tiff";
 }
 
+std::string output_format_from_extension(const std::filesystem::path& p) {
+    const std::string ext = to_lower_ascii(p.extension().u8string());
+    if (ext == ".png") {
+        return "png";
+    }
+    if (ext == ".tif" || ext == ".tiff" || ext.empty()) {
+        return "tiff";
+    }
+    throw std::invalid_argument(
+        "unsupported output extension '" + ext + "' (expected .tif, .tiff, or .png; use --format to override)");
+}
+
 std::vector<std::string> expand_input_paths(const std::vector<std::string>& raw_inputs,
                                             size_t max_files = 0) {
     auto too_many = [&]() {
@@ -886,14 +898,15 @@ void print_help() {
         << "  openfocus-native info [--json] <file.tif|dir> [file2.tif ...]\n"
         << "  openfocus-native inspect [--json] <file.tif|dir> [file2.tif ...]\n"
         << "  openfocus-native doctor [--json]\n"
-        << "  openfocus-native fuse [options] --output <out.tif> <frame1.tif ... | dir>\n\n"
+        << "  openfocus-native fuse [options] --output <out.tif|out.png> <frame1.tif ... | dir>\n\n"
         << "Fuse options:\n"
         << "  -m, --method <a|b|c>             Fusion method: a (OpenFocus A), b (OpenFocus B), c (OpenFocus C)\n"
         << "                                   (default: b)\n"
         << "      --align <none|ecc|openfocus> Pre-fusion alignment mode (default: none)\n"
         << "      --exposure                   Match frame exposure (scalar intensity) to middle reference frame\n"
         << "      --exposure-rgb               Match per-channel RGB exposure to middle reference frame\n"
-        << "  -o, --output <path>              Output RGB TIFF file path (required; written atomically)\n"
+        << "  -o, --output <path>              Output RGB TIFF or PNG file path (required; written atomically)\n"
+        << "      --format <tif|tiff|png>      Output format (default: inferred from --output extension; TIFF if none)\n"
         << "  -r, --radius <N>                 Focus radius for methods a/b (1..50, default: 8)\n"
         << "  -s, --smoothing <N>              Smoothing level for methods a/b/c (default: 4.0)\n"
         << "      --feather <N>                Transition feather for method b (0..10, default: 3)\n"
@@ -1332,6 +1345,7 @@ int run_fuse(const std::vector<std::string>& args) {
     bool match_exposure = false;
     bool match_exposure_rgb = false;
     std::string output_path;
+    std::string format_arg;
     int radius = 8;
     double smoothing = 4.0;
     int feather = 3;
@@ -1378,6 +1392,10 @@ int run_fuse(const std::vector<std::string>& args) {
             }
             if (!end_of_opts && (arg == "-o" || arg == "--output")) {
                 output_path = require_value(i, arg);
+                continue;
+            }
+            if (!end_of_opts && arg == "--format") {
+                format_arg = to_lower_ascii(require_value(i, arg));
                 continue;
             }
             if (!end_of_opts && (arg == "-r" || arg == "--radius")) {
@@ -1439,8 +1457,27 @@ int run_fuse(const std::vector<std::string>& args) {
         return kExitUsage;
     }
     if (output_path.empty()) {
-        std::cerr << "error: --output <out.tif> is required\n";
+        std::cerr << "error: --output <out.tif|out.png> is required\n";
         return kExitUsage;
+    }
+    std::string output_format;
+    if (!format_arg.empty()) {
+        if (format_arg == "tif" || format_arg == "tiff") {
+            output_format = "tiff";
+        } else if (format_arg == "png") {
+            output_format = "png";
+        } else {
+            std::cerr << "error: unsupported output format '" << format_arg
+                      << "' (expected tif, tiff, or png)\n";
+            return kExitUsage;
+        }
+    } else {
+        try {
+            output_format = output_format_from_extension(std::filesystem::u8path(output_path));
+        } catch (const std::invalid_argument& exc) {
+            std::cerr << "error: " << exc.what() << "\n";
+            return kExitUsage;
+        }
     }
     if (raw_inputs.empty()) {
         std::cerr << "error: fuse requires between 2 and 65536 input TIFF frames\n";
@@ -1602,7 +1639,11 @@ int run_fuse(const std::vector<std::string>& args) {
         ? static_cast<const void*>(out_u8.data())
         : static_cast<const void*>(out_u16.data());
     const std::string sw_tag = std::string("OpenFocus ") + OPENFOCUS_NATIVE_VERSION;
-    openfocus::native_cli::write_rgb_tiff_atomic(output_path, pixel_ptr, width, height, bps, sw_tag);
+    if (output_format == "png") {
+        openfocus::native_cli::write_rgb_png_atomic(output_path, pixel_ptr, width, height, bps);
+    } else {
+        openfocus::native_cli::write_rgb_tiff_atomic(output_path, pixel_ptr, width, height, bps, sw_tag);
+    }
     const Clock::time_point t_write_end = Clock::now();
 
     const double inspect_ms = elapsed_ms(t_total_start, t_inspect_end);
@@ -1635,6 +1676,7 @@ int run_fuse(const std::vector<std::string>& args) {
                   << "\"height\":" << height << ","
                   << "\"bits_per_sample\":" << bps << ","
                   << "\"channels\":3,"
+                  << "\"format\":\"" << output_format << "\","
                   << "\"radius\":" << radius << ","
                   << "\"smoothing\":" << smoothing << ","
                   << "\"feather\":" << feather << ","
