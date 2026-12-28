@@ -2273,6 +2273,63 @@ def test_native_gui_control_watermark_tiff_macros(tmp_path: Path):
         label_literal_png = tmp_path / "labels_literal_tagged.png"
         assert call("output.export", index=0, path=str(label_literal_png))["written"] is True
         assert label_literal_png.read_bytes() == label_macro_png.read_bytes()
+
+        # Filename timestamp layout from the frame name plus per-label opt-out.
+        timestamp_stack = tmp_path / "timestamp_stack"
+        timestamp_stack.mkdir()
+        timestamp_frame = timestamp_stack / "2026-12-03_133634.tif"
+        timestamp_second = timestamp_stack / "second.tif"
+        for index, path in enumerate((timestamp_frame, timestamp_second)):
+            tifffile.imwrite(path, np.full((64, 80, 3), 100 + index * 20, dtype=np.uint8),
+                             photometric="rgb")
+        assert call("stack.load", files=[str(timestamp_frame), str(timestamp_second)])[
+            "loading"] is True
+        render_done()
+        timestamp_base = tmp_path / "timestamp_base.ofproj"
+        assert call("project.save", path=str(timestamp_base))["saved"] is True
+        timestamp_root = json.loads(timestamp_base.read_text(encoding="utf-8"))
+        timestamp_root["labels"] = {"version": 2, "labels_v2": []}
+        timestamp_base.write_text(json.dumps(timestamp_root), encoding="utf-8")
+        assert call("project.open", path=str(timestamp_base), force=True)["loading"] is True
+        render_done()
+        timestamp_base_png = tmp_path / "timestamp_base.png"
+        assert call("output.export", index=0, path=str(timestamp_base_png))["written"] is True
+        timestamp_base_bytes = timestamp_base_png.read_bytes()
+        timestamp_label = {
+            "label_id": "filename-time-label", "enabled": True, "target": "output",
+            "target_stack": 1, "format": "{date_compact} {time_short}", "starting_value": 1,
+            "interval": 1, "x_location": 4, "y_location": 40, "font_size": 14,
+            "font_family": "Arial", "text": "", "range": "All", "frame_ids": None,
+            "output_id": "", "transparent_bg": False, "bg_color": [12, 34, 56],
+            "font_color": [230, 220, 40], "extract_time_from_filename": True,
+        }
+        timestamp_macro_root = json.loads(json.dumps(timestamp_root))
+        timestamp_macro_root["labels"] = {"version": 2, "labels_v2": [timestamp_label]}
+        timestamp_macro_project = tmp_path / "timestamp_macro.ofproj"
+        timestamp_macro_project.write_text(json.dumps(timestamp_macro_root), encoding="utf-8")
+        assert call("project.open", path=str(timestamp_macro_project), force=True)["loading"] is True
+        render_done()
+        timestamp_macro_png = tmp_path / "timestamp_macro.png"
+        assert call("output.export", index=0, path=str(timestamp_macro_png))["written"] is True
+        timestamp_literal_root = json.loads(json.dumps(timestamp_macro_root))
+        timestamp_literal_root["labels"]["labels_v2"][0]["format"] = "20261203 13:36"
+        timestamp_literal_project = tmp_path / "timestamp_literal.ofproj"
+        timestamp_literal_project.write_text(json.dumps(timestamp_literal_root), encoding="utf-8")
+        assert call("project.open", path=str(timestamp_literal_project), force=True)["loading"] is True
+        render_done()
+        timestamp_literal_png = tmp_path / "timestamp_literal.png"
+        assert call("output.export", index=0, path=str(timestamp_literal_png))["written"] is True
+        assert timestamp_macro_png.read_bytes() == timestamp_literal_png.read_bytes()
+        assert timestamp_macro_png.read_bytes() != timestamp_base_bytes
+        timestamp_optout_root = json.loads(json.dumps(timestamp_macro_root))
+        timestamp_optout_root["labels"]["labels_v2"][0]["extract_time_from_filename"] = False
+        timestamp_optout_project = tmp_path / "timestamp_optout.ofproj"
+        timestamp_optout_project.write_text(json.dumps(timestamp_optout_root), encoding="utf-8")
+        assert call("project.open", path=str(timestamp_optout_project), force=True)["loading"] is True
+        render_done()
+        timestamp_optout_png = tmp_path / "timestamp_optout.png"
+        assert call("output.export", index=0, path=str(timestamp_optout_png))["written"] is True
+        assert timestamp_optout_png.read_bytes() == timestamp_base_bytes
     finally:
         if process.poll() is None:
             if payload is not None:

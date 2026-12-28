@@ -959,15 +959,18 @@ public:
             "Discard this dialog's watermark preview and restore the applied overlay."));
         connect(cancelButton, &QPushButton::clicked, this, [this]() { reject(); });
         buttons->addWidget(cancelButton);
-        auto* applyButton = new QPushButton(QStringLiteral("Apply"), this);
-        applyButton->setObjectName(QStringLiteral("primary"));
-        applyButton->setToolTip(QStringLiteral(
+        m_apply = new QPushButton(QStringLiteral("Apply"), this);
+        m_apply->setObjectName(QStringLiteral("primary"));
+        m_apply->setToolTip(QStringLiteral(
             "Keep the current live preview as the applied watermark overlay."));
-        connect(applyButton, &QPushButton::clicked, this, [this]() {
+        connect(m_apply, &QPushButton::clicked, this, [this]() {
+            if (m_invalidMacro || !annotation_macro_text_supported(m_pending.text, m_pending.mode)) {
+                return;
+            }
             if (m_applyCallback) m_applyCallback(m_pending);
             accept();
         });
-        buttons->addWidget(applyButton);
+        buttons->addWidget(m_apply);
         layout->addLayout(buttons);
         connect(m_enabled, &QCheckBox::toggled, this, [this](bool) { previewChanged(); });
         connect(m_text, &QLineEdit::textChanged, this, [this](const QString&) { previewChanged(); });
@@ -1021,6 +1024,7 @@ public:
         m_pending = cfg;
         m_baseline = cfg;
         m_history.clear();
+        m_invalidMacro = false;
         updateButtons();
     }
 
@@ -1030,6 +1034,7 @@ public:
         m_syncing = true;
         setControls(m_baseline);
         m_syncing = false;
+        m_invalidMacro = false;
         updateButtons();
         QDialog::reject();
     }
@@ -1071,6 +1076,7 @@ private:
         const int colorIndex = m_color->findData(cfg.color);
         m_color->setCurrentIndex(colorIndex >= 0 ? colorIndex : 0);
         updateCustomFields();
+        m_invalidMacro = false;
     }
 
     void updateCustomFields() {
@@ -1088,6 +1094,20 @@ private:
         if (m_syncing) return;
         updateCustomFields();
         const AnnotationSettings next = controlsValue();
+        if (!annotation_macro_text_supported(next.text, next.mode)) {
+            if (!m_invalidMacro) {
+                m_invalidMacro = true;
+                updateButtons();
+            }
+            return;
+        }
+        if (m_invalidMacro) {
+            m_invalidMacro = false;
+            if (same_annotation_settings(next, m_pending)) {
+                updateButtons();
+                return;
+            }
+        }
         if (same_annotation_settings(next, m_pending)) return;
         pushHistory(m_pending);
         m_pending = next;
@@ -1125,9 +1145,15 @@ private:
 
     void updateButtons() {
         const AnnotationSettings defaults = default_annotation_settings();
+        const bool macroInvalid = m_invalidMacro
+            || !annotation_macro_text_supported(m_pending.text, m_pending.mode);
         m_reset->setEnabled(!same_annotation_settings(m_pending, defaults) || !m_history.isEmpty());
         m_undo->setEnabled(!m_history.isEmpty());
-        if (!m_pending.enabled) {
+        if (m_apply) m_apply->setEnabled(!macroInvalid);
+        if (macroInvalid) {
+            set_localized_text(m_status,
+                QStringLiteral("Unsupported watermark macro — use lowercase {token} names."));
+        } else if (!m_pending.enabled) {
             set_localized_text(m_status, QStringLiteral("Identity — no watermark overlay"));
         } else if (m_pending.text.trimmed().isEmpty()) {
             set_localized_text(m_status, QStringLiteral("Enter watermark text to enable overlay."));
@@ -1153,10 +1179,12 @@ private:
     QLabel* m_status = nullptr;
     QPushButton* m_reset = nullptr;
     QPushButton* m_undo = nullptr;
+    QPushButton* m_apply = nullptr;
     QList<AnnotationSettings> m_history;
     AnnotationSettings m_pending;
     AnnotationSettings m_baseline;
     bool m_syncing = false;
+    bool m_invalidMacro = false;
 };
 
 namespace {
@@ -1854,6 +1882,44 @@ void run_annotation_smoke_impl(
         set_annotation_settings(parent, default_annotation_settings());
         if (restore_annotation_project_settings(parent, wrongCase)) {
             fail(QStringLiteral("wrong-case watermark macro project was accepted"));
+            set_annotation_settings(parent, original);
+            return;
+        }
+    }
+    {
+        AnnotationDialog dialog(parent);
+        AnnotationSettings start = test;
+        start.text = QStringLiteral("{filename}");
+        dialog.syncFrom(start);
+        bool applied = false;
+        AnnotationSettings appliedSettings;
+        dialog.setCallbacks({}, [&](const AnnotationSettings& value) {
+            applied = true;
+            appliedSettings = value;
+        });
+        auto* textEdit = dialog.findChild<QLineEdit*>(QStringLiteral("annotationText"));
+        auto* applyButton = dialog.findChild<QPushButton*>(QStringLiteral("primary"));
+        if (!textEdit || !applyButton) {
+            fail(QStringLiteral("watermark dialog controls unavailable"));
+            set_annotation_settings(parent, original);
+            return;
+        }
+        textEdit->setText(QStringLiteral("{FILENAME}"));
+        applyButton->click();
+        if (applied || applyButton->isEnabled()) {
+            fail(QStringLiteral("wrong-case watermark macro edit was applied"));
+            set_annotation_settings(parent, original);
+            return;
+        }
+        textEdit->setText(QStringLiteral("{filename} {frames}"));
+        if (!applyButton->isEnabled()) {
+            fail(QStringLiteral("valid watermark edit did not re-enable Apply"));
+            set_annotation_settings(parent, original);
+            return;
+        }
+        applyButton->click();
+        if (!applied || appliedSettings.text != QStringLiteral("{filename} {frames}")) {
+            fail(QStringLiteral("valid watermark dialog edit did not apply"));
             set_annotation_settings(parent, original);
             return;
         }

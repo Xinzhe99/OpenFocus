@@ -463,12 +463,27 @@ FilenameTimestamp macroParseFilenameTimestamp(const QString& filenameOrPath) {
     if (name.isEmpty() || !std::any_of(name.cbegin(), name.cend(), [](QChar ch) { return ch.isDigit(); })) {
         return result;
     }
+    struct Span { qsizetype start = 0; qsizetype end = 0; };
+    auto overlaps = [](qsizetype start, qsizetype end, const QList<Span>& spans) {
+        for (const Span& span : spans) {
+            if (start < span.end && end > span.start) return true;
+        }
+        return false;
+    };
+    auto matchSub = [](const QRegularExpressionMatch& match) {
+        if (match.hasCaptured(QStringLiteral("sub_dot"))) return match.captured(QStringLiteral("sub_dot"));
+        if (match.hasCaptured(QStringLiteral("sub_us"))) return match.captured(QStringLiteral("sub_us"));
+        return QString();
+    };
+    const QString sub = QStringLiteral("(?:\\.(?<sub_dot>\\d{1,6})|_(?<sub_us>\\d{3}|\\d{6}))?");
     static const QList<QRegularExpression> fullPatterns = {
-        QRegularExpression(QStringLiteral("(?<![0-9A-Za-z])(?<Y>[12]\\d{3})(?<M>\\d{2})(?<D>\\d{2})[Tt](?<h>\\d{2})(?<m>\\d{2})(?<s>\\d{2})(?:[\\._](?<sub>\\d{1,6}))?[Zz]?(?![0-9A-Za-z])")),
-        QRegularExpression(QStringLiteral("(?<![0-9A-Za-z])(?<Y>[12]\\d{3})[-_.](?<M>\\d{2})[-_.](?<D>\\d{2})[Tt _-]+(?<h>\\d{2})[-_.:](?<m>\\d{2})[-_.:](?<s>\\d{2})(?:[\\._](?<sub>\\d{1,6}))?[Zz]?(?![0-9A-Za-z])")),
-        QRegularExpression(QStringLiteral("(?<![0-9A-Za-z])(?<Y>[12]\\d{3})(?<M>\\d{2})(?<D>\\d{2})[_ -](?<h>\\d{2})(?<m>\\d{2})(?<s>\\d{2})(?:[\\._](?<sub>\\d{1,6}))?(?![0-9A-Za-z])")),
-        QRegularExpression(QStringLiteral("(?<![0-9A-Za-z])(?<Y>[12]\\d{3})(?<M>\\d{2})(?<D>\\d{2})(?<h>\\d{2})(?<m>\\d{2})(?<s>\\d{2})(?:[\\._](?<sub>\\d{1,6}))?(?![0-9A-Za-z])")),
-        QRegularExpression(QStringLiteral("(?<![0-9A-Za-z])(?:IMG|DSC|VID|PXL|MOV)(?<Y>[12]\\d{3})(?<M>\\d{2})(?<D>\\d{2})[_ -]?(?<h>\\d{2})(?<m>\\d{2})(?<s>\\d{2})(?:[\\._](?<sub>\\d{1,6}))?(?![0-9A-Za-z])")),
+        QRegularExpression(QStringLiteral("(?<![0-9A-Za-z])(?<Y>[12]\\d{3})(?<M>\\d{2})(?<D>\\d{2})[Tt](?<h>\\d{2})(?<m>\\d{2})(?<s>\\d{2})") + sub + QStringLiteral("[Zz]?(?![0-9A-Za-z])")),
+        QRegularExpression(QStringLiteral("(?<![0-9A-Za-z])(?<Y>[12]\\d{3})(?<dsep>[-_.])(?<M>\\d{2})(?P=dsep)(?<D>\\d{2})[Tt _-]+(?<h>\\d{2})(?<tsep>[-_.:])(?<m>\\d{2})(?P=tsep)(?<s>\\d{2})") + sub + QStringLiteral("[Zz]?(?![0-9A-Za-z])")),
+        QRegularExpression(QStringLiteral("(?<![0-9A-Za-z])(?<Y>[12]\\d{3})(?<dsep>[-_.])(?<M>\\d{2})(?P=dsep)(?<D>\\d{2})[Tt _-](?<h>\\d{2})(?<m>\\d{2})(?<s>\\d{2})") + sub + QStringLiteral("[Zz]?(?![0-9A-Za-z])")),
+        QRegularExpression(QStringLiteral("(?<![0-9A-Za-z])(?<Y>[12]\\d{3})(?<M>\\d{2})(?<D>\\d{2})[Tt _-](?<h>\\d{2})(?<tsep>[-_.:])(?<m>\\d{2})(?P=tsep)(?<s>\\d{2})") + sub + QStringLiteral("[Zz]?(?![0-9A-Za-z])")),
+        QRegularExpression(QStringLiteral("(?<![0-9A-Za-z])(?<Y>[12]\\d{3})(?<M>\\d{2})(?<D>\\d{2})[_ -](?<h>\\d{2})(?<m>\\d{2})(?<s>\\d{2})") + sub + QStringLiteral("(?![0-9A-Za-z])")),
+        QRegularExpression(QStringLiteral("(?<![0-9A-Za-z])(?<Y>[12]\\d{3})(?<M>\\d{2})(?<D>\\d{2})(?<h>\\d{2})(?<m>\\d{2})(?<s>\\d{2})") + sub + QStringLiteral("(?![0-9A-Za-z])")),
+        QRegularExpression(QStringLiteral("(?<![0-9A-Za-z])(?:IMG|DSC|VID|PXL|MOV)(?<Y>[12]\\d{3})(?<M>\\d{2})(?<D>\\d{2})[_ -]?(?<h>\\d{2})(?<m>\\d{2})(?<s>\\d{2})") + sub + QStringLiteral("(?![0-9A-Za-z])")),
     };
     struct FullMatch {
         bool found = false;
@@ -478,17 +493,19 @@ FilenameTimestamp macroParseFilenameTimestamp(const QString& filenameOrPath) {
         int y = 0, mo = 0, d = 0, h = 0, mi = 0, s = 0;
         QString sub;
     } best;
+    QList<Span> invalidSpans;
     for (const QRegularExpression& re : fullPatterns) {
         auto it = re.globalMatch(name);
         while (it.hasNext()) {
             const QRegularExpressionMatch match = it.next();
             if (!macroValidDateParts(match.captured("Y"), match.captured("M"), match.captured("D"), nullptr)
                     || !macroValidTimeParts(match.captured("h"), match.captured("m"), match.captured("s"))) {
+                invalidSpans.append(Span{match.capturedStart(0), match.capturedEnd(0)});
                 continue;
             }
-            const QString sub = match.hasCaptured("sub") ? match.captured("sub") : QString();
+            const QString subMatched = matchSub(match);
             const qsizetype start = match.capturedStart("Y");
-            const int hasSub = sub.isEmpty() ? 1 : 0;
+            const int hasSub = subMatched.isEmpty() ? 1 : 0;
             const qsizetype length = match.capturedLength(0);
             if (!best.found || start < best.start
                     || (start == best.start && hasSub < best.hasSub)
@@ -500,7 +517,7 @@ FilenameTimestamp macroParseFilenameTimestamp(const QString& filenameOrPath) {
                 best.y = match.captured("Y").toInt(); best.mo = match.captured("M").toInt();
                 best.d = match.captured("D").toInt(); best.h = match.captured("h").toInt();
                 best.mi = match.captured("m").toInt(); best.s = match.captured("s").toInt();
-                best.sub = sub;
+                best.sub = subMatched;
             }
         }
     }
@@ -514,44 +531,80 @@ FilenameTimestamp macroParseFilenameTimestamp(const QString& filenameOrPath) {
         return result;
     }
     static const QList<QRegularExpression> datePatterns = {
-        QRegularExpression(QStringLiteral("(?<![0-9A-Za-z])(?<Y>19\\d\\d|2[01]\\d\\d)[-_.](?<M>\\d{2})[-_.](?<D>\\d{2})(?![0-9A-Za-z])")),
+        QRegularExpression(QStringLiteral("(?<![0-9A-Za-z])(?<Y>19\\d\\d|2[01]\\d\\d)(?<dsep>[-_.])(?<M>\\d{2})(?P=dsep)(?<D>\\d{2})(?![0-9A-Za-z])")),
         QRegularExpression(QStringLiteral("(?<![0-9A-Za-z])(?<Y>19\\d\\d|2[01]\\d\\d)(?<M>\\d{2})(?<D>\\d{2})(?![0-9A-Za-z])")),
     };
-    struct DateMatch { bool found = false; qsizetype start = 0, end = -1; } bestDate;
+    struct DateMatch {
+        bool found = false;
+        qsizetype start = 0;
+        qsizetype matchStart = 0;
+        qsizetype matchEnd = 0;
+        qsizetype length = 0;
+        int y = 0, mo = 0, d = 0;
+    } bestDate;
     for (const QRegularExpression& re : datePatterns) {
         auto it = re.globalMatch(name);
         while (it.hasNext()) {
             const QRegularExpressionMatch match = it.next();
-            QDate date;
-            if (!macroValidDateParts(match.captured("Y"), match.captured("M"), match.captured("D"), &date)) continue;
+            const qsizetype matchStart = match.capturedStart(0);
+            const qsizetype matchEnd = match.capturedEnd(0);
+            if (overlaps(matchStart, matchEnd, invalidSpans)) continue;
+            if (!macroValidDateParts(match.captured("Y"), match.captured("M"), match.captured("D"), nullptr)) {
+                invalidSpans.append(Span{matchStart, matchEnd});
+                continue;
+            }
             const qsizetype start = match.capturedStart("Y");
-            if (!bestDate.found || start < bestDate.start) {
+            const qsizetype length = match.capturedLength(0);
+            if (!bestDate.found || start < bestDate.start
+                    || (start == bestDate.start && length > bestDate.length)) {
                 bestDate.found = true;
                 bestDate.start = start;
-                bestDate.end = start + match.capturedLength("Y") + match.capturedLength("M") + match.capturedLength("D");
-                result.date = date.toString(QStringLiteral("yyyy-MM-dd"));
+                bestDate.matchStart = matchStart;
+                bestDate.matchEnd = matchEnd;
+                bestDate.length = length;
+                bestDate.y = match.captured("Y").toInt(); bestDate.mo = match.captured("M").toInt();
+                bestDate.d = match.captured("D").toInt();
             }
         }
     }
+    if (bestDate.found) {
+        result.date = QStringLiteral("%1-%2-%3")
+            .arg(bestDate.y, 4, 10, QLatin1Char('0')).arg(bestDate.mo, 2, 10, QLatin1Char('0')).arg(bestDate.d, 2, 10, QLatin1Char('0'));
+    }
+    QList<Span> excluded = invalidSpans;
+    if (bestDate.found) excluded.append(Span{bestDate.matchStart, bestDate.matchEnd});
     static const QList<QRegularExpression> timePatterns = {
-        QRegularExpression(QStringLiteral("(?<![0-9A-Za-z])[Tt](?<h>\\d{2})(?<m>\\d{2})(?<s>\\d{2})(?:[\\._](?<sub>\\d{1,6}))?[Zz]?(?![0-9A-Za-z])")),
-        QRegularExpression(QStringLiteral("(?<![0-9A-Za-z])(?<h>\\d{2})[-_.:](?<m>\\d{2})[-_.:](?<s>\\d{2})(?:[\\._](?<sub>\\d{1,6}))?[Zz]?(?![0-9A-Za-z])")),
+        QRegularExpression(QStringLiteral("(?<![0-9A-Za-z])[Tt](?<h>\\d{2})(?<m>\\d{2})(?<s>\\d{2})") + sub + QStringLiteral("[Zz]?(?![0-9A-Za-z])")),
+        QRegularExpression(QStringLiteral("(?<![0-9A-Za-z])(?<h>\\d{2})(?<tsep>[-_.:])(?<m>\\d{2})(?P=tsep)(?<s>\\d{2})") + sub + QStringLiteral("[Zz]?(?![0-9A-Za-z])")),
     };
-    struct TimeMatch { bool found = false; qsizetype start = 0; int h = 0, mi = 0, s = 0; QString sub; } bestTime;
+    struct TimeMatch {
+        bool found = false;
+        qsizetype start = 0;
+        int hasSub = 1;
+        qsizetype length = 0;
+        int h = 0, mi = 0, s = 0;
+        QString sub;
+    } bestTime;
     for (const QRegularExpression& re : timePatterns) {
         auto it = re.globalMatch(name);
         while (it.hasNext()) {
             const QRegularExpressionMatch match = it.next();
+            if (overlaps(match.capturedStart(0), match.capturedEnd(0), excluded)) continue;
             if (!macroValidTimeParts(match.captured("h"), match.captured("m"), match.captured("s"))) continue;
+            const QString subMatched = matchSub(match);
             const qsizetype start = match.capturedStart("h");
-            const qsizetype end = start + match.capturedLength("h") + match.capturedLength("m") + match.capturedLength("s");
-            if (bestDate.found && start < bestDate.end && end > bestDate.start) continue;
-            if (!bestTime.found || start < bestTime.start) {
+            const int hasSub = subMatched.isEmpty() ? 1 : 0;
+            const qsizetype length = match.capturedLength(0);
+            if (!bestTime.found || start < bestTime.start
+                    || (start == bestTime.start && hasSub < bestTime.hasSub)
+                    || (start == bestTime.start && hasSub == bestTime.hasSub && length > bestTime.length)) {
                 bestTime.found = true;
                 bestTime.start = start;
+                bestTime.hasSub = hasSub;
+                bestTime.length = length;
                 bestTime.h = match.captured("h").toInt(); bestTime.mi = match.captured("m").toInt();
                 bestTime.s = match.captured("s").toInt();
-                bestTime.sub = match.hasCaptured("sub") ? match.captured("sub") : QString();
+                bestTime.sub = subMatched;
             }
         }
     }
@@ -616,10 +669,10 @@ AnnotationMacroContext annotation_macro_context_for_files(
     if (!first.isEmpty()) {
         macroExtractTiffMetadata(first, &context);
         const FilenameTimestamp ts = macroParseFilenameTimestamp(first);
-        if (!ts.date.isEmpty() && context.date.isEmpty()) context.date = ts.date;
-        if (!ts.time.isEmpty()) context.time = ts.time;
-        if (!ts.timeMs.isEmpty()) context.timeMs = ts.timeMs;
-        if (!ts.datetime.isEmpty()) context.datetime = ts.datetime;
+        context.filenameDate = ts.date;
+        context.filenameTime = ts.time;
+        context.filenameTimeMs = ts.timeMs;
+        context.filenameDatetime = ts.datetime;
     }
     return context;
 }
@@ -637,16 +690,28 @@ AnnotationMacroContext annotation_macro_context_for_stack(
 }
 
 QString annotation_expand_macro_text(const QString& text, const AnnotationMacroContext& context,
-                                     bool preserveValueToken) {
-    const QString rawDate = macroFormatDate(context.date);
+                                     bool preserveValueToken, bool extractTimeFromFilename) {
+    QString rawDate = macroFormatDate(context.date);
+    QString explicitTime = macroCleanText(context.time);
+    QString rawTimeMs = macroCleanText(context.timeMs);
+    QString rawDatetime = macroCleanText(context.datetime);
+    if (extractTimeFromFilename) {
+        const QString filenameDate = macroFormatDate(context.filenameDate);
+        if (rawDate.isEmpty() && !filenameDate.isEmpty()) rawDate = filenameDate;
+        const QString filenameTime = macroCleanText(context.filenameTime);
+        if (!filenameTime.isEmpty()) explicitTime = filenameTime;
+        const QString filenameTimeMs = macroCleanText(context.filenameTimeMs);
+        if (!filenameTimeMs.isEmpty()) rawTimeMs = filenameTimeMs;
+        const QString filenameDatetime = macroCleanText(context.filenameDatetime);
+        if (!filenameDatetime.isEmpty()) rawDatetime = filenameDatetime;
+    }
     QString splitTime, splitTimeMs, splitDatetime;
     macroSplitDateTime(rawDate, QString(), &splitTime, &splitTimeMs, &splitDatetime);
-    const QString explicitTime = macroCleanText(context.time);
     const QString timeVal = !explicitTime.isEmpty() ? explicitTime : splitTime;
-    QString timeMsVal = macroCleanText(context.timeMs);
+    QString timeMsVal = rawTimeMs;
     if (timeMsVal.isEmpty()) timeMsVal = !explicitTime.isEmpty() ? explicitTime : splitTimeMs;
     if (timeMsVal.isEmpty()) timeMsVal = splitTime;
-    QString datetimeVal = macroCleanText(context.datetime);
+    QString datetimeVal = rawDatetime;
     if (datetimeVal.isEmpty()) datetimeVal = splitDatetime;
     const QString dateVal = !rawDate.isEmpty() ? rawDate : datetimeVal;
     QHash<QString, QString> values;
