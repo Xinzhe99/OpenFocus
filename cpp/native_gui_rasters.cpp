@@ -24,6 +24,12 @@ namespace {
 
 constexpr int kMaxRasterDimension = 16384;
 constexpr uint64_t kMaxRasterFrameBytes = uint64_t{512} << 20;
+// 16-bit RGB is packed at 6 bytes/pixel but QImage decodes it as RGBX64 at
+// 8 bytes/pixel, so valid frames within kMaxRasterFrameBytes need at most
+// 4/3 of the packed cap while decoding.
+constexpr uint64_t kMaxDecodedRasterImageBytes = (kMaxRasterFrameBytes * 4u) / 3u;
+constexpr int kMaxDecodedRasterImageMiB = static_cast<int>(
+    (kMaxDecodedRasterImageBytes + (uint64_t{1} << 20) - 1) / (uint64_t{1} << 20));
 constexpr uint64_t kMaxRasterTotalBytes = uint64_t{2} << 30;
 constexpr int kMaxRasterFrames = 65536;
 
@@ -77,6 +83,18 @@ bool decode_raster_frame(
         set_error(error, QStringLiteral("Raster frame '%1' is %2x%3; %4")
                         .arg(path).arg(advertised.width()).arg(advertised.height()).arg(frame_limit_text()));
         return false;
+    }
+    if (advertised.isValid()) {
+        const uint64_t advertised_pixels = static_cast<uint64_t>(advertised.width())
+            * static_cast<uint64_t>(advertised.height());
+        // Worst-case decoded QImage size is 8 bytes/pixel (16-bit RGBX64).
+        // Reject advertised dimensions that cannot fit the packed frame cap
+        // before QImageReader allocates the decoded image.
+        if (advertised_pixels > kMaxDecodedRasterImageBytes / 8u) {
+            set_error(error, QStringLiteral("Raster frame '%1' is too large; %2")
+                            .arg(path).arg(frame_limit_text()));
+            return false;
+        }
     }
     const QImage image = reader.read();
     if (image.isNull()) {
@@ -171,6 +189,10 @@ bool decode_raster_frame(
 }
 
 }  // namespace
+
+void configure_raster_decode_limits() {
+    QImageReader::setAllocationLimit(kMaxDecodedRasterImageMiB);
+}
 
 bool is_tiff_stack_path(const QString& path) {
     const QString ext = extension_lower(path);

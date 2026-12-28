@@ -12,6 +12,7 @@
 
 #include <algorithm>
 #include <cstdint>
+#include <limits>
 #include <vector>
 
 namespace openfocus::native_gui {
@@ -281,6 +282,12 @@ bool decode_psd_merged_rgb(const QByteArray& bytes, QImage* image, QString* erro
     if (w == 0 || h == 0 || w > 30000 || h > 30000) {
         return fail(error, QStringLiteral("PSD dimensions are invalid."));
     }
+    const uint64_t rgbBytes = static_cast<uint64_t>(w) * static_cast<uint64_t>(h) * 3u;
+    const uint64_t rgbStride = static_cast<uint64_t>(w) * 3u;
+    if (rgbBytes > static_cast<uint64_t>(std::numeric_limits<int>::max())
+            || rgbStride > static_cast<uint64_t>(std::numeric_limits<int>::max())) {
+        return fail(error, QStringLiteral("PSD merged RGB image is too large to decode."));
+    }
     uint32_t length = 0;
     if (!read_u32(bytes, &pos, &length) || !skip(bytes, &pos, length)
             || !read_u32(bytes, &pos, &length) || !skip(bytes, &pos, length)
@@ -292,18 +299,22 @@ bool decode_psd_merged_rgb(const QByteArray& bytes, QImage* image, QString* erro
         return fail(error, QStringLiteral("PSD merged composite is not PackBits RLE."));
     }
     const uint64_t countBytes = static_cast<uint64_t>(channels) * h * 2u;
+    if (countBytes > static_cast<uint64_t>(std::numeric_limits<int>::max())) {
+        return fail(error, QStringLiteral("PSD RLE row counts are too large."));
+    }
     if (countBytes > static_cast<uint64_t>(bytes.size() - pos)) {
         return fail(error, QStringLiteral("Truncated PSD RLE row counts."));
     }
     const uint8_t* counts = reinterpret_cast<const uint8_t*>(bytes.constData() + pos);
     pos += static_cast<int>(countBytes);
-    QByteArray rgb(static_cast<int>(static_cast<uint64_t>(w) * h * 3u), '\0');
+    QByteArray rgb(static_cast<int>(rgbBytes), '\0');
     std::vector<uint8_t> row(static_cast<size_t>(w));
     for (uint32_t c = 0; c < channels; ++c) {
         for (uint32_t y = 0; y < h; ++y) {
             const size_t ci = (static_cast<size_t>(c) * h + y) * 2u;
             const int rowLen = (static_cast<int>(counts[ci]) << 8) | counts[ci + 1];
-            if (rowLen > bytes.size() - pos) {
+            if (rowLen > std::numeric_limits<int>::max() - pos
+                    || rowLen > bytes.size() - pos) {
                 return fail(error, QStringLiteral("Truncated PSD RLE row data."));
             }
             if (!decode_packbits_row(reinterpret_cast<const uint8_t*>(bytes.constData() + pos),
@@ -317,7 +328,7 @@ bool decode_psd_merged_rgb(const QByteArray& bytes, QImage* image, QString* erro
         }
     }
     QImage decoded(reinterpret_cast<const uchar*>(rgb.constData()), static_cast<int>(w),
-                   static_cast<int>(h), static_cast<int>(w * 3u), QImage::Format_RGB888);
+                   static_cast<int>(h), static_cast<int>(rgbStride), QImage::Format_RGB888);
     if (image) *image = decoded.copy();
     return true;
 }
@@ -373,6 +384,30 @@ bool run_psd_smoke_or_exit(
         QImage grayFormat(4, 4, QImage::Format_Grayscale8);
         if (!encode_psd_rgb(grayFormat, QStringLiteral("gray"), &error).isEmpty()) {
             qCritical("PSD smoke failed: grayscale-format input was accepted.");
+            formatCombo->setCurrentIndex(oldFormat);
+            return false;
+        }
+    }
+
+    {
+        QByteArray oversized;
+        oversized.append("8BPS", 4);
+        append_u16(oversized, 1);
+        oversized.append(6, '\0');
+        append_u16(oversized, 3);
+        append_u32(oversized, 30000);
+        append_u32(oversized, 30000);
+        append_u16(oversized, 8);
+        append_u16(oversized, 3);
+        append_u32(oversized, 0);
+        append_u32(oversized, 0);
+        append_u32(oversized, 0);
+        append_u16(oversized, 1);
+        oversized.append(QByteArray(3 * 30000 * 2, '\0'));
+        QImage oversizedDecoded;
+        if (decode_psd_merged_rgb(oversized, &oversizedDecoded, &error)
+                || !oversizedDecoded.isNull()) {
+            qCritical("PSD smoke failed: 30000x30000 merged RGB decode was not rejected.");
             formatCombo->setCurrentIndex(oldFormat);
             return false;
         }

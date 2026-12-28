@@ -13,6 +13,10 @@ class QWidget;
 
 namespace openfocus::native_gui {
 
+// Raises Qt's QImageReader allocation ceiling to the largest temporary image
+// a valid raster frame within kMaxRasterFrameBytes can require.
+void configure_raster_decode_limits();
+
 // Stack input classification. TIFF keeps the existing native TIFF path;
 // raster inputs (PNG/JPEG/BMP/WebP) and mixed TIFF+raster stacks are decoded
 // through Qt QImageReader and installed via the additive C ABI 1.8.0

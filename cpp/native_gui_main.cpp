@@ -1959,6 +1959,7 @@ private:
 
 int main(int argc, char** argv) {
     if (shell_server_args_requested(argc, argv)) return run_shell_server(shell_server_executable_path()); QApplication app(argc, argv);
+    configure_raster_decode_limits();
     QCoreApplication::setOrganizationName(QString("OpenFocus"));
     QCoreApplication::setApplicationName(QString("OpenFocus"));
     const QStringList args = QCoreApplication::arguments();
