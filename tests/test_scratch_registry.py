@@ -2,6 +2,7 @@
 import os
 import subprocess
 import sys
+import tempfile
 import textwrap
 import time
 
@@ -23,7 +24,7 @@ def registry(tmp_path, monkeypatch):
     scratch = tmp_path / "scratch"
     scratch.mkdir()
     # Legacy sweeping looks at the system temp folder; point it at the test's.
-    monkeypatch.setattr(scratch_registry.tempfile, "gettempdir", lambda: str(scratch))
+    monkeypatch.setattr(tempfile, "gettempdir", lambda: str(scratch))
     yield directory, scratch
     scratch_registry._close_at_exit()
 
@@ -362,7 +363,7 @@ def test_stale_registry_is_kept_until_its_scratch_is_gone(registry, monkeypatch)
     assert frame.exists() and len(list(directory.glob("*.scratch"))) == 1
     monkeypatch.undo()
     monkeypatch.setattr(scratch_registry, "_directory_override", directory)
-    monkeypatch.setattr(scratch_registry.tempfile, "gettempdir", lambda: str(scratch))
+    monkeypatch.setattr(tempfile, "gettempdir", lambda: str(scratch))
     sweep()
     assert not frame.exists() and not list(directory.glob("*.scratch"))
 

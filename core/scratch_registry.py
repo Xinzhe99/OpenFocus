@@ -7,10 +7,8 @@ import logging
 import os
 import re
 import sys
-import tempfile
 import threading
 import time
-import uuid
 from pathlib import Path
 
 log = logging.getLogger("openfocus")
@@ -60,6 +58,7 @@ def _still_published(handle, path) -> bool:
 
 
 def _open_registry():
+    import uuid
     global _handle, _handle_path
     directory = registry_directory()
     directory.mkdir(parents=True, exist_ok=True)
@@ -323,6 +322,7 @@ def _sweep_legacy(directories, live, registry=None):
 
 def sweep_abandoned(extra_directories=()):
     """Remove scratch left by processes that ended without cleaning up. Returns (count, bytes)."""
+    import tempfile
     try:
         directory = registry_directory()
         directory.mkdir(parents=True, exist_ok=True)

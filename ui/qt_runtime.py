@@ -163,11 +163,11 @@ def install_qt_bridges() -> None:
     _INSTALLED = True
 
     import locales
-    from core import _runtime_hooks, gallery_cache
+    from core import _runtime_hooks
     from utils import frame_pixels, settings_store, sound_notify
 
     settings_store.register_settings_backend(_create_qt_settings)
-    gallery_cache.register_standard_location_resolver(_qt_standard_location)
+    _runtime_hooks.register_standard_location_resolver(_qt_standard_location)
     sound_notify.register_beep_handler(_qt_beep)
     locales.register_qt_hooks(locale_detector=_qt_system_locale, slot_alive_check=_qt_slot_alive)
     frame_pixels.register_pixel_worker_runner(_lazy_run_pixel_worker)

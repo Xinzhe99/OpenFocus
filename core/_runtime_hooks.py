@@ -10,6 +10,17 @@ from typing import Any
 _display_color_backend: tuple[Any, Any, Any] | None = None
 _display_color_listeners: list[Any] = []
 _value_codecs: dict[str, tuple[type, Any, Any]] = {}
+_standard_location_resolver: Any = None
+
+
+def register_standard_location_resolver(resolver: Any) -> None:
+    """Register a desktop standard-location resolver (e.g. Qt QStandardPaths)."""
+    global _standard_location_resolver
+    _standard_location_resolver = resolver
+
+
+def get_standard_location_resolver() -> Any:
+    return _standard_location_resolver
 
 
 def register_display_color_backend(is_available: Any, make_transform: Any, apply_transform: Any) -> None:
