@@ -691,6 +691,8 @@ def openfocus_b_impl(input_source, img_resize=None, kernel_size: int = 17, threa
             if native is not None and hasattr(native, 'OpenFocusBPyramidSession'):
                 height, width = int(shape[0]), int(shape[1])
                 n_threads = max(1, _row_workers())
+                active = (_active_sources(depth, count, should_cancel)
+                          if count >= 2 else None)
                 source_frames.SOURCE_CACHE.clear()
                 session = native.OpenFocusBPyramidSession(
                     height, width, channels, np.ascontiguousarray(depth, dtype=np.uint16), count, n_threads,
@@ -700,6 +702,9 @@ def openfocus_b_impl(input_source, img_resize=None, kernel_size: int = 17, threa
                 try:
                     def _prepare_b_pyr(_index, frame, cancelled):
                         _check_cancel(cancelled)
+                        if active is not None and not active[_index]:
+                            source_frames.validate_frame_source(frame)
+                            return None
                         with source_frames.without_source_cache_growth(), source_frames.without_storing_resolved_frames():
                             pixels, scale = _source_codes(frame, img_resize, cancelled)
                         if tuple(pixels.shape) != tuple(shape):
@@ -712,8 +717,9 @@ def openfocus_b_impl(input_source, img_resize=None, kernel_size: int = 17, threa
                     )
                     for index, pixels in prepared_iter:
                         _check_cancel(should_cancel)
-                        session.merge_frame(_as_nd(pixels), int(index), n_threads)
-                        del pixels
+                        if pixels is not None:
+                            session.merge_frame(_as_nd(pixels), int(index), n_threads)
+                            del pixels
                         if live_preview is not None:
                             live_preview.show_blend(depth, index, count)
                         if progress_callback is not None:
