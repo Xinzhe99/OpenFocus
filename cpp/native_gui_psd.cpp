@@ -2,6 +2,7 @@
 
 #include "native_gui_annotation.hpp"
 
+#include <QColor>
 #include <QComboBox>
 #include <QDir>
 #include <QFile>
@@ -145,7 +146,11 @@ QByteArray encode_psd_rgb(const QImage& image, const QString& layerName, QString
         fail(error, QStringLiteral("PSD export requires a non-empty image."));
         return {};
     }
-    if (image.isGrayscale()) {
+    const QImage::Format sourceFormat = image.format();
+    if (sourceFormat == QImage::Format_Grayscale8 || sourceFormat == QImage::Format_Grayscale16
+            || sourceFormat == QImage::Format_Alpha8 || sourceFormat == QImage::Format_Mono
+            || sourceFormat == QImage::Format_MonoLSB
+            || (sourceFormat == QImage::Format_Indexed8 && image.isGrayscale())) {
         fail(error, QStringLiteral("PSD export requires an RGB image, not grayscale."));
         return {};
     }
@@ -349,6 +354,28 @@ bool run_psd_smoke_or_exit(
         qCritical("PSD smoke failed: format selection roundtrip.");
         formatCombo->setCurrentIndex(oldFormat);
         return false;
+    }
+
+    {
+        QImage grayRgb(8, 8, QImage::Format_RGB888);
+        grayRgb.fill(QColor(128, 128, 128));
+        const QByteArray grayBytes = encode_psd_rgb(grayRgb, QStringLiteral("gray"), &error);
+        QImage grayDecoded;
+        if (grayBytes.isEmpty()
+                || !decode_psd_merged_rgb(grayBytes, &grayDecoded, &error)
+                || grayDecoded.size() != grayRgb.size()
+                || grayDecoded.pixelColor(3, 3).red() != 128) {
+            qCritical("PSD smoke failed: neutral RGB image was rejected or did not roundtrip: %s",
+                      qPrintable(error));
+            formatCombo->setCurrentIndex(oldFormat);
+            return false;
+        }
+        QImage grayFormat(4, 4, QImage::Format_Grayscale8);
+        if (!encode_psd_rgb(grayFormat, QStringLiteral("gray"), &error).isEmpty()) {
+            qCritical("PSD smoke failed: grayscale-format input was accepted.");
+            formatCombo->setCurrentIndex(oldFormat);
+            return false;
+        }
     }
 
     auto readHeaderOk = [](const QByteArray& bytes) {
