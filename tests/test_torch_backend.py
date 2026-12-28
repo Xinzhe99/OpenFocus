@@ -367,6 +367,7 @@ def test_cached_capability_does_not_wait_for_an_active_device_probe(monkeypatch)
         get_available_providers=lambda: ["CUDAExecutionProvider"],
         SessionOptions=blocked_options,
     )
+    monkeypatch.setenv("OPENFOCUS_DISABLE_NATIVE_STACKMFF", "1")
     monkeypatch.setitem(sys.modules, "onnxruntime", ort)
     monkeypatch.setattr(neural_runtime, "_DEVICE", None)
     monkeypatch.setattr(multi_focus_fusion, "_NEURAL_DEVICE_KIND", None)

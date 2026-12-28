@@ -1212,6 +1212,7 @@ def test_gpu_action_allows_retry_when_memory_becomes_readable(qapp, tmp_path, mo
     from main import OpenFocus
     from utils import settings_store
 
+    monkeypatch.setenv("OPENFOCUS_DISABLE_NATIVE_STACKMFF", "1")
     monkeypatch.setattr(OpenFocus, "_probe_stackmff_availability_async", lambda self: None)
     monkeypatch.setattr(OpenFocus, "_probe_device_kind_async", lambda self: None)
     monkeypatch.setattr(mff, "neural_device_kind", lambda: "CUDA")

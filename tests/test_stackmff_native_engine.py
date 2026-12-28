@@ -105,6 +105,29 @@ def test_neural_runtime_runs_cpu_without_onnxruntime(monkeypatch):
             assert neural_runtime.actual_device() == 'CPU'
 
 
+def test_resolve_device_uses_native_cpu_when_onnxruntime_is_unavailable(monkeypatch):
+    neural_runtime.reset_runtime_state()
+    try:
+        monkeypatch.setitem(sys.modules, 'onnxruntime', None)
+        monkeypatch.setattr(neural_runtime._STATE, 'pack', ((), (), ''))
+        monkeypatch.setattr(neural_runtime._STATE, 'native_opencl', (False, '', 0))
+        assert neural_runtime._native_stackmff_logits_fn() is not None
+
+        probe = neural_runtime.resolve_ort_device
+        monkeypatch.setattr(neural_runtime, 'resolve_ort_device',
+                            lambda: pytest.fail('native CPU fallback must not probe ONNX Runtime'))
+        assert neural_runtime.resolve_device(True) == 'CPU'
+        assert neural_runtime.cached_device() == 'CPU'
+        monkeypatch.setattr(neural_runtime, 'resolve_ort_device', probe)
+
+        monkeypatch.setattr(neural_runtime._STATE, 'device', None)
+        assert neural_runtime.resolve_ort_device() == 'CPU'
+        monkeypatch.setattr(neural_runtime._STATE, 'device', None)
+        assert list(neural_runtime.candidate_devices('OPENCL')) == ['OPENCL', 'CPU']
+    finally:
+        neural_runtime.reset_runtime_state()
+
+
 @pytest.mark.parametrize('method', ['stackmff', 'stackmffv2', 'stackmffv3', 'stackmffv4'])
 def test_end_to_end_fusion_uses_builtin_opencl_gpu_when_available(method):
     if not native.stackmff_native_info().get('gpu_available'):
