@@ -1529,10 +1529,10 @@ Local Windows x64 measurements from the current tree:
 
 | Artifact | Bytes | Size |
 | --- | ---: | ---: |
-| Python wheel (cp313 win_amd64) | 10,938,313 | 10.4 MiB |
-| Source distribution (tar.gz) | 11,959,968 | 11.4 MiB |
-| Standalone pruned native GUI stage | 36,759,231 | 35.1 MiB |
-| Native GUI executable (staged) | 4,788,736 | 4.6 MiB |
+| Python wheel (cp313 win_amd64) | 10,935,120 | 10.4 MiB |
+| Source distribution (tar.gz) | 11,975,485 | 11.4 MiB |
+| Standalone pruned native GUI stage | 36,809,919 | 35.1 MiB |
+| Native GUI executable (staged) | 4,839,424 | 4.6 MiB |
 
 The standalone native stage duplicates Qt6 Core/Gui/Widgets/Network and plugins
 already shipped with PyQt6. The latest stage (multi-output history, control
@@ -1554,13 +1554,18 @@ annotation_tile_macro=ok labels=ok labels_input=ok labels_macro=ok raster=ok
 settings=ok`, with 15 required files present and 6 pruned. Stripping COFF
 symbols and unused sections from the MinGW GUI cut `openfocus-gui.exe` from
 6,791,933 to 4,650,496 bytes (−31.5%) with the full smoke pass; the staged
-executable is 4,771,840 bytes. The project-guard test target now builds the
+executable is 4,839,424 bytes. The project-guard test target now builds the
 bounded label parser subset (Qt Gui/Widgets), and release workflow contract
 tests pin prune ordering, shared native GUI protection, and baseline mapping. Safe payload pruning estimates for the published v2.2.3
-artifacts (standalone ONNX Runtime, Pillow `libavif`, orphaned imagecodecs
-dylibs, rawpy duplicate libraw, duplicate Windows `ucrtbase`, dangling
-symlinks) total about 1.30 MiB raw for Windows, 28.91 MiB for Linux, and
-57.78 / 65.11 MiB raw for macOS arm64 / x86_64 (zip members ~20–22 MiB).
+artifacts (standalone ONNX Runtime, Pillow `libavif`, dependency-preserving
+imagecodecs dylib pruning, rawpy duplicate libraw, duplicate Windows
+`ucrtbase`, dangling symlinks, host-runner OpenSSL x64 DLLs, generic Qt
+input/egldevice plugins, NumPy test extension, pyopencl stubs) total about
+9.3 MiB raw for Windows, 30.7 MiB for Linux, and 58.1 / 65.4 MiB raw for
+macOS arm64 / x86_64 (zip members ~20–22 MiB). The imagecodecs rule resolves
+Mach-O load commands of surviving codec extensions so real v2.2.3 macOS
+savings remain 47 dylibs (27.65 MB arm64 / 32.55 MB x86_64) while needed
+codec dependencies would be retained.
 The local PyInstaller
 6.22.3 + PyQt6 6.12 probe `_internal` tree measures 85,414,478 → 57,468,349
 bytes (81.46 → 54.81 MiB, 184 → 79 files) after pruning unused Qt modules and
