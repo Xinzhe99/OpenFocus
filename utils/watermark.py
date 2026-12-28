@@ -214,6 +214,18 @@ def safe_config(value) -> Optional[WatermarkConfig]:
         return None
 
 
+# Export, the CLI and the watermark dialog call these through this module; they
+# load core.exif_macros on first use so GUI startup stays free of it.
+def has_exif_macros(template: str) -> bool:
+    from core import exif_macros
+    return exif_macros.has_exif_macros(template)
+
+
+def expand_exif_macros(template: str, exif_meta=None, **kwargs) -> str:
+    from core import exif_macros
+    return exif_macros.expand_exif_macros(template, exif_meta, **kwargs)
+
+
 def effective_text(config: WatermarkConfig, exif_meta=None, *, value=None) -> str:
     raw = config.text
     from core import exif_macros
