@@ -4,11 +4,13 @@ from __future__ import annotations
 import json
 import os
 from pathlib import Path
+import struct
 import subprocess
 import sys
 import tempfile
 import time
 import uuid
+import zlib
 
 import numpy as np
 from PIL import Image
@@ -1171,6 +1173,42 @@ def test_native_gui_control_raster_stack_render_export_and_errors(tmp_path: Path
                 assert "alpha" in error.lower()
             else:
                 assert "Unsupported stack frame format" in error
+
+        def png_chunk(kind: bytes, payload: bytes) -> bytes:
+            crc = zlib.crc32(kind + payload) & 0xFFFFFFFF
+            return struct.pack(">I", len(payload)) + kind + payload + struct.pack(">I", crc)
+
+        huge_png = tmp_path / "huge_16bit.png"
+        huge_png.write_bytes(
+            b"\x89PNG\r\n\x1a\n"
+            + png_chunk(b"IHDR", struct.pack(">IIBBBBB", 16384, 16384, 16, 2, 0, 0, 0))
+            + png_chunk(b"IDAT", zlib.compress(b"\x00"))
+            + png_chunk(b"IEND", b""))
+        call("stack.load", files=[str(huge_png)])
+        frames = call("stack.frames")
+        assert frames["count"] == 0
+        assert frames["load"]["finished"] is True
+        assert "too large" in (frames["load"]["error"] or "")
+
+        width16, height16 = 40, 32
+        raw16 = bytearray()
+        for y in range(height16):
+            raw16.append(0)
+            for x in range(width16):
+                raw16 += struct.pack(">HHH", (x * 1500) % 65536, (y * 2000) % 65536,
+                                     ((x + y) * 700) % 65536)
+        rgb16_png = tmp_path / "rgb16.png"
+        rgb16_png.write_bytes(
+            b"\x89PNG\r\n\x1a\n"
+            + png_chunk(b"IHDR", struct.pack(">IIBBBBB", width16, height16, 16, 2, 0, 0, 0))
+            + png_chunk(b"IDAT", zlib.compress(bytes(raw16)))
+            + png_chunk(b"IEND", b""))
+        call("stack.load", files=[str(rgb16_png)])
+        frames = call("stack.frames")
+        assert frames["count"] == 1
+        assert frames["dtype"] == "uint16"
+        assert frames["shape"] == [height16, width16, 3]
+        assert frames["load"]["finished"] is True and not frames["load"]["error"]
 
         started = call("stack.load", files=[str(p) for p in frame_paths])
         assert started["loading"] is True
