@@ -73,8 +73,10 @@ Format based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   library version matches 1.10.0.
 - **Lifecycle and DNG correctness**: lazy render/export/output/analytics
   managers stay unmaterialized during status, close, and shutdown checks;
-  rotating logs count encoded bytes; DNG LinearRaw gain maps honor crop
-  origins, replicate monochrome gain across BGR, and map CMY/White CFA codes.
+  watermark EXIF macro helpers remain exported through `utils.watermark` for
+  lazy callers; rotating logs count encoded bytes; DNG LinearRaw gain maps honor
+  crop origins, replicate monochrome gain across BGR, and map CMY/White CFA
+  codes.
 
 ## [2.2.3] - 2026-12-24
 

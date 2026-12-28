@@ -1529,10 +1529,10 @@ Local Windows x64 measurements from the current tree:
 
 | Artifact | Bytes | Size |
 | --- | ---: | ---: |
-| Python wheel (cp313 win_amd64) | 10,935,120 | 10.4 MiB |
-| Source distribution (tar.gz) | 11,975,485 | 11.4 MiB |
-| Standalone pruned native GUI stage | 36,809,919 | 35.1 MiB |
-| Native GUI executable (staged) | 4,839,424 | 4.6 MiB |
+| Python wheel (cp313 win_amd64) | 10,935,232 | 10.4 MiB |
+| Source distribution (tar.gz) | 11,975,936 | 11.4 MiB |
+| Standalone pruned native GUI stage | 36,807,359 | 35.1 MiB |
+| Native GUI executable (staged) | 4,836,864 | 4.6 MiB |
 
 The standalone native stage duplicates Qt6 Core/Gui/Widgets/Network and plugins
 already shipped with PyQt6. The latest stage (multi-output history, control
