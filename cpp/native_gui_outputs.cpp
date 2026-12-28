@@ -677,8 +677,8 @@ bool OutputController::setComparison(int firstIndex, int secondIndex, bool enabl
 }
 
 bool OutputController::comparisonActive() const { return m_compareEnabled; }
-int OutputController::comparisonFirstId() const { return m_compareFirstId; }
 int OutputController::comparisonSecondId() const { return m_compareSecondId; }
+
 int OutputController::comparisonOrientation() const { return m_compareOrientation; }
 double OutputController::comparisonSplit() const { return m_compareSplit; }
 

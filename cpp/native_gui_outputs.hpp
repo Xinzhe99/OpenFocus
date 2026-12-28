@@ -66,7 +66,6 @@ public:
     bool setComparison(int firstIndex, int secondIndex, bool enabled, int orientation, double split);
 
     bool comparisonActive() const;
-    int comparisonFirstId() const;
     int comparisonSecondId() const;
     int comparisonOrientation() const;
     double comparisonSplit() const;

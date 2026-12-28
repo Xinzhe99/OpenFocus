@@ -393,9 +393,6 @@ SingleInstance::~SingleInstance() {
     }
 }
 
-QString SingleInstance::serverName() const {
-    return m_impl ? m_impl->name : server_name();
-}
 
 void SingleInstance::setRaiseCallback(std::function<void()> raise) {
     if (m_impl) m_impl->raise = std::move(raise);
