@@ -254,7 +254,8 @@ def test_b_sparse_merge_hints_only_the_next_contributing_frame(tmp_path, monkeyp
 def test_b_depth_pass_already_validates_inactive_processors():
     from core.source_frames import process_frame
 
-    image = np.full((13, 17, 3), 141, np.uint8)
+    detail = np.random.default_rng(7).integers(0, 256, (32, 32, 3), dtype=np.uint8)
+    flat = np.full((32, 32, 3), 141, np.uint8)
     calls = [0, 0, 0]
 
     def mark(index):
@@ -263,6 +264,6 @@ def test_b_depth_pass_already_validates_inactive_processors():
             return pixels
         return process
 
-    frames = [process_frame(image, mark(index)) for index in range(len(calls))]
-    np.testing.assert_array_equal(bc.openfocus_b_impl(frames, thread_count=1), image)
+    frames = [process_frame(image, mark(index)) for index, image in enumerate((detail, flat, flat))]
+    np.testing.assert_array_equal(bc.openfocus_b_impl(frames, thread_count=1, use_gpu=False), detail)
     assert calls == [2, 1, 1]
