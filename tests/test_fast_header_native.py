@@ -156,6 +156,20 @@ def _patch_tiff_short(raw: bytes, tag_id: int, value: int) -> bytes:
     raise AssertionError(f"tag {tag_id} not found")
 
 
+def _rename_tiff_tag(raw: bytes, old_tag: int, new_tag: int) -> bytes:
+    data = bytearray(raw)
+    endian = "<" if data[:2] == b"II" else ">"
+    assert struct.unpack_from(f"{endian}H", data, 2)[0] == 42
+    ifd_off = struct.unpack_from(f"{endian}I", data, 4)[0]
+    n = struct.unpack_from(f"{endian}H", data, ifd_off)[0]
+    for i in range(n):
+        off = ifd_off + 2 + i * 12
+        if struct.unpack_from(f"{endian}H", data, off)[0] == old_tag:
+            struct.pack_into(f"{endian}H", data, off, new_tag)
+            return bytes(data)
+    raise AssertionError(f"tag {old_tag} not found")
+
+
 def test_native_tiff_header_parity_and_dispatch(tmp_path, monkeypatch):
     _native_module()
     rng = np.random.default_rng(17)
@@ -252,7 +266,12 @@ def test_native_tiff_unsupported_and_malformed_fail_closed(tmp_path, monkeypatch
     # Unsupported compression (JPEG = 7) and bad BitsPerSample fail closed.
     bad_compression = tmp_path / "bad_compression.tif"
     bad_compression.write_bytes(_patch_tiff_short(raw, 259, 7))
-    for path in (bad_compression,):
+    # Missing PhotometricInterpretation must not default to miniswhite.
+    gray = tmp_path / "gray.tif"
+    tifffile.imwrite(gray, np.zeros((32, 48), dtype=np.uint8), metadata=None)
+    missing_photometric = tmp_path / "missing_photometric.tif"
+    missing_photometric.write_bytes(_rename_tiff_tag(gray.read_bytes(), 262, 65000))
+    for path in (bad_compression, missing_photometric):
         assert _scan_tiff(str(path))[0] is None
         assert _scan_tiff(str(path), monkeypatch)[0] is None
 
