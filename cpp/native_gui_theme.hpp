@@ -51,7 +51,6 @@ struct ThemeTokens {
 
 UiTheme theme_from_name(const QString& name);
 QString theme_to_name(UiTheme selection);
-QString resolved_theme_name(ResolvedTheme resolved);
 ThemeTokens theme_tokens(ResolvedTheme resolved);
 ResolvedTheme resolve_theme(UiTheme selection, const QPalette& systemPalette);
 UiTheme read_theme_setting(const QString& settingsFile);
