@@ -43,12 +43,12 @@ def _gain_payload(top=0, left=0, bottom=8, right=8, plane=0, planes=1,
     return header + array.astype('>f4').tobytes()
 
 
-def _write_linear_raw_dng(path, pixels_rgb, extra=(), orientation=None):
+def _write_linear_raw_dng(path, pixels_rgb, extra=(), orientation=None, mono=False):
     tags = [
         (271, 's', 0, 'Example', False), (272, 's', 0, 'Example Camera', False),
         (50706, 'B', 4, (1, 4, 0, 0), False), (50707, 'B', 4, (1, 1, 0, 0), False),
         (50708, 's', 0, 'Example Camera', False),
-        (50717, 'I', 3, (65535, 65535, 65535), False),
+        (50717, 'I', 1 if mono else 3, (65535,) if mono else (65535, 65535, 65535), False),
         (50721, '2i', 9, linear_dng._rationals(_MATRIX.ravel(), signed=True), False),
         (50728, '2I', 3, linear_dng._rationals(_NEUTRAL), False),
         (50778, 'H', 1, 21, False),
@@ -56,8 +56,11 @@ def _write_linear_raw_dng(path, pixels_rgb, extra=(), orientation=None):
     if orientation is not None:
         tags.append((274, 'H', 1, orientation, False))
     tags.extend(extra)
-    tifffile.imwrite(path, pixels_rgb, photometric=34892, planarconfig='contig',
-                     metadata=None, extratags=tags)
+    tifffile.imwrite(path, pixels_rgb, photometric='minisblack' if mono else 34892,
+                     planarconfig=None if mono else 'contig', metadata=None, extratags=tags)
+    if mono:
+        with tifffile.TiffFile(path, mode='r+b') as tif:
+            tif.pages[0].tags[262].overwrite(34892)
 
 
 def _bytes_tag(code, payload):
@@ -186,6 +189,75 @@ def test_linear_raw_gainmap_is_applied_with_bilinear_interpolation_and_clipping(
     assert image[0, 0].tolist() == [1000, 1500, 65535]
     assert image[4, 4].tolist() == [1000, 1500, 3625]
     assert image[2, 2].tolist() == [1000, 1500, 2781]
+
+
+def test_linear_raw_cropped_gainmap_uses_crop_offset_and_active_area(tmp_path):
+    page = np.full((10, 10, 3), 500, np.uint16)
+    page[3:7, 3:7] = 1000
+    # ActiveArea [top, left, bottom, right] = rows 1:9, cols 2:10 (8x8).
+    # DefaultCropOrigin [x, y] = (1, 2) relative to ActiveArea -> page crop rows 3:7, cols 3:7.
+    tags = [
+        (50719, 'I', 2, (1, 2), False), (50720, 'I', 2, (4, 4), False),
+        (50829, 'I', 4, (1, 2, 9, 10), False),
+    ]
+    payload = _gain_payload(
+        top=2, left=1, bottom=6, right=5, plane=0, planes=1,
+        row_pitch=1, col_pitch=1, map_points_v=2, map_points_h=2,
+        spacing_v=0.5, spacing_h=0.5, origin_v=0.0, origin_h=0.0, map_planes=1,
+        gains=np.array([[[[2.0]], [[4.0]]], [[[6.0]], [[8.0]]]], np.float32).reshape(2, 2, 1))
+    gm = parse_gain_map(payload)
+    path = tmp_path / 'cropped-gainmap.dng'
+    _write_linear_raw_dng(path, page, tags + [
+        _bytes_tag(OPCODE_LIST2_TAG, _opcode_bytes((OPCODE_GAIN_MAP, 0, payload, 0x01030000)))
+    ])
+    image, _metadata = linear_dng.load_linear_raw(path)
+    assert image.shape == (4, 4, 3)
+    full_active = np.full((8, 8, 3), 1000, np.uint16)
+    expected = apply_gain_maps_bgr_u16(
+        full_active, (gm,), active_area=(0, 0, 8, 8), orientation=1)
+    # Crop origin (x=1, y=2) within ActiveArea selects rows 2:6, cols 1:5.
+    expected = expected[2:6, 1:5]
+    np.testing.assert_array_equal(image, expected)
+    assert image[0, 0].tolist() != image[3, 3].tolist()
+
+
+def test_monochrome_linear_raw_gainmap_scales_all_channels_uniformly(tmp_path):
+    pixels = np.full((8, 8), 1000, np.uint16)
+    gm = _gain_payload(
+        top=0, left=0, bottom=8, right=8, plane=0, planes=1,
+        row_pitch=1, col_pitch=1, map_points_v=1, map_points_h=1,
+        spacing_v=0.0, spacing_h=0.0, map_planes=1,
+        gains=np.full((1, 1, 1), 2.0, np.float32))
+    path = tmp_path / 'mono-gainmap.dng'
+    _write_linear_raw_dng(path, pixels, [
+        _bytes_tag(OPCODE_LIST2_TAG, _opcode_bytes((OPCODE_GAIN_MAP, 0, gm, 0x01030000)))], mono=True)
+    image, _metadata = linear_dng.load_linear_raw(path)
+    assert image.shape == (8, 8, 3)
+    assert np.all(image == 2000)
+
+
+@pytest.mark.parametrize('code, expected_bgr', [
+    (3, [4000, 6000, 4000]),  # Cyan -> green + blue
+    (4, [4000, 3000, 8000]),  # Magenta -> red + blue
+    (5, [2000, 6000, 8000]),  # Yellow -> red + green
+    (6, [4000, 6000, 8000]),  # White -> red + green + blue
+])
+def test_cfa_gainmaps_map_cmy_and_white_sites_to_constituent_channels(code, expected_bgr):
+    h, w = 8, 8
+    image = np.empty((h, w, 3), np.uint16)
+    image[..., 0], image[..., 1], image[..., 2] = 2000, 3000, 4000
+    maps = []
+    for top in (0, 1):
+        for left in (0, 1):
+            maps.append(parse_gain_map(_gain_payload(
+                top=top, left=left, bottom=h, right=w, plane=0, planes=1,
+                row_pitch=2, col_pitch=2, map_points_v=1, map_points_h=1,
+                spacing_v=0.0, spacing_h=0.0, map_planes=1,
+                gains=np.full((1, 1, 1), 2.0, np.float32))))
+    result = apply_gain_maps_bgr_u16(
+        image, tuple(maps), active_area=(0, 0, h, w),
+        cfa_pattern=np.full((2, 2), code, np.uint8), orientation=1)
+    assert result[4, 4].tolist() == expected_bgr
 
 
 @pytest.mark.parametrize('cfa_pattern, gains_by_site, expected_bgr', [

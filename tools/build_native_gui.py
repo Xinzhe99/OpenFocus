@@ -166,32 +166,43 @@ def _referenced_qt_modules(stage_root: Path, staged_executable: Path) -> set[str
     return {by_marker[marker] for marker in found}
 
 
-def clean_stage_dir(stage_root: Path) -> None:
-    """Recreate a dedicated stage directory so stale deploy output cannot linger."""
-    path = Path(os.path.abspath(stage_root))
+_STAGE_MARKER_NAMES = frozenset({
+    STAGE_MANIFEST_NAME.lower(), "openfocus-gui.exe", "openfocus-gui",
+})
+_BUILD_MARKER_NAMES = frozenset({"cmakecache.txt", "cmakefiles"})
+
+
+def _clean_directory(directory: Path, *, kind: str, marker_names: frozenset[str]) -> None:
+    """Recreate a dedicated ``kind`` directory after safety checks."""
+    path = Path(os.path.abspath(directory))
     resolved = path.resolve()
     if resolved == ROOT or resolved in ROOT.parents:
-        raise ValueError(f"refusing to clean stage directory that contains the source tree: {resolved}")
+        raise ValueError(f"refusing to clean {kind} directory that contains the source tree: {resolved}")
     if resolved == Path(resolved.anchor) or resolved == Path.home().resolve():
         raise ValueError(f"refusing to clean filesystem root or home directory: {resolved}")
     if path.is_symlink():
-        raise ValueError(f"refusing to clean symlinked stage directory: {path}")
+        raise ValueError(f"refusing to clean symlinked {kind} directory: {path}")
     if path.exists():
         if not path.is_dir():
-            raise ValueError(f"stage path exists and is not a directory: {path}")
+            raise ValueError(f"{kind} path exists and is not a directory: {path}")
         entries = list(path.iterdir())
         if entries:
             names = {entry.name.lower() for entry in entries}
-            looks_like_stage = (
-                STAGE_MANIFEST_NAME.lower() in names
-                or "openfocus-gui.exe" in names
-                or "openfocus-gui" in names
-            )
-            if not looks_like_stage:
+            if not (names & marker_names):
                 raise ValueError(
-                    f"refusing to clean non-stage directory with existing files: {path}")
+                    f"refusing to clean non-{kind} directory with existing files: {path}")
         shutil.rmtree(path)
     path.mkdir(parents=True, exist_ok=True)
+
+
+def clean_stage_dir(stage_root: Path) -> None:
+    """Recreate a dedicated stage directory so stale deploy output cannot linger."""
+    _clean_directory(stage_root, kind="stage", marker_names=_STAGE_MARKER_NAMES)
+
+
+def clean_build_dir(build_root: Path) -> None:
+    """Recreate a CMake build directory so stale build output cannot linger."""
+    _clean_directory(build_root, kind="CMake build", marker_names=_BUILD_MARKER_NAMES)
 
 
 def prune_stage(stage_root: Path, staged_executable: Path) -> dict:
@@ -562,9 +573,10 @@ def build_native_gui(
     qt_dir = _resolve_qt_prefix(qt_prefix)
     if not (qt_dir / "lib" / "cmake" / "Qt6").is_dir():
         raise FileNotFoundError(f"Qt6 CMake package not found under {qt_dir}")
-    build_root = (build_dir or (ROOT / "build" / "native-gui")).resolve()
+    build_root = Path(os.path.abspath(build_dir or (ROOT / "build" / "native-gui")))
     if clean:
-        shutil.rmtree(build_root, ignore_errors=True)
+        clean_build_dir(build_root)
+    build_root = build_root.resolve()
     build_root.mkdir(parents=True, exist_ok=True)
 
     cmake = _find_cmake()

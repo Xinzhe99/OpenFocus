@@ -194,7 +194,7 @@ if(OPENFOCUS_BUILD_C_API_SHARED)
     C_VISIBILITY_PRESET hidden
     CXX_VISIBILITY_PRESET hidden
     VISIBILITY_INLINES_HIDDEN ON
-    VERSION 1.5.0
+    VERSION 1.10.0
     SOVERSION 1
   )
   add_custom_target(openfocus_c_shared DEPENDS openfocus_c)

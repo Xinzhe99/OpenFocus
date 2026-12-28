@@ -26,9 +26,15 @@
 #include "native_gui_theme.hpp"
 #include "native_gui_tone.hpp"
 
+#include <memory>
 #include <vector>
 
 namespace openfocus::native_gui {
+
+struct SessionDeleter {
+    void operator()(of_session_t* session) const noexcept { of_session_destroy(session); }
+};
+using SessionPtr = std::unique_ptr<of_session_t, SessionDeleter>;
 
 inline int export_format_code(const QComboBox* combo) {
     if (!combo) return 0;

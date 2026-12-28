@@ -56,10 +56,10 @@ before being added, so pruning never breaks
   no consumer and is pruned from ``pillow.libs`` and ``PIL/__dot__dylibs``.
   OpenCV's separately required ``libavif`` stays untouched.
 * ``imagecodecs`` wheels can ship a full codec-dylib set even after the
-  extension modules that used them are pruned. The surviving ``_cms`` extension
-  links ``liblcms2`` and ``_imcd``/``_shared``/``_shared_cython`` link no
-  bundled codec dylibs, so every other bundled codec dylib under
-  ``imagecodecs/__dot__dylibs`` is removed.
+  extension modules that used them are pruned. Bundled codec dylibs under
+  ``imagecodecs/__dot__dylibs`` are removed unless a surviving extension
+  module loads them (resolved from Mach-O load commands, including transitive
+  dylib dependencies); ``liblcms2`` is always kept for the ICC codec.
 * NumPy's ``_core/_multiarray_tests`` extension exists only for NumPy's own
   test suite and is never imported by OpenFocus; it is pruned on every
   platform.
@@ -83,6 +83,7 @@ import json
 import os
 import re
 import shutil
+import struct
 import sys
 from pathlib import Path
 
@@ -228,8 +229,16 @@ ONNXRUNTIME_CAPI_DIR = "capi"
 DYLIB_BUNDLE_DIRECTORIES = frozenset({"__dot__dylibs", ".dylibs"})
 # Pillow's bundled libavif is only linked by the pruned PIL._avif extension.
 PIL_UNUSED_SHARED_PREFIXES = ("libavif",)
-# The surviving imagecodecs modules only link liblcms2 from the bundled dylibs.
+# liblcms2 is always kept for the surviving ICC codec extension.
 IMAGECODECS_KEPT_DYLIB_PREFIXES = ("liblcms2",)
+# Mach-O load commands that name a dylib dependency (not LC_ID_DYLIB).
+_MACHO_DYLIB_LOAD_COMMANDS = frozenset({
+    0x0C,          # LC_LOAD_DYLIB
+    0x20,          # LC_LAZY_LOAD_DYLIB
+    0x80000018,    # LC_LOAD_WEAK_DYLIB
+    0x8000001F,    # LC_REEXPORT_DYLIB
+    0x80000023,    # LC_LOAD_UPWARD_DYLIB
+})
 
 # rawpy wheels can stage the same libraw library under three names. The short
 # SONAME is what _rawpy links; aliases are redundant only while it exists.
@@ -353,7 +362,121 @@ def _is_pil_unused_libavif(name: str, directory: Path) -> bool:
             and directory.parent.name == "PIL")
 
 
-def _is_imagecodecs_orphan_dylib(name: str, directory: Path) -> bool:
+def _macho_dylib_dependencies(path: Path) -> frozenset[str]:
+    """Lowercased basenames of dylibs a Mach-O binary loads."""
+    try:
+        data = path.read_bytes()
+    except OSError:
+        return frozenset()
+    if len(data) < 8:
+        return frozenset()
+    slices = []
+    if data[:4] in (b"\xca\xfe\xba\xbe", b"\xbe\xba\xfe\xca"):
+        endian = ">" if data[:4] == b"\xca\xfe\xba\xbe" else "<"
+        count = struct.unpack_from(endian + "I", data, 4)[0]
+        for index in range(min(count, 32)):
+            offset_at = 8 + index * 20 + 8
+            if offset_at + 4 > len(data):
+                break
+            slices.append(struct.unpack_from(endian + "I", data, offset_at)[0])
+    elif data[:4] in (b"\xca\xfe\xba\xbf", b"\xbf\xba\xfe\xca"):
+        endian = ">" if data[:4] == b"\xca\xfe\xba\xbf" else "<"
+        count = struct.unpack_from(endian + "I", data, 4)[0]
+        for index in range(min(count, 32)):
+            offset_at = 8 + index * 32 + 8
+            if offset_at + 8 > len(data):
+                break
+            slices.append(struct.unpack_from(endian + "Q", data, offset_at)[0])
+    else:
+        slices.append(0)
+    dependencies = set()
+    for base in slices:
+        if base + 28 > len(data):
+            continue
+        magic = struct.unpack_from("<I", data, base)[0]
+        if magic == 0xFEEDFACF:
+            endian, header_size = "<", 32
+        elif magic == 0xFEEDFACE:
+            endian, header_size = "<", 28
+        elif magic == 0xCFFAEDFE:
+            endian, header_size = ">", 32
+        elif magic == 0xCEFAEDFE:
+            endian, header_size = ">", 28
+        else:
+            continue
+        if base + header_size > len(data):
+            continue
+        ncmds = struct.unpack_from(endian + "I", data, base + 16)[0]
+        offset = base + header_size
+        for _ in range(ncmds):
+            if offset + 8 > len(data):
+                break
+            cmd, cmdsize = struct.unpack_from(endian + "II", data, offset)
+            if cmdsize < 8 or offset + cmdsize > len(data):
+                break
+            if cmd in _MACHO_DYLIB_LOAD_COMMANDS and cmdsize >= 24:
+                name_offset = struct.unpack_from(
+                    endian + "I", data, offset + 8)[0]
+                if 8 <= name_offset < cmdsize:
+                    raw = data[offset + name_offset:offset + cmdsize]
+                    name = raw.split(b"\x00", 1)[0].decode(
+                        "utf-8", "replace")
+                    basename = name.rsplit("/", 1)[-1].lower()
+                    if basename:
+                        dependencies.add(basename)
+            offset += cmdsize
+    return frozenset(dependencies)
+
+
+def _match_bundled_dylib(dependency: str, bundled) -> list[str]:
+    """Bundle dylib names satisfying a load-command basename."""
+    if dependency in bundled:
+        return [dependency]
+    if not dependency.endswith(".dylib"):
+        return []
+    prefix = dependency[:-len(".dylib")] + "."
+    return [name for name in bundled
+            if name.endswith(".dylib") and name.startswith(prefix)]
+
+
+def _imagecodecs_referenced_dylibs(directory: Path) -> frozenset[str]:
+    """Bundled dylib basenames loaded by surviving imagecodecs extensions."""
+    package = directory.parent
+    bundled = {
+        item.name.lower(): item
+        for item in directory.iterdir()
+        if item.is_file()
+    }
+    pending = []
+    try:
+        extensions = list(package.iterdir())
+    except OSError:
+        extensions = []
+    for item in extensions:
+        if not item.is_file():
+            continue
+        lower = item.name.lower()
+        if not lower.endswith((".so", ".dylib")):
+            continue
+        if item.name.split(".", 1)[0].lower() in IMAGECODECS_PRUNE_STEMS:
+            continue
+        for dependency in _macho_dylib_dependencies(item):
+            pending.extend(_match_bundled_dylib(dependency, bundled))
+    referenced = set()
+    while pending:
+        name = pending.pop()
+        if name in referenced:
+            continue
+        referenced.add(name)
+        for dependency in _macho_dylib_dependencies(bundled[name]):
+            for match in _match_bundled_dylib(dependency, bundled):
+                if match not in referenced:
+                    pending.append(match)
+    return frozenset(referenced)
+
+
+def _is_imagecodecs_orphan_dylib(
+        name: str, directory: Path, referenced_dylibs) -> bool:
     """True for bundled imagecodecs dylibs no surviving extension links."""
     if directory.name not in DYLIB_BUNDLE_DIRECTORIES:
         return False
@@ -364,7 +487,9 @@ def _is_imagecodecs_orphan_dylib(name: str, directory: Path) -> bool:
         return False
     if lower.split(".", 1)[0].startswith(PROTECTED_BASENAME_PREFIXES):
         return False
-    return not lower.startswith(IMAGECODECS_KEPT_DYLIB_PREFIXES)
+    if lower.startswith(IMAGECODECS_KEPT_DYLIB_PREFIXES):
+        return False
+    return lower not in referenced_dylibs
 
 
 def _is_rawpy_duplicate_alias(name: str, sibling_names, platform: str) -> bool:
@@ -449,6 +574,12 @@ def collect_removals(root: Path, platform: str):
     for dirpath, dirnames, filenames in os.walk(root):
         dirnames.sort()
         current = Path(dirpath)
+        referenced_imagecodecs = (
+            _imagecodecs_referenced_dylibs(current)
+            if (current.parent.name == "imagecodecs"
+                and current.name in DYLIB_BUNDLE_DIRECTORIES)
+            else frozenset()
+        )
         kept = []
         for name in dirnames:
             child = current / name
@@ -480,7 +611,8 @@ def collect_removals(root: Path, platform: str):
                         and name.split(".", 1)[0].lower() in IMAGECODECS_PRUNE_STEMS)
                         or (current.name == "PIL"
                             and name.split(".", 1)[0].lower() in PIL_PRUNE_STEMS)
-                        or _is_imagecodecs_orphan_dylib(name, current)):
+                        or _is_imagecodecs_orphan_dylib(
+                            name, current, referenced_imagecodecs)):
                     category = "imagecodecs-unused"
                 elif (current.name == "_core" and current.parent.name == "numpy"
                         and name.split(".", 1)[0].lower() in NUMPY_UNUSED_MODULE_STEMS):

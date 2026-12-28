@@ -17,6 +17,11 @@ assert "ui.usage_analytics" not in sys.modules
 window = QObject()
 proxy = LazyUsageAnalytics(window)
 assert "ui.usage_analytics" not in sys.modules
+proxy.set_enabled(False)
+proxy.set_enabled(True)
+proxy.shutdown(telemetry_timeout=0.0)
+assert proxy._impl is None
+assert "ui.usage_analytics" not in sys.modules
 import ui.usage_analytics as real
 calls = []
 original_init = real.UsageAnalytics.__init__
@@ -73,3 +78,18 @@ window.close()
     })
     result = subprocess.run([sys.executable, "-c", code], env=env, capture_output=True, text=True, timeout=120)
     assert result.returncode == 0, result.stderr or result.stdout
+
+
+def test_dynamic_status_does_not_construct_lazy_render_manager(qapp, tmp_path, monkeypatch):
+    from tests.test_control_channel import _destroy_main_window, _new_main_window
+
+    window = _new_main_window(qapp, tmp_path, monkeypatch)
+    try:
+        assert "_render_manager_instance" not in window.__dict__
+        window._update_dynamic_status()
+        assert "_render_manager_instance" not in window.__dict__
+        window.render_manager.last_state = "done"
+        window.render_manager.last_result = {"method": "guided_filter", "device": "CPU"}
+        window._update_dynamic_status()
+    finally:
+        _destroy_main_window(qapp, window)
