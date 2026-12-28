@@ -105,7 +105,7 @@ write/workflow subset `stack.load`, `stack.clear`, `stack.include`,
 `render.cancel`, `render.result`, `output.select`, `output.display`,
 `output.export`, `output.delete`, `project.save`, `project.open`,
 `batch.cancel`, `dialog.list`, `dialog.close`, `ui.actions`, `ui.trigger`,
-`ui.tree`, `ui.find`, `ui.context`, and `ui.click`. `app.info.control.commands` lists only
+`ui.tree`, `ui.find`, `ui.context`, `ui.click`, and `ui.set`. `app.info.control.commands` lists only
 those supported commands. Native status values map the loaded stack, excluded
 frames, selected method/alignment, session render progress/state, retained
 fused outputs, and batch activity; `output.list` reports the bounded native
@@ -228,10 +228,27 @@ character/64-segment bound, accepts only enabled and visible
 lifetime guard, and returns `{scheduled:true}` before the slot runs. Malformed
 or oversized paths, unsupported widget classes, hidden widgets, and `async:false`
 fail with `invalid_argument`; unknown paths/keys fail with `not_found`; disabled
-widgets/actions fail with `busy`. Video, scaled,
+widgets/actions fail with `busy`. Native `ui.set` accepts a non-empty `path`
+(a current `ui.tree`/`ui.find` widget path) and a non-null `value`, resolves the
+path through the same bounded roots, and fails closed for unsupported classes,
+malformed arguments, widgets that are not visible/read-only, non-checkable
+buttons, out-of-range indices, or unavailable tabs with `invalid_argument`,
+unknown paths with `not_found`, and disabled widgets with `busy`. It supports:
+`QLineEdit` text (a string bounded by the widget's `maxLength`, capped at
+65536 characters; read-only edits are rejected); checkable
+`QAbstractButton` widgets including `QCheckBox` and `QRadioButton` (a JSON
+boolean written with `setChecked`, returning the resulting checked state;
+non-checkable buttons such as `QPushButton` must use `ui.click`); `QComboBox`
+(either a zero-based integer index or an exact item text/data string, returning
+the new `currentIndex` in `value` and `currentText` in `text`); and
+`QTabWidget` (a zero-based index for an enabled, visible tab). Writes are
+synchronous direct Qt setters on the GUI thread (no queued delay), so signals
+such as `toggled`, `textChanged`, and `currentIndexChanged` run before the reply
+and a following `ui.tree`/`ui.find` observes the new state. The result is
+`{path, value}` (plus `text` for `QComboBox`). Video, scaled,
 appended, or linear-RAW loads, alignment parameters, and the remaining dialog/ui
 write and input automation (`dialog.open`, `dialog.accept`, `dialog.reject`,
-`dialog.file`, `dialog.color`, `ui.set`, `ui.grab`, `ui.focus`,
+`dialog.file`, `dialog.color`, `ui.grab`, `ui.focus`,
 `ui.mouse`, `ui.key`, `ui.type`, and `ui.menu`) remain unsupported or rejected;
 commands outside the protocol return `not_found`.
 `openfocus gui --native-gui --control` and `--socket NAME` wait for discovery

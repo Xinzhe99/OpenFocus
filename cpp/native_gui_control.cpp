@@ -72,6 +72,7 @@ constexpr int kMaxPathSearchDepth = 64;
 constexpr int kMaxPathSearchVisited = 4096;
 constexpr int kMaxWidgetPathChars = 4096;
 constexpr int kMaxWidgetPathSegments = 64;
+constexpr int kMaxWidgetSetTextChars = 65536;
 const QString kSchema = QStringLiteral("openfocus/control/1");
 const QStringList kCommands = {
     QStringLiteral("ping"), QStringLiteral("app.info"), QStringLiteral("app.state"),
@@ -103,6 +104,7 @@ const QStringList kSupported = {
     QStringLiteral("dialog.list"), QStringLiteral("dialog.close"),
     QStringLiteral("ui.actions"), QStringLiteral("ui.trigger"), QStringLiteral("ui.tree"),
     QStringLiteral("ui.find"), QStringLiteral("ui.context"), QStringLiteral("ui.click"),
+    QStringLiteral("ui.set"),
 };
 
 QString expand_home(QString path) {
@@ -1290,6 +1292,151 @@ ControlCommandResult click_widget_command(QObject* window, const QJsonObject& ar
     return result;
 }
 
+ControlCommandResult set_widget_command(QObject* window, const QJsonObject& args) {
+    QString path;
+    bool pathPresent = false;
+    QString parseError;
+    if (!read_optional_widget_string(args, QStringLiteral("path"), &path, &pathPresent,
+                                     &parseError)) {
+        return window_failure(QStringLiteral("invalid_argument"), parseError);
+    }
+    if (!pathPresent) {
+        return window_failure(QStringLiteral("invalid_argument"),
+                              QStringLiteral("path is required"));
+    }
+    if (!args.contains(QStringLiteral("value"))) {
+        return window_failure(QStringLiteral("invalid_argument"),
+                              QStringLiteral("value is required"));
+    }
+    const QJsonValue value = args.value(QStringLiteral("value"));
+    if (value.isUndefined() || value.isNull()) {
+        return window_failure(QStringLiteral("invalid_argument"),
+                              QStringLiteral("value must not be null"));
+    }
+    QString code;
+    QString message;
+    QWidget* widget = resolve_widget_path(window, path, &code, &message);
+    if (!widget) return window_failure(code, message);
+    const bool supported = qobject_cast<QLineEdit*>(widget)
+        || qobject_cast<QAbstractButton*>(widget)
+        || qobject_cast<QComboBox*>(widget)
+        || qobject_cast<QTabWidget*>(widget);
+    if (!supported) {
+        return window_failure(
+            QStringLiteral("invalid_argument"),
+            QStringLiteral("Cannot set a value on %1; supported widgets are QLineEdit, "
+                           "checkable QAbstractButton (QCheckBox/QRadioButton), QComboBox, "
+                           "and QTabWidget")
+                .arg(top_level_class_name(widget)));
+    }
+    if (!widget->isEnabled()) {
+        return window_failure(QStringLiteral("busy"), QStringLiteral("Widget is disabled: ") + path);
+    }
+    if (!widget->isVisible()) {
+        return window_failure(QStringLiteral("invalid_argument"),
+                              QStringLiteral("Widget is not visible: ") + path);
+    }
+    if (auto* edit = qobject_cast<QLineEdit*>(widget)) {
+        if (edit->isReadOnly()) {
+            return window_failure(QStringLiteral("invalid_argument"),
+                                  QStringLiteral("Widget is read-only: ") + path);
+        }
+        if (!value.isString()) {
+            return window_failure(QStringLiteral("invalid_argument"),
+                                  QStringLiteral("value must be a string for QLineEdit: ") + path);
+        }
+        const QString text = value.toString();
+        const int limit = edit->maxLength() > 0
+            ? std::min(edit->maxLength(), kMaxWidgetSetTextChars)
+            : kMaxWidgetSetTextChars;
+        if (text.size() > limit) {
+            return window_failure(QStringLiteral("invalid_argument"),
+                                  QStringLiteral("value exceeds %1 characters: ").arg(limit) + path);
+        }
+        // Direct setters run synchronously on the GUI thread (signals included).
+        edit->setText(text);
+        ControlCommandResult result;
+        result.result = QJsonObject{{QStringLiteral("path"), path},
+                                    {QStringLiteral("value"), edit->text()}};
+        return result;
+    }
+    if (auto* button = qobject_cast<QAbstractButton*>(widget)) {
+        if (!button->isCheckable()) {
+            return window_failure(QStringLiteral("invalid_argument"),
+                                  QStringLiteral("%1 is not checkable; use ui.click")
+                                      .arg(top_level_class_name(widget)));
+        }
+        if (!value.isBool()) {
+            return window_failure(QStringLiteral("invalid_argument"),
+                                  QStringLiteral("value must be a boolean for %1")
+                                      .arg(top_level_class_name(widget)));
+        }
+        button->setChecked(value.toBool());
+        ControlCommandResult result;
+        result.result = QJsonObject{{QStringLiteral("path"), path},
+                                    {QStringLiteral("value"), button->isChecked()}};
+        return result;
+    }
+    if (auto* combo = qobject_cast<QComboBox*>(widget)) {
+        int index = -1;
+        if (value.isDouble()) {
+            const double number = value.toDouble();
+            if (!std::isfinite(number) || std::floor(number) != number) {
+                return window_failure(QStringLiteral("invalid_argument"),
+                                      QStringLiteral("QComboBox index must be an integer"));
+            }
+            if (number < 0 || number >= combo->count()) {
+                return window_failure(QStringLiteral("invalid_argument"),
+                                      QStringLiteral("QComboBox index out of range: %1")
+                                          .arg(number));
+            }
+            index = static_cast<int>(number);
+        } else if (value.isString()) {
+            const QString text = value.toString();
+            index = text.isEmpty() ? -1 : combo->findData(QVariant(text));
+            if (index < 0) index = text.isEmpty() ? -1 : combo->findText(text, Qt::MatchExactly);
+            if (index < 0) {
+                return window_failure(QStringLiteral("invalid_argument"),
+                                      QStringLiteral("QComboBox has no item matching '") + text
+                                          + QStringLiteral("'"));
+            }
+        } else {
+            return window_failure(QStringLiteral("invalid_argument"),
+                                  QStringLiteral("value must be an index or item text for QComboBox"));
+        }
+        combo->setCurrentIndex(index);
+        ControlCommandResult result;
+        result.result = QJsonObject{{QStringLiteral("path"), path},
+                                    {QStringLiteral("value"), combo->currentIndex()},
+                                    {QStringLiteral("text"), combo->currentText()}};
+        return result;
+    }
+    auto* tabs = qobject_cast<QTabWidget*>(widget);
+    if (!value.isDouble()) {
+        return window_failure(QStringLiteral("invalid_argument"),
+                              QStringLiteral("value must be an integer tab index for QTabWidget"));
+    }
+    const double number = value.toDouble();
+    if (!std::isfinite(number) || std::floor(number) != number) {
+        return window_failure(QStringLiteral("invalid_argument"),
+                              QStringLiteral("QTabWidget index must be an integer"));
+    }
+    if (number < 0 || number >= tabs->count()) {
+        return window_failure(QStringLiteral("invalid_argument"),
+                              QStringLiteral("QTabWidget index out of range: %1").arg(number));
+    }
+    const int tabIndex = static_cast<int>(number);
+    if (!tabs->isTabEnabled(tabIndex) || !tabs->isTabVisible(tabIndex)) {
+        return window_failure(QStringLiteral("invalid_argument"),
+                              QStringLiteral("QTabWidget tab is unavailable: %1").arg(tabIndex));
+    }
+    tabs->setCurrentIndex(tabIndex);
+    ControlCommandResult result;
+    result.result = QJsonObject{{QStringLiteral("path"), path},
+                                {QStringLiteral("value"), tabs->currentIndex()}};
+    return result;
+}
+
 ControlCommandResult close_visible_window(QObject* window, const QJsonObject& args) {
     bool indexPresent = false;
     int index = 0;
@@ -1614,6 +1761,13 @@ struct ControlServer::Impl {
                                       clickResult.errorHint);
             }
             result = clickResult.result;
+        } else if (command == QStringLiteral("ui.set")) {
+            const ControlCommandResult setResult = set_widget_command(window, args);
+            if (!setResult.ok) {
+                return error_response(id, setResult.errorCode, setResult.errorMessage,
+                                      setResult.errorHint);
+            }
+            result = setResult.result;
         } else if (command == QStringLiteral("ui.tree")) {
             QString windowName;
             bool windowPresent = false;

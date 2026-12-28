@@ -457,9 +457,9 @@ def test_native_gui_control_ui_actions_and_dialog_windows(tmp_path: Path):
         info = call("app.info")
         commands = set(info["control"]["commands"])
         assert {"ui.actions", "ui.trigger", "dialog.list", "dialog.close",
-                "ui.tree", "ui.find", "ui.context", "ui.click"} <= commands
+                "ui.tree", "ui.find", "ui.context", "ui.click", "ui.set"} <= commands
         assert "dialog.open" not in commands
-        assert "ui.set" not in commands
+        assert "ui.grab" not in commands
         assert call("dialog.list") == {"dialogs": []}
 
         initial_actions = call("ui.actions")["actions"]
@@ -658,8 +658,8 @@ def test_native_gui_control_ui_tree_find_and_context(tmp_path: Path):
         call = lambda cmd, **args: require_ok(request(cmd, args or None, timeout=10, discovery=payload))
 
         commands = set(call("app.info")["control"]["commands"])
-        assert {"ui.tree", "ui.find", "ui.context", "ui.click"} <= commands
-        assert "ui.set" not in commands
+        assert {"ui.tree", "ui.find", "ui.context", "ui.click", "ui.set"} <= commands
+        assert "ui.grab" not in commands
         english = next(action for action in call("ui.actions")["actions"]
                        if action["text"] == "English")
         assert call("ui.trigger", key=english["key"]) == {"scheduled": True}
@@ -824,11 +824,8 @@ def test_native_gui_control_ui_click(tmp_path: Path):
         call = lambda cmd, **args: require_ok(request(cmd, args or None, timeout=10, discovery=payload))
 
         commands = set(call("app.info")["control"]["commands"])
-        assert {"ui.actions", "ui.trigger", "ui.tree", "ui.find", "ui.click"} <= commands
-        assert {"ui.set", "ui.grab", "ui.focus", "ui.mouse", "ui.key", "ui.type"}.isdisjoint(commands)
-        with pytest.raises(ControlError) as set_unsupported:
-            call("ui.set", path="main", value=True)
-        assert set_unsupported.value.code == "unsupported"
+        assert {"ui.actions", "ui.trigger", "ui.tree", "ui.find", "ui.click", "ui.set"} <= commands
+        assert {"ui.grab", "ui.focus", "ui.mouse", "ui.key", "ui.type"}.isdisjoint(commands)
 
         english = next(action for action in call("ui.actions")["actions"]
                        if action["text"] == "English")
@@ -884,6 +881,190 @@ def test_native_gui_control_ui_click(tmp_path: Path):
                 call("ui.click", **bad_args)
             assert invalid.value.code == "invalid_argument", bad_args
 
+        assert call("app.quit", force=True)["quitting"] is True
+        assert process.wait(timeout=10) == 0
+    finally:
+        if process.poll() is None:
+            process.terminate()
+            try:
+                process.wait(timeout=5)
+            except subprocess.TimeoutExpired:
+                process.kill()
+                process.wait(timeout=5)
+        if process.stderr:
+            process.stderr.close()
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="native control integration is currently validated on Windows")
+def test_native_gui_control_ui_set(tmp_path: Path):
+    executable = _native_executable()
+    discovery = tmp_path / "control-set.json"
+    socket_name = f"OpenFocus-control-set-{os.getpid()}-{uuid.uuid4().hex[:8]}"
+    env = _single_instance_env(executable, tmp_path, discovery)
+    process = subprocess.Popen(
+        [str(executable), "--control", "--socket", socket_name],
+        env=env, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE,
+    )
+    try:
+        payload = _wait_for_discovery(discovery, socket_name, process)
+        call = lambda cmd, **args: require_ok(request(cmd, args or None, timeout=10, discovery=payload))
+
+        commands = set(call("app.info")["control"]["commands"])
+        assert "ui.set" in commands
+        assert {"ui.grab", "ui.focus", "ui.mouse", "ui.key", "ui.type"}.isdisjoint(commands)
+
+        english = next(action for action in call("ui.actions")["actions"]
+                       if action["text"] == "English")
+        assert call("ui.trigger", key=english["key"]) == {"scheduled": True}
+        deadline = time.monotonic() + 5
+        actions = []
+        while time.monotonic() < deadline:
+            actions = call("ui.actions")["actions"]
+            if any("Save Processing Template" in action["text"] for action in actions):
+                break
+            time.sleep(0.03)
+        assert any("Save Processing Template" in action["text"] for action in actions)
+
+        # QCheckBox: strict JSON boolean, synchronous effect.
+        checkbox = call("ui.find", window="main", text="show source",
+                        **{"class": "QCheckBox"})["matches"]
+        assert len(checkbox) == 1
+        checkbox_path = checkbox[0]["path"]
+        assert checkbox[0]["enabled"] and checkbox[0]["visible"]
+        assert checkbox[0]["checkable"] and checkbox[0]["checked"] is False
+        assert call("ui.set", path=checkbox_path, value=True) == {
+            "path": checkbox_path, "value": True}
+        assert call("ui.find", window="main", text="show source",
+                    **{"class": "QCheckBox"})["matches"][0]["checked"] is True
+        assert call("ui.set", path=checkbox_path, value=False) == {
+            "path": checkbox_path, "value": False}
+        assert call("ui.find", window="main", text="show source",
+                    **{"class": "QCheckBox"})["matches"][0]["checked"] is False
+
+        # QComboBox: integer index or exact item text/data.
+        combos = call("ui.find", window="main", **{"class": "QComboBox"})["matches"]
+        method_combo = next(match for match in combos if match["text"] == "B")
+        method_path = method_combo["path"]
+        assert call("ui.set", path=method_path, value=2) == {
+            "path": method_path, "value": 2, "text": "C"}
+        assert call("app.state")["method"]["id"] == "openfocus_c"
+        assert call("ui.set", path=method_path, value="A") == {
+            "path": method_path, "value": 0, "text": "A"}
+        assert call("app.state")["method"]["id"] == "openfocus_a"
+        method_now = next(match for match in combos if match["path"] == method_path)
+        assert method_now["text"] == "B"
+        method_now = next(match for match in call("ui.find", window="main",
+                                                  **{"class": "QComboBox"})["matches"]
+                          if match["path"] == method_path)
+        assert method_now["text"] == "A"
+        format_combo = next(match for match in combos if match["text"] == "TIFF")
+        assert call("ui.set", path=format_combo["path"], value="PSD") == {
+            "path": format_combo["path"], "value": 4, "text": "PSD"}
+        assert call("ui.set", path=format_combo["path"], value=0) == {
+            "path": format_combo["path"], "value": 0, "text": "TIFF"}
+
+        # Dropdown and checkbox reject malformed/unsupported values.
+        for bad_args in (
+            {}, {"value": True}, {"path": None, "value": True}, {"path": 5, "value": True},
+            {"path": " ", "value": True}, {"path": checkbox_path},
+            {"path": checkbox_path, "value": None}, {"path": checkbox_path, "value": 1},
+            {"path": checkbox_path, "value": "true"}, {"path": checkbox_path, "value": {}},
+            {"path": method_path, "value": -1}, {"path": method_path, "value": 3},
+            {"path": method_path, "value": 1.5}, {"path": method_path, "value": True},
+            {"path": method_path, "value": ""}, {"path": method_path, "value": "nope"},
+            {"path": method_path, "value": None}, {"path": method_path, "value": []},
+            {"path": "main//child", "value": True}, {"path": "main/", "value": True},
+            {"path": "/main", "value": True},
+            {"path": "main/" + "/".join(["x"] * 64), "value": True},
+            {"path": "x" * 4097, "value": True},
+        ):
+            with pytest.raises(ControlError) as invalid:
+                call("ui.set", **bad_args)
+            assert invalid.value.code == "invalid_argument", bad_args
+        assert call("ui.find", window="main", **{"class": "QComboBox"})["matches"]
+        assert next(match for match in call("ui.find", window="main", **{"class": "QComboBox"})["matches"]
+                    if match["path"] == method_path)["text"] == "A"
+        assert call("ui.find", window="main", text="show source",
+                    **{"class": "QCheckBox"})["matches"][0]["checked"] is False
+        with pytest.raises(ControlError) as missing_path:
+            call("ui.set", path="main/doesNotExist", value=True)
+        assert missing_path.value.code == "not_found"
+        with pytest.raises(ControlError) as missing_root:
+            call("ui.set", path="dialog[99]/x", value=True)
+        assert missing_root.value.code == "not_found"
+
+        labels = call("ui.find", window="main", **{"class": "QLabel"})["matches"]
+        assert labels
+        with pytest.raises(ControlError) as bad_class:
+            call("ui.set", path=labels[0]["path"], value="x")
+        assert bad_class.value.code == "invalid_argument"
+        render_button = call("ui.find", window="main", text="render",
+                             **{"class": "QPushButton"})["matches"]
+        assert len(render_button) == 1 and render_button[0]["enabled"] is False
+        with pytest.raises(ControlError) as disabled_button:
+            call("ui.set", path=render_button[0]["path"], value=True)
+        assert disabled_button.value.code == "busy"
+
+        # Dialog controls: QLineEdit text and disabled checkable -> busy.
+        batch_action = next(action for action in actions if "Watch Queue" in action["text"])
+        assert call("ui.trigger", key=batch_action["key"]) == {"scheduled": True}
+        deadline = time.monotonic() + 10
+        root = None
+        while time.monotonic() < deadline:
+            dialogs = call("dialog.list")["dialogs"]
+            if len(dialogs) == 1:
+                root = dialogs[0]["root"]
+                break
+            time.sleep(0.03)
+        assert root == "dialog[0]"
+        watch_check = call("ui.find", window=root, text="watch for new stacks",
+                           **{"class": "QCheckBox"})["matches"]
+        assert len(watch_check) == 1
+        assert watch_check[0]["enabled"] is False and watch_check[0]["visible"] is True
+        with pytest.raises(ControlError) as disabled_check:
+            call("ui.set", path=watch_check[0]["path"], value=True)
+        assert disabled_check.value.code == "busy"
+        assert call("ui.find", window=root, text="watch for new stacks",
+                    **{"class": "QCheckBox"})["matches"][0]["checked"] is False
+
+        template = call("ui.find", window=root, object_name="batchFilenameTemplate")["matches"]
+        assert len(template) == 1 and template[0]["class"] == "QLineEdit"
+        template_path = template[0]["path"]
+        assert template[0]["enabled"] and template[0]["visible"] and template[0]["value"] == ""
+        assert call("ui.set", path=template_path, value="run_{index}.tif") == {
+            "path": template_path, "value": "run_{index}.tif"}
+        assert call("ui.find", window=root, object_name="batchFilenameTemplate")["matches"][0][
+            "value"] == "run_{index}.tif"
+        assert call("ui.set", path=template_path, value="") == {
+            "path": template_path, "value": ""}
+        for bad_value in (5, True, None, [], {}):
+            with pytest.raises(ControlError) as bad_text:
+                call("ui.set", path=template_path, value=bad_value)
+            assert bad_text.value.code == "invalid_argument"
+        with pytest.raises(ControlError) as too_long:
+            call("ui.set", path=template_path, value="x" * 40000)
+        assert too_long.value.code == "invalid_argument"
+        assert call("ui.find", window=root, object_name="batchFilenameTemplate")["matches"][0][
+            "value"] == ""
+
+        # Enabled non-checkable buttons must use ui.click.
+        noncheck = call("ui.find", window=root, object_name="primary")["matches"]
+        assert noncheck and all(match["class"] == "QPushButton" and match["enabled"] is False
+                               for match in noncheck)
+        plain_button = next(match for match in call("ui.find", window=root, text="same as input",
+                                                    **{"class": "QPushButton"})["matches"]
+                            if match["enabled"])
+        with pytest.raises(ControlError) as not_checkable:
+            call("ui.set", path=plain_button["path"], value=True)
+        assert not_checkable.value.code == "invalid_argument"
+
+        assert call("dialog.close", root=root) == {"closed": True}
+        deadline = time.monotonic() + 5
+        while time.monotonic() < deadline:
+            if call("dialog.list")["dialogs"] == []:
+                break
+            time.sleep(0.03)
+        assert call("dialog.list")["dialogs"] == []
         assert call("app.quit", force=True)["quitting"] is True
         assert process.wait(timeout=10) == 0
     finally:
