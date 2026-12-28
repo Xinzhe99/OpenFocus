@@ -480,12 +480,6 @@ bool ProfileController::writeToSettings(QString* error) {
     return true;
 }
 
-bool ProfileController::reloadProfiles(QString* error) {
-    if (error) error->clear();
-    loadFromSettings();
-    refreshDialog();
-    return true;
-}
 
 bool ProfileController::saveProfile(const QString& rawName, QString* error) {
     if (error) error->clear();

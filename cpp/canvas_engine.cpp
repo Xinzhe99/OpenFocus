@@ -1352,12 +1352,6 @@ const PyramidLevel& DisplayPyramid::level(int32_t index) const {
     return levels_[static_cast<size_t>(index)];
 }
 
-PyramidLevel& DisplayPyramid::level_mut(int32_t index) {
-    if (index < 0 || index >= num_levels()) {
-        throw std::out_of_range("DisplayPyramid level index out of range");
-    }
-    return levels_[static_cast<size_t>(index)];
-}
 
 int32_t DisplayPyramid::select_level(double zoom) const noexcept {
     if (levels_.size() <= 1 || !(zoom > 0.0) || zoom >= 1.0) {

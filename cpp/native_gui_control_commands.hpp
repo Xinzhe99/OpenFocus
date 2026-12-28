@@ -12,7 +12,6 @@ struct RenderSettingsControls;
 
 QJsonValue control_option_value(const ControlSnapshot& snap, const QString& name);
 QJsonObject control_method_parameters(const ControlSnapshot& snap, const QString& id);
-QJsonObject control_stack_info(const ControlSnapshot& snap);
 
 bool control_apply_method(QComboBox* method, QSpinBox* radius, QSpinBox* feather,
                           QDoubleSpinBox* smoothing, const QString& id,
