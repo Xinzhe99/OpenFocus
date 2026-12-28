@@ -62,7 +62,6 @@ const QHash<QString, QString>& translations() {
         add("Select Crop ROI", "选择裁剪区域");
         add("Clear Crop", "清除裁剪");
         add("Language", "语言");
-        add("Toggle Theme", "切换主题");
         add("Theme", "主题");
         add("Light", "浅色");
         add("Dark", "深色");
@@ -125,13 +124,9 @@ const QHash<QString, QString>& translations() {
             "放弃此对话框的水印预览并恢复已应用的叠加。");
         add("Keep the current live preview as the applied watermark overlay.",
             "将当前实时预览保留为已应用的水印叠加。");
-        add("Native GUI does not support this watermark project configuration.",
-            "原生 GUI 不支持此水印项目配置。");
         add("Output filename template", "输出文件名模板");
         add("Reset template", "重置模板");
         add("Example:", "示例：");
-        add("Optional template for newly queued output names; empty keeps the existing <stem>_fused naming. Tokens: [SOURCE_FILE_NAME] [FIRST_FILE] [LAST_FILE] [FOLDER] [METHOD] [ALIGN] [FRAMES] [DATE] [TIME] [WIDTH] [HEIGHT] [RADIUS] [SMOOTHING] [PARAMS].",
-            "新加入队列的输出名称可选模板；留空则保持现有的 <stem>_fused 命名。可用标记：[SOURCE_FILE_NAME] [FIRST_FILE] [LAST_FILE] [FOLDER] [METHOD] [ALIGN] [FRAMES] [DATE] [TIME] [WIDTH] [HEIGHT] [RADIUS] [SMOOTHING] [PARAMS]。");
         add("Clear the template and restore default <stem>_fused output naming.",
             "清除模板并恢复默认的 <stem>_fused 输出命名。");
         add("Labels...", "标签...");
@@ -190,8 +185,6 @@ const QHash<QString, QString>& translations() {
             "放弃此对话框的比例尺预览并恢复已应用的叠加。");
         add("Keep the current live preview as the applied scale bar overlay.",
             "将当前实时预览保留为已应用的比例尺叠加。");
-        add("Native GUI does not support this scale-bar project configuration.",
-            "原生 GUI 不支持此比例尺项目配置。");
         add("Retouch Brush...", "修饰画笔...");
         add("Reset Retouch Brush", "重置修饰画笔");
         add("Retouch Brush", "修饰画笔");
@@ -223,8 +216,6 @@ const QHash<QString, QString>& translations() {
             "放弃此对话框的画笔预览并恢复已应用的笔触。");
         add("Keep the current live preview as the applied brush strokes.",
             "将当前实时预览保留为已应用的画笔笔触。");
-        add("Native GUI does not support this retouch brush project configuration.",
-            "原生 GUI 不支持此修饰画笔项目配置。");
         add("Excluded Frames...", "排除帧...");
         add("Toggle Current Frame Exclusion", "切换当前帧排除状态");
         add("Excluded Frames", "排除帧");
@@ -242,8 +233,6 @@ const QHash<QString, QString>& translations() {
         add("Excluded frame indices must be integers.", "排除帧索引必须是整数。");
         add("At least one frame must remain included.", "必须至少保留一帧。");
         add("The stack contains no frames.", "栈中没有帧。");
-        add("No TIFF frames were provided.", "未提供 TIFF 帧。");
-        add("The selected folder contains no TIFF frames.", "所选文件夹中没有 TIFF 帧。");
         add("No TIFF or raster frames were provided.", "未提供 TIFF 或栅格帧。");
         add("The selected folder contains no TIFF or raster frames.", "所选文件夹中没有 TIFF 或栅格帧。");
         add("Stack path is empty.", "栈路径为空。");
@@ -313,7 +302,6 @@ const QHash<QString, QString>& translations() {
         add("Profile name:", "配置名称：");
         add("Watch Folder", "监视文件夹");
         add("Open Stack", "打开栈");
-        add("Open Focus TIFF Stack", "打开 OpenFocus TIFF 栈");
         add("Open Focus TIFF or Raster Stack", "打开 OpenFocus TIFF 或栅格栈");
         add("Open Focus Folder", "打开 OpenFocus 文件夹");
         add("Save OpenFocus Project", "保存 OpenFocus 项目");
@@ -344,15 +332,10 @@ const QHash<QString, QString>& translations() {
         add("Depth Map Export", "深度图导出");
         add("Export Depth Map PNG", "导出深度图 PNG");
         add("Delete profile", "删除配置");
-        add("Open at least two TIFF frames.", "请至少打开两个 TIFF 帧。");
         add("Open at least two TIFF or raster frames.", "请至少打开两个 TIFF 或栅格帧。");
-        add("Open at least two TIFF frames before adding a batch job.",
-            "添加批处理任务前请至少打开两个 TIFF 帧。");
         add("Open at least two TIFF or raster frames before adding a batch job.",
             "添加批处理任务前请至少打开两个 TIFF 或栅格帧。");
-        add("Open a TIFF stack before saving a project.", "保存项目前请打开一个 TIFF 栈。");
         add("Open a stack before saving a project.", "保存项目前请打开一个图像栈。");
-        add("Project contains no readable TIFF frames.", "项目不包含可读取的 TIFF 帧。");
         add("Project contains no readable image frames.", "项目不包含可读取的图像帧。");
         add("Project contains no sources.", "项目不包含源文件。");
         add("Project contains an empty source path.", "项目包含空的源文件路径。");
@@ -374,18 +357,10 @@ const QHash<QString, QString>& translations() {
         add("Could not write parameter profiles to settings.", "无法将参数配置文件写入设置。");
         add("Save Project", "保存项目");
         add("Project frame order references an invalid source.", "项目帧顺序引用了无效的源文件。");
-        add("Native GUI does not yet support multi-page, snapshot, or transformed frames.",
-            "原生 GUI 尚不支持多页、快照或变换帧。");
         add("Native GUI does not yet support scaled, transformed, or linear RAW projects.",
             "原生 GUI 尚不支持缩放、变换或线性 RAW 项目。");
         add("Native GUI does not yet support alignment-ROI projects.",
             "原生 GUI 尚不支持对齐 ROI 项目。");
-        add("Native GUI does not yet support label annotations.",
-            "原生 GUI 尚不支持标签标注。");
-        add("Native GUI does not yet support project label data.",
-            "原生 GUI 尚不支持项目标签数据。");
-        add("Native GUI does not yet support correction, sharpening, or sensor cleanup.",
-            "原生 GUI 尚不支持校正、锐化或传感器清理。");
         add("Native GUI does not yet support sensor cleanup or automatic defect repair.",
             "原生 GUI 尚不支持传感器清理或自动缺陷修复。");
         add("Outputs...", "输出...");
@@ -426,8 +401,6 @@ const QHash<QString, QString>& translations() {
         add("Apply an unsharp mask to the fused output.", "对融合输出应用反锐化掩模。");
         add("Sharpen strength", "锐化强度");
         add("Output sharpening strength 0–200%.", "输出锐化强度 0–200%。");
-        add("Native GUI does not yet support watermark projects.",
-            "原生 GUI 尚不支持水印项目。");
         add("Invalid legacy OpenFocus kernel size.", "旧版 OpenFocus 核大小无效。");
         add("Invalid legacy OpenFocus smoothing value.", "旧版 OpenFocus 平滑值无效。");
         add("Project algorithm parameters are outside native GUI ranges.",
@@ -478,7 +451,8 @@ const QHash<QString, QString>& translations() {
             "将源帧与融合输出进行比较 (Ctrl+W)。");
         add("Wipe split: left/right or top/bottom.", "擦除分割：左/右 或 上/下。");
 
-        add("Ready — open a TIFF stack", "就绪 — 请打开 TIFF 栈");
+        add("Unavailable", "不可用");
+        add("Ready — open a stack", "就绪 — 请打开一个图像栈");
         add("Rendering...", "渲染中...");
         add("Cancelling...", "取消中...");
         add("Cancelling batch...", "正在取消批处理...");
@@ -496,7 +470,6 @@ const QHash<QString, QString>& translations() {
         add("No watch folder selected.", "未选择监视文件夹。");
         add("Watch folder unavailable.", "监视文件夹不可用。");
         add("Choose a watch folder first.", "请先选择监视文件夹。");
-        add("Unavailable", "不可用");
 
         // Depth map dialog and actions.
         add("Turbo-colorized OpenFocus B depth map.", "Turbo 着色的 OpenFocus B 深度图。");
@@ -549,12 +522,8 @@ const QHash<QString, QString>& translations() {
             "将所选配置应用到当前控件。");
         add("Delete the selected profile.", "删除所选配置。");
         add("Profile name must not be empty.", "配置名称不能为空。");
-        add("Profile name already exists.", "配置名称已存在。");
-        add("Profile not found.", "未找到配置。");
 
         // Batch queue dialog and watch statuses.
-        add("Choose a folder to monitor for new TIFF stacks (flat TIFF files or stack subfolders).",
-            "选择要监视新 TIFF 栈的文件夹（平铺 TIFF 文件或栈子文件夹）。");
         add("Choose a folder to monitor for new image stacks (flat TIFF/raster files or stack subfolders).",
             "选择要监视新图像栈的文件夹（平铺 TIFF/栅格文件或栈子文件夹）。");
         add("Automatically queue new stacks detected in the watch folder. Jobs are queued only; "
@@ -565,7 +534,6 @@ const QHash<QString, QString>& translations() {
             "立即重新扫描监视文件夹并将任何新栈加入队列。");
         add("Queue the open stack with the current fusion parameters, format, quality, and crop ROI.",
             "将当前打开的栈按当前融合参数、格式、质量和裁剪区域加入队列。");
-        add("Queue a folder of TIFF frames as one stack.", "将一个 TIFF 帧文件夹作为一个栈加入队列。");
         add("Queue a folder of TIFF or raster frames as one stack.", "将一个 TIFF 或栅格帧文件夹作为一个栈加入队列。");
         add("Remove the selected queued job.", "移除所选的排队任务。");
         add("Remove every queued batch job.", "移除所有排队的批处理任务。");
@@ -699,10 +667,6 @@ const QList<DynamicRule>& dynamic_rules() {
             [](const QRegularExpressionMatch& m) {
                 return QString::fromUtf8("栈：%1 帧（已排除 %2 帧）— 可以渲染")
                     .arg(m.captured(1), m.captured(2));
-            });
-        add("^Open at least two TIFF frames \\(found (\\d+)\\)\\.$",
-            [](const QRegularExpressionMatch& m) {
-                return QString::fromUtf8("请至少打开两个 TIFF 帧（找到 %1 个）。").arg(m.captured(1));
             });
         add("^Open at least two TIFF or raster frames \\(found (\\d+)\\)\\.$",
             [](const QRegularExpressionMatch& m) {

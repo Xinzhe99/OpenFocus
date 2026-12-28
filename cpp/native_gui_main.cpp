@@ -120,7 +120,7 @@ public:
     bool openPaths(const QStringList& paths, const QList<int>& requestedExcluded = QList<int>(), bool recordRecent = true, const QList<int>& explicitPages = QList<int>()) {
         if (paths.isEmpty()) {
             if (m_session) of_session_set_stack_paths(m_session.get(), nullptr, 0);
-            m_stackPaths.clear(); m_stackPages.clear(); m_excludedFrames.clear(); m_frameCount = 0; m_stackList->clear(); m_canvas->setFrameCount(0); m_canvas->setOutputReady(false); m_outputReady = false; if (m_outputs) m_outputs->clear(); clearCrop(); m_startButton->setEnabled(false); m_cancelButton->setEnabled(false); m_exportButton->setEnabled(false); m_projectPath.clear(); m_projectDirty = false; m_loadError.clear(); m_loadFinished = true; set_annotation_macro_context(this, AnnotationMacroContext{}); set_localized_text(m_statusLabel, QString("Ready — open a TIFF stack")); updateWipeLabels(); updateBatchUi(); return true;
+            m_stackPaths.clear(); m_stackPages.clear(); m_excludedFrames.clear(); m_frameCount = 0; m_stackList->clear(); m_canvas->setFrameCount(0); m_canvas->setOutputReady(false); m_outputReady = false; if (m_outputs) m_outputs->clear(); clearCrop(); m_startButton->setEnabled(false); m_cancelButton->setEnabled(false); m_exportButton->setEnabled(false); m_projectPath.clear(); m_projectDirty = false; m_loadError.clear(); m_loadFinished = true; set_annotation_macro_context(this, AnnotationMacroContext{}); set_localized_text(m_statusLabel, QString("Ready — open a stack")); updateWipeLabels(); updateBatchUi(); return true;
         }
         if (!m_session) return false;
         QStringList originalPaths;
@@ -212,7 +212,7 @@ public:
         set_localized_text(m_statusLabel, count > 0
             ? (excluded.isEmpty() ? QString("Stack: %1 frames — ready to render").arg(count)
                                   : QString("Stack: %1 frames (%2 excluded) — ready to render").arg(count).arg(excluded.size()))
-            : QString("Ready — open a TIFF stack"));
+            : QString("Ready — open a stack"));
         setWindowTitle(QString("OpenFocus Native — %1 frames · ").arg(count)
                         + QString::fromUtf8(of_engine_version()));
         set_exclude_stack(this, m_stackPaths, excluded);
@@ -371,7 +371,7 @@ public:
         if (of_session_get_render_state(m_session.get(), &state) != OF_STATUS_OK) return;
         switch (state.state) {
         case OF_SESSION_STATE_IDLE:
-            if (m_frameCount == 0) set_localized_text(m_statusLabel, "Ready — open a TIFF stack");
+            if (m_frameCount == 0) set_localized_text(m_statusLabel, "Ready — open a stack");
             break;
         case OF_SESSION_STATE_RUNNING: {
             const int total = std::max(1, state.total_frames);
@@ -1684,7 +1684,7 @@ private:
         m_exportButton->setText("Export Image");
         m_exportButton->setObjectName("primary");
         m_exportButton->setEnabled(false);
-        m_exportButton->setToolTip("Write the fused output as TIFF, PNG, JPEG, BMP, or WebP (Ctrl+E).");
+        m_exportButton->setToolTip("Write the fused output as TIFF, PNG, JPEG, BMP, WebP, or PSD (Ctrl+E).");
         connect(m_exportButton, &QPushButton::clicked, this, [this]() { exportImage(); });
         column->addWidget(m_exportButton);
 
@@ -1839,7 +1839,7 @@ private:
         connect(wipeKeys, &QShortcut::activated, this, [this]() { toggleWipe(); });
 
         m_statusLabel = new QLabel(this);
-        set_localized_text(m_statusLabel, "Ready — open a TIFF stack");
+        set_localized_text(m_statusLabel, "Ready — open a stack");
         m_statusLabel->setObjectName(QString("mutedLabel"));
         statusBar()->addWidget(m_statusLabel, 1);
         m_progress = new QProgressBar(this);
