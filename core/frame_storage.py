@@ -6,11 +6,7 @@ import errno
 import math
 import operator
 import os
-import queue
-import shutil
-import subprocess
 import sys
-import tempfile
 import threading
 import time
 import weakref
@@ -26,6 +22,10 @@ class _Deferred:  # module stand-in importing its module on first attribute use
 
 
 np = _Deferred("numpy")
+queue = _Deferred("queue")
+shutil = _Deferred("shutil")
+subprocess = _Deferred("subprocess")
+tempfile = _Deferred("tempfile")
 
 _storage_directory = _storage_notice_path = _storage_fallback_notifier = None
 _storage_notice_lock = threading.Lock()

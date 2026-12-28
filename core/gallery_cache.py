@@ -2,12 +2,10 @@
 from __future__ import annotations
 
 from collections import OrderedDict
-import hashlib
 import os
 from pathlib import Path
 import re
 import sys
-import tempfile
 import threading
 import time
 from typing import TYPE_CHECKING, Any, Callable, Optional, Tuple
@@ -44,6 +42,9 @@ def register_standard_location_resolver(resolver: Optional[Callable[[str], Optio
 def _qt_standard_location(name: str) -> Optional[Path]:
     """Query the registered desktop standard-location resolver when present."""
     resolver = _standard_location_resolver
+    if resolver is None:
+        from core import _runtime_hooks
+        resolver = _runtime_hooks.get_standard_location_resolver()
     if resolver is None:
         return None
     try:
@@ -193,6 +194,7 @@ class GalleryDiskCache:
         self._total_bytes = 0
 
     def _entry_path(self, key: str) -> Path:
+        import hashlib
         return self.cache_dir / f"{_ENTRY_PREFIX}{hashlib.sha256(str(key).encode('utf-8')).hexdigest()}{_ENTRY_SUFFIX}"
 
     def _ensure_index_locked(self) -> dict[str, Tuple[int, int]]:
@@ -277,6 +279,7 @@ class GalleryDiskCache:
             return path
 
     def put(self, key: str, data: bytes | bytearray | memoryview) -> Optional[Path]:
+        import tempfile
         payload = bytes(data)
         with self._lock:
             index, target = self._ensure_index_locked(), self._entry_path(key)

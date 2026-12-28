@@ -5,11 +5,9 @@ import math
 from math import isfinite
 import os
 import re
-import tempfile
 import threading
 from time import monotonic
 from typing import Any, Optional
-import uuid
 import weakref
 
 from PyQt6 import sip
@@ -448,6 +446,7 @@ class OutputRecord:
 
     @classmethod
     def create(cls, image, label: str, *, context=None, kind: str = "fusion", parent_id: Optional[str] = None, exported: bool = False, fusion_details=None, registration_details=None):
+        import uuid
         return cls(
             output_id=uuid.uuid4().hex, image=image, label=label, context=context, kind=kind,
             parent_id=parent_id, exported=exported,
@@ -1367,6 +1366,7 @@ class OutputManager:
             path = original.label
             try:
                 if not self._share_temp_dir or not os.path.isdir(self._share_temp_dir):
+                    import tempfile
                     from core.frame_storage import storage_directory
 
                     parent = storage_directory()
