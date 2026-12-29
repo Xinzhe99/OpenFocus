@@ -4,6 +4,7 @@ from __future__ import annotations
 import builtins
 import concurrent.futures
 import threading
+import time
 from types import SimpleNamespace
 import warnings
 import weakref
@@ -158,7 +159,7 @@ def _to_ref_bgr(frames: list[np.ndarray]) -> list[np.ndarray]:
     return out
 
 
-def _observe_forward_threads(monkeypatch):
+def _observe_forward_threads(monkeypatch, hold: float = 0.0):
     original = module.dtcwt.Transform2d.forward
     lock = threading.Lock()
     state = {"active": 0, "peak": 0, "threads": set()}
@@ -169,6 +170,8 @@ def _observe_forward_threads(monkeypatch):
             state["active"] += 1
             state["peak"] = max(state["peak"], state["active"])
         try:
+            if hold:
+                time.sleep(hold)
             return original(self, *args, **kwargs)
         finally:
             with lock:
@@ -532,7 +535,7 @@ def test_colour_phase_actually_runs_in_parallel(monkeypatch):
     if cpu_capacity(probe_resources(), PREFERENCE_BALANCED) < 3:
         pytest.skip("host admits fewer than three concurrent frame transforms")
     monkeypatch.setattr(module, "_DTCWT_MAX_WORKERS", 4)
-    state = _observe_forward_threads(monkeypatch)
+    state = _observe_forward_threads(monkeypatch, hold=0.02)
     module._dtcwt_impl(_focus_stack(count=6, shape=(66, 78), seed=7), None, 3, False, thread_count=4)
     assert module._DTCWT_ACTIVITY_WORKERS < state["peak"] <= 4
     assert state["active"] == 0

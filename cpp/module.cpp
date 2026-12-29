@@ -11,7 +11,6 @@
 #include "dtcwt_kernels_py.hpp"
 #include "fast_header_scan_py.hpp"
 #include "fused_saliency_simd_py.hpp"
-#include "gauss_pyramid_py.hpp"
 #include "gfg_kernels_py.hpp"
 #include "gff_kernels_py.hpp"
 #include "gpu_opencl_runtime_py.hpp"
@@ -121,7 +120,6 @@ NB_MODULE(_openfocus_native, m) {
     openfocus::register_io_kernels(m);
     openfocus::register_live_preview_kernels(m);
     openfocus::register_fused_saliency_kernels(m);
-    openfocus::register_gauss_pyramid_kernels(m);
     openfocus::register_image_post_kernels(m);
     openfocus::register_mosaic_finalize_kernels(m);
     openfocus::register_mosaic_kernels(m);

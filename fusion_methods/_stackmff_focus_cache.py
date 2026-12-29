@@ -608,13 +608,15 @@ def dispatch_stackmff_with_focus_cache(
             tile_size=fusion.tile_block_size, tile_overlap=fusion.tile_overlap,
             exposure_gains=gains_for_run, source_all_uint8=source_all_uint8, **run_kwargs)
     elif tiling:
+        from utils.performance_profile import current as _profile
         kws = dict(run_kwargs)
-        result = fusion._fuse_tiled(
-            tile_source, algorithm=fusion.algorithm, img_resize=tile_resize, block_size=fusion.tile_block_size,
-            overlap=fusion.tile_overlap, should_cancel=should_cancel, progress_callback=progress_callback,
-            exposure_gains=gains_for_run, deferred_exposure=deferred_exposure,
-            algorithm_block_size=None, source_all_uint8=source_all_uint8,
-            live_preview=live_preview if spec.supports_live_preview else None, **kws)
+        with _profile().stage('tiled'):
+            result = fusion._fuse_tiled(
+                tile_source, algorithm=fusion.algorithm, img_resize=tile_resize, block_size=fusion.tile_block_size,
+                overlap=fusion.tile_overlap, should_cancel=should_cancel, progress_callback=progress_callback,
+                exposure_gains=gains_for_run, deferred_exposure=deferred_exposure,
+                algorithm_block_size=None, source_all_uint8=source_all_uint8,
+                live_preview=live_preview if spec.supports_live_preview else None, **kws)
     else:
         result = fusion._run_full_frame_with_plan(
             spec, input_source, img_resize, first, h, w, count, mask_regions,

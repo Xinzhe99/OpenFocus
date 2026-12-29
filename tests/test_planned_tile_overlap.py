@@ -1,5 +1,6 @@
 """The neural tile overlap follows a tile that the memory plan made smaller."""
 from dataclasses import replace
+import importlib.util
 import subprocess
 import sys
 
@@ -282,7 +283,8 @@ def _check_late_cpu_fallback(monkeypatch):
     np.testing.assert_array_equal(focus[0], focus[1])
 
 
-@pytest.mark.skipif(not is_ai_fusion_available(), reason='ONNX Runtime not installed')
+@pytest.mark.skipif(importlib.util.find_spec('onnxruntime') is None,
+                    reason='ONNX Runtime not installed')
 def test_v4_restarts_the_grid_when_directml_runs_out_of_memory(monkeypatch):
     from core import resource_policy as policy
     from fusion_methods import neural_runtime as runtime

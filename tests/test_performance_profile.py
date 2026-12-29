@@ -1,6 +1,7 @@
 """Opt-in performance profile: semantics, bounds, fusion, render, and classical CLI profiling."""
 from ui.workers import render_process as _ui_rp
 from collections import OrderedDict
+import importlib.util
 import json
 import os
 import subprocess
@@ -19,6 +20,8 @@ from utils.image_utils import imwrite_auto
 WEIGHTS = "weights/stackmff_v3_final.onnx"
 PROJECT_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 _AI_MARK = pytest.mark.skipif(not is_ai_fusion_available(), reason="ONNX Runtime not installed")
+_ORT_MARK = pytest.mark.skipif(importlib.util.find_spec('onnxruntime') is None,
+                              reason="ONNX Runtime not installed")
 _ISO_ENV = pytest.mark.usefixtures("isolated_process_env")
 
 
@@ -374,12 +377,15 @@ def test_summary_reads_ranks_and_tolerates_partial_reports():
     assert "fusion: x1 4.0 ms / 4.0 ms" in text3 and "source_decode: x2 3.0 ms" in text3
 
 
-@_AI_MARK
+@_ORT_MARK
 @pytest.mark.parametrize("mode", ["soft", "hard"])
 @pytest.mark.parametrize("scale", [None, "dual"], ids=["default", "dual"])
-def test_tiled_output_is_identical_and_geometry_matches_the_grid(mode, scale):
+def test_tiled_output_is_identical_and_geometry_matches_the_grid(mode, scale, monkeypatch):
+    monkeypatch.setenv("OPENFOCUS_DISABLE_NATIVE_STACKMFF", "1")
     params = {"mode": mode, **({"inference_scale": scale} if scale is not None else {})}
     reference, details = _tiled_fuse("stackmffv3", pp.NULL_PROFILE, fusion_parameters=params)
+    from fusion_methods._stackmff_focus_cache import clear_focus_cache
+    clear_focus_cache()
     profile = pp.PerformanceProfile()
     profiled, profiled_details = _tiled_fuse("stackmffv3", profile, fusion_parameters=params)
     np.testing.assert_array_equal(profiled, reference)
@@ -423,7 +429,7 @@ def test_full_frame_output_is_identical(mode):
     assert not any(path.startswith("tiled") for path in stages)
 
 
-@_AI_MARK
+@_ORT_MARK
 def test_session_cache_churn_is_attributed(monkeypatch):
     from fusion_methods import neural_runtime
     monkeypatch.setattr(neural_runtime, "_SESSIONS", OrderedDict())

@@ -437,9 +437,17 @@ def test_v3_tiled_exposure_matches_whole_stack_preprocessing(dtype, monkeypatch)
     from fusion_methods import stackmffv3
 
     monkeypatch.setattr(MultiFocusFusion, '_validate_ai_environment', lambda _self: None)
-    monkeypatch.setattr(stackmffv3, '_stackmffv3_impl', lambda source, *_a, **_kw: sum(
-        frame.astype(np.float32) for frame in normalize_fuse_input([resolve_frame(f) for f in source])[0]
-    ) / len(source))
+    def fake_stackmff(source, *_a, **_kw):
+        result = sum(
+            frame.astype(np.float32)
+            for frame in normalize_fuse_input([resolve_frame(f) for f in source])[0]
+        ) / len(source)
+        callback = _kw.get('focus_callback')
+        if callback is not None:
+            callback(np.zeros(result.shape[:2], dtype=np.uint16), len(source) - 1)
+        return result
+
+    monkeypatch.setattr(stackmffv3, '_stackmffv3_impl', fake_stackmff)
     frames, matched = _exposure_prepped_stack(712, (32, 40, 3), dtype, (110, 180, 240))
     settings = dict(algorithm='stackmffv3', tile_enabled=True, tile_block_size=16,
                     tile_overlap=4, tile_threshold=1, base_frame='first')

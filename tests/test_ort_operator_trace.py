@@ -1,16 +1,15 @@
 """Optional ONNX Runtime operator traces: off by default, closed on every exit path."""
 from collections import OrderedDict
+import importlib.util
 import json
 import os
 
 import pytest
 
-from core.multi_focus_fusion import is_ai_fusion_available
-
 PROJECT_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 MODEL = os.path.join(PROJECT_ROOT, 'weights', 'stackmff_v3_final.onnx')
 
-pytestmark = pytest.mark.skipif(not is_ai_fusion_available(),
+pytestmark = pytest.mark.skipif(importlib.util.find_spec('onnxruntime') is None,
                                 reason="ONNX Runtime not installed")
 
 

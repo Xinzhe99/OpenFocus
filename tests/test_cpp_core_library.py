@@ -22,7 +22,6 @@ CORE_SOURCES = (
     "cpp/ecc_solver.cpp",
     "cpp/fast_header_scan.cpp",
     "cpp/fused_saliency_simd.cpp",
-    "cpp/gauss_pyramid.cpp",
     "cpp/gff_kernels.cpp",
     "cpp/gfg_kernels.cpp",
     "cpp/gpu_opencl_runtime.cpp",

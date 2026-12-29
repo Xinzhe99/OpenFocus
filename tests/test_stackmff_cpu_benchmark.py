@@ -1,4 +1,5 @@
 """The StackMFF CPU benchmark tool: smoke runs are reproducible; full runs ask first."""
+import importlib.util
 import json
 import os
 import subprocess
@@ -6,12 +7,10 @@ import sys
 
 import pytest
 
-from core.multi_focus_fusion import is_ai_fusion_available
-
 PROJECT_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 TOOL = os.path.join(PROJECT_ROOT, 'tools', 'stackmff_cpu_benchmark.py')
 
-pytestmark = pytest.mark.skipif(not is_ai_fusion_available(),
+pytestmark = pytest.mark.skipif(importlib.util.find_spec('onnxruntime') is None,
                                 reason="ONNX Runtime not installed")
 
 

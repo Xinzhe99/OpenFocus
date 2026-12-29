@@ -1140,3 +1140,132 @@ def test_wipe_side_b_returns_to_the_selected_output_when_its_pick_is_removed(qap
     host.refresh_wipe_controls()
     assert wipe_outputs.right_follows(host) and host.combo_wipe_right.count() == 2
     assert _color(host.wipe_widget._right_pixmap).red() == 200
+
+
+@pytest.fixture
+def output_window(qapp, tmp_path, monkeypatch):
+    from tests.test_control_channel import _destroy_main_window, _new_main_window
+    monkeypatch.setattr(OpenFocus, '_probe_stackmff_availability_async', lambda self: None)
+    monkeypatch.setattr(OpenFocus, '_probe_device_kind_async', lambda self: None)
+    window = _new_main_window(qapp, tmp_path, monkeypatch, use_gpu=False)
+    window.resize(1440, 800)
+    qapp.processEvents()
+    try:
+        yield window
+    finally:
+        _destroy_main_window(qapp, window)
+
+
+def _add_output(window, name, shade=60):
+    image = np.full((60, 80, 3), shade, np.uint8)
+    record = _record([image], image)
+    window.output_manager._insert_output(image, name, record)
+    return record
+
+
+def _add_batch_stack(window, folder, colours):
+    import cv2
+    folder.mkdir()
+    files = [str(folder / f"{index}.png") for index in range(len(colours))]
+    for path, colour in zip(files, colours, strict=True):
+        assert cv2.imwrite(path, np.full((60, 80, 3), colour, np.uint8))
+    assert window.output_manager.add_batch_aligned_stacks([{"path": str(folder), "files": files}]) == 1
+    return window.output_manager.record_for_row(0)
+
+
+def _select_output(window, row):
+    window.output_list.setCurrentRow(row)
+    window.output_manager.display_output_image_in_result_view(window.output_list.item(row))
+
+
+@pytest.mark.parametrize("side", ["left", "right"])
+def test_wipe_reads_a_batch_aligned_stack_from_its_files(qapp, output_window, tmp_path, side):
+    from tests.test_control_channel import wait_until
+    from ui.wipe_compare import resolve_wipe_right_record
+    window = output_window
+    _add_output(window, "fusion")
+    record = _add_batch_stack(window, tmp_path / "picked", [(0, 0, 200), (200, 0, 0)])
+    _add_batch_stack(window, tmp_path / "selected", [(0, 160, 0), (0, 160, 0)])
+    _select_output(window, 0)
+    window.show()
+    window.btn_wipe.click()
+    combo = getattr(window, f"combo_wipe_{side}")
+    combo.setCurrentIndex(combo.findData(record.output_id))
+    widget = window.wipe_widget
+    regions = getattr(widget, f"_{side}_regions")
+    assert getattr(widget, f"_{side}_pixmap") is not None
+    frame, options = regions.source
+    # The files carry their annotations already, so the picked stack's own record must apply.
+    assert resolve_wipe_right_record(window, frame, "registered") is record
+    assert options["labels"] is None and not options["scale_cfg"] and not options["watermark_cfg"]
+    assert not record.aligned_frames
+    qapp.processEvents()
+    assert wait_until(lambda: bool(regions.tiles) or bool(regions.error)), "no pixels were read"
+    assert regions.tiles, regions.error
+    assert _color(regions.tiles[0][0]).getRgb()[:3] == (200, 0, 0)
+    window.refresh_wipe_controls()
+    assert regions.source[0] is frame and regions.tiles, "a refresh must not read the frame again"
+    window.current_result_index = 1
+    window.refresh_wipe_controls()
+    assert wait_until(lambda: bool(regions.tiles) or bool(regions.error))
+    assert _color(regions.tiles[0][0]).getRgb()[:3] == (0, 0, 200)
+    window.btn_wipe.click()
+    assert not window._wipe_stack_frames
+
+
+@pytest.mark.parametrize("side", ["left", "right"])
+def test_wipe_reports_a_batch_aligned_stack_it_cannot_read(output_window, tmp_path, monkeypatch, side):
+    from core import source_frames
+    from locales import trans
+    window = output_window
+    _add_output(window, "fusion")
+    record = _add_batch_stack(window, tmp_path / "gone", [(0, 0, 200)])
+    _select_output(window, 1)
+    window.btn_wipe.click()
+    (tmp_path / "gone" / "0.png").unlink()
+    scans, scan = [], source_frames.scan_source
+
+    def count_header_scans(*args, **kwargs):  # the thumbnail worker may scan the file as well
+        if kwargs.get("header_only"):
+            scans.append(args)
+        return scan(*args, **kwargs)
+
+    monkeypatch.setattr(source_frames, "scan_source", count_header_scans)
+    combo = getattr(window, f"combo_wipe_{side}")
+    combo.setCurrentIndex(combo.findData(record.output_id))
+    window.refresh_wipe_controls()
+    assert getattr(window.wipe_widget, f"_{side}_pixmap") is None and len(scans) == 1
+    assert window.wipe_widget._notice == trans.t("msg_display_registration_failed_text")
+    combo.setCurrentIndex(0)
+    assert window.wipe_widget._notice == ""
+
+
+def test_wipe_side_a_does_not_fall_back_to_the_aligned_stack_b_shows(output_window):
+    window = output_window
+    _add_output(window, "removed", 90)
+    aligned = OutputRecord.create(None, "aligned", kind="aligned", exported=True)
+    aligned.aligned_frames = tuple(np.full((60, 80, 3), shade, np.uint8) for shade in (100, 101, 102))
+    aligned.aligned_names = ("0.png", "1.png", "2.png")
+    window.output_manager._insert_output(None, "aligned", aligned)
+    kept = _add_output(window, "kept")
+    _select_output(window, 1)
+    window.btn_wipe.click()
+    window.combo_wipe_left.setCurrentIndex(3)
+    assert window.combo_wipe_left.currentText() == "removed"
+    window.output_manager.delete_output_image(window.output_list.item(2))
+    assert window.output_list.currentRow() == 1 and wipe_outputs.right_follows(window)
+    assert window.combo_wipe_left.currentData() == kept.output_id
+
+
+def test_wipe_follows_an_output_rename(output_window):
+    window = output_window
+    _add_output(window, "old name", 90)
+    _add_output(window, "top")
+    _select_output(window, 0)
+    window.btn_wipe.click()
+    window.combo_wipe_left.setCurrentIndex(2)
+    window.output_list.item(1).setText("new name")
+    for combo in (window.combo_wipe_left, window.combo_wipe_right):
+        assert [combo.itemText(i) for i in range(1, combo.count())] == ["top", "new name"]
+    assert window.combo_wipe_left.currentIndex() == 2
+    assert window.wipe_widget._left_title == "A: Result 2: new name"
