@@ -36,7 +36,8 @@ def _metadata():
 
 
 def _intercept_output_writes(monkeypatch, on_write):
-    atomic_temp_write = image_utils.atomic_temp_write
+    from utils import file_modes
+    atomic_temp_write = file_modes.atomic_temp_write
 
     class ObservedOutput:
         def __init__(self, handle):
@@ -73,7 +74,7 @@ def _intercept_output_writes(monkeypatch, on_write):
         observed_writer = write_path if mode is None else write_stream
         return atomic_temp_write(path, observed_writer, mode=mode, **kwargs)
 
-    monkeypatch.setattr(image_utils, 'atomic_temp_write', intercept_atomic_write)
+    monkeypatch.setattr(file_modes, 'atomic_temp_write', intercept_atomic_write)
 
 
 @pytest.fixture
