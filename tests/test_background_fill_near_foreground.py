@@ -454,11 +454,13 @@ def _edge_gap_stack():
 
 
 @pytest.mark.parametrize("scale", [1.0, 2 * 640 / bf.REFERENCE_LONG_SIDE])
-def test_near_foreground_fills_small_gaps_at_the_border_and_subject(scale):
+def test_near_foreground_fills_small_gaps_at_the_border_and_subject(scale, monkeypatch):
     G, sub_half = _edge_gap_stack()
     token = bf._SCALE.set(scale)
     try:
-        open_gaps = bf.near_foreground(sub_half, G, 0, 1, max_gap=0)
+        with monkeypatch.context() as patch:        # without judging whole areas, which covers these gaps too
+            patch.setattr(bf._smooth, "near_areas", lambda subject, *args: np.zeros_like(subject))
+            open_gaps = bf.near_foreground(sub_half, G, 0, 1, max_gap=0)
         front = bf.near_foreground(sub_half, G, 0, 1)
     finally:
         bf._SCALE.reset(token)

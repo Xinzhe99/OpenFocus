@@ -494,6 +494,7 @@ def test_sensor_cleanup_defect_and_denoise_parity_and_reuse() -> None:
         resolve_calls[frame.index] += 1
         return frame._arr
 
+    # The search for sharp defects and the one for soft marks each read a photo once.
     # 1) Isolated-only stack: single pass resolve per seed/rest frame (0 re-resolves).
     iso_only = [arr.copy() for arr in stack_u16]
     for arr in iso_only:
@@ -503,7 +504,7 @@ def test_sensor_cleanup_defect_and_denoise_parity_and_reuse() -> None:
         with mock.patch.object(sensor_cleanup, "_defect_sample_workers", return_value=4):
             _, iso_report = sensor_cleanup.repair_persistent_defects(wrapped_iso, return_report=True)
     assert iso_report.count > 0
-    assert all(c <= 1 for c in resolve_calls)
+    assert all(c <= 2 for c in resolve_calls)
 
     # 2) Isolated + 2x2 cluster stack: serial vs parallel parity and non-seed frames resolved once.
     resolve_calls[:] = [0] * len(stack_u16)
@@ -517,8 +518,8 @@ def test_sensor_cleanup_defect_and_denoise_parity_and_reuse() -> None:
 
     assert serial_report.count == parallel_report.count and serial_report.count > 0
     assert serial_report.site_indices == parallel_report.site_indices
-    assert all(c <= 1 for c in calls_after_serial[2:])
-    assert all(c <= 1 for c in resolve_calls[2:])
+    assert all(c <= 2 for c in calls_after_serial[2:])
+    assert all(c <= 2 for c in resolve_calls[2:])
 
     sites = np.frombuffer(serial_report.site_indices, dtype=np.int64)
     coords = {(int(s // 320), int(s % 320)) for s in sites}

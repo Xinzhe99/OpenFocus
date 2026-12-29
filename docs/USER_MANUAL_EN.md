@@ -438,7 +438,9 @@ dimensions and available camera metadata. File details load in the background.
 
 Choose **File → Open Image Frames…** and select the image files to include.
 You can type or paste a folder path into the address bar. After choosing the
-loading scale, the selected files form a new stack in natural filename order.
+loading scale, the selected files form a new stack, sorted from near to far when
+every file records its focus position and it is clear which end is near, and in
+natural filename order otherwise.
 
 The Windows installer can add **Import into OpenFocus** to File Explorer. Select
 a folder or multiple image files and choose the command; on Windows 11 it may
@@ -1172,9 +1174,12 @@ methods use the last.
 
 **Automatic defect repair** in Render Settings is off by default. It looks
 for isolated bright or dark pixels that recur at fixed coordinates and replaces
-them with each input frame's neighborhood median before alignment. It uses the
-loaded frames and needs no calibration image. Inspect the result if the stack
-contains fixed, isolated image detail.
+them with each input frame's neighborhood median before alignment. In stacks of
+five or more frames it also finds the small soft marks that a camera's JPEG
+processing makes of such pixels, which otherwise show as rows of dots. Faint
+marks, marks within 8 pixels of the frame edge, and marks where nothing around
+them moves stay as they are. It uses the loaded frames and needs no calibration
+image. Inspect the result if the stack contains fixed, isolated image detail.
 
 **Render settings → Output → Sharpen fused output** applies an unsharp mask
 after fusion and before conversion to the output bit depth. Sharpening is off
@@ -1429,8 +1434,9 @@ Background replacement works best for isolated macro or microscope subjects agai
 
 1. Open the result in the retouch workspace and click **Auto background…**.
 2. Under **Background source**, choose a frame selection mode:
-   - **Automatic** (recommended) uses the soft background, unless the stack
-     recorded much of the background in focus. Then it uses the sharp one.
+   - **Automatic** (recommended) uses the soft background. It uses the sharp one
+     if the stack recorded much of the background in focus, or if the subject
+     continues into the background past the last sharp frame.
    - **Soft background** uses the frame where the background is blurriest.
    - **Sharp background** uses the frame focused farthest away.
 3. Under **Subject edges**, leave **Clean edge halos** on to remove halos along the subject's edges. It
@@ -2316,7 +2322,7 @@ an input or another output. Batch, grouped and dry-run modes reject this option.
 | `--auto-defect-repair` | Repair persistent isolated hot and dead pixels before alignment in ungrouped stacks. Off by default. |
 | `--base-frame` | Optional post-fusion step: match the output's low frequencies to the `last`/`first` frame (`none` default) |
 | `--sort` | Frame order for `openfocus_a/b/c`: `asc` (default, file order), `desc` (reverse a far-to-near sweep), `off` |
-| `--frame-order` | Folder input: `auto` (default) orders frames near to far by EXIF focus steps when every frame has them (OM SYSTEM focus bracketing starts mid-depth), otherwise by name; `name` always sorts by filename. Explicit file lists keep their order |
+| `--frame-order` | Folder input: `auto` (default) orders frames near to far by EXIF focus steps when every frame has them and they show which end is near (OM SYSTEM focus bracketing starts mid-depth), otherwise by name; `name` always sorts by filename. Explicit file lists keep their order, with a warning when it does not follow the focus steps (`name` turns the warning off). The desktop app, batch processing and the watch folder sort newly opened stacks the same way as `auto` |
 | `--sharpen-output` | Enable sharpening of the fused output (off by default) |
 | `--sharpen-strength PERCENT` | Set integer strength from 0 to 200 (default 100). Applies with `--sharpen-output`; 0 leaves the result unchanged. |
 | `--defect-mask-path MASK` | Sensor-coordinate defect mask repaired before registration |

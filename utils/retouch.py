@@ -26,6 +26,7 @@ from core.render_context import RenderContext, SourceFrame
 from core.source_frames import ProcessedFrame, SourceFrame as LazySourceFrame, resolve_frame
 from utils.image_utils import _as_bgr
 from utils.logging_setup import get_logger
+from utils._retouch_exposure import PhotoGains, stroke_gain
 from utils._retouch_canvas import NATIVE_FALLBACK, try_native_adjust_tones, try_native_brush_mask, try_native_color_similarity_mask, try_native_direct_dab, try_native_masked_blend
 
 _logger = get_logger(__name__)
@@ -445,7 +446,7 @@ def apply_dab(
     history: Optional["TileHistory"] = None, source_valid: Optional[np.ndarray] = None,
     offset: Tuple[int, int] = (0, 0), exposure: Optional[float] = None,
     color_tolerance: int = 0, tolerance_ref: Optional[Tuple[float, ...]] = None,
-    brightness_gain: float = 1.0, source_from_history: bool = False,
+    brightness_gain: float | Tuple[float, ...] = 1.0, source_from_history: bool = False,
     pattern_spec: Optional[dict] = None,
 ) -> Optional[Tuple[int, int, int, int]]:
     """Blend one brush dab from `source` into `target` in place; return dirty rect or None."""
@@ -529,7 +530,7 @@ def apply_dab(
             return tx0, ty0, tx1, ty1
         src = _to_dtype(_as_bgr(raw_src), target.dtype)
         if brightness_gain != 1.0:
-            src *= np.float32(brightness_gain)
+            src *= np.asarray(brightness_gain, np.float32)
             np.clip(src, _F32_ZERO, dmax, out=src)
     else:
         src = _stroke_original_patch(target, history, tx0, ty0, tx1, ty1).astype(np.float32)
@@ -822,7 +823,7 @@ class RetouchDocument:
         self.frame_index = self._first_usable_frame() if frame_index is None else frame_index
         self.tool, self.diameter, self.hardness, self.opacity, self.exposure = "source", 64, 0.4, 1.0, 0.5
         self.color_tolerance = self.brush_brightness = self.source_offset_x = self.source_offset_y = 0
-        self.brush_auto_brightness = False
+        self.brush_auto_brightness, self.photo_gains = False, PhotoGains(context, self.frames)
         self.clone_mode, self.clone_origin = "area", None
         self._source_index_map: Optional[np.ndarray] = None
         self._source_index_map_origin, self._source_index_map_scale = (0, 0), (1.0, 1.0)
@@ -1448,7 +1449,7 @@ class RetouchDocument:
         return tuple(round(float(value) * scale, 4) for value in pixel[:3])
 
     def _estimate_auto_brightness_gain(self, frame_index: int, x: float, y: float,
-                                       offset: Tuple[int, int], diameter: int) -> float:
+                                       offset: Tuple[int, int], diameter: int, photo_gain=1.0) -> float:
         source, valid = self._source_reader(frame_index), self.mask_for(frame_index)
         sh, sw = source.shape[:2]
         r = max(4, min(64, int(diameter) // 2))
@@ -1460,7 +1461,7 @@ class RetouchDocument:
             return 1.0
         tx0, ty0, tx1, ty1, nsx0, nsy0, nsx1, nsy1 = rect
         tgt = self.working[ty0:ty1, tx0:tx1].astype(np.float32)
-        src = _to_dtype(_as_bgr(source[nsy0:nsy1, nsx0:nsx1]), self.working.dtype)
+        src = _to_dtype(_as_bgr(source[nsy0:nsy1, nsx0:nsx1]), self.working.dtype) * np.asarray(photo_gain, np.float32)
         if tgt.ndim == 2 and src.ndim == 3:
             src = cv2.cvtColor(src, cv2.COLOR_BGR2GRAY)
         if tgt.ndim == 3 and tgt.shape[2] >= 3:
@@ -1481,7 +1482,7 @@ class RetouchDocument:
         return 1.0 if (src_med <= floor or tgt_med <= floor) else round(float(np.clip(tgt_med / src_med, 0.5, 2.0)), 4)
 
     def _build_stroke_cache(self, locked: dict) -> dict:
-        color_tolerance, tolerance_ref, brightness_gain = 0, None, 1.0
+        color_tolerance, tolerance_ref, brightness_gain = 0, None, stroke_gain(locked)
         source_from_history, pattern_spec = False, None
         if locked["tool"] == "source":
             frame = self.frames[locked["frame"]]
@@ -1492,7 +1493,6 @@ class RetouchDocument:
             color_tolerance = int(locked.get("color_tolerance", 0))
             if color_tolerance > 0 and "tolerance_ref" in locked:
                 tolerance_ref = tuple(locked["tolerance_ref"])
-            brightness_gain = (1.0 + float(locked.get("brightness", 0)) / 100.0) * float(locked.get("auto_brightness_gain", 1.0))
         elif locked["tool"] == "clone":
             source, valid = self.working, None
             origin, start = locked["clone_origin"], locked["points"][0]
@@ -1555,10 +1555,10 @@ class RetouchDocument:
                 stroke["brightness"] = int(self.brush_brightness)
             if self.source_offset_x != 0 or self.source_offset_y != 0:
                 stroke["source_offset"] = [int(self.source_offset_x), int(self.source_offset_y)]
+            stroke.update(self.photo_gains.stroke_entry(self.frame_index))
             if self.brush_auto_brightness:
-                frame = self.frames[self.frame_index]
                 stroke["auto_brightness_gain"] = self._estimate_auto_brightness_gain(
-                    self.frame_index, x, y, (frame.offset_x + self.source_offset_x, frame.offset_y + self.source_offset_y), self.diameter)
+                    self.frame_index, x, y, (self.active_frame.offset_x + self.source_offset_x, self.active_frame.offset_y + self.source_offset_y), self.diameter, stroke.get("photo_gain", 1.0))
         elif self.tool == "clone":
             assert self.clone_origin is not None
             stroke["clone_mode"] = self.clone_mode

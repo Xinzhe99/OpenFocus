@@ -600,7 +600,8 @@ e mesclar seus pixels.
 1. Abra o resultado na área de retoque e clique em **Fundo automático…**.
 2. Escolha o fundo:
    - **Automático** (recomendado) usa o fundo suave, salvo se a pilha registrou
-     focada grande parte do fundo. Nesse caso usa o nítido.
+     focada grande parte do fundo ou se o assunto continua no fundo além do
+     último quadro nítido. Nesse caso usa o nítido.
    - **Fundo suave** usa o quadro com o fundo mais desfocado.
    - **Fundo nítido** usa o quadro focado mais longe.
 3. Deixe **Limpar halos nas bordas** ligado para remover halos ao longo das
@@ -930,7 +931,7 @@ Por exemplo, adicione `--align openfocus --alignment-report alignment.json` a um
 | `--exposure-match` | Iguala a exposição ao primeiro quadro processado. Ativada por padrão. `--no-exposure-match` a desativa. |
 | `--base-frame` | Etapa opcional pós-fusão: iguala as baixas frequências da saída ao quadro `last`/`first` (`none` padrão) |
 | `--sort` | Ordem de quadros para `openfocus_a/b/c`: `asc` (padrão, ordem de arquivo), `desc` (inverte uma varredura de longe para perto), `off` |
-| `--frame-order` | Pasta de entrada: `auto` (padrão) ordena os quadros de perto para longe pelos passos de foco EXIF quando todos os têm (o bracketing de foco da OM SYSTEM começa no meio da profundidade); senão, por nome; `name` sempre pelo nome do arquivo. Arquivos listados explicitamente mantêm sua ordem |
+| `--frame-order` | Pasta de entrada: `auto` (padrão) ordena os quadros de perto para longe pelos passos de foco EXIF quando todos os têm e dá para saber qual extremo é o próximo (o bracketing de foco da OM SYSTEM começa no meio da profundidade); senão, por nome; `name` sempre pelo nome do arquivo. Arquivos listados explicitamente mantêm sua ordem. O aplicativo, o processamento em lote e a pasta monitorada ordenam as pilhas recém-abertas como `auto`; uma lista de arquivos que não segue os passos de foco mostra um aviso (`name` o desativa). |
 | `--sharpen-output` | Aplica uma máscara de nitidez suave à saída fundida (desativada por padrão) |
 | `--defect-mask-path MASK` | Máscara de defeitos em coordenadas do sensor reparada antes do registro |
 | `--sensor-denoise` | Redução de ruído conservadora do sensor no quadro fundido |

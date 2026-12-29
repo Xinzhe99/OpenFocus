@@ -22,13 +22,14 @@ from core._timeseries_render import (  # noqa: F401
 )
 from core._timeseries_scan import (  # noqa: F401
     ALIGN_MODES, BADGE_POSITIONS, CORNERS, DEFAULT_LABEL_TEXT, DUAL_STREAM_SUFFIXES,
-    HOLD_FRAMES_MAX, KIND_FOLDER, KIND_VIDEO, LAYER_MODES, LAYOUTS, PREVIEW_EDGE,
+    HOLD_FRAMES_MAX, KIND_FOLDER, KIND_VIDEO, LAYER_MODES, LAYOUTS,
+    OUTLIER_MAX_ASPECT_DEVIATION, OUTLIER_MIN_SCALE, PREVIEW_EDGE,
     TIMESTAMP_SOURCES, WIPE_MOTIONS, WIPE_PERIOD_MAX, WIPE_PERIOD_MIN,
     FusedImage, MatchedPair, MatchReport, RawStack, TimeseriesCompareCancelled,
-    VideoReaderPool, common_panel_size, decode_still, fit_panel, match_stacks,
-    probe_pair_dimensions, read_raw_layer, resolve_layer, resolve_timepoint_meta,
-    scaled_size, scan_and_match, scan_fused_folder, scan_raw_folder,
-    still_image_extensions, to_bgr8,
+    VideoReaderPool, common_panel_size, decode_still, filter_size_outliers,
+    fit_panel, match_stacks, probe_pair_dimensions, read_raw_layer, resolve_layer,
+    resolve_timepoint_meta, scaled_size, scan_and_match, scan_fused_folder,
+    scan_raw_folder, still_image_extensions, to_bgr8,
 )
 from utils.logging_setup import get_logger
 

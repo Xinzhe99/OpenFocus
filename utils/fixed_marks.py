@@ -1,0 +1,312 @@
+"""Hot and dead pixels that the camera has already smeared into small soft marks.
+
+Demosaicing, sharpening and JPEG turn one bad photosite into a mark a few pixels
+wide without the hard edge that :mod:`utils.sensor_cleanup` looks for. Such a mark
+keeps its place and sharpness while focus and framing change, which real detail
+does not. Alignment would drag it across the result as a row of dots.
+"""
+from contextlib import ExitStack, contextmanager
+from functools import partial
+import sys
+from threading import Lock
+
+import cv2
+import numpy as np
+
+from utils.sensor_cleanup import _check_cancel, _map_sample_indices, _open_frame_3d, _sensor_channels
+
+_SAMPLES = 9
+_FEWEST = 5                 # photos needed to tell a mark from detail
+_SMALLEST = 64              # shortest picture side
+_BAND = 512
+_REACH = 8                  # half the side of the patch around a mark
+_HALO = 4                   # farthest a mark spreads from its centre
+_FAINT = 5                  # least mean contrast of a candidate, in 8-bit levels
+_HINT = 3.                  # least mean contrast of a candidate over the mean detail around it
+_CLEAR = 10.                # least contrast of a mark
+_STEADY = .4                # share of its usual contrast that a mark shows in most photos
+_ALIKE = .88                # likeness of its shape there to its usual shape
+_ALONE = 2.75               # least contrast over the detail around it
+_FAR_ALONE = 12.            # contrast over it that needs no likeness: lens correction resamples a mark
+_WIDEST = 16                # most pixels above half its contrast
+_STRONG = 12                # contrast of detail that shows whether the picture moves
+_STILL, _STILL_NEAR = .1, .002      # share of it that may stay put, in the picture and near a mark
+_CELL, _NEAR = 16, 13       # size of a cell of that comparison, and cells across
+_BATCH = 1024
+_FILL = 6                   # half the side of the window that fills a site
+
+_GRID = np.mgrid[-_REACH:_REACH + 1, -_REACH:_REACH + 1].reshape(2, -1)
+_APART = np.abs(_GRID).max(axis=0)
+_RING = _APART > _HALO
+_PLANE = np.column_stack((_GRID.T, np.ones(_GRID.shape[1]))).astype(np.float32)
+_LEVEL = (_PLANE @ np.linalg.pinv(_PLANE[_RING])).astype(np.float32)
+
+
+def _high_bytes(pixels):
+    return pixels if pixels.dtype == np.uint8 else np.right_shift(pixels, 8).astype(np.uint8)
+
+
+def _largest(planes):
+    """The largest channel of each pixel."""
+    result = planes[..., 0]
+    for index in range(1, planes.shape[2]):
+        result = cv2.max(result, planes[..., index])
+    return result
+
+
+class _Survey:
+    """Mean contrast of every pixel over the sampled photos, and how much strong detail stays put."""
+
+    def __init__(self, height, width, channels):
+        self.total = np.zeros((height, width, channels), np.int16)
+        self.votes = np.zeros((height, width), np.uint8)
+        self._lock = Lock()
+
+    def add(self, image, should_cancel):
+        height, _width, channels = self.total.shape
+        for top in range(0, height, _BAND):
+            _check_cancel(should_cancel)
+            bottom = min(top + _BAND, height)
+            first = max(0, top - 4)
+            band = np.ascontiguousarray(_high_bytes(image[first:min(height, bottom + 4), :, :channels]))
+            inner = slice(top - first, bottom - first)
+            blurred = cv2.medianBlur(band, 9).reshape(band.shape)[inner]
+            band = band[inner]
+            contrast = cv2.subtract(band, blurred, dtype=cv2.CV_16S).reshape(band.shape)
+            strong = _largest(cv2.absdiff(band, blurred).reshape(band.shape))
+            strong = cv2.threshold(strong, _STRONG - 1, 1, cv2.THRESH_BINARY)[1]
+            with self._lock:
+                for part, new in ((self.total[top:bottom], contrast), (self.votes[top:bottom], strong)):
+                    cv2.add(part, new, dst=part)
+
+    def candidates(self, count, should_cancel):
+        """Small peaks of the mean contrast that stand out from their neighbourhood.
+
+        Only where the picture holds the whole of it: the edge leaves too little to judge by.
+        """
+        height, width = self.votes.shape
+        found = []
+        for top in range(0, height, _BAND):
+            _check_cancel(should_cancel)
+            bottom = min(top + _BAND, height)
+            first = max(0, top - _REACH)
+            mean = _largest(np.abs(self.total[first:min(height, bottom + _REACH)])).astype(np.float32)
+            peak = mean == cv2.dilate(mean, np.ones((5, 5), np.uint8))
+            peak &= (mean >= _FAINT * count) & (mean >= 4 * cv2.blur(mean, (2 * _REACH + 1,) * 2))
+            rows, cols = np.nonzero(peak[top - first:bottom - first, _REACH:width - _REACH])
+            rows, cols = rows + top, cols + _REACH
+            whole = (rows >= _REACH) & (rows < height - _REACH)
+            found.append(np.column_stack((rows[whole], cols[whole])))
+        found = np.concatenate(found)
+        # Most peaks lie in detail that the photos share only in part; the mean already shows them.
+        kept = [np.zeros((0, 2), np.intp)]
+        for start in range(0, len(found), _BATCH):
+            _check_cancel(should_cancel)
+            part = found[start:start + _BATCH]
+            values = np.abs(_patches(self.total, part, self.total.shape[2]))
+            clear = values[..., _APART <= 1].max(axis=2) >= _HINT * np.percentile(values[..., _RING], 95, axis=2)
+            kept.append(part[clear.any(axis=1)])
+        return np.concatenate(kept)
+
+    def still(self, centres, sites, need):
+        """Which centres lie where other strong detail keeps its place too, so that a mark may be real."""
+        votes = self.votes.astype(np.float32)
+        votes.ravel()[sites] = 0
+        kept = np.where(votes >= need, votes, 0)
+        # Without other detail that moves, nothing tells a mark on the sensor from a small spot in the scene.
+        if votes.sum() < need * len(sites) or kept.sum() > _STILL * votes.sum():
+            return np.ones(len(centres), bool)
+        rows, cols = (centres // _CELL).T
+        grid = [cv2.boxFilter(np.add.reduceat(np.add.reduceat(
+            part, np.arange(0, part.shape[0], _CELL), axis=0), np.arange(0, part.shape[1], _CELL), axis=1),
+            -1, (_NEAR, _NEAR), normalize=False, borderType=cv2.BORDER_CONSTANT)[rows, cols] for part in (votes, kept)]
+        return (grid[1] >= 2 * need) & (grid[1] > _STILL_NEAR * grid[0])
+
+
+def _patches(image, centres, channels):
+    """Patches around the centres, less the slope of their surroundings, as (mark, channel, pixel)."""
+    values = image[centres[:, :1] + _GRID[0], centres[:, 1:] + _GRID[1], :channels]
+    if values.dtype == np.uint16:
+        values = values >> 8
+    values = values.astype(np.float32).transpose(0, 2, 1)
+    return values - values[..., _RING] @ _LEVEL.T
+
+
+def _judge(patches, need):
+    """Which marks are sensor defects, and the pixels each covers. ``patches``: (photo, mark, channel, pixel)."""
+    near = _APART <= 2
+    sign = np.where(np.median(patches[..., near].max(axis=3), axis=0)
+                    >= -np.median(patches[..., near].min(axis=3), axis=0), 1, -1)
+    contrast = (patches[..., near] * sign[None, ..., None]).max(axis=3)
+    usual = np.median(contrast, axis=0)
+    marks = np.arange(patches.shape[1])
+    channel = usual.argmax(axis=1)
+    usual, contrast = usual[marks, channel], contrast[:, marks, channel]
+    main = patches[:, marks, channel] * sign[marks, channel][None, :, None]
+    around = np.percentile(np.abs(main[..., _RING]), 95, axis=2)
+    alone = contrast / np.maximum(around, 1)
+    wide = (np.median(main, axis=0) >= .5 * usual[:, None]) & ~_RING
+    shape = np.median(main, axis=0)[:, near]
+    alike = np.einsum('ijk,jk->ij', main[..., near], shape) / np.maximum(
+        np.linalg.norm(main[..., near], axis=2) * np.linalg.norm(shape, axis=1), 1e-3)
+    same = (contrast >= _STEADY * usual) & ((alike >= _ALIKE) | (alone >= _FAR_ALONE))
+    good = ((usual >= _CLEAR) & (same.sum(axis=0) >= need) & (np.median(alone, axis=0) >= _ALONE)
+            & (wide.sum(axis=1) <= _WIDEST))
+    # The dark rim that sharpening leaves belongs to the mark. Two photos are enough:
+    # lens correction can move a mark by a pixel or two within a stack.
+    limit = np.maximum(3, .08 * usual)[None, :, None]
+    cover = (np.abs(patches).max(axis=2) >= np.maximum(limit, 1.5 * around[..., None])).sum(axis=0) >= 2
+    return good, cover & ~_RING
+
+
+def _covered_sites(centres, cover, width):
+    """Pixel indices of the marks: the part joined to each centre, and one pixel around it."""
+    side, sites = 2 * _REACH + 1, []
+    grow = np.ones((3, 3), np.uint8)
+    middle = np.zeros((side, side), np.uint8)
+    middle[_REACH - 1:_REACH + 2, _REACH - 1:_REACH + 2] = 1
+    for (row, col), part in zip(centres, cover.reshape(-1, side, side)):
+        part = part.astype(np.uint8) | middle
+        labels = cv2.connectedComponents(part, connectivity=8)[1]
+        rows, cols = np.nonzero(cv2.dilate((labels == labels[_REACH, _REACH]).view(np.uint8), grow))
+        sites.append((rows + row - _REACH) * width + cols + col - _REACH)
+    return np.unique(np.concatenate(sites)).astype(np.intp)
+
+
+def find_fixed_marks(frames, should_cancel=None):
+    """Sorted pixel indices of small marks that stay in place through the stack, or ``None``."""
+    _check_cancel(should_cancel)
+    if len(frames) < _FEWEST:
+        return None
+    height, width = frames[0].shape[:2]
+    if min(height, width) < _SMALLEST:
+        return None
+    from core.resource_policy import frame_ram_budget, probe_memory, require_memory
+    count = min(len(frames), _SAMPLES)
+    samples = [frames[i * (len(frames) - 1) // (count - 1)] for i in range(count)]
+    if any(frame.shape[:2] != (height, width) for frame in samples):
+        return None
+    channels = min(_sensor_channels(frame) for frame in samples)
+    need = -(-3 * count // 4)
+    survey_bytes = height * width * (2 * channels + 1)
+    require_memory(survey_bytes + 4 * 16 * channels * _BAND * width)
+    survey = _Survey(height, width, channels)
+    held, held_lock = {}, Lock()
+    hold = survey_bytes + sum(frame.nbytes for frame in samples) <= frame_ram_budget(probe_memory())
+
+    @contextmanager
+    def photo(index):
+        """One photo, kept open for the second look where memory allows."""
+        if not hold:
+            with _open_frame_3d(samples[index], should_cancel) as image:
+                yield image
+            return
+        with held_lock:
+            image = held.get(index)
+        if image is None:
+            cm = _open_frame_3d(samples[index], should_cancel)
+            image = cm.__enter__()
+            duplicate = False
+            try:
+                with held_lock:
+                    existing = held.get(index)
+                    if existing is None:
+                        opened.callback(cm.__exit__, None, None, None)
+                        held[index] = image
+                    else:
+                        image = existing
+                        duplicate = True
+            except BaseException:
+                cm.__exit__(*sys.exc_info())
+                raise
+            if duplicate:
+                cm.__exit__(None, None, None)
+        yield image
+
+    def measure(index):
+        with photo(index) as image:
+            survey.add(image, should_cancel)
+
+    def look(index):
+        with photo(index) as image:
+            return _patches(image, centres, channels)
+
+    with ExitStack() as opened:
+        for _done in _map_sample_indices(range(count), samples, measure, should_cancel, 'openfocus-marks'):
+            pass
+        centres = survey.candidates(count, should_cancel)
+        survey.total = None
+        if not len(centres) or len(centres) > height * width // 200:
+            return None
+        require_memory(4 * len(centres) * count * channels * _GRID.shape[1])
+        patches = list(_map_sample_indices(range(count), samples, look, should_cancel, 'openfocus-marks'))
+    held.clear()
+    kept, covers = [], []
+    for start in range(0, len(centres), _BATCH):
+        _check_cancel(should_cancel)
+        good, cover = _judge(np.stack([part[start:start + _BATCH] for part in patches]), need)
+        kept.append(centres[start:start + _BATCH][good])
+        covers.append(cover[good])
+    kept, covers = np.concatenate(kept), np.concatenate(covers)
+    if not len(kept):
+        return None
+    moving = ~survey.still(kept, _covered_sites(kept, covers, width), need)
+    if not moving.any():
+        return None
+    sites = _covered_sites(kept[moving], covers[moving], width)
+    sites.flags.writeable = False
+    return sites
+
+
+def fill_marks(source, output, sites, bad, should_cancel=None):
+    """Replace ``sites`` in ``output`` by the distance-weighted mean of the sound pixels around them."""
+    height, width = source.shape[:2]
+    channels, top = _sensor_channels(source), np.iinfo(source.dtype).max
+    offsets = np.mgrid[-_FILL:_FILL + 1, -_FILL:_FILL + 1].reshape(2, -1)
+    weights = (1 / np.maximum(1, (offsets ** 2).sum(axis=0)) ** 2).astype(np.float32)
+    for start in range(0, sites.size, _BATCH):
+        _check_cancel(should_cancel)
+        rows, cols = np.divmod(sites[start:start + _BATCH], width)
+        y, x = rows[:, None] + offsets[0], cols[:, None] + offsets[1]
+        inside = (y >= 0) & (y < height) & (x >= 0) & (x < width)
+        np.clip(y, 0, height - 1, out=y)
+        np.clip(x, 0, width - 1, out=x)
+        share = weights * (inside & (bad[y, x] == 0))
+        total = share.sum(axis=1)
+        known = total > 0
+        mean = np.einsum('ij,ijk->ik', share[known], source[y[known], x[known], :channels].astype(np.float32))
+        output[rows[known], cols[known], :channels] = np.clip(np.rint(mean / total[known, None]), 0, top)
+
+
+def _repair_and_fill(image, *, repair, marks, bad, should_cancel):
+    result = image.copy() if repair is None else repair(image)
+    flat = image.ndim == 2
+    fill_marks(image[..., None] if flat else image, result[..., None] if flat else result, marks, bad, should_cancel)
+    return result
+
+
+def add_marks(repair, marks, sites, pixels, shape, should_cancel=None):
+    """Extend a repair of single sites by the marks.
+
+    ``sites`` or ``pixels`` holds what ``repair`` already covers. Returns the new
+    repair, the same two with the marks added, the site count and working memory.
+    """
+    from core.resource_policy import require_memory
+    require_memory(shape[0] * shape[1])
+    bad = np.zeros(shape, np.uint8) if pixels is None else (pixels != 0).astype(np.uint8)
+    if sites is not None:
+        bad.ravel()[sites] = 1
+    bad.ravel()[marks] = 1
+    bad.flags.writeable = False
+    if pixels is None:
+        sites = marks if sites is None else np.union1d(sites, marks)
+    else:
+        pixels = bad
+    joined = partial(_repair_and_fill, repair=repair, marks=marks, bad=bad, should_cancel=should_cancel)
+    return joined, sites, pixels, int(np.count_nonzero(bad)), _BATCH * (2 * _FILL + 1) ** 2 * 64
+
+
+def is_sensor_repair(processor):
+    """True for the per-photo step of the automatic defect repair, which changes values but moves nothing."""
+    from utils.sensor_cleanup import _repair_persistent_sites
+    return isinstance(processor, partial) and processor.func in (_repair_persistent_sites, _repair_and_fill)

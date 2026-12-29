@@ -14,6 +14,7 @@ from utils.logging_setup import get_logger
 from utils.sorting import natural_sort_key
 
 _log = get_logger(__name__)
+_FOCUS_ORDER_NAMES = 20
 
 
 def _stack_frame_count(paths, native_raw):
@@ -124,6 +125,19 @@ def _folder_stack_paths(folder: str, loader, args, paths=None) -> List[str]:
     return paths
 
 
+def _warn_focus_order(args, paths) -> None:
+    """Warn on stderr when explicitly listed files follow neither focus direction."""
+    if getattr(args, "frame_order", "auto") != "auto":
+        return
+    from core.focus_order import misplaced_focus_order
+    if (ordered := misplaced_focus_order(paths)) is None:
+        return
+    from core.cli_i18n import text
+    names = [os.path.basename(path) for path in ordered]
+    shown = ", ".join(names[:_FOCUS_ORDER_NAMES]) + (", …" if len(names) > _FOCUS_ORDER_NAMES else "")
+    facade()._say(text("focus_order_warning", getattr(args, "language", "en"), order=shown), file=sys.stderr)
+
+
 def _filter_stack_paths(paths, reference):
     from utils.path_identity import same_path
     return [path for path in paths if not same_path(path, reference)]
@@ -198,6 +212,8 @@ def _resolve_stack(args, video_temp_root: str) -> Tuple[str, List[str]]:
             raise FileNotFoundError(Message("missing_input", path=entry))
     for ref in (args.dust_map, getattr(args, "defect_mask_path", None)):
         paths = _filter_stack_paths(paths, ref)
+    if all(os.path.isfile(entry) and not loader.is_video_file(entry) for entry in args.input):
+        _warn_focus_order(args, paths)
     _validate_sensor_sources(paths, args)
 
     total_frames = _stack_frame_count(paths, getattr(args, "native_raw", False))

@@ -26,6 +26,7 @@ _ROOT_NAMES = {"windows-x64": "OpenFocus", "macos-arm64": "OpenFocus.app",
 
 def _inventory(root):
     entries = {}
+    root_resolved = Path(root).resolve(strict=True)
 
     def visit(directory, parents=()):
         with os.scandir(directory) as children:
@@ -40,7 +41,14 @@ def _inventory(root):
                 entry = {"path": relative, "mode": info.st_mode & 0o777}
                 entries[relative] = entry
                 if stat.S_ISLNK(info.st_mode):
-                    entry.update(type="link", target=os.readlink(child.path))
+                    target = os.readlink(child.path)
+                    try:
+                        resolved = Path(child.path).resolve(strict=True)
+                    except OSError as exc:
+                        raise ValueError(f"Dangling bundle symlink: {relative} -> {target}") from exc
+                    if not resolved.is_relative_to(root_resolved):
+                        raise ValueError(f"Escaping bundle symlink: {relative} -> {target}")
+                    entry.update(type="link", target=target)
                 elif stat.S_ISDIR(info.st_mode) and not delta._reparse(info):
                     entry["type"] = "dir"
                     visit(child.path, parts)

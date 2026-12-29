@@ -571,9 +571,9 @@ class SourceManager(QObject):
         loader = getattr(self.window, "image_loader", None) if worker is not None and not getattr(worker, "video", None) else None
         failed = int(getattr(loader, "failed_count", 0) or 0)
         skipped = int(getattr(loader, "skipped_derived_count", 0) or 0)
-        if not (skipped_drop_items or duplicate_sources or failed or skipped):
+        if not ((focus_sorted := getattr(worker, "focus_sorted", False)) or skipped_drop_items or duplicate_sources or failed or skipped):
             return
-        notices = []
+        notices = [trans.t("msg_load_frames_focus_sorted")] if focus_sorted else []
         if skipped_drop_items:
             notices.append(trans.t("msg_drop_skipped_items").format(count=skipped_drop_items))
         if duplicate_sources:
@@ -701,7 +701,7 @@ class SourceManager(QObject):
                            on_success=None, accept_event=None, prepare_options=None, on_error=None,
                            linear_raw=False, on_finished=None, crash_restore=False, non_interactive: bool = False,
                            skipped_drop_items: int = 0, required_frame_paths=(),
-                           duplicate_sources: int | None = None, demo: bool = False) -> None:
+                           duplicate_sources: int | None = None, demo: bool = False, focus_order: bool = False) -> None:
         """Run the loader on a background thread and apply results on the UI thread."""
         window = self.window
         if getattr(self, "_load_worker", None) is not None:
@@ -767,7 +767,7 @@ class SourceManager(QObject):
                 show_warning_box(window, trans.t("msg_load_failed"), result_error)
             return True
 
-        worker_options = {"demo": True} if demo else {}
+        worker_options = {"demo": True} if demo else {"focus_order": True} if focus_order else {}
         if append and folder:
             worker_options["filter_append_paths"] = partial(self._new_append_paths, existing=self._append_source_paths())
 
@@ -1390,12 +1390,12 @@ class SourceManager(QObject):
             if replay:
                 add_recent_frame_set(self.window, paths, linear_raw=linear_raw)
             else:
-                loaded = set(self.window.image_source_paths)
-                add_recent_frame_set(self.window, (p for p in paths if p in loaded), linear_raw=linear_raw)
+                # In the order they were loaded, which a replay keeps.
+                add_recent_frame_set(self.window, (p for p, _ in groupby(self.window.image_source_paths)), linear_raw=linear_raw)
 
         self._start_load_worker(
             filepaths=paths, scale=scale, append=False, linear_raw=linear_raw,
-            on_success=remember_frames, required_frame_paths=paths if replay else (),
+            on_success=remember_frames, required_frame_paths=paths if replay else (), focus_order=not replay,
         )
 
     def prompt_and_load_video(self) -> None:
@@ -2279,7 +2279,7 @@ class SourceManager(QObject):
             return False
         self._start_load_worker(
             filepaths=paths, scale=scale, append=True, linear_raw=linear_raw,
-            skipped_drop_items=skipped_drop_items, duplicate_sources=duplicate_sources,
+            skipped_drop_items=skipped_drop_items, duplicate_sources=duplicate_sources, focus_order=True,
         )
         return True
 

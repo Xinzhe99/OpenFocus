@@ -270,8 +270,11 @@ def unwrap_jpeg_geometry_chain(frame: Any):
     return unwrap_geometry_chain(frame, unwrap_jpeg_proxy_source)
 
 
-def unwrap_geometry_chain(frame: Any, tail) -> Optional[tuple[Any, tuple[Any, ...]]]:
-    """Unwrap spatial warp/crop/exposure wrappers down to ``tail(current)``."""
+def unwrap_geometry_chain(frame: Any, tail, ignore=None) -> Optional[tuple[Any, tuple[Any, ...]]]:
+    """Unwrap spatial warp/crop/exposure wrappers down to ``tail(current)``.
+
+    A processor for which ``ignore`` is true is left out of the operations.
+    """
     from core import openfocus_alignment as _oa
     from core.registration import PerspectiveWarp
     from core.source_frames import (
@@ -294,7 +297,7 @@ def unwrap_geometry_chain(frame: Any, tail) -> Optional[tuple[Any, tuple[Any, ..
             ops.append(("openfocus_align", proc.keywords, current.shape))
         elif isinstance(proc, partial) and proc.func in (_oa._ORIGINAL_APPLY_TRANSLATION, _oa.apply_translation):
             ops.append(("openfocus_translate", proc.keywords, current.shape))
-        else:
+        elif ignore is None or not ignore(proc):
             return None
         current = current.source
     source = tail(current)
@@ -304,9 +307,9 @@ def unwrap_geometry_chain(frame: Any, tail) -> Optional[tuple[Any, tuple[Any, ..
     return source, tuple(ops)
 
 
-def unwrap_raw_geometry_chain(frame: Any) -> Optional[tuple[Any, tuple[Any, ...]]]:
+def unwrap_raw_geometry_chain(frame: Any, ignore=None) -> Optional[tuple[Any, tuple[Any, ...]]]:
     """Unwrap spatial warp/crop/exposure wrappers down to an unaltered RAW ``SourceFrame``."""
-    return unwrap_geometry_chain(frame, unwrap_raw_proxy_source)
+    return unwrap_geometry_chain(frame, unwrap_raw_proxy_source, ignore)
 
 
 def apply_proxy_geometry_ops(

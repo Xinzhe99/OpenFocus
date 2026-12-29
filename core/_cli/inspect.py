@@ -51,7 +51,7 @@ def build_doctor_parser(*, json_errors: bool = False) -> argparse.ArgumentParser
 
 
 def _inspect_payload(args: argparse.Namespace) -> dict[str, Any]:
-    from core._cli.inputs import _filter_companion_jpegs, _list_folder_images
+    from core._cli.inputs import _filter_companion_jpegs, _list_folder_images, _warn_focus_order
     from core.focus_order import order_by_focus
     from core.frame_storage import assess_scratch, readable_bytes
     from core.image_loader import ImageStackLoader, RAW_FORMATS
@@ -85,6 +85,7 @@ def _inspect_payload(args: argparse.Namespace) -> dict[str, Any]:
         for p in paths:
             if os.path.isdir(p):
                 raise ValueError("Pass one folder, one video, or explicit image files to `openfocus inspect`")
+        _warn_focus_order(args, paths)
 
     if not paths:
         raise ValueError("No supported images found in input")

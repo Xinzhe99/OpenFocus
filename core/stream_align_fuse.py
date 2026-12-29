@@ -22,7 +22,7 @@ from __future__ import annotations
 
 import inspect
 import threading
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import Callable, Optional
 
 import numpy as np
@@ -609,6 +609,10 @@ def stream_align_and_fuse(frames, *, fusion, reg_params, exposure_match=True, th
             return _run_two_pass(existing_plan=outcome.get('plan'))
         raise ingest.error
     plan = outcome['plan']
+    if (handles_exposure or gains) and (details := getattr(fusion, 'fusion_details', None)) is not None:
+        # Measured on the photos before alignment, so a tool cannot measure them again from the aligned ones.
+        used = (ingest.gain(index) for index in range(len(frames)))
+        fusion.fusion_details = replace(details, exposure_gains=tuple(1.0 if gain is None else gain for gain in used))
     crop_box = None
     if reg_params.get('auto_crop', True):
         top, bottom, left, right = _auto_crop_box(plan)

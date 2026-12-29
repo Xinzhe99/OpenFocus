@@ -600,7 +600,8 @@ ricostruire, correggere e fondere i suoi pixel.
 1. Apri il risultato nell'area di ritocco e fai clic su **Sfondo automatico…**.
 2. Scegli lo sfondo:
    - **Automatico** (consigliato) usa lo sfondo morbido, a meno che la pila
-     abbia registrato a fuoco gran parte dello sfondo. In quel caso usa quello
+     abbia registrato a fuoco gran parte dello sfondo o il soggetto prosegua
+     nello sfondo oltre l'ultimo fotogramma nitido. In quel caso usa quello
      nitido.
    - **Sfondo morbido** usa il fotogramma con lo sfondo più sfocato.
    - **Sfondo nitido** usa il fotogramma con il fuoco più lontano.
@@ -933,7 +934,7 @@ Ad esempio, aggiungi `--align openfocus --alignment-report alignment.json` a un 
 | `--exposure-match` | Uniforma l’esposizione al primo fotogramma elaborato. Attivo per impostazione predefinita. `--no-exposure-match` lo disattiva. |
 | `--base-frame` | Passo facoltativo post-fusione: abbina le basse frequenze dell'output al fotogramma `last`/`first` (`none` predefinito) |
 | `--sort` | Ordine fotogrammi per `openfocus_a/b/c`: `asc` (predefinito, ordine file), `desc` (inverte una scansione da lontano a vicino), `off` |
-| `--frame-order` | Cartella in ingresso: `auto` (predefinito) ordina i fotogrammi da vicino a lontano secondo i passi di messa a fuoco EXIF quando tutti li hanno (il bracketing di fuoco OM SYSTEM parte da metà profondità), altrimenti per nome; `name` ordina sempre per nome file. I file elencati esplicitamente mantengono il loro ordine |
+| `--frame-order` | Cartella in ingresso: `auto` (predefinito) ordina i fotogrammi da vicino a lontano secondo i passi di messa a fuoco EXIF quando tutti li hanno e se ne può ricavare il lato vicino (il bracketing di fuoco OM SYSTEM parte da metà profondità), altrimenti per nome; `name` ordina sempre per nome file. I file elencati esplicitamente mantengono il loro ordine. L’app desktop, l’elaborazione in batch e la cartella monitorata ordinano gli stack appena aperti come `auto`; un elenco di file che non segue i passi di messa a fuoco mostra un avviso (`name` lo disattiva). |
 | `--sharpen-output` | Applica una leggera maschera di contrasto all'output fuso (disattivata per impostazione predefinita) |
 | `--defect-mask-path MASK` | Maschera difetti in coordinate sensore riparata prima della registrazione |
 | `--sensor-denoise` | Riduzione prudente del rumore del sensore sull'immagine fusa |
