@@ -171,8 +171,11 @@ inline float interp_curve(const std::array<float, kCurveSize>& curve, float x) {
 
 template <typename T>
 int64_t finalize_row_avx2(const float* accum, const float* weight_sum, T* out,
-                          int64_t width, int64_t channels) {
+                          int64_t width, int64_t channels, bool u8_domain) {
     if constexpr (std::is_same_v<T, uint8_t>) {
+        if (u8_domain) {
+            return finalize_row_u8_domain_avx2(accum, weight_sum, out, width, channels);
+        }
         return finalize_row_u8_avx2(accum, weight_sum, out, width, channels);
     } else {
         return finalize_row_f32_avx2(accum, weight_sum, out, width, channels);
@@ -334,15 +337,15 @@ void fuse_rows(const T* src, int64_t channels, float scale, const uint16_t* opac
 template <typename T>
 void finalize_rows(const float* accum, const float* weight_sum, T* out, int64_t channels,
                    int64_t height, int64_t width, int num_threads, bool u8_domain) {
-    const bool use_avx2 = openfocus::simd::use_avx2() && width >= 8 && (channels == 1 || channels == 3)
-            && !(std::is_same_v<T, uint8_t> && u8_domain);
+    const bool use_avx2 = openfocus::simd::use_avx2() && width >= 8
+            && (channels == 1 || channels == 3);
     parallel_bands(height, kRowBand, num_threads, [&](int64_t y0, int64_t y1) {
         for (int64_t y = y0; y < y1; ++y) {
             const int64_t row_p = y * width;
             int64_t x = 0;
             if (use_avx2) {
                 x = finalize_row_avx2(accum + row_p * channels, weight_sum + row_p,
-                                      out + row_p * channels, width, channels);
+                                      out + row_p * channels, width, channels, u8_domain);
             }
             for (; x < width; ++x) {
                 const int64_t p = row_p + x;
