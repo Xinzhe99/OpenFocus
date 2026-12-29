@@ -78,7 +78,7 @@ void scan_tile_typed(const T* tile, int64_t th, int64_t tw,
                         const int diff = center - median[ch];
                         bool hot = diff >= 32;
                         bool cold = diff <= -32;
-                        if constexpr (is_u16) {
+                        if constexpr (std::is_same_v<T, uint16_t>) {
                             int max_nbr = 0;
                             int min_nbr = ceiling;
                             for (int k = 0; k < 8; ++k) {
@@ -210,7 +210,7 @@ void eval_sites_typed(const T* image, int64_t h, int64_t w,
                     hot = hot_count >= 25;
                     cold = cold_count >= 25;
                 }
-                if (!use_median7 || is_u16) {
+                if (!use_median7 || std::is_same_v<T, uint16_t>) {
                     int max_nbr = 0;
                     int min_nbr = ceiling;
                     for (int k = 0; k < 8; ++k) {
@@ -226,7 +226,7 @@ void eval_sites_typed(const T* image, int64_t h, int64_t w,
                     const int center = static_cast<int>(image[center_offset + ch]);
                     hot = hot || (center - max_nbr) >= threshold;
                     cold = cold || (min_nbr - center) >= threshold;
-                    if constexpr (is_u16) {
+                    if constexpr (std::is_same_v<T, uint16_t>) {
                         if (high_byte_diff && !use_median7) {
                             hot = hot || ((center >> 8) - (max_nbr >> 8)) >= 32;
                             cold = cold || ((min_nbr >> 8) - (center >> 8)) >= 32;
