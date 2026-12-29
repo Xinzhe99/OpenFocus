@@ -636,7 +636,8 @@ seine Pixel rekonstruiert, angepasst und überblendet werden.
    **Automatischer Hintergrund…**.
 2. Wählen Sie den Hintergrund:
    - **Automatisch** (empfohlen) nimmt den weichen Hintergrund, außer der Stack
-     hat einen Großteil des Hintergrunds scharf aufgenommen. Dann nimmt es den
+     hat einen Großteil des Hintergrunds scharf aufgenommen oder das Motiv setzt
+     sich hinter dem letzten scharfen Bild im Hintergrund fort. Dann nimmt es den
      scharfen.
    - **Weicher Hintergrund** nimmt das Bild mit dem unschärfsten Hintergrund.
    - **Scharfer Hintergrund** nimmt das Bild mit dem fernsten Fokus.

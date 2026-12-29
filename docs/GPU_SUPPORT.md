@@ -80,8 +80,10 @@ missing extension or an ABI other than 2 sends every native stage to its NumPy
 or OpenCV path, and the native Lanczos4 warp runs only on AVX2 hosts after a
 byte-exact self-check against OpenCV. The exact Lanczos4 OpenCL warp proves
 itself on a small sample before its first use and keeps its workspace under
-64 MiB; GPU area resize for ECC and homography runs on Windows with the
-audited OpenCV builds, and other platforms resize on CPU. Neural inference
+64 MiB. The warp inside GPU fusion also has a build that rounds like
+OpenCV's ARM wheels; it needs hardware `fma` for FP32 and FP64, and is used when
+only that build passes the check. GPU area resize for ECC and homography runs on
+Windows with the audited OpenCV builds, and other platforms resize on CPU. Neural inference
 tries an installed native engine pack first, then compatible ONNX Runtime
 providers — CUDA, ROCm, DirectML, OpenVINO and CoreML, each proven by a probe
 session — then CPU; StackMFF V4 fuses directly inside the CUDA worker only

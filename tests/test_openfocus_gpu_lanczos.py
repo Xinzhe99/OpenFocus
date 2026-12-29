@@ -8,8 +8,9 @@ import pytest
 from core._lanczos_warp import weight_table
 from core._perspective_gpu import _CHECK_MATRICES
 from core.openfocus_alignment import AlignmentTransform, SourceFingerprint
+from fusion_methods import _openfocus_gpu_lanczos as gpu_lanczos
 from fusion_methods._openfocus_gpu import _device, _get_or_build_merge_program
-from fusion_methods._openfocus_gpu_base import _enqueue_kernel
+from fusion_methods._openfocus_gpu_base import GpuError, _enqueue_kernel
 from fusion_methods._openfocus_gpu_lanczos import (
     _rounding_edges, lanczos_program, lanczos_weight_buffers, run_lanczos_ingest,
     supports_exact_lanczos, try_lanczos_merge,
@@ -33,6 +34,63 @@ def test_requires_fp64_and_round_to_nearest():
     assert not supports_exact_lanczos(device)
     device.extensions, device.double_fp_config = 'cl_khr_fp64', 0
     assert not supports_exact_lanczos(device)
+
+
+@pytest.mark.parametrize('matching, single_fma, double_fma, built', [
+    ('plain', 1, 1, ['plain']),
+    ('fused', 1, 1, ['plain', 'fused']),
+    ('fused', 0, 1, ['plain']),
+    ('fused', 1, 0, ['plain']),
+    ('fused', None, None, ['plain']),
+    ('broken', 1, 1, ['plain', 'fused'] * 2),
+    (None, 1, 1, ['plain', 'fused']),
+])
+def test_program_takes_the_rounding_that_matches_opencv(monkeypatch, matching, single_fma, double_fma, built):
+    entry, builds = gpu_lanczos._Resources(None, (None, None)), []
+    device = SimpleNamespace(single_fp_config=single_fma, double_fp_config=double_fma)
+    cl = SimpleNamespace(Kernel=lambda program, name: (program, name), CommandQueue=lambda *_a, **_k: None,
+                         device_fp_config=SimpleNamespace(FMA=1))
+
+    def build(*_args, options=None):
+        builds.append('fused' if options == gpu_lanczos._FUSED_OPTIONS else 'plain')
+        if matching == 'broken' and builds[-1] == 'fused':
+            raise RuntimeError('build failed')
+        return builds[-1]
+
+    def check(_cl, _queue, program, *_weights):
+        if program != matching:
+            raise gpu_lanczos._MismatchError('differed from OpenCV')
+
+    monkeypatch.setattr(gpu_lanczos, '_resources', lambda *_a: entry)
+    monkeypatch.setattr(gpu_lanczos, 'supports_exact_lanczos', lambda _device: True)
+    monkeypatch.setattr(gpu_lanczos, '_build_cached_program', build)
+    monkeypatch.setattr(gpu_lanczos, '_self_check', check)
+    if matching in ('plain', 'fused') and matching == built[-1]:
+        assert not gpu_lanczos._program(cl, device, None, False).verified  # built, but not checked yet
+    for _ in range(2):  # a match or mismatch is worked out once, a failed build is retried
+        if matching == built[-1]:
+            assert gpu_lanczos._program(cl, device, None, True).verified
+            kernels = [*entry.kernels, *entry.gray_kernels, *entry.identity_gray_kernels,
+                       *sum(entry.merge_kernels, ()), *sum(entry.identity_merge_kernels, ())]
+            assert entry.program == matching and {program for program, _name in kernels} == {matching}
+            assert len({name for _program, name in kernels}) == 14
+            assert [[name for _program, name in row] for row in entry.merge_kernels] == [
+                [f'k_opencl_merge_lanczos4_{tag}_{depth}' for depth in ('u16', 'i64')] for tag in ('u8', 'u16')]
+        else:
+            with pytest.raises(GpuError, match='differed from OpenCV'):
+                gpu_lanczos._program(cl, device, None, True)
+            assert entry.program is None and not entry.verified
+    assert builds == built
+
+
+def test_the_two_roundings_are_cached_apart(monkeypatch, tmp_path):
+    from fusion_methods import _openfocus_gpu_base as base
+
+    monkeypatch.setattr(base, '_opencl_cache_dir', lambda: tmp_path)
+    device = SimpleNamespace(name='GPU', vendor='vendor', version='OpenCL 3.0', driver_version='1',
+                             platform=SimpleNamespace(name='platform', version='1'))
+    paths = [base._program_cache_path(device, gpu_lanczos._SOURCE, options) for options in ([], gpu_lanczos._FUSED_OPTIONS)]
+    assert None not in paths and paths[0] != paths[1]
 
 
 @pytest.fixture(scope='module')
@@ -111,6 +169,32 @@ def test_lanczos_matches_inverse_warp(chain, dtype, channels, shape):
         np.testing.assert_array_equal(diff[~_rounding_edges(matrix, *shape)], 0, err_msg=str(matrix))
         worst = max(worst, float(diff.max()))
     print(f'{dtype.__name__} {shape} C{channels} max error {worst:g}')
+
+
+@pytest.mark.parametrize('dtype', [np.uint8, np.uint16])
+@pytest.mark.parametrize('channels', [1, 3])
+def test_both_roundings_build_and_agree_away_from_phase_ties(chain, dtype, channels):
+    if not gpu_lanczos._has_fast_fma(chain.cl, chain.device):
+        pytest.skip('the GPU has no hardware fma')
+    shape, index, cl = (96, 128), np.dtype(dtype).itemsize - 1, chain.cl
+    image = _image(dtype, channels, *shape).reshape(*shape, channels)
+    weights = lanczos_weight_buffers(cl, chain.ctx, chain.device)[index]
+    kernels = [cl.Kernel(gpu_lanczos._build_cached_program(cl, chain.device, chain.ctx, gpu_lanczos._SOURCE,
+                                                           options=options), f'k_opencl_ingest_lanczos4_u{8 << index}')
+               for options in (None, gpu_lanczos._FUSED_OPTIONS)]
+    source = cl.Buffer(chain.ctx, cl.mem_flags.READ_ONLY | cl.mem_flags.COPY_HOST_PTR, hostbuf=image)
+    result = np.empty(image.shape, np.float32)
+    target = cl.Buffer(chain.ctx, cl.mem_flags.WRITE_ONLY, result.nbytes)
+    for matrix in _CHECK_MATRICES:
+        for replicate in (False, True):
+            results = []
+            for kernel in kernels:
+                gpu_lanczos._enqueue(kernel, chain.q, source, target, matrix, weights, np.ones(4, np.float32),
+                                     image.shape, shape, np.iinfo(dtype).max, replicate)
+                cl.enqueue_copy(chain.q, result, target)
+                results.append(result.copy())
+            difference = np.abs(results[0] - results[1])[~_rounding_edges(matrix, *shape)]
+            assert difference.max() <= index  # integer taps have nothing to round
 
 
 @pytest.mark.parametrize('dtype', [np.uint8, np.uint16])

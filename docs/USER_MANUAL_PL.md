@@ -616,7 +616,8 @@ i mieszać jego piksele.
 1. Otwórz wynik w obszarze retuszu i kliknij **Automatyczne tło…**.
 2. Wybierz tło:
    - **Automatycznie** (zalecane) używa miękkiego tła, chyba że stack
-     zarejestrował ostro dużą część tła. Wtedy używa ostrego.
+     zarejestrował ostro dużą część tła lub obiekt ciągnie się w głąb tła poza
+     ostatnią ostrą klatką. Wtedy używa ostrego.
    - **Miękkie tło** używa klatki z najbardziej rozmytym tłem.
    - **Ostre tło** używa klatki z najdalszym ogniskowaniem.
 3. Zostaw włączone **Usuń aureole na krawędziach**, aby usunąć aureole wzdłuż
