@@ -755,6 +755,24 @@ def test_render_mosaic_masked_sampling_matches_python_fallback(monkeypatch):
     np.testing.assert_array_equal(native, fallback)
 
 
+def test_native_separable_bilinear_sampler_matches_cv2_remap():
+    from core import _native
+    mod = _native.load_native()
+    if mod is None or not hasattr(mod, 'of_mosaic_sample_separable_bilinear'):
+        pytest.skip('Native separable bilinear sampler kernel not built')
+    rng = np.random.default_rng(423)
+    src = rng.random((19, 23), dtype=np.float32)
+    mx = np.array([-0.5, -0.25, 0.0, 0.5, 4.25, 22.0, 22.5, 22.75, 23.0, 23.25], np.float32)
+    my = np.array([-0.5, -0.25, 0.0, 0.5, 7.75, 18.0, 18.5, 19.0, 19.25], np.float32)
+    expected = cv2.remap(
+        src, np.broadcast_to(mx[None, :], (my.size, mx.size)).astype(np.float32),
+        np.broadcast_to(my[:, None], (my.size, mx.size)).astype(np.float32),
+        cv2.INTER_LINEAR, borderMode=cv2.BORDER_CONSTANT)
+    actual = np.empty((my.size, mx.size), np.float32)
+    assert mod.of_mosaic_sample_separable_bilinear(src, mx, my, actual) == 0
+    np.testing.assert_allclose(actual, expected, atol=1e-5)
+
+
 def test_icc_exif_mixed_profiles_and_disk_region_lease(tmp_path):
     source = _texture(32, 48)
     profile = srgb_icc_profile()

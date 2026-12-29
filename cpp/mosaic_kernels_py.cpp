@@ -311,6 +311,42 @@ int32_t of_mosaic_masked_sample_py(
     );
 }
 
+int32_t of_mosaic_sample_separable_bilinear_py(
+    ConstCpuArray src,
+    ConstCpuArray mx,
+    ConstCpuArray my,
+    AnyCpuArray dst,
+    int num_threads
+) {
+    if (src.ndim() != 2 || src.dtype() != nb::dtype<float>() || !is_c_contiguous(src)) {
+        throw std::invalid_argument("src must be a C-contiguous 2-D float32 array");
+    }
+    const int64_t sh = static_cast<int64_t>(src.shape(0));
+    const int64_t sw = static_cast<int64_t>(src.shape(1));
+    if (sh <= 0 || sw <= 0) {
+        throw std::invalid_argument("src dimensions must be positive");
+    }
+    if (mx.ndim() != 1 || mx.dtype() != nb::dtype<float>() || !is_c_contiguous(mx) ||
+        my.ndim() != 1 || my.dtype() != nb::dtype<float>() || !is_c_contiguous(my)) {
+        throw std::invalid_argument("mx and my must be C-contiguous 1-D float32 arrays");
+    }
+    const int64_t out_w = static_cast<int64_t>(mx.shape(0));
+    const int64_t out_h = static_cast<int64_t>(my.shape(0));
+    require_2d<float>(dst, out_h, out_w, "dst");
+
+    const int32_t sh32 = checked_dim(sh, "src height");
+    const int32_t sw32 = checked_dim(sw, "src width");
+    const int32_t out_h32 = checked_dim(out_h, "output height");
+    const int32_t out_w32 = checked_dim(out_w, "output width");
+    nb::gil_scoped_release release;
+    return of_mosaic_sample_separable_bilinear(
+        static_cast<const float*>(src.data()), sh32, sw32,
+        static_cast<const float*>(mx.data()), static_cast<const float*>(my.data()),
+        static_cast<float*>(dst.data()), out_h32, out_w32,
+        num_threads > 0 ? num_threads : 0
+    );
+}
+
 }  // namespace
 
 void register_mosaic_kernels(nb::module_& m) {
@@ -357,6 +393,15 @@ void register_mosaic_kernels(nb::module_& m) {
         nb::arg("valid"),
         nb::arg("colors"),
         nb::arg("opacity"),
+        nb::arg("num_threads") = 0
+    );
+    m.def(
+        "of_mosaic_sample_separable_bilinear",
+        &of_mosaic_sample_separable_bilinear_py,
+        nb::arg("src"),
+        nb::arg("mx"),
+        nb::arg("my"),
+        nb::arg("dst"),
         nb::arg("num_threads") = 0
     );
 }
