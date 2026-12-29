@@ -1323,3 +1323,25 @@ def test_html_export_streams_to_staging_with_budgeted_workers(tmp_path, monkeypa
     assert [entry['label'] for entry in payload['frames']] == labels
     assert payload['fused']['src'] == uri
     assert html_text.count('</script>') == 1
+
+
+def test_heightfield_native_zbuf_scatter_and_hole_fill_bit_exact(monkeypatch):
+    """Native C++17 Z-buffer scatter and hole-fill must match the pure-NumPy path bit-for-bit."""
+    from core import _native, stereo_3d_export as s3d
+
+    native = _native.load_native()
+    if native is None:
+        pytest.skip("native extension unavailable")
+    height, texture = _synthetic_surface(160, 200)
+    prep = s3d.PreparedHeightfield(height, mesh_step=120)
+    for fast_fill in (False, True):
+        for yaw, pitch in ((-35.0, 45.0), (20.0, 30.0), (60.0, 55.0)):
+            cpp = s3d.render_heightfield(
+                height, texture, 480, 360, yaw=yaw, pitch=pitch, prepared=prep, fast_fill=fast_fill,
+            )
+            with monkeypatch.context() as mp:
+                mp.setattr(_native, "load_native", lambda: None)
+                ref = s3d.render_heightfield(
+                    height, texture, 480, 360, yaw=yaw, pitch=pitch, prepared=prep, fast_fill=fast_fill,
+                )
+            np.testing.assert_array_equal(cpp, ref)

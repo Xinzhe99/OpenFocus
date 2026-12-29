@@ -258,4 +258,137 @@ int32_t of_heightfield_normals(const float* z, float* nx, float* ny, float* nz,
     return 0;
 }
 
+int32_t of_heightfield_scatter_zbuf(const int32_t* px, const int32_t* py,
+                                    const float* depth, const uint8_t* valid,
+                                    int64_t n, int32_t x0, int32_t y0, int32_t rw,
+                                    int32_t rh, float dmin, float dmax,
+                                    uint64_t* zbuf_roi) {
+    if (n < 0 || rw < 0 || rh < 0) {
+        return -1;
+    }
+    if (rw == 0 || rh == 0) {
+        return 0;
+    }
+    if (zbuf_roi == nullptr) {
+        return -1;
+    }
+    if (n > 0 && (px == nullptr || py == nullptr || depth == nullptr || valid == nullptr)) {
+        return -1;
+    }
+    const size_t total = static_cast<size_t>(rw) * static_cast<size_t>(rh);
+    std::fill_n(zbuf_roi, total, uint64_t{0});
+    const bool has_depth_range = dmax > dmin;
+    const float scale = has_depth_range
+        ? static_cast<float>(65534.0 / (static_cast<double>(dmax) - static_cast<double>(dmin)))
+        : 0.0f;
+    for (int64_t idx = 0; idx < n; ++idx) {
+        if (valid[idx] == 0) {
+            continue;
+        }
+        const int64_t cx = static_cast<int64_t>(px[idx]) - static_cast<int64_t>(x0);
+        const int64_t cy = static_cast<int64_t>(py[idx]) - static_cast<int64_t>(y0);
+        if (cx < 0 || cx >= rw || cy < 0 || cy >= rh) {
+            continue;
+        }
+        uint64_t q = 1ULL;
+        if (has_depth_range) {
+            const float scaled = (depth[idx] - dmin) * scale;
+            const float r = std::nearbyint(scaled);
+            q = static_cast<uint64_t>(r < 0.0f ? 0.0f : r) + 1ULL;
+        }
+        const uint64_t key = (q << 32) | static_cast<uint64_t>(idx);
+        const size_t pos = static_cast<size_t>(cy) * static_cast<size_t>(rw) +
+                           static_cast<size_t>(cx);
+        if (key > zbuf_roi[pos]) {
+            zbuf_roi[pos] = key;
+        }
+    }
+    return 0;
+}
+
+int32_t of_zbuf_fill_holes(uint64_t* zbuf_roi, const uint8_t* inside_surface,
+                           int32_t rh, int32_t rw, int32_t max_passes) {
+    if (rh < 0 || rw < 0) {
+        return -1;
+    }
+    if (rh == 0 || rw == 0) {
+        return 0;
+    }
+    if (zbuf_roi == nullptr || inside_surface == nullptr) {
+        return -1;
+    }
+    if (rh < 2 || rw < 2 || max_passes <= 0) {
+        return 0;
+    }
+    const size_t total = static_cast<size_t>(rh) * static_cast<size_t>(rw);
+    size_t holes_remaining = 0;
+    for (size_t i = 0; i < total; ++i) {
+        if (zbuf_roi[i] == 0 && inside_surface[i] != 0) {
+            ++holes_remaining;
+        }
+    }
+    if (holes_remaining == 0) {
+        return 0;
+    }
+    std::vector<uint64_t> nb_h(total);
+    std::vector<uint64_t> nb_v(total);
+    for (int32_t pass = 0; pass < max_passes; ++pass) {
+        // Horizontal 1x3 max into nb_h (separated exactly like the NumPy ops).
+        for (int32_t y = 0; y < rh; ++y) {
+            const uint64_t* zrow = zbuf_roi + static_cast<size_t>(y) * static_cast<size_t>(rw);
+            uint64_t* hrow = nb_h.data() + static_cast<size_t>(y) * static_cast<size_t>(rw);
+            for (int32_t x = 0; x < rw; ++x) {
+                hrow[x] = zrow[x];
+            }
+            for (int32_t x = 1; x < rw; ++x) {
+                if (zrow[x - 1] > hrow[x]) {
+                    hrow[x] = zrow[x - 1];
+                }
+            }
+            for (int32_t x = 0; x < rw - 1; ++x) {
+                if (zrow[x + 1] > hrow[x]) {
+                    hrow[x] = zrow[x + 1];
+                }
+            }
+        }
+        // Vertical 3x1 max into nb_v.
+        std::copy(nb_h.begin(), nb_h.end(), nb_v.begin());
+        for (int32_t y = 1; y < rh; ++y) {
+            const uint64_t* hprev = nb_h.data() + static_cast<size_t>(y - 1) * static_cast<size_t>(rw);
+            uint64_t* vrow = nb_v.data() + static_cast<size_t>(y) * static_cast<size_t>(rw);
+            for (int32_t x = 0; x < rw; ++x) {
+                if (hprev[x] > vrow[x]) {
+                    vrow[x] = hprev[x];
+                }
+            }
+        }
+        for (int32_t y = 0; y < rh - 1; ++y) {
+            const uint64_t* hnext = nb_h.data() + static_cast<size_t>(y + 1) * static_cast<size_t>(rw);
+            uint64_t* vrow = nb_v.data() + static_cast<size_t>(y) * static_cast<size_t>(rw);
+            for (int32_t x = 0; x < rw; ++x) {
+                if (hnext[x] > vrow[x]) {
+                    vrow[x] = hnext[x];
+                }
+            }
+        }
+        size_t filled = 0;
+        for (int32_t y = 0; y < rh; ++y) {
+            uint64_t* zrow = zbuf_roi + static_cast<size_t>(y) * static_cast<size_t>(rw);
+            const uint8_t* irow = inside_surface + static_cast<size_t>(y) * static_cast<size_t>(rw);
+            const uint64_t* vrow = nb_v.data() + static_cast<size_t>(y) * static_cast<size_t>(rw);
+            for (int32_t x = 0; x < rw; ++x) {
+                if (zrow[x] == 0 && irow[x] != 0 && vrow[x] != 0) {
+                    zrow[x] = vrow[x];
+                    ++filled;
+                    --holes_remaining;
+                }
+            }
+        }
+        if (filled == 0 || holes_remaining == 0) {
+            break;
+        }
+    }
+    return 0;
+}
+
 }  // namespace openfocus
