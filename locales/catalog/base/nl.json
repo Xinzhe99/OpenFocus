@@ -806,7 +806,7 @@
   "chk_exposure_match_rgb": "RGB-balans tussen frames",
   "chk_exposure_match_rgb_hint": "Stemt de rode, groene en blauwe kanalen van kleurenframes afzonderlijk af op de belichtingsreferentie. Werkt als belichtingsafstemming is ingeschakeld. Standaard uit.",
   "chk_auto_defect_repair": "Automatische reparatie van defecte pixels",
-  "chk_auto_defect_repair_hint": "Vindt geïsoleerde hete of dode pixels die op dezelfde coördinaten in de bronstapel terugkeren en herstelt ze vóór het uitlijnen. Er is geen kalibratiebeeld nodig.",
+  "chk_auto_defect_repair_hint": "Vindt geïsoleerde hete of dode pixels die op dezelfde coördinaten in de bronstapel terugkeren en herstelt ze vóór het uitlijnen. Bij vijf of meer beelden vindt het ook de kleine zachte vlekjes die de JPEG-verwerking van de camera ervan maakt. Een kleine echte stip op een glad vlak kan voor zo’n vlekje worden aangezien. Er is geen kalibratiebeeld nodig.",
   "chk_reverse_order": "Stapelvolgorde omkeren (ver-naar-dichtbij)",
   "chk_reverse_order_hint": "Voor stapels die van ver naar dichtbij zijn opgenomen: keert de frames om, zodat de OpenFocus A/B/C-basisreferentie, de voorkeur voor het laatste frame en de dieptekaartlabels op het bedoelde uiteinde aansluiten. Anders blijft de bestandsvolgorde behouden.",
   "radio_no_fusion": "Alleen uitlijning (geen fusie)",

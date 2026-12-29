@@ -241,6 +241,41 @@ def test_sampled_photos_are_decoded_once_where_memory_allows(budget, reads, monk
     assert [counts[id(photo)] for photo in photos] == [reads] * len(photos)
 
 
+@pytest.mark.parametrize('kind', ['uint8', 'uint16', 'gray'])
+def test_many_candidates_are_judged_in_parts_where_memory_is_short(kind, monkeypatch):
+    """Rich detail gives very many candidates; the photos are read more often instead of failing."""
+    from core import resource_policy
+    photos = [p.astype(np.uint16) * 257 if kind == 'uint16' else p[..., 1].copy() if kind == 'gray' else p for p in _stack()]
+    expected, asked, judged, judge = find_fixed_marks(photos), [], [], fixed_marks._judge
+    assert all(_covers(expected, spot) for spot in SPOTS)
+    monkeypatch.setattr(fixed_marks, '_BATCH', 2)
+    monkeypatch.setattr(fixed_marks, '_FEW', 2)
+    monkeypatch.setattr(fixed_marks, '_PART', 5)
+    monkeypatch.setattr(fixed_marks, '_judge', lambda patches, need: judged.append(patches.shape[1]) or judge(patches, need))
+    monkeypatch.setattr(resource_policy, 'frame_ram_budget', lambda _snapshot: 0)
+    monkeypatch.setattr(resource_policy, 'require_memory', lambda size, *_a, **_k: asked.append(size))
+    assert np.array_equal(find_fixed_marks(photos), expected)
+    channels = 1 if kind == 'gray' else 3
+    assert judged[:3] == [2, 2, 1] and len(asked) > 2
+    assert max(asked[1:]) == 9 * 17 ** 2 * (5 * channels + 2 * (27 + 4 * channels))
+
+
+def test_judging_stays_within_the_memory_it_asks_for():
+    import tracemalloc
+    for channels in (1, 3):
+        patches = np.random.default_rng(1).integers(0, 255, (9, 256, 17 ** 2, channels)).astype(np.uint8)
+        tracemalloc.start()
+        fixed_marks._judge(patches, 7)
+        peak = tracemalloc.get_traced_memory()[1]
+        tracemalloc.stop()
+        assert peak < 1.1 * 256 * 9 * 17 ** 2 * (27 + 4 * channels)
+
+
+def test_help_shows_the_warning_as_a_tip_of_its_own(qapp):
+    from ui.context_help import _topic_title_and_diagram
+    assert len(_topic_title_and_diagram('opt_auto_defect_repair', None)[3]) == 3
+
+
 def test_a_spot_in_photos_that_show_nothing_else_is_left_alone():
     """Nothing there tells a mark on the sensor from a small light spot in a scene that keeps still."""
     across = np.float32([.12, .45, 1, .45, .12])

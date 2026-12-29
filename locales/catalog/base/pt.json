@@ -806,7 +806,7 @@
   "chk_exposure_match_rgb": "Balanceamento RGB entre quadros",
   "chk_exposure_match_rgb_hint": "Ajusta separadamente os canais vermelho, verde e azul dos quadros coloridos à referência de exposição. Funciona quando o ajuste de exposição está ativado. Desativado por padrão.",
   "chk_auto_defect_repair": "Correção automática de pixels defeituosos",
-  "chk_auto_defect_repair_hint": "Detecta pixels quentes ou mortos isolados que se repetem nas mesmas coordenadas da pilha de origem e os corrige antes do alinhamento. Não requer uma imagem de calibração.",
+  "chk_auto_defect_repair_hint": "Detecta pixels quentes ou mortos isolados que se repetem nas mesmas coordenadas da pilha de origem e os corrige antes do alinhamento. Em pilhas de cinco ou mais imagens, também encontra as pequenas manchas suaves que o processamento JPEG da câmera faz deles. Um pequeno ponto real em uma área lisa pode ser confundido com uma delas. Não requer uma imagem de calibração.",
   "chk_reverse_order": "Inverter ordem da pilha (varredura de longe para perto)",
   "chk_reverse_order_hint": "Para pilhas varridas de longe para perto: inverte os quadros para que a referência base do OpenFocus A/B/C, o prior do último quadro e os rótulos do mapa de profundidade fiquem ancorados na extremidade pretendida. Caso contrário, mantém-se a ordem do arquivo.",
   "radio_no_fusion": "Somente alinhamento (sem fusão)",
