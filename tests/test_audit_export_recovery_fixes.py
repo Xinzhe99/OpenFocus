@@ -865,7 +865,7 @@ def test_watch_folder_partial_aligned_cleanup_suppresses_oserror(tmp_path, monke
     orig_unlink = os.unlink
 
     def flaky_unlink(path):
-        if str(path).endswith(".png"):
+        if ".openfocus-staging-" not in str(path) and str(path).endswith(".png"):
             calls["unlink"] += 1
             if calls["unlink"] == 1:
                 raise PermissionError("locked file")

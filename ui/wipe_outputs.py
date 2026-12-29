@@ -7,14 +7,14 @@ renders are inserted or rows move. Functions take the main window.
 """
 from __future__ import annotations
 
-import logging
 import os
 
 from PyQt6.QtCore import QSignalBlocker, Qt
 
 from locales import trans
+from utils.logging_setup import get_logger
 
-logger = logging.getLogger(__name__)
+logger = get_logger(__name__)
 
 
 def right_follows(window) -> bool:
