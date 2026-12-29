@@ -96,7 +96,8 @@ bool natural_less(const std::string& a, const std::string& b) noexcept;
 
 // Expands any directory paths in `raw_inputs` to naturally sorted .tif/.tiff regular files
 // (skipping hidden dot-files) while preserving explicit file paths in order.
-std::vector<std::string> expand_tiff_paths(const std::vector<std::string>& raw_inputs);
+std::vector<std::string> expand_tiff_paths(const std::vector<std::string>& raw_inputs,
+                                           size_t max_files = 0);
 
 struct OutputBuffer {
     uint32_t width = 0;
