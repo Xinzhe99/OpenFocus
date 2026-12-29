@@ -92,8 +92,16 @@ inline bool natural_less(const std::string& a, const std::string& b) noexcept {
     return a < b;
 }
 
-inline std::vector<std::string> expand_tiff_paths(const std::vector<std::string>& raw_inputs) {
+inline std::vector<std::string> expand_tiff_paths(const std::vector<std::string>& raw_inputs,
+                                                  size_t max_files) {
     using paths_detail::is_tiff_extension;
+    auto too_many = [&]() {
+        throw std::runtime_error(
+            "input expands to more than " + std::to_string(max_files) + " files");
+    };
+    if (max_files > 0u && raw_inputs.size() > max_files) {
+        too_many();
+    }
     std::vector<std::string> expanded;
     expanded.reserve(raw_inputs.size());
     for (const std::string& arg : raw_inputs) {
@@ -121,6 +129,9 @@ inline std::vector<std::string> expand_tiff_paths(const std::vector<std::string>
                 if (!is_tiff_extension(ep)) {
                     continue;
                 }
+                if (max_files > 0u && expanded.size() + entries.size() >= max_files) {
+                    too_many();
+                }
                 entries.emplace_back(fname, ep.u8string());
             }
             if (entries.empty()) {
@@ -137,6 +148,9 @@ inline std::vector<std::string> expand_tiff_paths(const std::vector<std::string>
                 expanded.push_back(std::move(item.second));
             }
         } else {
+            if (max_files > 0u && expanded.size() >= max_files) {
+                too_many();
+            }
             expanded.push_back(arg);
         }
     }
