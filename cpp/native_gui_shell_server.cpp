@@ -298,11 +298,11 @@ public:
     }
 
     ULONG STDMETHODCALLTYPE AddRef() override {
-        return static_cast<ULONG>(++m_references);
+        return static_cast<ULONG>(InterlockedIncrement(&m_references));
     }
 
     ULONG STDMETHODCALLTYPE Release() override {
-        const LONG remaining = --m_references;
+        const LONG remaining = InterlockedDecrement(&m_references);
         if (remaining == 0) delete this;
         return static_cast<ULONG>(remaining);
     }
@@ -382,11 +382,11 @@ public:
     }
 
     ULONG STDMETHODCALLTYPE AddRef() override {
-        return static_cast<ULONG>(++m_references);
+        return static_cast<ULONG>(InterlockedIncrement(&m_references));
     }
 
     ULONG STDMETHODCALLTYPE Release() override {
-        const LONG remaining = --m_references;
+        const LONG remaining = InterlockedDecrement(&m_references);
         if (remaining == 0) delete this;
         return static_cast<ULONG>(remaining);
     }
@@ -481,11 +481,11 @@ public:
     }
 
     ULONG STDMETHODCALLTYPE AddRef() override {
-        return static_cast<ULONG>(++m_references);
+        return static_cast<ULONG>(InterlockedIncrement(&m_references));
     }
 
     ULONG STDMETHODCALLTYPE Release() override {
-        const LONG remaining = --m_references;
+        const LONG remaining = InterlockedDecrement(&m_references);
         if (remaining == 0) delete this;
         return static_cast<ULONG>(remaining);
     }

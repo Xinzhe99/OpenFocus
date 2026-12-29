@@ -152,6 +152,8 @@ public:
         layout->addWidget(m_summary);
         m_list = new QListWidget(this);
         m_list->setSelectionMode(QAbstractItemView::SingleSelection);
+        m_list->setToolTip(QStringLiteral(
+            "Stored outputs keep the toned pixels from when they were rendered; overlays and brush apply at display and export."));
         layout->addWidget(m_list, 1);
         auto* actions = new QHBoxLayout();
         m_rename = new QPushButton(QStringLiteral("Rename..."), this);
@@ -184,11 +186,6 @@ public:
         m_splitLabel->setObjectName(QStringLiteral("mutedLabel"));
         form->addRow(QString(), m_splitLabel);
         layout->addWidget(compare);
-        auto* hint = new QLabel(QStringLiteral(
-            "Stored outputs keep the toned pixels from when they were rendered; overlays and brush apply at display and export."), this);
-        hint->setWordWrap(true);
-        hint->setObjectName(QStringLiteral("mutedLabel"));
-        layout->addWidget(hint);
         auto* closeRow = new QHBoxLayout();
         closeRow->addStretch(1);
         auto* closeButton = new QPushButton(QStringLiteral("Close"), this);
