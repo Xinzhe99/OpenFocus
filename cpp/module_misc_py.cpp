@@ -839,6 +839,16 @@ void of_u16_bgr_rev_to_display_u8_py(ConstAnyCpuArray src, AnyCpuArray dst,
 
 namespace openfocus {
 
+float of_stack_motion_score_py(
+    nb::ndarray<const uint8_t, nb::ndim<3>, nb::c_contig, nb::device::cpu> frames
+) {
+    const int32_t count = static_cast<int32_t>(frames.shape(0));
+    const int32_t height = static_cast<int32_t>(frames.shape(1));
+    const int32_t width = static_cast<int32_t>(frames.shape(2));
+    nb::gil_scoped_release release;
+    return openfocus::misc::stack_motion_score(frames.data(), count, height, width);
+}
+
 void register_misc_bindings(nb::module_& m) {
     m.def("background_area4", &background_area4_py, nb::arg("image").noconvert(),
           nb::arg("mask").none().noconvert(), nb::arg("gains").noconvert(),
@@ -940,6 +950,7 @@ void register_misc_bindings(nb::module_& m) {
     m.def("of_apply_lut_bgra_rows", &of_apply_lut_bgra_rows_py);
     m.def("of_exposure_matched_rows", &of_exposure_matched_rows_py);
     m.def("of_u16_bgr_rev_to_display_u8", &of_u16_bgr_rev_to_display_u8_py);
+    m.def("of_stack_motion_score", &of_stack_motion_score_py, nb::arg("frames").noconvert());
 }
 
 }  // namespace openfocus

@@ -1304,4 +1304,124 @@ void maximum_filter_3x3_reflect(const ArrayView& src, const ArrayView& dst, int 
     }
 }
 
+namespace {
+
+void box_blur_5x5_pass(const float* src, float* tmp, float* dst, int32_t h, int32_t w) {
+    // Horizontal 5-tap reflect-clamped average
+    for (int32_t y = 0; y < h; ++y) {
+        const float* srow = src + static_cast<size_t>(y) * static_cast<size_t>(w);
+        float* trow = tmp + static_cast<size_t>(y) * static_cast<size_t>(w);
+        for (int32_t x = 0; x < w; ++x) {
+            float acc = 0.0f;
+            for (int32_t d = -2; d <= 2; ++d) {
+                int32_t xx = x + d;
+                if (xx < 0) xx = 0;
+                else if (xx >= w) xx = w - 1;
+                acc += srow[xx];
+            }
+            trow[x] = acc * 0.2f;
+        }
+    }
+    // Vertical 5-tap reflect-clamped average
+    for (int32_t y = 0; y < h; ++y) {
+        float* drow = dst + static_cast<size_t>(y) * static_cast<size_t>(w);
+        int32_t r0 = y - 2 < 0 ? 0 : y - 2;
+        int32_t r1 = y - 1 < 0 ? 0 : y - 1;
+        int32_t r2 = y;
+        int32_t r3 = y + 1 >= h ? h - 1 : y + 1;
+        int32_t r4 = y + 2 >= h ? h - 1 : y + 2;
+        const float* p0 = tmp + static_cast<size_t>(r0) * static_cast<size_t>(w);
+        const float* p1 = tmp + static_cast<size_t>(r1) * static_cast<size_t>(w);
+        const float* p2 = tmp + static_cast<size_t>(r2) * static_cast<size_t>(w);
+        const float* p3 = tmp + static_cast<size_t>(r3) * static_cast<size_t>(w);
+        const float* p4 = tmp + static_cast<size_t>(r4) * static_cast<size_t>(w);
+        for (int32_t x = 0; x < w; ++x) {
+            drow[x] = (p0[x] + p1[x] + p2[x] + p3[x] + p4[x]) * 0.2f;
+        }
+    }
+}
+
+}  // namespace
+
+float stack_motion_score(const uint8_t* frames, int32_t count, int32_t height, int32_t width) {
+    if (frames == nullptr || count < 2 || height <= 0 || width <= 0) {
+        return 0.0f;
+    }
+    const size_t n = static_cast<size_t>(height) * static_cast<size_t>(width);
+    std::vector<float> normed(static_cast<size_t>(count) * n);
+    std::vector<float> buf_a(n);
+    std::vector<float> buf_b(n);
+    std::vector<float> tmp(n);
+
+    for (int32_t i = 0; i < count; ++i) {
+        const uint8_t* src = frames + static_cast<size_t>(i) * n;
+        for (size_t p = 0; p < n; ++p) {
+            buf_a[p] = static_cast<float>(src[p]);
+        }
+        // Two 5x5 box passes approximate sigma ~ 2.0-2.5 Gaussian low-pass blur,
+        // suppressing Z-defocus edge changes while keeping object motion shifts.
+        box_blur_5x5_pass(buf_a.data(), tmp.data(), buf_b.data(), height, width);
+        box_blur_5x5_pass(buf_b.data(), tmp.data(), buf_a.data(), height, width);
+
+        double sum = 0.0;
+        for (size_t p = 0; p < n; ++p) {
+            sum += static_cast<double>(buf_a[p]);
+        }
+        const double mean = sum / static_cast<double>(n);
+        double var_sum = 0.0;
+        for (size_t p = 0; p < n; ++p) {
+            const double d = static_cast<double>(buf_a[p]) - mean;
+            var_sum += d * d;
+        }
+        const double std_dev = std::sqrt(var_sum / static_cast<double>(n));
+        float* dst = normed.data() + static_cast<size_t>(i) * n;
+        if (std_dev < 1e-3) {
+            std::fill(dst, dst + n, 0.0f);
+        } else {
+            const float inv_std = static_cast<float>(1.0 / std_dev);
+            const float fmean = static_cast<float>(mean);
+            for (size_t p = 0; p < n; ++p) {
+                dst[p] = (buf_a[p] - fmean) * inv_std;
+            }
+        }
+    }
+
+    std::vector<std::pair<int32_t, int32_t>> pairs;
+    pairs.reserve(static_cast<size_t>(count));
+    for (int32_t i = 0; i + 1 < count; ++i) {
+        pairs.emplace_back(i, i + 1);
+    }
+    if (count >= 3) {
+        pairs.emplace_back(0, count - 1);
+    }
+
+    const size_t p95_idx = (n > 1) ? static_cast<size_t>(0.95 * static_cast<double>(n - 1)) : 0;
+    float max_ncc_diff = 0.0f;
+    float max_p95_diff = 0.0f;
+    for (const auto& pr : pairs) {
+        const float* a = normed.data() + static_cast<size_t>(pr.first) * n;
+        const float* b = normed.data() + static_cast<size_t>(pr.second) * n;
+        double dot = 0.0;
+        for (size_t p = 0; p < n; ++p) {
+            dot += static_cast<double>(a[p]) * static_cast<double>(b[p]);
+            tmp[p] = std::fabs(a[p] - b[p]);
+        }
+        const float ncc = static_cast<float>(dot / static_cast<double>(n));
+        const float ncc_diff = ncc < 1.0f ? (1.0f - ncc) : 0.0f;
+        if (ncc_diff > max_ncc_diff) {
+            max_ncc_diff = ncc_diff;
+        }
+        std::nth_element(tmp.begin(), tmp.begin() + static_cast<ptrdiff_t>(p95_idx), tmp.end());
+        if (tmp[p95_idx] > max_p95_diff) {
+            max_p95_diff = tmp[p95_idx];
+        }
+    }
+
+    const float raw = 0.55f * max_ncc_diff + 0.45f * (max_p95_diff / 3.0f);
+    const float score = raw * 100.0f;
+    if (score < 0.0f) return 0.0f;
+    if (score > 100.0f) return 100.0f;
+    return score;
+}
+
 }  // namespace openfocus::misc
