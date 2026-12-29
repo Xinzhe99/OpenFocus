@@ -50,6 +50,13 @@ before being added, so pruning never breaks
 * Once ``PIL._avif`` is pruned, Pillow's bundled ``libavif`` shared library has
   no consumer and is pruned from ``pillow.libs`` and ``PIL/__dot__dylibs``.
   OpenCV's separately required ``libavif`` stays untouched.
+* OpenCV's ``cv2/data`` Haar/LBP/HOG cascade XMLs serve only
+  ``cv2.CascadeClassifier``/``cv2.data``; OpenFocus never imports or loads
+  them, so they are pruned. Pillow's test directories and native extensions
+  used only by excluded/unused helper modules (``_imagingtk``,
+  ``_imagingmath``, ``_imagingmorph``) are pruned too, as are stray
+  ``test``/``tests`` directories under ``numpy``, ``tifffile``, ``rawpy``
+  and ``PIL``.
 * ``imagecodecs`` wheels can ship a full codec-dylib set even after the
   extension modules that used them are pruned. Bundled codec dylibs under
   ``imagecodecs/__dot__dylibs`` are removed unless a surviving extension
@@ -97,6 +104,8 @@ CATEGORIES = (
     "imagecodecs-unused",
     "unused-python-modules",
     "unused-package-libs",
+    "unused-package-data",
+    "package-tests",
     "duplicate-libs",
     "stray-dev-files",
 )
@@ -161,8 +170,10 @@ QT_UNUSED_PLUGIN_CATEGORIES = frozenset({
 
 # Unused Qt imageformat plugin stems removed everywhere (plus qicns off macOS).
 # GIF/PDF export does not go through Qt imageformats, and OpenFocus never loads
-# TGA/WBMP or foreign icon formats through QImage.
-QT_UNUSED_IMAGEFORMAT_PREFIXES = ("qpdf", "qtga", "qwbmp", "qgif")
+# TGA/WBMP, XBM/XPM/PPM or foreign icon formats through QImage.
+QT_UNUSED_IMAGEFORMAT_PREFIXES = (
+    "qpdf", "qtga", "qwbmp", "qgif", "qxbm", "qxpm", "qppm",
+)
 
 # Lowercased basename prefixes that are never pruned: the platform plugins
 # CI smoke tests need (offscreen/xcb/wayland/cocoa/windows), the image
@@ -209,11 +220,21 @@ IMAGECODECS_PRUNE_STEMS = frozenset({
 })
 
 # Optional Pillow codec extensions guarded by try/except ImportError upstream
-# (PIL.AvifImagePlugin sets SUPPORTED = False when _avif is absent).
-PIL_PRUNE_STEMS = frozenset({"_avif"})
+# (PIL.AvifImagePlugin sets SUPPORTED = False when _avif is absent). The
+# Tk/ImageMath/ImageMorph-only extensions back excluded or unused modules.
+PIL_PRUNE_STEMS = frozenset({
+    "_avif", "_imagingtk", "_imagingmath", "_imagingmorph",
+})
 
 # NumPy test-only extension modules; OpenFocus never imports these.
 NUMPY_UNUSED_MODULE_STEMS = frozenset({"_multiarray_tests"})
+
+# OpenCV's bundled cascade classifiers; no runtime path uses CascadeClassifier.
+OPENCV_CASCADE_XML_PREFIXES = ("haarcascade_", "lbpcascade_", "hogcascade_")
+
+# Stray package test directories that analysis hooks can collect by accident.
+PACKAGE_TEST_DIR_NAMES = frozenset({"test", "tests"})
+PACKAGE_TEST_ROOTS = frozenset({"numpy", "tifffile", "rawpy", "pil"})
 
 # Bundled library directories used by wheel delocate/packaging layouts.
 DYLIB_BUNDLE_DIRECTORIES = frozenset({"__dot__dylibs", ".dylibs"})
@@ -328,6 +349,22 @@ def _is_numba_runtime_dir(name: str) -> bool:
     return (lower.endswith(".dist-info")
             and lower.startswith(NUMBA_RUNTIME_DIST_INFO_PREFIXES))
 
+
+def _is_opencv_cascade_xml(name: str, directory: Path) -> bool:
+    """True for an OpenCV CascadeClassifier cascade under ``cv2/data``."""
+    if directory.name.lower() != "data" or directory.parent.name.lower() != "cv2":
+        return False
+    lower = name.lower()
+    return (lower.endswith(".xml")
+            and lower.startswith(OPENCV_CASCADE_XML_PREFIXES))
+
+
+def _is_package_test_dir(name: str, directory: Path, root: Path) -> bool:
+    """True for a stray test directory inside numpy/tifffile/rawpy/Pillow."""
+    if name.lower() not in PACKAGE_TEST_DIR_NAMES:
+        return False
+    return any(part.lower() in PACKAGE_TEST_ROOTS
+               for part in directory.relative_to(root).parts)
 
 
 def _is_pil_unused_libavif(name: str, directory: Path) -> bool:
@@ -627,6 +664,8 @@ def collect_removals(root: Path, platform: str):
                 subtree_dirs.append((child, "qt-unused-modules"))
             elif _is_numba_runtime_dir(name):
                 subtree_dirs.append((child, "numba-runtime"))
+            elif _is_package_test_dir(name, current, root):
+                subtree_dirs.append((child, "package-tests"))
             else:
                 kept.append(name)
         dirnames[:] = kept
@@ -655,6 +694,8 @@ def collect_removals(root: Path, platform: str):
                 elif (current.name == "_core" and current.parent.name == "numpy"
                         and name.split(".", 1)[0].lower() in NUMPY_UNUSED_MODULE_STEMS):
                     category = "unused-python-modules"
+                elif _is_opencv_cascade_xml(name, current):
+                    category = "unused-package-data"
                 elif _is_pil_unused_libavif(name, current):
                     category = "unused-package-libs"
                 elif ("rawpy" in relative.parts[:-1]
