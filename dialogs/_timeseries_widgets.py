@@ -641,10 +641,12 @@ class _ExportWorker(QThread):
     completed = pyqtSignal(bool, object, str)
 
     def __init__(self, pairs, output_path: str, settings: tc.RenderSettings, video_opts: sve.VideoExportOptions,
-                 hold_frames: int, parent: Optional[QObject] = None) -> None:
+                 hold_frames: int, parent: Optional[QObject] = None, *,
+                 save_frames: bool = False, frame_format: str = "png") -> None:
         super().__init__(parent)
         self.pairs, self.output_path, self.settings = pairs, output_path, settings
         self.video_opts, self.hold_frames = video_opts, hold_frames
+        self.save_frames, self.frame_format = bool(save_frames), str(frame_format or "png")
 
     def run(self) -> None:
         try:
@@ -652,6 +654,8 @@ class _ExportWorker(QThread):
                 self.pairs, self.output_path, self.settings, self.video_opts, hold_frames=self.hold_frames,
                 progress_callback=lambda done, total: self.progress.emit(done, total),
                 should_cancel=self.isInterruptionRequested,
+                save_frames=self.save_frames,
+                frame_format=self.frame_format,
             )
             self.completed.emit(True, result, "")
         except sve.VideoExportCancelled:
@@ -785,18 +789,27 @@ class _MismatchDetailsDialog(QDialog):
 
 
 class _ManageExcludedDialog(QDialog):
-    """Manage excluded timepoints: batch exclude/restore ranges, inspect, jump, or clear."""
+    """Manage excluded timepoints: batch exclude/restore ranges, inspect auto/manual reasons, jump, or clear."""
 
     def __init__(self, pairs: tuple[tc.MatchedPair, ...], excluded: set[int], *,
+                 auto_intra: Optional[set[int]] = None, auto_inter: Optional[set[int]] = None,
+                 force_keep: Optional[set[int]] = None,
+                 intra_scores: Optional[dict[int, Optional[float]]] = None,
+                 inter_scores: Optional[dict[int, Optional[float]]] = None,
                  on_jump=None, on_change=None, parent: Optional[QWidget] = None) -> None:
         super().__init__(parent)
         from PyQt6.QtWidgets import QAbstractItemView, QListWidget, QListWidgetItem
         self._pairs = pairs
         self._excluded = excluded
+        self._auto_intra = auto_intra if auto_intra is not None else set()
+        self._auto_inter = auto_inter if auto_inter is not None else set()
+        self._force_keep = force_keep if force_keep is not None else set()
+        self._intra_scores = intra_scores or {}
+        self._inter_scores = inter_scores or {}
         self._on_jump = on_jump
         self._on_change = on_change
         self.setWindowTitle(trans.t("ts_manage_excluded_title"))
-        self.setMinimumSize(480, 380)
+        self.setMinimumSize(520, 400)
         layout = make_vbox(self, margins=14, spacing=10)
 
         range_row = make_hbox(margins=0, spacing=6)
@@ -830,15 +843,33 @@ class _ManageExcludedDialog(QDialog):
         layout.addLayout(btn_row)
         self._refresh()
 
+    def _effective_all(self) -> set[int]:
+        return self._excluded | self._auto_intra | self._auto_inter
+
+    def _reason_tag(self, idx: int) -> str:
+        tags: list[str] = []
+        if idx in self._excluded:
+            tags.append(trans.t("ts_qf_legend_manual"))
+        if idx in self._auto_intra:
+            sc = self._intra_scores.get(idx)
+            tags.append(f"{trans.t('ts_qf_legend_intra')} {sc:.1f}" if sc is not None else trans.t("ts_qf_legend_intra"))
+        if idx in self._auto_inter:
+            sc = self._inter_scores.get(idx)
+            tags.append(f"{trans.t('ts_qf_legend_inter')} {sc:.1f}" if sc is not None else trans.t("ts_qf_legend_inter"))
+        return " · ".join(tags)
+
     def _refresh(self) -> None:
         self._list.clear()
         total = len(self._pairs)
-        for idx in sorted(i for i in self._excluded if 1 <= i <= total):
-            item = self._list_item_cls(f"#{idx} · {self._pairs[idx - 1].name}")
+        effective = self._effective_all()
+        for idx in sorted(i for i in effective if 1 <= i <= total):
+            tag = self._reason_tag(idx)
+            label = f"#{idx} · {self._pairs[idx - 1].name}" + (f"  [{tag}]" if tag else "")
+            item = self._list_item_cls(label)
             item.setData(Qt.ItemDataRole.UserRole, idx)
             self._list.addItem(item)
         count = self._list.count()
-        spans = tc.format_frame_ranges(self._excluded)
+        spans = tc.format_frame_ranges(effective)
         self._status.setText(
             trans.t("ts_excluded_summary").format(count=count, spans=spans) if count else trans.t("ts_excluded_none")
         )
@@ -846,9 +877,9 @@ class _ManageExcludedDialog(QDialog):
         self._clear_all_btn.setEnabled(count > 0)
 
     def _notify(self) -> None:
-        self._refresh()
         if callable(self._on_change):
             self._on_change()
+        self._refresh()
 
     def _apply_range(self, exclude: bool) -> None:
         try:
@@ -860,20 +891,32 @@ class _ManageExcludedDialog(QDialog):
             return
         if exclude:
             self._excluded.update(indices)
+            self._force_keep.difference_update(indices)
         else:
             self._excluded.difference_update(indices)
+            auto_hits = indices & (self._auto_intra | self._auto_inter)
+            self._force_keep.update(auto_hits)
+            self._auto_intra.difference_update(indices)
+            self._auto_inter.difference_update(indices)
         self._range_edit.clear()
         self._notify()
 
     def _restore_selected(self) -> None:
-        selected = [int(it.data(Qt.ItemDataRole.UserRole)) for it in self._list.selectedItems()]
+        selected = {int(it.data(Qt.ItemDataRole.UserRole)) for it in self._list.selectedItems()}
         if selected:
             self._excluded.difference_update(selected)
+            self._force_keep.update(selected & (self._auto_intra | self._auto_inter))
+            self._auto_intra.difference_update(selected)
+            self._auto_inter.difference_update(selected)
             self._notify()
 
     def _clear_all(self) -> None:
-        if self._excluded:
+        effective = self._effective_all()
+        if effective:
             self._excluded.clear()
+            self._force_keep.update(self._auto_intra | self._auto_inter)
+            self._auto_intra.clear()
+            self._auto_inter.clear()
             self._notify()
 
     def _jump_item(self, item) -> None:
