@@ -773,6 +773,39 @@ def test_native_separable_bilinear_sampler_matches_cv2_remap():
     np.testing.assert_allclose(actual, expected, atol=1e-5)
 
 
+def test_native_mosaic_seam_cost_matches_python_modes():
+    from core import _native
+    mod = _native.load_native()
+    if mod is None or not hasattr(mod, 'of_mosaic_seam_cost'):
+        pytest.skip('Native mosaic seam cost kernel not built')
+    rng = np.random.default_rng(424)
+    h, w = 17, 23
+    a = rng.random((h, w, 3), dtype=np.float32)
+    b = rng.random((h, w, 3), dtype=np.float32)
+    common = np.ones((h, w), dtype=bool)
+    common[2:5, 3:9] = False
+    common[10, 14] = False
+    common_u8 = common.astype(np.uint8)
+    dist = cv2.distanceTransform(common_u8, cv2.DIST_L2, 5).astype(np.float32)
+    expected_color = np.mean(np.abs(a - b), axis=2) + 0.5 / (dist + 1.0)
+    expected_color[~common] = np.inf
+    out = np.empty((h, w), dtype=np.float32)
+    assert mod.of_mosaic_seam_cost(a, b, dist=dist, common=common_u8, out_cost=out) == 0
+    np.testing.assert_allclose(out[common], expected_color[common], rtol=0, atol=1e-6)
+    assert np.array_equal(np.isposinf(out), ~common)
+    ga, gb = cv2.cvtColor(a, cv2.COLOR_BGR2GRAY), cv2.cvtColor(b, cv2.COLOR_BGR2GRAY)
+    gax, gay = cv2.Sobel(ga, cv2.CV_32F, 1, 0), cv2.Sobel(ga, cv2.CV_32F, 0, 1)
+    gbx, gby = cv2.Sobel(gb, cv2.CV_32F, 1, 0), cv2.Sobel(gb, cv2.CV_32F, 0, 1)
+    expected_grad = expected_color + (np.abs(gax - gbx) + np.abs(gay - gby)) * 0.125
+    expected_grad[~common] = np.inf
+    out_grad = np.empty((h, w), dtype=np.float32)
+    assert mod.of_mosaic_seam_cost(
+        a, b, dist=dist, common=common_u8, out_cost=out_grad,
+        grad_a_x=gax, grad_a_y=gay, grad_b_x=gbx, grad_b_y=gby) == 0
+    np.testing.assert_allclose(out_grad[common], expected_grad[common], rtol=0, atol=1e-6)
+    assert np.array_equal(np.isposinf(out_grad), ~common)
+
+
 def test_icc_exif_mixed_profiles_and_disk_region_lease(tmp_path):
     source = _texture(32, 48)
     profile = srgb_icc_profile()
