@@ -668,16 +668,15 @@ def _bridge_attached_or_near(sub_half, keep, ring, open_k, *, min_area=None, att
 
 
 def _protect_detail_mask(sub_half, G, k_bg, fused_half, energy_fn, factor, ratio, keep_share,
-                         ring, open_k, *, min_area=None, attach_to_subject=False, frame_medians=None, cancelled=None):
-    medians = [np.median(g) for g in G] if frame_medians is None else frame_medians
+                         ring, open_k, *, min_area=None, attach_to_subject=False, levels=None, cancelled=None):
+    levels = _smooth.brightness_levels(G, k_bg) if levels is None else levels
     eb = energy_fn(G[k_bg])
-    ref = float(medians[k_bg])
     ef = None
     for k in range(len(G)):
         _check_cancel(cancelled)
         if k == k_bg:
             continue
-        m = energy_fn(G[k] * np.float32(ref / max(float(medians[k]), 1e-6)))
+        m = energy_fn(G[k] * np.float32(levels[k_bg] / levels[k]))
         ef = m if ef is None else np.maximum(ef, m, out=ef)
     if ef is None:
         return sub_half, 0.0
@@ -691,43 +690,41 @@ def _protect_detail_mask(sub_half, G, k_bg, fused_half, energy_fn, factor, ratio
 
 
 def protect_visible_detail(sub_half, G, k_bg, fused_half=None, factor=4.0, ratio=3.0, spread=None,
-                           keep_share=0.25, frame_medians=None, *, cancelled=None):
+                           keep_share=0.25, levels=None, *, cancelled=None):
     """Never replace what the stacked image clearly shows."""
     spread = _px(6) if spread is None else spread
     smooth = _sigma(3)
     return _protect_detail_mask(
         sub_half, G, k_bg, fused_half, lambda g: _laplacian_energy(g, smooth, pre_sigma=0.8),
         factor, ratio, keep_share, spread + _px(2), _ksize(5),
-        frame_medians=frame_medians, cancelled=cancelled)
+        levels=levels, cancelled=cancelled)
 
 
 NEAR_FOREGROUND_CURVE_SHARE = 0.05
 
 
-def near_foreground(sub_half, G, near_end, far_end, frame_medians=None, ratio=4.0, factor=4.0,
+def near_foreground(sub_half, G, near_end, far_end, levels=None, ratio=4.0, factor=4.0,
                     min_area=1e-3, max_gap=1e-2, *, valid=None, cancelled=None):
     fine, coarse = max(1.0, _px(1.5)), max(8.0 / 3.0, _px(4.0))
-    eligible, medians = ~sub_half, frame_medians
+    eligible = ~sub_half
     if valid is not None:
         radius = 2 * math.ceil(4 * coarse)
         valid = cv2.erode(valid.view(np.uint8), np.ones((2 * radius + 1,) * 2, np.uint8)).view(bool)
         if not valid.any():
             return np.zeros_like(sub_half)
         eligible &= valid
-        medians = {k: float(np.median(G[k][valid], overwrite_input=True)) for k in (near_end, far_end)}
-    elif medians is None:
-        medians = {k: float(np.median(G[k])) for k in (near_end, far_end)}
-    ref = float(medians[far_end])
-    def band(k):
+    levels = _smooth.brightness_levels(G, far_end) if levels is None else levels
+    near = G[near_end] * np.float32(levels[far_end] / levels[near_end])
+    def band(gray):
         _check_cancel(cancelled)
-        return _bandpass_energy(G[k] * np.float32(ref / max(float(medians[k]), 1e-6)), fine, coarse, coarse)
-    e_near, e_far = band(near_end), band(far_end)
+        return _bandpass_energy(gray, fine, coarse, coarse)
+    e_near, e_far = band(near), band(G[far_end])
     floor = np.percentile(e_near if valid is None else e_near[valid], 1)
     front = eligible & (e_near > ratio * e_far) & (e_near > factor * floor)
     del e_near, e_far
     front = _morph(_morph(front, cv2.MORPH_OPEN, _ksize(7)), cv2.MORPH_CLOSE, _ksize(21)) & eligible
     front, keep, _ = _filter_components(front, min_area * front.size)
-    broad = _smooth.near_areas(sub_half, G[near_end] * np.float32(ref / max(float(medians[near_end]), 1e-6)), G[far_end], _px(32.0), valid) & eligible
+    broad = _smooth.near_areas(sub_half, near, G[far_end], _px(32.0), valid) & eligible
     if not keep.any():
         return broad
     count, labels, stats, _ = cv2.connectedComponentsWithStats((eligible & ~front).astype(np.uint8), connectivity=4)
@@ -743,13 +740,13 @@ def near_foreground(sub_half, G, near_end, far_end, frame_medians=None, ratio=4.
 
 
 def protect_focused_objects(sub_half, G, k_bg, fused_half, ratio=6.0, factor=4.0, keep_share=0.25,
-                            ring=None, min_area=2e-4, frame_medians=None, *, cancelled=None):
+                            ring=None, min_area=2e-4, levels=None, *, cancelled=None):
     ring = _px(22) if ring is None else ring
     s1, s2, smooth = _sigma(1.5), _sigma(4.0), _sigma(4)
     return _protect_detail_mask(
         sub_half, G, k_bg, fused_half, lambda g: _bandpass_energy(g, s1, s2, smooth),
         factor, ratio, keep_share, ring, _ksize(7), min_area=min_area,
-        attach_to_subject=True, frame_medians=frame_medians, cancelled=cancelled)[0]
+        attach_to_subject=True, levels=levels, cancelled=cancelled)[0]
 
 
 def object_size_cap(sub_half, shape, factor=6.0, floor=None):
@@ -1146,6 +1143,10 @@ def _validate_bg_inputs(frames, fused, preset, near_end, valid_masks, aligned, c
     return near_end, None if near_end is None else N - 1 - near_end, H, W
 
 
+def _dark_level(frames):
+    return _smooth.DARK_8_BIT if any(frame.dtype == np.uint8 for frame in frames) else _smooth.DARK
+
+
 def _build_gray_stack(frames, H, W, near_end, known_far, disk_backed, gpu_focus,
                       prepare_workers, decode_threads, thread_count, resource_preference,
                       load_frame, load_mask, cancelled, advance, resource_notice):
@@ -1153,7 +1154,7 @@ def _build_gray_stack(frames, H, W, near_end, known_far, disk_backed, gpu_focus,
     G = _fs.create_frame(shape, np.float32) if disk_backed else np.empty(shape, np.float32)
     if disk_backed:
         _notify(resource_notice, 'disk_focus')
-    frame_medians, valid_ends, g = [], None, np.empty((H, W), np.float32)
+    places, valid_ends, g = [], None, np.empty((H, W), np.float32)
     with contextlib.ExitStack() as reads:
         if prepare_workers > 1 and any(_sf.frame_resolution_bytes(f, metadata_only=True) for f in frames):
             reads.enter_context(_sf.without_source_cache_growth())
@@ -1175,10 +1176,11 @@ def _build_gray_stack(frames, H, W, near_end, known_far, disk_backed, gpu_focus,
                 np.logical_not(valid, out=g)
                 valid = cv2.resize(g, (W // 2, H // 2), interpolation=cv2.INTER_AREA) == 0
                 valid_ends = valid if valid_ends is None else (valid_ends & valid)
-            frame_medians.append(np.median(G[k]))
+            places.append(_smooth.places(G[k]))
             del f
             _notify(advance, 0.5 + 0.5 * (k + 1) / N)
-    return G, frame_medians, valid_ends
+    reference, dark = places[N - 1 if near_end is None else known_far], _dark_level(frames)
+    return G, [_smooth.brightness_level(own, reference, dark) for own in places], valid_ends
 
 
 def _composite_background_image(fused, composite_onto, fz, bgf, alpha, sub, valid_bg, keep_front, shift, cancelled):
@@ -1187,7 +1189,7 @@ def _composite_background_image(fused, composite_onto, fz, bgf, alpha, sub, vali
 
 
 def _select_background_frame(G, sub_half, idx, away, near_end, known_far, N, preset, background_frame,
-                             frame_medians, color_half, keep_soft_parts, min_island, max_subject, cancelled):
+                             levels, dark, color_half, keep_soft_parts, min_island, max_subject, cancelled):
     curve = background_curve(G, away, cancelled=cancelled)
     far_end = N - 1 if curve[-1] >= curve[0] else 0
     if near_end is not None:
@@ -1204,20 +1206,20 @@ def _select_background_frame(G, sub_half, idx, away, near_end, known_far, N, pre
         k_bg, used = (far_end, "sharp") if preset == "sharp" else (k_soft, "soft")
     sub_half, _t, _n, _pct = protect_missed_subject(sub_half, G, far_end, min_island * sub_half.size, cancelled=cancelled)
     gray_fused = cv2.cvtColor(color_half, cv2.COLOR_BGR2GRAY)
-    gray_fused_median = max(float(np.median(gray_fused)), 1e-6)
+    fused_level = levels[far_end] * _smooth.brightness_level(_smooth.places(gray_fused), _smooth.places(G[far_end]), dark)
     protect = lambda k: protect_visible_detail(
-        sub_half, G, k, gray_fused * (frame_medians[k] / gray_fused_median), frame_medians=frame_medians, cancelled=cancelled)[0]
+        sub_half, G, k, gray_fused * np.float32(levels[k] / fused_level), levels=levels, cancelled=cancelled)[0]
     protected = protect(k_bg)
     free = max(1.0 - float(sub_half.mean()), 1e-6)
     recorded_share = float(protected.mean() - sub_half.mean()) / free
     if preset == "auto" and background_frame is None and far_end != k_soft and (recorded_share > AUTO_SHARP_SHARE or _smooth.outline_drop(
-            sub_half, idx, G[k_soft] * np.float32(frame_medians[far_end] / max(float(frame_medians[k_soft]), 1e-6)), G[far_end], far_end, N, _sigma(1.0)) > _smooth.MAX_DROP):
+            sub_half, idx, G[k_soft] * np.float32(levels[far_end] / levels[k_soft]), G[far_end], far_end, N, _sigma(1.0)) > _smooth.MAX_DROP):
         k_bg, used, protected = far_end, "sharp", protect(far_end)
     if keep_soft_parts:
         protected = protect_focused_objects(
-            protected, G, k_bg, gray_fused * (frame_medians[k_bg] / gray_fused_median),
-            frame_medians=frame_medians, cancelled=cancelled)
-    return _smooth.smooth_subject(protected, G, idx, far_end, _sigma(6.0), min_island * sub_half.size, color_half, max_subject, lambda: _check_cancel(cancelled)), k_bg, used, far_end, recorded_share, free
+            protected, G, k_bg, gray_fused * np.float32(levels[k_bg] / fused_level),
+            levels=levels, cancelled=cancelled)
+    return _smooth.smooth_subject(protected, G, idx, far_end, _sigma(6.0), min_island * sub_half.size, color_half, max_subject, lambda: _check_cancel(cancelled), levels), k_bg, used, far_end, recorded_share, free
 
 
 def _replace_background(frames: Sequence[np.ndarray], fused: np.ndarray, *, preset: str = "auto", clean: bool = True,
@@ -1281,7 +1283,7 @@ def _replace_background(frames: Sequence[np.ndarray], fused: np.ndarray, *, pres
             except _fs.ScratchSpaceError as exc:
                 log.info('Background reading aligned sources on demand: %s', str(exc))
                 _notify(resource_notice, 'source_on_demand')
-    G, frame_medians, valid_ends = _build_gray_stack(
+    G, levels, valid_ends = _build_gray_stack(
         frames, H, W, near_end, known_far, disk_backed, gpu_focus, prepare_workers,
         decode_threads, thread_count, resource_preference, load_frame, load_mask, cancelled, advance, resource_notice)
     step("analysing focus")
@@ -1297,13 +1299,13 @@ def _replace_background(frames: Sequence[np.ndarray], fused: np.ndarray, *, pres
         raise BackgroundFillError("no background found: the whole frame looks like subject")
     front_half = None
     if near_end is not None:
-        front_half = near_foreground(sub_half, G, near_end, known_far, frame_medians, valid=valid_ends, cancelled=cancelled)
+        front_half = near_foreground(sub_half, G, near_end, known_far, levels, valid=valid_ends, cancelled=cancelled)
         del valid_ends
         if front_half.sum() >= NEAR_FOREGROUND_CURVE_SHARE * max(int((~sub_half).sum()), 1) and (spare := away & ~front_half).sum() >= _area(64):
             away = spare
     step("protecting smooth subject")
     sub_half, k_bg, used, far_end, recorded_share, free = _select_background_frame(
-        G, sub_half, idx, away, near_end, known_far, N, preset, background_frame, frame_medians, color_half, keep_soft_parts, min_island, max_subject, cancelled)
+        G, sub_half, idx, away, near_end, known_far, N, preset, background_frame, levels, _dark_level(frames), color_half, keep_soft_parts, min_island, max_subject, cancelled)
     del color_half, away
     log.info("background frame %d (preset %s -> %s, far end %d, recorded detail %.1f%% of background)", k_bg, preset, used, far_end, recorded_share * 100)
     if front_half is not None:

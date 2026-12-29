@@ -187,10 +187,10 @@ def test_later_frame_scans_cooperate_with_cancellation(phase):
         elif phase == "background_curve":
             bf.background_curve(stack, ~subject, cancelled=cancelled)
         elif phase == "protect_visible_detail":
-            bf.protect_visible_detail(subject, stack, 0, frame_medians=[0.5] * 300,
+            bf.protect_visible_detail(subject, stack, 0, levels=[1.0] * 300,
                                       cancelled=cancelled)
         elif phase == "protect_focused_objects":
-            bf.protect_focused_objects(subject, stack, 0, stack[0], frame_medians=[0.5] * 300,
+            bf.protect_focused_objects(subject, stack, 0, stack[0], levels=[1.0] * 300,
                                        cancelled=cancelled)
         else:
             bf.recorded_range(300, lambda k: (np.repeat(stack[k, ..., None], 3, axis=2), None),
