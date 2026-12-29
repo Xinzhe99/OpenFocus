@@ -306,7 +306,7 @@ def test_render_queue_dialog_interactions_and_themes(qapp, theme):
         qapp.processEvents()
 
 
-def test_main_window_enqueue_render_job_non_blocking_e2e(qapp, tmp_path, monkeypatch):
+def test_main_window_enqueue_render_job_non_blocking_e2e(qapp, tmp_path, monkeypatch, wait_until):
     from tests.test_control_channel import _destroy_main_window, _new_main_window
     import controllers.render_manager as rm_mod
 
@@ -353,6 +353,7 @@ def test_main_window_enqueue_render_job_non_blocking_e2e(qapp, tmp_path, monkeyp
     monkeypatch.setattr(rm_mod, "RenderProcessWorker", _MockRenderWorker)
     window = _new_main_window(qapp, tmp_path, monkeypatch, use_gpu=False)
     try:
+        assert wait_until(lambda: not window.render_queue.restoring)
         frames = [np.full((32, 32, 3), 20 * (i + 1), dtype=np.uint8) for i in range(4)]
         window.raw_images = frames
         window.image_filenames = [f"img_{i}.png" for i in range(4)]

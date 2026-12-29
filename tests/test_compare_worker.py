@@ -79,12 +79,12 @@ def _run(worker):
 
 
 def _expected(frames, method, **params):
-    inputs, is_16bit = normalize_fuse_input(frames)
+    is_16bit = any(frame.dtype == np.uint16 for frame in frames)
     params.pop('block_size', None)
     model_path = params.pop('model_path', None)
     result = MultiFocusFusion(algorithm=method, tile_enabled=False,
         exposure_match=False, fusion_parameters=params).fuse(
-            inputs, thread_count=1, model_path=model_path)
+            list(frames), thread_count=1, model_path=model_path)
     return quantize_fuse_output(result, is_16bit)
 
 
@@ -461,7 +461,7 @@ def test_neural_method_uses_own_mode_and_preserves_uint16():
     from pathlib import Path
     from utils import resource_path
 
-    model_path = resource_path("weights", "stackmff_v3_final.pth")
+    model_path = resource_path("weights", "stackmff_v3_final.onnx")
     if not Path(model_path).is_file():
         pytest.skip("StackMFF-V3 weights are not installed")
     frames = _stack(32, 48, np.uint16)

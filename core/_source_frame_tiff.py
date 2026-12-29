@@ -81,15 +81,40 @@ def iter_tiff_source_pages(pages):
         yield index, page
 
 
+_OPENCV_TIFF_ORIENTS = None
+
+
+def _opencv_tiff_orients() -> bool:
+    """Whether this OpenCV build applies TIFF orientation even with the ignore flag."""
+    global _OPENCV_TIFF_ORIENTS
+    if _OPENCV_TIFF_ORIENTS is not None:
+        return _OPENCV_TIFF_ORIENTS
+    if getattr(cv2, '__version__', None) is None:
+        return False
+    try:
+        import io
+        import tifffile
+        raw = np.arange(12, dtype=np.uint8).reshape(1, 4, 3)
+        buffer = io.BytesIO()
+        with tifffile.TiffWriter(buffer) as writer:
+            writer.write(raw, photometric='rgb', extratags=[(274, 'H', 1, 2, False)])
+        ok, pages = cv2.imdecodemulti(
+            np.frombuffer(buffer.getvalue(), dtype=np.uint8),
+            flags=cv2.IMREAD_UNCHANGED | getattr(cv2, 'IMREAD_IGNORE_ORIENTATION', 128),
+            range=(0, 1))
+        _OPENCV_TIFF_ORIENTS = bool(
+            ok and len(pages) == 1 and pages[0].shape[:2] == (1, 4)
+            and int(pages[0][0, 0, 2]) == int(raw[0, 3, 0]))
+    except Exception:
+        _OPENCV_TIFF_ORIENTS = False
+    return _OPENCV_TIFF_ORIENTS
+
+
 def _opencv_tiff_orientation_applied(page, image) -> bool:
     """Whether OpenCV already returned EXIF-oriented TIFF pixels."""
     if _tiff_orientation(page) in (5, 6, 7, 8) and page.imagewidth != page.imagelength:
         return tuple(image.shape[:2]) == (page.imagewidth, page.imagelength)
-    try:
-        major = int(str(getattr(cv2, '__version__', '4')).split('.', 1)[0])
-    except (TypeError, ValueError):
-        major = 4
-    return major >= 5
+    return _opencv_tiff_orients()
 
 
 def _orient_opencv_tiff(page, image):
@@ -115,8 +140,10 @@ def _opencv_tiff_preview(page):
         return unavailable
     from core.resource_policy import require_memory
     require_memory(_opencv_tiff_preview_bytes(page))
-    ok, pages = cv2.imdecodemulti(np.memmap(page.parent.filehandle.path, dtype=np.uint8, mode='r'),
-                                  flags=cv2.IMREAD_UNCHANGED, range=(page.index, page.index + 1))
+    ok, pages = cv2.imdecodemulti(
+        np.memmap(page.parent.filehandle.path, dtype=np.uint8, mode='r'),
+        flags=cv2.IMREAD_UNCHANGED | getattr(cv2, 'IMREAD_IGNORE_ORIENTATION', 128),
+        range=(page.index, page.index + 1))
     if not ok or len(pages) != 1:
         raise ValueError(f'Could not decode TIFF preview page {page.index + 1}')
     return _orient_opencv_tiff(page, _sf._normalize_preview_bgr(pages[0], 'TIFF pages'))

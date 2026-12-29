@@ -347,7 +347,7 @@ class RenderManager(
         self._active_queue_job = None
         self._notify_queue("notify_job_cancelled", active.job_id)
 
-    def _notify_queue_idle(self) -> None:
+    def _notify_queue_idle(self, *, defer: bool = True) -> None:
         from ui._main_hooks import peek_lazy_attr
         queue = peek_lazy_attr(self.window, "render_queue", "_render_queue_instance")
         if queue is None or self._queue_idle_scheduled or not queue.pending_count():
@@ -359,7 +359,10 @@ class RenderManager(
             if not (isinstance(queue, QObject) and sip.isdeleted(queue)) and not self.is_pipeline_busy():
                 queue.notify_pipeline_idle()
 
-        QTimer.singleShot(0, drain)
+        if defer:
+            QTimer.singleShot(0, drain)
+        else:
+            drain()
 
     def start_render(
         self, force_algorithm: str | None = None, *, interactive: bool = True, confirmed: bool = False,

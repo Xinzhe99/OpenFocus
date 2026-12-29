@@ -501,7 +501,7 @@ def _is_ucrtbase_alias(name: str, directory: Path, platform: str) -> bool:
 def _add_symlink_alias_removals(root: Path, removals, subtree_dirs) -> None:
     """Also remove symlinks whose target is being pruned with the payload."""
     targets = {}
-    for path, category, _size in removals:
+    for path, category, _ignored_size in removals:
         targets[os.path.realpath(path)] = category
     for child, category in subtree_dirs:
         targets[os.path.realpath(child)] = category

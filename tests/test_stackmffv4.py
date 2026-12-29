@@ -51,7 +51,7 @@ def _synthetic_stack(n: int = 3, h: int = 96, w: int = 128, dtype=np.uint8):
 
 
 def test_v4_weights_integrity_and_single_file_onnx_signature():
-    import onnxruntime as ort
+    ort = pytest.importorskip("onnxruntime")
 
     assert V4_ONNX.is_file()
     assert V4_PTH.is_file()
@@ -98,7 +98,7 @@ def test_v4_released_checkpoint_can_reuse_the_input_buffer(layers):
 
 def test_tensorrt_specialization_preserves_v4_prototype_softmax():
     pytest.importorskip('onnx')
-    import onnxruntime as ort
+    ort = pytest.importorskip("onnxruntime")
     from core.inference_tensorrt import _specialize
 
     x = np.random.default_rng(217).random((1, 5, 64, 64), dtype=np.float32)

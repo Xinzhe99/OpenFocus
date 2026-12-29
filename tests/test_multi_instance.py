@@ -312,13 +312,15 @@ def test_window_is_occupied_or_busy_and_new_window_command():
     idle = SimpleNamespace(
         raw_images=[], project_path=None,
         batch_manager=SimpleNamespace(_thread=None, _finishing_batch=False),
+        _batch_manager_instance=SimpleNamespace(_thread=None, _finishing_batch=False),
         render_manager=SimpleNamespace(worker=None, _compare_mode=False),
+        _render_manager_instance=SimpleNamespace(worker=None, _compare_mode=False),
         source_manager=SimpleNamespace(_load_worker=None),
     )
     assert not window_is_occupied_or_busy(idle)
     assert window_is_occupied_or_busy(SimpleNamespace(**{**idle.__dict__, "raw_images": [object()]}))
     assert window_is_occupied_or_busy(SimpleNamespace(**{**idle.__dict__, "project_path": "a.ofproj"}))
-    assert window_is_occupied_or_busy(SimpleNamespace(**{**idle.__dict__, "batch_manager": SimpleNamespace(_thread=object(), _finishing_batch=False)}))
+    assert window_is_occupied_or_busy(SimpleNamespace(**{**idle.__dict__, "_batch_manager_instance": SimpleNamespace(_thread=object(), _finishing_batch=False)}))
     assert window_is_occupied_or_busy(SimpleNamespace(**{**idle.__dict__, "source_manager": SimpleNamespace(_load_worker=object())}))
 
     cmd = new_window_command()

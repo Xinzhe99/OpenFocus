@@ -661,7 +661,7 @@ def test_v4_acquire_concurrent_reset_and_refresh_never_publishes_stale_pack_work
 def test_v4_reset_during_worker_startup_does_not_poison_failed_shapes_for_next_tile(
     reusable_cuda, tmp_path, monkeypatch
 ):
-    import onnxruntime as ort
+    ort = pytest.importorskip("onnxruntime")
 
     model, pack = reusable_cuda
     old_script, new_script, active_script = _pack_scripts(tmp_path, pack, monkeypatch)
