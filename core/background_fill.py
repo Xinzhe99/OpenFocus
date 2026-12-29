@@ -1187,7 +1187,7 @@ def _composite_background_image(fused, composite_onto, fz, bgf, alpha, sub, vali
 
 
 def _select_background_frame(G, sub_half, idx, away, near_end, known_far, N, preset, background_frame,
-                             frame_medians, color_half, keep_soft_parts, min_island, cancelled):
+                             frame_medians, color_half, keep_soft_parts, min_island, max_subject, cancelled):
     curve = background_curve(G, away, cancelled=cancelled)
     far_end = N - 1 if curve[-1] >= curve[0] else 0
     if near_end is not None:
@@ -1217,7 +1217,7 @@ def _select_background_frame(G, sub_half, idx, away, near_end, known_far, N, pre
         protected = protect_focused_objects(
             protected, G, k_bg, gray_fused * (frame_medians[k_bg] / gray_fused_median),
             frame_medians=frame_medians, cancelled=cancelled)
-    return _smooth.smooth_subject(protected, G, idx, far_end, _sigma(6.0), min_island * sub_half.size, color_half, MAX_SUBJECT_DEFAULT, lambda: _check_cancel(cancelled)), k_bg, used, far_end, recorded_share, free
+    return _smooth.smooth_subject(protected, G, idx, far_end, _sigma(6.0), min_island * sub_half.size, color_half, max_subject, lambda: _check_cancel(cancelled)), k_bg, used, far_end, recorded_share, free
 
 
 def _replace_background(frames: Sequence[np.ndarray], fused: np.ndarray, *, preset: str = "auto", clean: bool = True,
@@ -1303,7 +1303,7 @@ def _replace_background(frames: Sequence[np.ndarray], fused: np.ndarray, *, pres
             away = spare
     step("protecting smooth subject")
     sub_half, k_bg, used, far_end, recorded_share, free = _select_background_frame(
-        G, sub_half, idx, away, near_end, known_far, N, preset, background_frame, frame_medians, color_half, keep_soft_parts, min_island, cancelled)
+        G, sub_half, idx, away, near_end, known_far, N, preset, background_frame, frame_medians, color_half, keep_soft_parts, min_island, max_subject, cancelled)
     del color_half, away
     log.info("background frame %d (preset %s -> %s, far end %d, recorded detail %.1f%% of background)", k_bg, preset, used, far_end, recorded_share * 100)
     if front_half is not None:

@@ -38,11 +38,19 @@ def add_offsets(image, fill, fill_offset, real_offset, stack_low, dist, width, r
     fill_low = cv2.resize(fill, small, interpolation=cv2.INTER_AREA)
     coarse = fill_offset + near[..., None] * (stack_low - fill_low - fill_offset)
     shift = cv2.resize(coarse.astype(np.float32), size, interpolation=cv2.INTER_LINEAR)
-    real = cv2.resize(real_offset, size, interpolation=cv2.INTER_LINEAR)
-    for top in range(0, image.shape[0], rows):
-        part = slice(top, top + rows)
+    real_h = cv2.resize(np.asarray(real_offset, np.float32), (size[0], real_offset.shape[0]),
+                        interpolation=cv2.INTER_LINEAR)
+    sh, height = real_h.shape[0], image.shape[0]
+    for top in range(0, height, rows):
+        stop = min(height, top + rows)
+        part = slice(top, stop)
+        sy = np.clip((np.arange(top, stop, dtype=np.float32) + 0.5) * (sh / height) - 0.5, 0.0, max(sh - 1, 0))
+        y0 = np.floor(sy).astype(np.intp)
+        y1 = np.minimum(y0 + 1, sh - 1)
+        wy = (sy - y0)[:, None, None]
+        real_part = real_h[y0] * (1.0 - wy) + real_h[y1] * wy
         keep = _smoothstep((dist[part] - 0.6 * width[part]) / (0.4 * width[part])).astype(np.float32)
-        shift[part] += (real[part] - shift[part]) * keep[..., None]
+        shift[part] += (real_part - shift[part]) * keep[..., None]
     shift += image
     return shift
 
