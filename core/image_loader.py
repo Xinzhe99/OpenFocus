@@ -47,6 +47,7 @@ RAW_FORMATS = {
 }
 _JPEG_EXTENSIONS = ('.jpg', '.jpeg', '.jpe', '.jfif')
 _TIFF_EXTENSIONS = TIFF_EXTENSIONS
+_PNM_EXTENSIONS = ('.ppm', '.pgm', '.pbm', '.pnm')
 _EXIF_IMAGE_EXTENSIONS = ('.jpg', '.jpeg', '.jpe', '.jfif', '.png', '.webp')
 _PARALLEL_DECODE_FORMATS = {'.jpg', '.jpeg', '.jpe', '.jfif', '.png', '.bmp', '.webp'}
 _MAX_DECODE_WORKERS = 8
@@ -584,13 +585,14 @@ def _apply_png_gray_key(data, gray: np.ndarray) -> np.ndarray:
     return image
 
 
-def _has_transparency(image: np.ndarray) -> bool:
+def _has_transparency(image: np.ndarray, *, allow_zero_padding: bool = False) -> bool:
     from core.source_frames import SourceFrame
-    if isinstance(image, SourceFrame):
-        return image.ndim == 3 and image.shape[2] == 4
     if image.ndim != 3 or image.shape[2] != 4:
         return False
-    return image.dtype not in (np.uint8, np.uint16) or (image.size > 0 and np.min(image[:, :, 3]) != np.iinfo(image.dtype).max)
+    if isinstance(image, SourceFrame) or image.dtype not in (np.uint8, np.uint16):
+        return True
+    return (image.size > 0 and int(np.min(image[:, :, 3])) != np.iinfo(image.dtype).max
+            and not (allow_zero_padding and int(np.max(image[:, :, 3])) == 0 and int(np.max(image[:, :, :3])) > 0))
 
 
 def rgb_to_bgr(rgb: np.ndarray) -> np.ndarray:
@@ -776,14 +778,14 @@ def decode_image(path: str, *, allow_transparent_png: bool = False, preserve_gra
         _validate_depth(path, unchanged.dtype)
         if ext == '.png' and unchanged.ndim == 2:
             unchanged = _apply_png_gray_key(data, unchanged)
-        if _has_transparency(unchanged):
+        if _has_transparency(unchanged, allow_zero_padding=(ext == '.bmp')):
             if allow_transparent_png and ext == '.png':
                 return _apply_orientation_value(unchanged, orientation)
             raise UnsupportedTransparency(f"Transparent input is unsupported here: {path}. "
                                           "Matching rectangular PNG transparency is supported in the desktop and CLI workflows; see the manual.")
     img = (_normalize_bgr(unchanged, preserve_grayscale=preserve_grayscale)
            if unchanged is not None and unchanged.dtype in (np.uint8, np.uint16)
-           and ext in ('.png', '.jpg', '.jpeg', '.jpe', '.jfif', '.bmp', '.webp', '.tif', '.tiff') else None)
+           and ext in ('.png', '.jpg', '.jpeg', '.jpe', '.jfif', '.bmp', '.webp', *_PNM_EXTENSIONS, '.tif', '.tiff') else None)
     if img is None:
         img = cv2.imdecode(data, cv2.IMREAD_ANYDEPTH | cv2.IMREAD_COLOR | cv2.IMREAD_IGNORE_ORIENTATION)
     if img is None:
@@ -1293,7 +1295,7 @@ def drop_companion_jpeg_paths(paths: List[str]) -> List[str]:
 
 class ImageStackLoader:
     """图像栈加载器"""
-    SUPPORTED_FORMATS = {'.jpg', '.jpeg', '.jpe', '.jfif', '.png', '.bmp', '.webp', *_TIFF_EXTENSIONS}
+    SUPPORTED_FORMATS = {'.jpg', '.jpeg', '.jpe', '.jfif', '.png', '.bmp', '.webp', *_TIFF_EXTENSIONS, *_PNM_EXTENSIONS}
     if HEIF_AVAILABLE:
         SUPPORTED_FORMATS |= {'.heic', '.heif'}
     if RAWPY_AVAILABLE:
