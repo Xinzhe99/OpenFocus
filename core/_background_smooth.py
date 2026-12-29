@@ -32,11 +32,20 @@ DARK, DARK_8_BIT = 0.001, 0.02
 _ENOUGH = 0.02
 
 
+def _places_size(height, width):
+    step = min(16, max(1, min(height, width) // 64))
+    return width // step, height // step
+
+
 def places(gray):
     """Mean brightness of small squares of a photo, for ``brightness_level``."""
-    height, width = gray.shape
-    step = min(16, max(1, min(height, width) // 64))
-    return cv2.resize(np.asarray(gray, np.float32), (width // step, height // step), interpolation=cv2.INTER_AREA)
+    return cv2.resize(np.asarray(gray, np.float32), _places_size(*gray.shape), interpolation=cv2.INTER_AREA)
+
+
+def places_bytes(height, width):
+    """Memory that the ``places`` of a photo of this size take: as much as the photo itself when it is small."""
+    columns, rows = _places_size(height, width)
+    return columns * rows * np.dtype(np.float32).itemsize
 
 
 def brightness_level(own, other, dark=DARK_8_BIT):

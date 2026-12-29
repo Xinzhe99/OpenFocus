@@ -153,7 +153,8 @@ def background_working_set_bytes(height: int, width: int, frame_count: int, *,
     stack = _gray_stack_bytes(height, width, frame_count)
     resident = 0 if disk_backed else stack
     gpu_energy = resident if use_gpu and stack >= _GPU_FOCUS_MIN_BYTES else 0
-    peak = max(resident + max(32 * pixels + gpu_energy, 20 * pixels + decode_bytes),
+    samples = _smooth.places_bytes(int(height) // 2, int(width) // 2) * frame_count  # in RAM until every photo is prepared
+    peak = max(resident + max(32 * pixels + gpu_energy, 20 * pixels + samples + decode_bytes),
                resident + 50 * pixels, max(100 * pixels, 78 * pixels + decode_bytes))
     overhead = min(stack, _CPU_FOCUS_STRIPE_BYTES) + 4096 * frame_count + 1024 * 1024
     return peak + overhead + max(0, int(prepare_workers) - 1) * decode_bytes
