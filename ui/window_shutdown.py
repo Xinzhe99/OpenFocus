@@ -29,6 +29,10 @@ def _delete_closed_windows_before_exit() -> None:
     if QApplication.instance() is None:
         return
     try:
+        from ui.account_job import _ACTIVE_JOBS
+        for job in list(_ACTIVE_JOBS):
+            if hasattr(job, "stop"):
+                job.stop(timeout=2.0)
         for window in list(_CLOSED_WINDOWS):
             if not sip.isdeleted(window):
                 window.deleteLater()
@@ -447,6 +451,10 @@ class WindowShutdownMixin:
             for worker in tuple(getattr(self.source_manager, "_retiring_review_workers", ())):
                 shutdown_worker(worker)
             self.source_manager._load_worker = None
+        if (account_job := getattr(self, "_account_load_job", None)) is not None:
+            if hasattr(account_job, "stop"):
+                account_job.stop(timeout=2.0)
+            self._account_load_job = None
         if (manager := peek_lazy_attr(self, "update_manager", "_update_manager_instance")) is not None:
             manager.shutdown()
         if (rm := peek_lazy_attr(self, "render_manager", "_render_manager_instance")) is not None:
