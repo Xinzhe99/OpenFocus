@@ -41,6 +41,8 @@ DEFAULT_LABEL_TEXT = "{datetime} \u00b7 {value}/{frames}"
 PREVIEW_EDGE = 1280
 HOLD_FRAMES_MAX = 120
 WIPE_PERIOD_MIN, WIPE_PERIOD_MAX = 0.5, 120.0
+OUTLIER_MIN_SCALE = 0.80
+OUTLIER_MAX_ASPECT_DEVIATION = 0.15
 
 _HIDDEN_NAMES = frozenset({"thumbs.db", "desktop.ini", "icon\r"})
 _FUSED_EXTRA_EXTS = frozenset({".dng"})
@@ -379,6 +381,7 @@ class MatchReport:
     invalid_raw: tuple[RawStack, ...] = ()
     duplicate_raw: tuple[RawStack, ...] = ()
     duplicate_fused: tuple[FusedImage, ...] = ()
+    size_outliers: tuple[MatchedPair, ...] = ()
 
     @property
     def skipped_raw(self) -> tuple[RawStack, ...]:
@@ -390,7 +393,7 @@ class MatchReport:
 
     @property
     def has_mismatches(self) -> bool:
-        return bool(self.skipped_raw or self.ignored_fused)
+        return bool(self.skipped_raw or self.ignored_fused or self.size_outliers)
 
     @property
     def single_layer_pairs(self) -> tuple[MatchedPair, ...]:
@@ -400,10 +403,33 @@ class MatchReport:
     def max_layers(self) -> int:
         return max((p.raw.frame_count for p in self.pairs), default=0)
 
+    def with_size_outliers_excluded(self, exclude: bool = True, *,
+                                    min_scale: float = OUTLIER_MIN_SCALE,
+                                    max_aspect_deviation: float = OUTLIER_MAX_ASPECT_DEVIATION) -> "MatchReport":
+        """Return a report with abnormally cropped/mis-proportioned fused frames filtered out (or restored)."""
+        if not self.size_outliers and not exclude:
+            return self
+        all_pairs = self.pairs if not self.size_outliers else tuple(
+            sorted((*self.pairs, *self.size_outliers), key=lambda p: natural_sort_key(p.raw.name))
+        )
+        if not exclude:
+            return MatchReport(
+                all_pairs, self.unmatched_raw, self.unmatched_fused,
+                self.invalid_raw, self.duplicate_raw, self.duplicate_fused, (),
+            )
+        kept, outliers = filter_size_outliers(
+            all_pairs, min_scale=min_scale, max_aspect_deviation=max_aspect_deviation,
+        )
+        return MatchReport(
+            kept, self.unmatched_raw, self.unmatched_fused,
+            self.invalid_raw, self.duplicate_raw, self.duplicate_fused, outliers,
+        )
+
     def signature(self) -> tuple:
         """Stable identity of the scan result used to remember a skip confirmation."""
         return (tuple((p.raw.path, p.fused.path) for p in self.pairs),
-                tuple(r.path for r in self.skipped_raw), tuple(f.path for f in self.ignored_fused))
+                tuple(r.path for r in self.skipped_raw), tuple(f.path for f in self.ignored_fused),
+                tuple(p.fused.path for p in self.size_outliers))
 
 
 def _norm_key(key: str) -> str:
@@ -607,6 +633,7 @@ def probe_pair_dimensions(pairs: Sequence[MatchedPair], *,
 
 def scan_and_match(raw_folder: str | os.PathLike | Sequence[str | os.PathLike],
                    fused_folder: str | os.PathLike | Sequence[str | os.PathLike], *,
+                   exclude_size_outliers: bool = False,
                    should_cancel: Optional[Callable[[], bool]] = None,
                    progress_callback: Optional[Callable[[int, int], None]] = None) -> MatchReport:
     """Scan one or more raw/fused folders, match by name and probe headers of matched pairs only."""
@@ -634,11 +661,12 @@ def scan_and_match(raw_folder: str | os.PathLike | Sequence[str | os.PathLike],
             )
     done_vid = len(video_pairs)
     dim_cb = (lambda d, _t: progress_callback(done_vid + d, max(1, done_vid + len(report.pairs)))) if progress_callback is not None else None
-    return MatchReport(
+    probed_report = MatchReport(
         probe_pair_dimensions(report.pairs, should_cancel=should_cancel, progress_callback=dim_cb),
         report.unmatched_raw, report.unmatched_fused, report.invalid_raw,
         report.duplicate_raw, report.duplicate_fused,
     )
+    return probed_report.with_size_outliers_excluded(True) if exclude_size_outliers else probed_report
 
 
 # ---------------------------------------------------------------------------
@@ -829,13 +857,48 @@ def read_raw_layer(stack: RawStack, layer: int, pool: Optional[VideoReaderPool] 
     return to_bgr8(reader.read(stack.path, layer))
 
 
+def filter_size_outliers(
+    pairs: Sequence[MatchedPair], *,
+    min_scale: float = OUTLIER_MIN_SCALE,
+    max_aspect_deviation: float = OUTLIER_MAX_ASPECT_DEVIATION,
+) -> tuple[tuple[MatchedPair, ...], tuple[MatchedPair, ...]]:
+    """Split ``pairs`` into ``(inliers, outliers)`` by fused frame size and aspect ratio.
+
+    Detects isolated alignment-crop failures whose fused width/height falls far below
+    the series median or whose aspect ratio deviates sharply from the series median.
+    Small series (< 5 probed frames) are never filtered.
+    """
+    probed = [(p.fused.width, p.fused.height) for p in pairs if p.fused.width > 0 and p.fused.height > 0]
+    if len(probed) < 5:
+        return tuple(pairs), ()
+    med_w = sorted(w for w, _ in probed)[len(probed) // 2]
+    med_h = sorted(h for _, h in probed)[len(probed) // 2]
+    med_ar = med_w / float(med_h)
+    min_w = med_w * float(min_scale)
+    min_h = med_h * float(min_scale)
+    max_dev = float(max_aspect_deviation)
+    kept: list[MatchedPair] = []
+    outliers: list[MatchedPair] = []
+    for pair in pairs:
+        fw, fh = pair.fused.width, pair.fused.height
+        if fw > 0 and fh > 0:
+            ar_dev = abs((fw / float(fh)) / med_ar - 1.0)
+            if fw < min_w or fh < min_h or ar_dev > max_dev:
+                outliers.append(pair)
+                continue
+        kept.append(pair)
+    if not kept:
+        return tuple(pairs), ()
+    return tuple(kept), tuple(outliers)
+
+
 def _robust_min_dim(values: Sequence[int]) -> int:
     """Lower bound resistant to isolated alignment-crop outliers."""
     ordered = sorted(values)
     n = len(ordered)
     if n < 5:
         return ordered[0]
-    floor = int(ordered[n // 2] * 0.75)
+    floor = int(ordered[n // 2] * OUTLIER_MIN_SCALE)
     inlier_min = next((v for v in ordered if v >= floor), ordered[0])
     if n >= 20:
         return max(ordered[max(1, n // 100)], inlier_min)
@@ -843,22 +906,57 @@ def _robust_min_dim(values: Sequence[int]) -> int:
 
 
 def common_panel_size(pairs: Sequence[MatchedPair], align_mode: str = "center_crop") -> Optional[tuple[int, int]]:
-    """Fixed panel ``(w, h)`` shared by every timepoint (outlier-resistant lower bound)."""
-    widths, heights = [], []
+    """Fixed panel ``(w, h)`` shared by every timepoint without aspect-ratio distortion.
+
+    * ``scale_fill`` uses the median fused dimensions (for series of 5+ frames) so
+      frames keep full native resolution, full field of view, and natural aspect ratio.
+    * ``center_crop`` uses an outlier-resistant lower bound over jointly valid frames
+      and locks the panel aspect ratio to the series median when asymmetric crops would
+      otherwise skew width vs. height.
+    """
+    dims: list[tuple[int, int]] = []
     for pair in pairs:
         raw, fused = pair.raw, pair.fused
         if align_mode == "scale_fill":
             if fused.width and fused.height:
-                widths.append(fused.width)
-                heights.append(fused.height)
-        elif raw.width and fused.width:
-            widths.append(min(raw.width, fused.width))
-            heights.append(min(raw.height, fused.height))
-        elif fused.width or raw.width:
-            item = fused if fused.width else raw
-            widths.append(item.width)
-            heights.append(item.height)
-    return (max(2, _robust_min_dim(widths)), max(2, _robust_min_dim(heights))) if widths else None
+                dims.append((fused.width, fused.height))
+        elif raw.width and raw.height and fused.width and fused.height:
+            dims.append((min(raw.width, fused.width), min(raw.height, fused.height)))
+        elif (fused.width and fused.height) or (raw.width and raw.height):
+            item = fused if (fused.width and fused.height) else raw
+            dims.append((item.width, item.height))
+    if not dims:
+        return None
+    n = len(dims)
+    ws = [w for w, _ in dims]
+    hs = [h for _, h in dims]
+    if n < 5:
+        return max(2, min(ws)), max(2, min(hs))
+    med_w = sorted(ws)[n // 2]
+    med_h = sorted(hs)[n // 2]
+    if align_mode == "scale_fill":
+        return max(2, med_w), max(2, med_h)
+    med_ar = med_w / float(med_h)
+    inliers = [
+        (w, h) for w, h in dims
+        if w >= med_w * OUTLIER_MIN_SCALE
+        and h >= med_h * OUTLIER_MIN_SCALE
+        and abs((w / float(h)) / med_ar - 1.0) <= OUTLIER_MAX_ASPECT_DEVIATION
+    ]
+    if inliers:
+        iws = sorted(w for w, _ in inliers)
+        ihs = sorted(h for _, h in inliers)
+        m = len(inliers)
+        idx = max(1, m // 100) if m >= 20 else 0
+        rw, rh = iws[idx], ihs[idx]
+    else:
+        rw, rh = _robust_min_dim(ws), _robust_min_dim(hs)
+    if rw > 0 and rh > 0 and abs((rw / float(rh)) / med_ar - 1.0) > 0.02:
+        if (rw / float(rh)) > med_ar:
+            rw = int(round(rh * med_ar))
+        else:
+            rh = int(round(rw / med_ar))
+    return max(2, rw), max(2, rh)
 
 
 def fit_panel(image: np.ndarray, width: int, height: int, *, scale: bool = False) -> np.ndarray:
