@@ -152,8 +152,12 @@ runpy.run_path('main.py', run_name='__main__')
 def test_failure_during_gui_import_is_captured_before_window_startup(tmp_path):
     result = _run("""
 import importlib.abc
+import os
 import runpy
 import sys
+os.environ.pop('OPENFOCUS_NATIVE_GUI', None)
+import core.native_gui as _native_gui
+_native_gui.find_native_gui_executable = lambda *a, **kw: (_ for _ in ()).throw(FileNotFoundError('disabled in test'))
 class BrokenGui(importlib.abc.MetaPathFinder):
     def find_spec(self, fullname, path=None, target=None):
         if fullname == 'PyQt6':
