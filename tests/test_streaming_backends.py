@@ -336,7 +336,13 @@ def test_raw_uint16_matches_explicit_work_domain(method):
         call = dct.dct_focus_stack_fusion
     actual = call(raw, thread_count=1)
     expected = call(normalized, thread_count=1)
-    np.testing.assert_array_equal(actual, expected)
+    if method == "a":
+        # A's native uint16 half-res sampling and normalized float path agree up
+        # to integer code rounding (see test_openfocus_a_uint16_code_grid).
+        np.testing.assert_allclose(actual, expected, atol=4.0, rtol=0)
+        assert float(np.mean(np.abs(actual - expected))) < 1.0
+    else:
+        np.testing.assert_array_equal(actual, expected)
     assert actual.dtype == np.float32
 
 

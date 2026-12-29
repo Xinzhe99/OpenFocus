@@ -338,17 +338,12 @@ def openfocus_b_use_half_depth(height: int, width: int, img_resize=None) -> bool
 
 
 def _build_guide_lut(hist, size):
-    bins1024 = np.asarray(hist, dtype=np.int64).reshape(1024, 64).sum(axis=1)
-    threshold = int(np.float32(np.float32(size) * np.float32(0.05)))
-    lo = int(np.searchsorted(np.cumsum(bins1024), threshold, side='left')) if threshold else 0
-    hi = (1023 - int(np.searchsorted(np.cumsum(bins1024[::-1]), threshold, side='left'))) if threshold else 1023
-    lo, hi = min(max(lo, 0), 1023), min(max(hi, 0), 1023)
-    span = max(1, (hi - lo) * 64)
-    low_norm = float(np.float32(lo * 64) / np.float32(65535.0))
-    gain = float(np.float32(65535.0) / np.float32(span))
-    x = np.arange(4096, dtype=np.float64) / 4095.0
-    t = np.clip((x - low_norm) * gain, 0.0, 1.0)
-    return np.ascontiguousarray(65535.0 * np.sqrt(t), dtype=np.float32)
+    threshold = int(np.float32(np.float32(size) * np.float32(0.009999999776482582)))
+    lo = int(np.searchsorted(np.cumsum(hist), threshold)) if threshold else 0
+    hi = (65535 - int(np.searchsorted(np.cumsum(hist[::-1]), threshold))) if threshold else 65535
+    positions = np.arange(4096, dtype=np.float64) * 65535.0 / 4095.0
+    span = max(hi - lo, 1)
+    return np.ascontiguousarray(65535.0 * np.sqrt(np.clip((positions - lo) / span, 0, 1)), dtype=np.float32)
 
 
 def _depth_radii(kernel_size):

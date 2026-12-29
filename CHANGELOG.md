@@ -64,6 +64,11 @@ Format based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   ResolutionUnit tags fail closed; project open commits settings atomically;
   `method.set` clamps retained parameters; label/watermark validation and
   filename timestamp patterns match Python.
+- **OpenFocus B/C parity**: restored the released weighted-pyramid OpenFocus C
+  CPU/OpenCL/disk-ring path and the released OpenFocus B guide/activity tie
+  behavior; removed the experimental gamma/B-pyramid sessions and stale GPU
+  kernels; C ABI, native CLI, TIFF guidance, and cross-platform test contracts
+  now match the Python references.
 - **Release and runtime regressions**: imagecodecs dylib pruning now preserves
   Mach-O dependencies required by surviving codec extensions; neural device
   selection falls back to the built-in CPU StackMFF engine when ONNX Runtime is

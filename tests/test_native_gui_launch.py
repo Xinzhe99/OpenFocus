@@ -13,15 +13,16 @@ import core.native_gui as native_gui
 
 
 def test_frozen_candidate_prefers_shared_runtime_bin(monkeypatch, tmp_path: Path):
-    launcher = tmp_path / "OpenFocus.exe"
+    executable_name = native_gui.native_gui_executable_name()
+    launcher = tmp_path / f"OpenFocus{Path(executable_name).suffix}"
     launcher.write_bytes(b"launcher")
     runtime = tmp_path / "_openfocus_runtime_v2.1.8"
-    shared_exe = runtime / "PyQt6" / "Qt6" / "bin" / "openfocus-gui.exe"
+    shared_exe = runtime / "PyQt6" / "Qt6" / "bin" / executable_name
     shared_exe.parent.mkdir(parents=True)
     shared_exe.write_bytes(b"gui")
     legacy_dir = tmp_path / "native-gui"
     legacy_dir.mkdir()
-    legacy_exe = legacy_dir / "openfocus-gui.exe"
+    legacy_exe = legacy_dir / executable_name
     legacy_exe.write_bytes(b"legacy")
 
     monkeypatch.delenv("OPENFOCUS_NATIVE_GUI", raising=False)
@@ -36,11 +37,12 @@ def test_frozen_candidate_prefers_shared_runtime_bin(monkeypatch, tmp_path: Path
 
 
 def test_frozen_candidate_prefers_installed_native_gui_subdir(monkeypatch, tmp_path: Path):
-    launcher = tmp_path / "OpenFocus.exe"
+    executable_name = native_gui.native_gui_executable_name()
+    launcher = tmp_path / f"OpenFocus{Path(executable_name).suffix}"
     launcher.write_bytes(b"launcher")
     native_dir = tmp_path / "native-gui"
     native_dir.mkdir()
-    native_exe = native_dir / "openfocus-gui.exe"
+    native_exe = native_dir / executable_name
     native_exe.write_bytes(b"gui")
 
     monkeypatch.delenv("OPENFOCUS_NATIVE_GUI", raising=False)
@@ -49,7 +51,7 @@ def test_frozen_candidate_prefers_installed_native_gui_subdir(monkeypatch, tmp_p
 
     candidates = native_gui.native_gui_candidates()
     assert candidates[0] == native_exe
-    assert candidates[1] == tmp_path / "openfocus-gui.exe"
+    assert candidates[1] == tmp_path / executable_name
     assert native_gui.find_native_gui_executable() == native_exe
 
 
