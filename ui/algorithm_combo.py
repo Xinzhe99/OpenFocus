@@ -95,6 +95,18 @@ def desktop_alignment_lock_reason(window, method):
     return trans.t(key) if key else ''
 
 
+def refresh_idle_render_gate(window):
+    """Apply render-button availability without materializing RenderManager."""
+    render = getattr(window, "btn_render", None)
+    if render is None:
+        return
+    align_crop = getattr(window, "is_align_crop_selected", lambda: False)()
+    stack_crop = align_crop or getattr(window, "is_crop_only_selected", lambda: False)()
+    reason = "" if stack_crop else desktop_fusion_lock_reason(window, window.current_fusion_method()) or desktop_alignment_lock_reason(window, window.current_alignment_method())
+    render.setEnabled(not reason)
+    render.setToolTip(trans.t("action_align_crop_stack_hint" if align_crop else "action_center_crop_stack_hint") if stack_crop else reason)
+
+
 def alignment_label(spec):
     label = trans.t(spec.label_key)
     if spec.legacy:
