@@ -1,9 +1,12 @@
 """Graceful shutdown, close confirmation, and worker-draining mixin for OpenFocus."""
+import atexit
+import gc
 import sys
 import time
+import weakref
 
 from PyQt6 import sip
-from PyQt6.QtCore import QTimer
+from PyQt6.QtCore import QEvent, QTimer
 from PyQt6.QtWidgets import QApplication, QMessageBox, QWidget
 
 from ui.app import OpenFocusApplication
@@ -16,6 +19,33 @@ from ui._main_hooks import (
     save_window_layout,
 )
 from utils.logging_setup import get_logger
+
+_CLOSED_WINDOWS: weakref.WeakSet = weakref.WeakSet()
+_CLOSED_WINDOW_ATEXIT_REGISTERED = False
+
+
+def _delete_closed_windows_before_exit() -> None:
+    """Destroy closed main windows while QApplication is still alive."""
+    if QApplication.instance() is None:
+        return
+    try:
+        for window in list(_CLOSED_WINDOWS):
+            if not sip.isdeleted(window):
+                window.deleteLater()
+        QApplication.sendPostedEvents(None, QEvent.Type.DeferredDelete)
+        gc.collect()
+        QApplication.sendPostedEvents(None, QEvent.Type.DeferredDelete)
+    except RuntimeError:
+        pass
+
+
+def _register_closed_window(window) -> None:
+    global _CLOSED_WINDOW_ATEXIT_REGISTERED
+    _CLOSED_WINDOWS.add(window)
+    if not _CLOSED_WINDOW_ATEXIT_REGISTERED:
+        _CLOSED_WINDOW_ATEXIT_REGISTERED = True
+        atexit.register(_delete_closed_windows_before_exit)
+
 
 _ACTIVE_DIALOG_SPECS = (
     ("account", "AccountDialog", ("_cancel",)),
@@ -447,5 +477,6 @@ class WindowShutdownMixin:
         if getattr(self, "_context_help_manager", None) is not None:
             self._context_help_manager.uninstall()
         super().closeEvent(event)
+        _register_closed_window(self)
         if had_tray and not self.isVisible() and app.quitOnLastWindowClosed():
             QTimer.singleShot(0, app.quit)

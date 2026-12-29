@@ -419,3 +419,49 @@ def test_zero_telemetry_shutdown_timeout_never_blocks_close(qapp, tmp_path, monk
 def test_main_module_stays_within_close_line_budget():
     source = (Path(__file__).resolve().parents[1] / "main.py").read_text(encoding="utf-8")
     assert len(source.splitlines()) <= 5648
+
+
+def test_closed_main_window_exits_cleanly_without_explicit_delete_later(tmp_path):
+    """Closing OpenFocus without explicit deleteLater must not crash during Qt exit."""
+    script = """
+import gc, os
+from PyQt6.QtCore import QSettings
+from PyQt6.QtWidgets import QApplication
+from ui.qt_runtime import install_qt_bridges
+install_qt_bridges()
+scratch = os.environ["OPENFOCUS_DATA_DIR"]
+QSettings.setPath(QSettings.Format.IniFormat, QSettings.Scope.UserScope, scratch)
+app = QApplication([])
+from main import OpenFocus
+from ui.control import server as control_server
+window = OpenFocus()
+srv = control_server.ControlServer(window, socket_name=f"OpenFocus-exit-{os.getpid()}")
+for dlg_name in ("watermark", "converter"):
+    srv._cmd_dialog_open({"name": dlg_name})
+    srv._cmd_dialog_close({})
+srv.close()
+window.close()
+del window
+gc.collect()
+app.processEvents()
+"""
+    root = Path(__file__).resolve().parents[1]
+    env = dict(
+        os.environ,
+        QT_QPA_PLATFORM="offscreen",
+        OPENFOCUS_DISABLE_TELEMETRY="1",
+        OPENFOCUS_DATA_DIR=str(tmp_path / "data"),
+        OPENFOCUS_LOG_DIR=str(tmp_path / "logs"),
+        PYTHONPATH=str(root),
+    )
+    for _ in range(3):
+        result = subprocess.run(
+            [sys.executable, "-c", script],
+            cwd=root,
+            env=env,
+            capture_output=True,
+            text=True,
+            timeout=60,
+            check=False,
+        )
+        assert result.returncode == 0, f"rc={result.returncode}\nstderr={result.stderr}"
