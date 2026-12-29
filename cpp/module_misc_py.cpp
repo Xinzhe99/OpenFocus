@@ -346,6 +346,31 @@ void background_area4_py(
                                 threads);
 }
 
+void background_add_offsets_py(
+    nb::ndarray<const float, nb::shape<-1, -1, 3>, nb::c_contig, nb::device::cpu> image,
+    nb::ndarray<const float, nb::shape<-1, -1, 3>, nb::c_contig, nb::device::cpu> coarse,
+    nb::ndarray<const float, nb::shape<-1, -1, 3>, nb::c_contig, nb::device::cpu> real_offset,
+    nb::ndarray<const float, nb::ndim<2>, nb::c_contig, nb::device::cpu> dist,
+    nb::ndarray<const float, nb::ndim<2>, nb::c_contig, nb::device::cpu> width_map,
+    nb::ndarray<float, nb::shape<-1, -1, 3>, nb::c_contig, nb::device::cpu> out,
+    int threads
+) {
+    const int64_t height = static_cast<int64_t>(image.shape(0));
+    const int64_t width = static_cast<int64_t>(image.shape(1));
+    if (out.shape(0) != image.shape(0) || out.shape(1) != image.shape(1)
+            || dist.shape(0) != image.shape(0) || dist.shape(1) != image.shape(1)
+            || width_map.shape(0) != image.shape(0) || width_map.shape(1) != image.shape(1)) {
+        throw std::invalid_argument("Invalid Auto Background add_offsets shape");
+    }
+    nb::gil_scoped_release release;
+    openfocus::background_add_offsets(
+        image.data(), coarse.data(), real_offset.data(), dist.data(), width_map.data(), out.data(),
+        height, width,
+        static_cast<int64_t>(coarse.shape(0)), static_cast<int64_t>(coarse.shape(1)),
+        static_cast<int64_t>(real_offset.shape(0)), static_cast<int64_t>(real_offset.shape(1)),
+        threads);
+}
+
 // --------------------------------------------------------------------------
 // Sensor-coordinate defect scan, component split and repair
 // --------------------------------------------------------------------------
@@ -767,6 +792,10 @@ void register_misc_bindings(nb::module_& m) {
     m.def("background_area4", &background_area4_py, nb::arg("image").noconvert(),
           nb::arg("mask").none().noconvert(), nb::arg("gains").noconvert(),
           nb::arg("small").noconvert(), nb::arg("coverage").none().noconvert(), nb::arg("threads"));
+    m.def("background_add_offsets", &background_add_offsets_py, nb::arg("image").noconvert(),
+          nb::arg("coarse").noconvert(), nb::arg("real_offset").noconvert(),
+          nb::arg("dist").noconvert(), nb::arg("width_map").noconvert(),
+          nb::arg("out").noconvert(), nb::arg("threads") = 0);
     m.def("of_table_rows", &of_table_rows_py);
     m.def("of_fill_half_axis", &of_fill_half_axis_py);
     m.def("of_fill_linear_axis", &of_fill_linear_axis_py);

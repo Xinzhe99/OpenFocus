@@ -44,6 +44,7 @@ def native_info() -> dict[str, Any]:
 # it resolves one export by name and hands back None whenever the native
 # extension is unavailable, so callers keep their pure-NumPy fallbacks.
 _MISC_KERNEL_NAMES = frozenset((
+    "background_add_offsets",
     "of_block_variance_u8_band",
     "of_block_variance_f32",
     "of_dct_argmax_update_blocks",

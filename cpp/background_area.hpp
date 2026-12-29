@@ -7,4 +7,9 @@ namespace openfocus {
 void background_area4(const uint16_t* image, const bool* mask, const float* gains,
                       int64_t height, int64_t width, float* small, float* coverage, int threads);
 
+void background_add_offsets(const float* image, const float* coarse, const float* real_offset,
+                            const float* dist, const float* width_map, float* out,
+                            int64_t height, int64_t width, int64_t small_h, int64_t small_w,
+                            int64_t real_h, int64_t real_w, int threads);
+
 }
