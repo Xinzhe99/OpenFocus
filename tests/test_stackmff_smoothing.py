@@ -413,3 +413,59 @@ def test_project_backfills_smoothing_default_when_missing(tmp_path):
     assert settings["method_parameters"]["stackmffv3"] == {"mode": "hard", "inference_scale": "single", "smoothing": 0.0}
     assert settings["method_parameters"]["stackmffv4"] == {"mode": "soft", "smoothing": 0.0}
     assert json.dumps(settings)
+
+
+@pytest.mark.parametrize('module_name', ['stackmffv3', 'stackmffv4'])
+@pytest.mark.parametrize('mode', ['soft', 'hard'])
+def test_focus_only_blend_skips_rgb_loop_and_matches_smoothed(monkeypatch, module_name, mode):
+    import importlib
+
+    from fusion_methods._stackmff_focus_cache import reconstruct_from_focus_map, smooth_focus_map
+
+    mod = importlib.import_module('fusion_methods.' + module_name)
+    rng = np.random.default_rng(20261230)
+    frames = [rng.integers(0, 256, (17, 19, 3), dtype=np.uint8) for _ in range(4)]
+    probs = rng.random((4, 17, 19), dtype=np.float32)
+    probs /= probs.sum(axis=0, keepdims=True)
+
+    import core.frame_storage as frame_storage
+
+    def _no_blend(*args, **kwargs):
+        raise AssertionError('unsmoothed RGB blend loop must not run')
+
+    monkeypatch.setattr(frame_storage, 'create_transient_frame', _no_blend)
+    captured = []
+    empty = mod._blend_tile(probs, frames, mode, None, lambda focus, scale: captured.append(focus),
+                            threads=1, smoothing=0.0, _focus_only=True)
+    assert empty.shape == (0, 0, 1) and empty.dtype == np.float32
+    assert len(captured) == 1
+
+    smoothing = 1.5
+    smoothed = smooth_focus_map(captured[0], smoothing, normalized=False, n_frames=len(frames))
+    expected, _ = reconstruct_from_focus_map(frames, smoothed, mode, normalized=False, output_float32=True)
+    got = mod._blend_tile(probs, frames, mode, None, None, threads=1, smoothing=smoothing)
+    assert np.array_equal(np.asarray(got), np.asarray(expected))
+
+
+@pytest.mark.parametrize('module_name', ['stackmffv3', 'stackmffv4'])
+def test_cold_smoothed_batch_forwards_focus_only(monkeypatch, module_name):
+    import importlib
+
+    mod = importlib.import_module('fusion_methods.' + module_name)
+    seen = {}
+
+    def _fake_blend_tile(p, f, md, sc, fc, *, threads=1, smoothing=0.0, _focus_only=False):
+        seen['focus_only'] = _focus_only
+        seen['smoothing'] = smoothing
+        return np.zeros((1, 1, 1), dtype=np.float32)
+
+    def _fake_batch_fuse(*args, **kwargs):
+        return [args[15](None, None, 'soft', None, None, threads=1)]
+
+    monkeypatch.setattr(mod, '_blend_tile', _fake_blend_tile)
+    monkeypatch.setattr(mod.common, 'attention_batch_fuse', _fake_batch_fuse)
+    batch_impl = mod._stackmffv3_batch_impl if module_name == 'stackmffv3' else mod._stackmffv4_batch_impl
+    batch_impl([], 'model.onnx', False, 'soft', smoothing=0.0, _focus_only=True)
+    assert seen == {'focus_only': True, 'smoothing': 0.0}
+    batch_impl([], 'model.onnx', False, 'soft', smoothing=1.5, _focus_only=True)
+    assert seen == {'focus_only': True, 'smoothing': 1.5}
