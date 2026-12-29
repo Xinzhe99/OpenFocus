@@ -869,33 +869,13 @@ class OutputManager:
                     valid_paths.append(path)
             except OSError: continue
         if not valid_paths: return 0
-        from ui.frame_pixels import PixelProgress, invoke_pixel_worker
+        from ui.frame_pixels import scan_sources_cancellable
 
-        progress = PixelProgress() if len(valid_paths) > 1 else None
-
-        def scan_all():
-            from core.source_frames import ensure_display_preview, scan_source
-            from utils.linear_dng import is_dng_file
-
-            loaded, total = [], len(valid_paths)
-            for idx, path in enumerate(valid_paths):
-                try:
-                    frame = None
-                    if os.path.splitext(path)[1].lower() == ".dng" or is_dng_file(path):
-                        try:
-                            frame = scan_source(path, page_index=0, linear=True)[0]
-                            if not getattr(frame, "preview_is_available", True):
-                                ensure_display_preview(frame)
-                        except Exception: frame = None
-                    loaded.append((path, frame if frame is not None else scan_source(path, page_index=0)[0]))
-                except Exception as exc:
-                    logger.warning("Failed to scan batch output %s: %s", path, exc)
-                if progress is not None:
-                    progress.update(idx + 1, total)
-            return loaded
-
-        scanned = invoke_pixel_worker(run_pixel_worker, window, trans.t("msg_loading_stack"), scan_all, progress=progress)
-        if _window_unavailable(window):
+        scanned, cancelled = scan_sources_cancellable(
+            window, trans.t("msg_loading_stack"), valid_paths, worker_fn=run_pixel_worker,
+            linear_dng=True, on_error=lambda p, e: logger.warning("Failed to scan batch output %s: %s", p, e),
+        )
+        if cancelled or _window_unavailable(window):
             return 0
         added = 0
         with QSignalBlocker(window.output_list):
@@ -1903,10 +1883,15 @@ class OutputManager:
                 if record.aligned_frames:
                     images = record.aligned_frames
                 else:
-                    from core.source_frames import scan_source
+                    from ui.frame_pixels import scan_sources_cancellable
 
-                    folder, names = record.export_path, record.aligned_names
-                    images = run_pixel_worker(window, trans.t("msg_loading_stack"), lambda: [scan_source(os.path.join(folder, name), page_index=0)[0] for name in names])
+                    paths = [os.path.join(record.export_path, name) for name in record.aligned_names]
+                    scanned, cancelled = scan_sources_cancellable(
+                        window, trans.t("msg_loading_stack"), paths, worker_fn=run_pixel_worker,
+                    )
+                    if cancelled:
+                        return
+                    images = [img for _, img in scanned]
                 if not is_current():
                     return
                 window.registration_results, window.registration_filenames = list(images), list(record.aligned_names)
