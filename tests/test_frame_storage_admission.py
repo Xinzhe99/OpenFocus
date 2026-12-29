@@ -913,6 +913,36 @@ def test_cancelled_materialization_cleans_alternative(monkeypatch, tmp_path):
 # Linux / macOS volume locality probing
 # ---------------------------------------------------------------------------
 
+def _fake_linux_disks(monkeypatch, mounts, devices, flags, nodes=()):
+    """Stand in for the mount table, sysfs disks with their removable flags, and /dev nodes."""
+    nodes = dict(nodes)
+
+    def node(path):
+        if path not in nodes:
+            raise FileNotFoundError(errno.ENOENT, 'no such device', path)
+        return SimpleNamespace(st_rdev=nodes[path])
+
+    path_api = SimpleNamespace(
+        realpath=lambda path: devices.get(path, posixpath.normpath(path)),
+        exists=lambda path: path in devices.values() or path in flags,
+        dirname=posixpath.dirname, commonpath=posixpath.commonpath, join=posixpath.join,
+    )
+    monkeypatch.setattr(frame_storage, 'os', SimpleNamespace(
+        path=path_api, stat=node, major=lambda number: number[0], minor=lambda number: number[1]))
+    monkeypatch.setattr(frame_storage, 'sys', SimpleNamespace(
+        platform='linux', getfilesystemencoding=lambda: 'utf-8'))
+    original_open = builtins.open
+
+    def open_mount(path, *args, **kwargs):
+        if path == '/proc/self/mountinfo':
+            return io.TextIOWrapper(io.BytesIO(mounts.encode('utf-8', 'surrogateescape')), **kwargs)
+        if path in flags:
+            return io.StringIO(flags[path])
+        return original_open(path, *args, **kwargs)
+
+    monkeypatch.setattr(builtins, 'open', open_mount)
+
+
 def test_linux_recognizes_fixed_mounts_and_rejects_network_or_removable(monkeypatch):
     mounts = (
         '1 0 8:1 / / rw - ext4 /dev/sda1 rw\n'
@@ -927,23 +957,7 @@ def test_linux_recognizes_fixed_mounts_and_rejects_network_or_removable(monkeypa
     flags = {'/sys/devices/sda/removable': '0',
              '/sys/devices/nvme0n1/removable': '0',
              '/sys/devices/sdb/removable': '1'}
-    path_api = SimpleNamespace(
-        realpath=lambda path: devices.get(path, posixpath.normpath(path)),
-        exists=lambda path: path in devices.values() or path in flags,
-        dirname=posixpath.dirname, commonpath=posixpath.commonpath, join=posixpath.join,
-    )
-    monkeypatch.setattr(frame_storage, 'os', SimpleNamespace(path=path_api))
-    monkeypatch.setattr(frame_storage, 'sys', SimpleNamespace(platform='linux'))
-    original_open = builtins.open
-
-    def open_mount(path, *args, **kwargs):
-        if path == '/proc/self/mountinfo':
-            return io.StringIO(mounts)
-        if path in flags:
-            return io.StringIO(flags[path])
-        return original_open(path, *args, **kwargs)
-
-    monkeypatch.setattr(builtins, 'open', open_mount)
+    _fake_linux_disks(monkeypatch, mounts, devices, flags)
     assert frame_storage._local_mounts() == ['/', '/media/Drive One']
     assert frame_storage._default_is_local('/media/Drive One/tmp')
     assert frame_storage._default_is_local('/run/temp')
@@ -951,6 +965,192 @@ def test_linux_recognizes_fixed_mounts_and_rejects_network_or_removable(monkeypa
     assert not frame_storage._default_is_local('/mnt/network/tmp')
     assert frame_storage._ram_backed('/run/temp/openfocus')
     assert not frame_storage._ram_backed('/media/Drive One/tmp')
+
+
+def test_linux_finds_the_disk_behind_btrfs_mounts(monkeypatch):
+    # btrfs mounts carry an anonymous device number (0:N) that /sys/dev/block does not list.
+    mounts = (
+        '1 0 0:34 /@ / rw - btrfs /dev/mapper/root rw,subvol=/@\n'
+        '2 1 0:50 / /media/USB rw - btrfs /dev/sdb1 rw\n'
+        '3 1 0:51 / /media/gone rw - btrfs /dev/gone rw\n'
+        '4 1 0:52 / /mnt/cloud rw - fuse.app /dev/mapper/root rw\n'
+        '5 1 0:34 /@home /home rw - btrfs /dev/mapper/root rw,subvol=/@home\n'
+        '6 1 0:60 / /tmp rw - tmpfs tmpfs rw\n'
+        '7 1 0:53 / /data rw - btrfs /dev/mapper/my\\040disk rw\n'
+    )
+    devices = {'/sys/dev/block/252:0': '/sys/devices/virtual/block/dm-0',
+               '/sys/dev/block/252:1': '/sys/devices/virtual/block/dm-1',
+               '/sys/dev/block/8:17': '/sys/devices/sdb/sdb1'}
+    flags = {'/sys/devices/virtual/block/dm-0/removable': '0', '/sys/devices/virtual/block/dm-1/removable': '0',
+             '/sys/devices/sdb/removable': '1'}
+    _fake_linux_disks(monkeypatch, mounts, devices, flags, {
+        '/dev/mapper/root': (252, 0), '/dev/mapper/my disk': (252, 1), '/dev/sdb1': (8, 17)})
+    assert frame_storage._local_mounts() == ['/', '/home', '/data']
+    assert frame_storage._default_is_local('/home/alan/tmp')
+    assert frame_storage._default_is_local('/var/tmp')
+    for path in ('/media/USB/tmp', '/media/gone/tmp', '/mnt/cloud/tmp'):
+        assert not frame_storage._default_is_local(path)
+    assert not frame_storage._ram_backed('/home/alan/tmp')
+
+
+def test_linux_ignores_mounts_covered_by_another_one(monkeypatch):
+    mounts = (
+        '1 0 8:1 / / rw - ext4 /dev/sda1 rw\n'
+        '2 1 8:1 /home /home rw - ext4 /dev/sda1 rw\n'
+        '3 2 0:40 / /home rw - nfs server:/home rw\n'
+        '4 1 8:1 /photos /data/photos rw - ext4 /dev/sda1 rw\n'
+        '5 1 0:41 / /data rw - nfs server:/data rw\n'
+        '6 1 0:42 / /disk rw - autofs systemd-1 rw\n'
+        '7 6 8:1 /disk /disk rw - ext4 /dev/sda1 rw\n'
+        '8 1 0:43 / / rw - nfs server:/root rw\n'  # the process keeps its own root
+        '9 1 0:44 / /ram rw - tmpfs tmpfs rw\n'
+        '10 9 0:45 / /ram rw - nfs server:/ram rw\n'
+        '11 99 8:1 /far /far/disk rw - ext4 /dev/sda1 rw\n'  # parent 99 is not listed
+    )
+    _fake_linux_disks(monkeypatch, mounts, {'/sys/dev/block/8:1': '/sys/devices/sda/sda1'},
+                      {'/sys/devices/sda/removable': '0'})
+    assert frame_storage._local_mounts() == ['/', '/disk', '/far/disk']
+    assert frame_storage._default_is_local('/disk/tmp')
+    assert frame_storage._mount_of('/disk/tmp')[1] == 'ext4'
+    assert not frame_storage._default_is_local('/home/alan/tmp')
+    assert not frame_storage._default_is_local('/data/photos/tmp')
+    assert frame_storage._default_is_local('/tmp')
+    assert not frame_storage._default_is_local('/ram/tmp') and not frame_storage._ram_backed('/ram/tmp')
+
+
+def test_linux_mount_table_that_repeats_an_id_does_not_hang():
+    # Mount IDs are reused, so a table that changes while it is read can seem to go round in a circle.
+    table = [([number, parent, '8:1'], ('ext4', '/dev/sda1'), mount) for number, parent, mount in (
+        ('1', '0', '/'), ('13', '1', '/data'), ('12', '13', '/data'), ('13', '12', '/data'))]
+    assert frame_storage._visible_mount('/data/photos', table)[2] == '/data'
+    assert frame_storage._visible_mount('/tmp', table) is table[0]
+
+
+def test_linux_mount_names_that_are_not_plain_text_do_not_hide_other_disks(monkeypatch):
+    mounts = (
+        '1 0 8:1 / / rw - ext4 /dev/sda1 rw\n'
+        '2 1 0:40 / /mnt/bad\udcff rw - nfs server:/bad rw\n'
+        '3 1 0:41 / /mnt/a\u00a0b rw - nfs server:/share rw\n'
+        '4 1 0:42 / /mnt/c\rd rw - nfs server:/other rw\n'
+        '5 1 8:1 / /disk rw - ext4 /dev/sda1 rw\n'
+    )
+    _fake_linux_disks(monkeypatch, mounts, {'/sys/dev/block/8:1': '/sys/devices/sda/sda1'},
+                      {'/sys/devices/sda/removable': '0'})
+    assert frame_storage._local_mounts() == ['/', '/disk']
+    for name in ('bad\udcff', 'a\u00a0b', 'c\rd'):
+        assert not frame_storage._default_is_local(f'/mnt/{name}/tmp')
+
+
+def _btrfs_subvolumes(monkeypatch, table, subvolumes):
+    """Mount ``table`` and give each subvolume folder its own st_dev, as btrfs does."""
+    subvolumes = [os.path.realpath(folder) for folder in subvolumes]
+
+    class SubvolumeOs:
+        def __getattr__(self, name):
+            return getattr(os, name)
+
+        @staticmethod
+        def stat(path, *args, **kwargs):
+            info, resolved = list(os.stat(path, *args, **kwargs)), Path(os.path.realpath(path))
+            info[2] = os.makedev(0, 100 + sum(resolved.is_relative_to(folder) for folder in subvolumes))
+            return os.stat_result(info)
+
+    entries = [([str(number), str(parent), device], (kind, source), os.path.realpath(mount))
+               for number, parent, device, kind, source, mount in table]
+    monkeypatch.setattr(frame_storage, '_iter_mountinfo', lambda: iter(entries))
+    monkeypatch.setattr(frame_storage, 'os', SubvolumeOs())
+
+
+@pytest.mark.skipif(not sys.platform.startswith('linux'), reason='Linux mount table')
+@pytest.mark.parametrize('over_cache, shared', [
+    ([], True),
+    ([(2, 1, '0:34', 'btrfs', '/dev/mapper/root')], True),
+    ([(2, 1, '0:35', 'btrfs', '/dev/sdb1')], False),
+    ([(2, 1, '0:34', 'btrfs', '/dev/mapper/root'), (3, 2, '0:40', 'nfs', 'server:/home')], False),
+], ids=['nested', 'mounted', 'other-disk', 'covered-by-network'])
+def test_user_cache_folder_in_a_btrfs_subvolume_shares_its_volume(monkeypatch, tmp_path, over_cache, shared):
+    _, volume = _fake_volumes(monkeypatch, tmp_path, 0, 10000)
+    cache = volume / 'user' / '.cache'
+    cache.mkdir(parents=True)
+    _deny_folder(monkeypatch, _app_folder(volume))
+    monkeypatch.setattr(frame_storage, '_user_scratch_folder', lambda: str(cache / 'scratch'))
+    _btrfs_subvolumes(monkeypatch, [(1, 0, '0:34', 'btrfs', '/dev/mapper/root', volume),
+                                    *((*mount, cache) for mount in over_cache)], [cache])
+    with frame_storage.scratch_directory():
+        if shared:
+            assert os.path.dirname(frame_storage.select_scratch(1000)) == str(cache / 'scratch')
+        else:
+            with pytest.raises(frame_storage.ScratchSpaceError):
+                frame_storage.select_scratch(1000)
+    assert (cache / 'scratch').exists() == shared
+
+
+@pytest.mark.skipif(not sys.platform.startswith('linux'), reason='Linux mount table')
+def test_photos_in_a_btrfs_subvolume_use_their_own_disk_first(monkeypatch, tmp_path):
+    work, data = tmp_path / 'work', tmp_path / 'data'
+    photos = data / 'photos'
+    work.mkdir()
+    photos.mkdir(parents=True)
+    monkeypatch.setattr(frame_storage, '_default_is_local', lambda _path: False)
+    monkeypatch.setattr(frame_storage, '_local_mounts', lambda: [str(work), str(data)])
+    monkeypatch.setattr(frame_storage, '_space', lambda _path: (None, 0, 10000))
+    _btrfs_subvolumes(monkeypatch, [(1, 0, '0:34', 'btrfs', '/dev/sda1', work),
+                                    (2, 0, '0:35', 'btrfs', '/dev/sdb1', data)], [photos])
+    lookups, mount_of = [], frame_storage._mount_of
+    monkeypatch.setattr(frame_storage, '_mount_of', lambda path: lookups.append(path) or mount_of(path))
+    sources = [str(photos / f'frame{index}.tif') for index in range(200)]
+    for source in sources:
+        Path(source).touch()
+    assert list(frame_storage._scratch_candidates(None, sources))[0] == str(data)
+    assert len(lookups) < 10  # looked up per folder, not per photo
+    with frame_storage.scratch_directory():
+        assert os.path.dirname(frame_storage.select_scratch(1000, sources)) == _app_folder(data)
+
+
+@pytest.mark.skipif(os.name == 'nt', reason='symbolic links')
+def test_photo_linked_from_another_disk_does_not_count_for_the_folder_it_is_in(monkeypatch, tmp_path):
+    data, photos = tmp_path / 'data', tmp_path / 'photos'
+    for folder in (data, photos):
+        folder.mkdir()
+    (photos / 'frame.tif').touch()
+    (data / 'own.tif').touch()
+    (data / 'link.tif').symlink_to(photos / 'frame.tif')
+    monkeypatch.setattr(frame_storage, '_default_is_local', lambda _path: False)
+    monkeypatch.setattr(frame_storage, '_local_mounts', lambda: ['/', str(data)])
+
+    class TwoDisks:
+        def __getattr__(self, name):
+            return getattr(os, name)
+
+        @staticmethod
+        def stat(path, *args, **kwargs):
+            info = list(os.stat(path, *args, **kwargs))
+            info[2] = 2049 + Path(os.path.realpath(path)).is_relative_to(os.path.realpath(data))
+            return os.stat_result(info)
+
+    monkeypatch.setattr(frame_storage, 'os', TwoDisks())
+    assert list(frame_storage._scratch_candidates(None, [str(data / 'link.tif')]))[0] == '/'
+    assert list(frame_storage._scratch_candidates(None, [str(data / 'own.tif')]))[0] == str(data)
+    assert list(frame_storage._scratch_candidates(None, [str(data / 'own.tif'), str(data / 'link.tif')]))[:2] == [str(data), '/']
+
+
+def test_repeated_candidates_are_checked_for_ram_once(monkeypatch):
+    checked = []
+    monkeypatch.setattr(frame_storage, '_scratch_candidates', lambda *_: iter(['/data'] * 50 + ['/other']))
+    monkeypatch.setattr(frame_storage, '_ram_backed_limit', lambda: 100)
+    monkeypatch.setattr(frame_storage, '_ram_backed', lambda path: checked.append(path) or False)
+    assert list(frame_storage._ordered_candidates(None, (), 1000)) == ['/data', '/other']
+    assert checked == ['/data', '/other']
+
+
+@pytest.mark.skipif(not sys.platform.startswith('linux'), reason='Linux mount table')
+def test_volume_checks_work_without_a_readable_mount_table(monkeypatch, tmp_path):
+    def unreadable():
+        raise PermissionError(errno.EACCES, 'mountinfo')
+
+    _btrfs_subvolumes(monkeypatch, [], [])
+    monkeypatch.setattr(frame_storage, '_iter_mountinfo', unreadable)
+    assert frame_storage._scratch_volume(tmp_path) == os.makedev(0, 100)
 
 
 def test_macos_recognizes_internal_fixed_volumes_only(monkeypatch, stand_in_volume_answers):

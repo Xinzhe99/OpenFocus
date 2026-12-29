@@ -126,18 +126,48 @@ def _mounted_volume_fact(key, query):
     return value
 
 def _iter_mountinfo():
-    with open('/proc/self/mountinfo', encoding='utf-8') as stream:
+    def decoded(text):
+        for encoded, char in (('\\040', ' '), ('\\011', '\t'), ('\\012', '\n'), ('\\134', '\\')):
+            text = text.replace(encoded, char)
+        return text
+
+    # Only spaces separate fields, and names can hold any other byte. Decode them as Python decodes paths.
+    with open('/proc/self/mountinfo', encoding=sys.getfilesystemencoding(), errors='surrogateescape',
+              newline='\n') as stream:
         for line in stream:
-            before, after = line.split(' - ', 1)
-            fields, fs = before.split(), after.split()
-            mount = fields[4]
-            for encoded, char in (('\\040', ' '), ('\\011', '\t'), ('\\012', '\n'), ('\\134', '\\')):
-                mount = mount.replace(encoded, char)
-            yield fields, fs, mount
+            before, after = line.rstrip('\n').split(' - ', 1)
+            fields, fs = before.split(' '), after.split(' ')
+            yield fields, (fs[0], decoded(fs[1])), decoded(fields[4])
+
+def _visible_mount(path, table):
+    """The mount table entry a resolved path is on, following parent IDs so that covered mounts are not used."""
+    found, ids = None, {fields[0] for fields, _, _ in table}
+    inside = [entry for entry in table if entry[0][1] not in ids or entry[0][1] == entry[0][0]]
+    while inside := [entry for entry in inside
+                     if path == entry[2] or path.startswith(entry[2].rstrip('/') + '/')]:
+        # A mount whose parent is not listed is still nearer than /.
+        found = min(inside, key=lambda entry: (entry[2] == '/', len(entry[2])))
+        # Each entry is used once, as a table that changes while it is read can repeat an ID. Paths start at
+        # the process's own root, so a mount over / is not entered.
+        table = [entry for entry in table if entry is not found and entry[2] != '/']
+        inside = [entry for entry in table if entry[0][1] == found[0][0]]
+    return found
 
 def _diskutil_plist(*args, timeout=10):
     import plistlib
     return plistlib.loads(subprocess.check_output(['/usr/sbin/diskutil', *args], timeout=timeout))
+
+def _mount_disk(fields, fs):
+    """sysfs folder of the disk behind a Linux mount, or None."""
+    number = fields[2]
+    if fs[0] == 'btrfs':  # its mounts have a number (0:N) that sysfs does not list
+        try:
+            device = os.stat(fs[1]).st_rdev
+        except OSError:
+            return None
+        number = f'{os.major(device)}:{os.minor(device)}'
+    block = os.path.realpath('/sys/dev/block/' + number)
+    return block if os.path.exists(block) else None
 
 def _local_mounts():
     if sys.platform == 'win32':
@@ -149,8 +179,11 @@ def _local_mounts():
     if sys.platform.startswith('linux'):
         mounts = []
         try:
-            for fields, fs, mount in _iter_mountinfo():
-                if fs[0] in ('tmpfs', 'overlay', 'ramfs') or not fs[1].startswith('/dev/') or not os.path.exists(block := os.path.realpath('/sys/dev/block/' + fields[2])):
+            table = list(_iter_mountinfo())
+            for entry in table:
+                fields, fs, mount = entry
+                if (fs[0] in ('tmpfs', 'overlay', 'ramfs') or not fs[1].startswith('/dev/')
+                        or (block := _mount_disk(fields, fs)) is None or _visible_mount(mount, table) is not entry):
                     continue
                 while block.startswith('/sys/') and not os.path.exists(os.path.join(block, 'removable')):
                     if (parent := os.path.dirname(block)) == block:
@@ -180,11 +213,17 @@ def _local_mounts():
     return []
 
 def _mount_of(path):
-    path, best = os.path.realpath(path), None
-    for _, fs, mount in _iter_mountinfo():
-        if os.path.commonpath((path, mount)) == mount and (best is None or len(mount) > len(best[0])):
-            best = (mount, fs[0])
-    return best
+    entry = _visible_mount(os.path.realpath(path), list(_iter_mountinfo()))
+    return entry and (entry[2], entry[1][0], entry[0][2])
+
+def _filesystem_number(path):
+    """st_dev, or on btrfs the mount table's number, because each subvolume has its own st_dev."""
+    device = os.stat(path).st_dev
+    if sys.platform.startswith('linux') and os.major(device) == 0:
+        with contextlib.suppress(OSError, ValueError, IndexError):
+            if (mount := _mount_of(path)) is not None and mount[1] == 'btrfs':
+                return mount[2]
+    return device
 
 def _default_is_local(path):
     if sys.platform == 'win32':
@@ -357,13 +396,20 @@ def _scratch_candidates(explicit, source_paths):
         yield default
     if explicit is not None:
         return
-    mounts = _local_mounts()
+    mounts, seen = _local_mounts(), set()
     for source in source_paths:
         source = os.path.normcase(os.path.abspath(source))
+        try:
+            place = os.path.dirname(source), os.stat(source).st_dev  # a photo can be a link to another disk
+        except (OSError, ValueError):
+            continue
+        if place in seen:
+            continue
+        seen.add(place)
         for mount in sorted(mounts, key=len, reverse=True):
             root = os.path.normcase(os.path.abspath(mount))
             try:
-                if os.path.commonpath((source, root)) == root and os.stat(source).st_dev == os.stat(mount).st_dev:
+                if os.path.commonpath((source, root)) == root and _filesystem_number(source) == _filesystem_number(mount):
                     yield mount
                     break
             except (OSError, ValueError):
@@ -443,7 +489,7 @@ def _ram_backed_limit():
 
 def _ordered_candidates(explicit, source_paths, goal):
     hold_ram, held = explicit is None and goal is not None and goal > _ram_backed_limit(), []
-    for candidate in _scratch_candidates(explicit, source_paths):
+    for candidate in _unique_candidates(_scratch_candidates(explicit, source_paths)):
         if hold_ram and _ram_backed(candidate):
             held.append(candidate)
         else:
@@ -460,7 +506,7 @@ def _scratch_volume(directory):
                     and kernel.GetVolumeNameForVolumeMountPointW(mount.value, volume, len(volume))):
                 return volume.value.lower()
             return None
-        return os.stat(directory).st_dev
+        return _filesystem_number(directory)
     except (OSError, ValueError):
         return None
 
@@ -484,7 +530,7 @@ def _probe_candidate(candidate, default):
 def _find_scratch_candidate(goals, explicit, source_paths, default, on_fit):
     best = (default, None)
     for target in goals:
-        for candidate in _unique_candidates(_ordered_candidates(explicit, source_paths, goals[0])):
+        for candidate in _ordered_candidates(explicit, source_paths, goals[0]):
             try:
                 available = _space(candidate)[2]
                 if best[1] is None or available > best[1]:
