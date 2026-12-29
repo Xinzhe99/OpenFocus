@@ -6,6 +6,7 @@ import struct
 import time
 from types import SimpleNamespace
 
+import cv2
 import numpy as np
 import pytest
 import rawpy
@@ -257,6 +258,111 @@ def test_odd_sized_bayer_keeps_the_full_decode_at_half_scale(tmp_path, shape):
     half, _ = linear_dng.load_linear_raw(path, 0.5)
     np.testing.assert_array_equal(half, _downscale_page(full, 0.5))
     assert half[:, -1].min() > 1000 and half[-1].min() > 1000
+
+
+_NEUTRAL = np.array((0.45, 1.0, 0.55))
+
+
+def _gray_edges_dng(path, shape=(120, 144), pattern=((0, 1), (1, 2)), white=16383):
+    """A gray subject with hard edges, as a mosaic sensor that is most sensitive to green sees it."""
+    y, x = np.indices(shape)
+    # Edges as soft as a sharp lens leaves them.
+    gray = cv2.GaussianBlur(np.where((x + y / 3) % 24 < 12, .8 * white, .08 * white), (0, 0), 1)
+    pattern = np.asarray(pattern, np.uint8)
+    sites = pattern[y % len(pattern), x % len(pattern)]
+    mosaic = np.rint(gray * _NEUTRAL[sites]).astype(np.uint16)
+    mosaic[60:64, 40:44] = white
+    rational = lambda values: tuple(int(part) for value in values for part in (round(value * 10000), 10000))  # noqa: E731
+    tifffile.imwrite(path, mosaic, photometric=32803, compression=None, subfiletype=0, metadata=None, extratags=[
+        (271, 's', 0, 'Example', False), (272, 's', 0, 'Example Camera', False),
+        (33421, 'H', 2, pattern.shape, False), (33422, 'B', pattern.size, tuple(pattern.ravel().tolist()), False),
+        (50706, 'B', 4, (1, 4, 0, 0), False), (50707, 'B', 4, (1, 1, 0, 0), False),
+        (50708, 's', 0, 'Example Camera', False), (50714, 'H', 1, 0, False), (50717, 'H', 1, white, False),
+        (50721, '2i', 9, rational((0.8293, -0.1611, -0.1132, -0.4759, 1.2711, 0.2275, -0.1013, 0.2415, 0.5509)), False),
+        (50728, '2I', 3, rational(_NEUTRAL), False), (50778, 'H', 1, 21, False),
+    ])
+    return mosaic, sites
+
+
+_XTRANS = ((1, 2, 1, 1, 0, 1), (0, 1, 0, 2, 1, 2), (1, 2, 1, 1, 0, 1),
+           (1, 0, 1, 1, 2, 1), (2, 1, 2, 0, 1, 0), (1, 0, 1, 1, 2, 1))
+
+
+def _color_on_gray(linear):
+    """Mean difference between the white-balanced colours of a gray subject, away from borders and white."""
+    balanced = linear[..., ::-1] / _NEUTRAL
+    balanced[50:74, 30:54] = 0
+    return float(np.ptp(balanced[12:-12, 12:-12], axis=2).mean())
+
+
+@pytest.mark.parametrize('demosaic, most', [('ahd', .25), ('dcb', .3), ('vng', .85), ('ppg', .3)])
+def test_linear_demosaic_leaves_gray_edges_gray(tmp_path, monkeypatch, demosaic, most):
+    """Demosaicing without white balance drew green and magenta fringes along every edge."""
+    from core import raw_develop
+
+    path = tmp_path / 'edges.dng'
+    _gray_edges_dng(path)
+    settings = raw_develop.RawDevelopSettings(demosaic=demosaic)
+    fringe = _color_on_gray(linear_dng.load_linear_raw(path, develop_settings=settings)[0])
+    monkeypatch.setattr(raw_develop, 'linear_demosaic_balance', lambda *_args, **_kwargs: None)
+    unbalanced = _color_on_gray(linear_dng.load_linear_raw(path, develop_settings=settings)[0])
+    assert fringe < most * unbalanced, (fringe, unbalanced)
+
+
+@pytest.mark.parametrize('shape, pattern', [((120, 144), ((0, 1), (1, 2))), ((120, 144), ((1, 2), (0, 1))),
+                                            ((516, 516), _XTRANS)])
+def test_balanced_demosaic_keeps_every_sensor_sample(tmp_path, shape, pattern):
+    """The pixels stay camera-linear: no white balance, no earlier clipping, no brightness of their own."""
+    path = tmp_path / 'edges.dng'
+    mosaic, sites = _gray_edges_dng(path, shape, pattern)
+    linear, metadata = linear_dng.load_linear_raw(path)
+    sampled = np.take_along_axis(linear[..., ::-1], sites[..., None].astype(np.intp), axis=2)[..., 0]
+    away = np.abs(sampled.astype(np.int64) - np.rint(mosaic * (65535 / 16383)).astype(np.int64))
+    if len(pattern) == 6:       # LibRaw smooths the green samples of these sensors
+        away = away[sites != 1]
+    assert away.max() <= 2      # one step of this 14-bit sensor is 4
+    assert sampled[60:64, 40:44].min() >= 65534 or len(pattern) == 6
+    np.testing.assert_allclose(metadata.as_shot_neutral, _NEUTRAL, rtol=1e-4)
+
+
+def test_balance_is_skipped_where_colors_do_not_mix():
+    from core.raw_develop import RawDevelopSettings, build_linear_rawpy_postprocess_kwargs, linear_demosaic_balance
+
+    def balance(neutral=_NEUTRAL, demosaic='ahd', **options):
+        kwargs = build_linear_rawpy_postprocess_kwargs(RawDevelopSettings(demosaic=demosaic), rawpy_module=rawpy, **options)
+        return linear_demosaic_balance(neutral, kwargs, rawpy_module=rawpy)
+
+    np.testing.assert_allclose(balance(), (1, .45, .45 / .55))
+    assert balance(half_size=True) is None
+    assert balance(demosaic='linear') is None
+    assert balance((1.0, 1.0, 1.0)) is None
+    np.testing.assert_allclose(balance((.01, 1.0, .5)), (1, 1 / 8, 2 / 8))
+
+
+def test_rgb_proxy_matches_the_balanced_decode(tmp_path):
+    from core.raw_proxy import decode_raw_rgb_proxy
+    from core.source_frames import scan_source
+
+    path = tmp_path / 'odd.dng'
+    _gray_edges_dng(path, (121, 144))
+    frame = scan_source(path, linear=True, header_only=True)[0]
+    proxy = decode_raw_rgb_proxy(frame, 144)
+    assert proxy.shape == (121, 144, 3)
+    np.testing.assert_array_equal(proxy, linear_dng.load_linear_raw(path)[0])
+
+
+def test_alignment_plans_made_before_the_balanced_decode_are_not_reused(tmp_path, monkeypatch):
+    from core.source_frames import scan_source
+    from utils import align_cache
+
+    path = tmp_path / 'edges.dng'
+    _gray_edges_dng(path)
+    linear, plain = (scan_source(path, linear=kind, header_only=True) for kind in (True, False))
+    requests = []
+    monkeypatch.setattr(align_cache, '_request_hash', lambda request: requests.append(request))
+    for sources in (linear, plain):
+        align_cache._plan_signature(str(tmp_path), [path.name], sources, None)
+    assert [request['sources'][0].get('decode') for request in requests] == ['linear-balanced', None]
 
 
 def test_even_sized_bayer_still_decodes_at_half_size(tmp_path):

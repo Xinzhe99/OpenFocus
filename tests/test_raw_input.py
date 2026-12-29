@@ -545,7 +545,7 @@ def test_raw_inplace_swap_linear_scratch_and_102mp_deferred_admission(tmp_path, 
     lut = np.minimum(np.rint(np.arange(65536, dtype=np.float64) * (65535.0 / 16383.0)), 65535).astype(np.uint16)
     LinRaw = _fake_raw(width=1024, height=1024, raw_type=rawpy.RawType.Flat, post_fn=lambda *_: lin_buf,
                        rgb_xyz=np.array([[0.8293, -0.1611, -0.1132], [-0.4759, 1.2711, 0.2275], [-0.1013, 0.2415, 0.5509]]),
-                       wb=[2.0, 1.0, 2.0, 1.0], black=[0.0] * 4, white=16383)
+                       wb=[1.0, 1.0, 1.0, 1.0], black=[0.0] * 4, white=16383)
     lp = tmp_path / 'linear.raf'
     lp.write_bytes(b'raw')
     reservations = []

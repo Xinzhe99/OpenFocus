@@ -830,8 +830,9 @@ def _decode_raw_proxy(
         return None
     import rawpy
     from core.raw_develop import (
-        _COLOR_SPACE_GAMMA, build_linear_rawpy_postprocess_kwargs,
-        build_rawpy_postprocess_kwargs, load_raw_develop_settings,
+        _COLOR_SPACE_GAMMA, balanced_linear_kwargs, build_linear_rawpy_postprocess_kwargs,
+        build_rawpy_postprocess_kwargs, linear_demosaic_balance, load_raw_develop_settings,
+        undo_linear_balance,
     )
     from core.raw_sessions import open_unpacked_raw
     from core.resource_policy import raw_decode_bytes, raw_sensor_shape, require_memory
@@ -994,10 +995,16 @@ def _decode_raw_proxy(
                 linear_enum = getattr(getattr(rawpy, "DemosaicAlgorithm", None), "LINEAR", None)
                 if linear_enum is not None and getattr(linear_enum, "isSupported", True):
                     post_kwargs["demosaic_algorithm"] = linear_enum
+            balance = (linear_demosaic_balance(source.linear_metadata.as_shot_neutral, post_kwargs, rawpy_module=rawpy)
+                       if source.linear_metadata is not None and is_cfa and int(raw.num_colors) == 3 else None)
+            if balance is not None:
+                post_kwargs = balanced_linear_kwargs(post_kwargs, balance, rawpy_module=rawpy)
             with rawpy_openmp_threads():
                 rgb = raw.postprocess(**post_kwargs)
             white_scale = 1.0
-            if source.linear_metadata is not None:
+            if balance is not None:
+                rgb = undo_linear_balance(rgb, balance, bgr=False)
+            elif source.linear_metadata is not None:
                 black_arr = np.asarray(raw.black_level_per_channel, dtype=np.float64)
                 white_net = float(raw.white_level) - float(black_arr.min())
                 if math.isfinite(white_net) and 0 < white_net < 65535.0:

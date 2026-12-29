@@ -204,8 +204,12 @@ def reset_verdicts() -> None:
 
 def develop_linear_ahd(raw, path, post_kwargs: dict, libraw_develop: Callable[[], np.ndarray], *,
                        camera: tuple[str, str], is_dng: bool, rawpy_module,
-                       admit_check: Callable[[int], Any]) -> np.ndarray:
-    """LibRaw's linear develop of ``raw``, using the native kernel once verified identical."""
+                       admit_check: Callable[[int], Any], balance=None) -> np.ndarray:
+    """LibRaw's linear develop of ``raw``, using the native kernel once verified identical.
+
+    ``balance`` holds the RGB factors that ``libraw_develop`` scales the mosaic by
+    (see ``raw_develop.balanced_linear_kwargs``); ``post_kwargs`` are the ones without them.
+    """
     make, model = (str(part).strip() for part in camera)
     if (not make or not model or (make, model) in UNIDENTIFIED_CAMERAS
             or (native := _plan_native(raw, path, post_kwargs, is_dng=is_dng, rawpy_module=rawpy_module)) is None):
@@ -213,6 +217,11 @@ def develop_linear_ahd(raw, path, post_kwargs: dict, libraw_develop: Callable[[]
     kernel, color, black, cam, table, flip, mosaic = native
     height, width = mosaic.shape
     key = (make, model, os.path.splitext(os.fspath(path))[1].lower(), height, width)
+    scaling = {}
+    if balance is not None:
+        if (scale := _mosaic_scale(raw, color, balance)) is None:
+            return libraw_develop()
+        key, scaling = (*key, 'balanced'), {'scale': scale}
     with _verdict_lock:
         verdict, zero_prone = _verdicts.get(key), key in _zero_prone
     if verdict is False or (zero_prone and not mosaic.all()):
@@ -226,7 +235,7 @@ def develop_linear_ahd(raw, path, post_kwargs: dict, libraw_develop: Callable[[]
             return libraw_develop()
     out = np.empty(shape, dtype=np.uint16)
     try:
-        saw_zero = kernel(mosaic, color, black, cam, table, flip, out, decode_threads())
+        saw_zero = kernel(mosaic, color, black, cam, table, flip, out, decode_threads(), **scaling)
     except (TypeError, ValueError) as exc:
         logger.warning("Native AHD demosaic refused %s: %s", os.fspath(path), exc)
         return libraw_develop()
@@ -248,6 +257,14 @@ def develop_linear_ahd(raw, path, post_kwargs: dict, libraw_develop: Callable[[]
         logger.warning("Native AHD demosaic differs from LibRaw for %s %s (%dx%d, %d pixels); "
                        "keeping LibRaw for this camera", key[0], key[1], width, height, differing)
     return reference
+
+def _mosaic_scale(raw, color, balance) -> Optional[np.ndarray]:
+    """LibRaw's scale of each site of the 2x2 pattern, rounded the way ``scale_colors`` rounds it."""
+    maximum = int(raw.white_level) - int(min(raw.black_level_per_channel))
+    if maximum <= 0:
+        return None
+    # Single precision throughout, like LibRaw: a last digit more would change samples that land on a whole code.
+    return (np.asarray(balance, np.float32) * np.float32(65535) / np.float32(maximum))[color]
 
 def _plan_native(raw, path, post_kwargs, *, is_dng, rawpy_module):
     if (os.environ.get("OPENFOCUS_NATIVE_AHD", "").strip() == "0"

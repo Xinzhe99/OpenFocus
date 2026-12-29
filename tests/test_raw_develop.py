@@ -5,6 +5,7 @@ import builtins
 from contextlib import nullcontext
 import io
 import os
+import platform
 from pathlib import Path
 import struct
 import sys
@@ -20,12 +21,14 @@ from core.raw_develop import (
     OUTPUT_COLOR_SPACES,
     WB_MODES,
     RawDevelopSettings,
+    balanced_linear_kwargs,
     build_dng_converter_command,
     build_linear_rawpy_postprocess_kwargs,
     build_rawpy_postprocess_kwargs,
     compute_custom_wb_multipliers,
     convert_raw_via_external_dng,
     detect_external_dng_converter,
+    linear_demosaic_balance,
     load_raw_develop_settings,
     open_raw_with_dng_fallback,
     render_raw_develop_preview,
@@ -626,25 +629,30 @@ def _write_native_dng(tifffile, path, mosaic, *, layout="RGGB", black=(64, 64, 6
     return path
 
 
-def _assert_libraw_parity(rawpy, rnd, nat, kern, path, threads=(1, 3)):
+def _assert_libraw_parity(rawpy, rnd, nat, kern, path, threads=(1, 3), balance=None):
     lk = build_linear_rawpy_postprocess_kwargs(None, rawpy_module=rawpy)
+    if balance is not None:
+        lk = balanced_linear_kwargs(lk, balance, rawpy_module=rawpy)
     with rawpy.imread(str(path)) as raw:
         color, black = rnd._bayer_layout(raw)
         cam, _ = rnd.libraw_probe(path, rawpy)
         flip, mosaic = int(raw.sizes.flip), raw.raw_image_visible
         h, w = mosaic.shape
+        scaling = {} if balance is None else {"scale": rnd._mosaic_scale(raw, color, balance)}
         results = []
         for scalar in (False, True):
             nat.set_force_scalar(scalar)
             try:
                 for cnt in threads:
                     out = np.empty((w, h, 3) if flip & 4 else (h, w, 3), np.uint16)
-                    results.append((out, kern(mosaic, color, black, cam, rnd.cube_root_table(), flip, out, cnt)))
+                    results.append((out, kern(mosaic, color, black, cam, rnd.cube_root_table(), flip, out, cnt, **scaling)))
             finally:
                 nat.set_force_scalar(False)
         ref = raw.postprocess(**lk)
+    # LibRaw builds for ARM fuse multiply and add, which now and then tips a tie between two directions.
+    ties = h * w // 200 if balance is not None and platform.machine().lower() in ("aarch64", "arm64") else 0
     for out, saw_zero in results:
-        assert not saw_zero and out.shape == ref.shape and int(np.any(out != ref, axis=-1).sum()) == 0
+        assert not saw_zero and out.shape == ref.shape and int(np.any(out != ref, axis=-1).sum()) <= ties
 
 
 def test_native_demosaic_kernel_engages_and_qualifies():
@@ -667,6 +675,35 @@ def test_native_demosaic_layout_and_orientation_matches_libraw(tmp_path, layout,
     p = _write_native_dng(tifffile, tmp_path / "frame.dng", _mosaic_scene(46, 62, 1 + orientation, black=(70, 64, 66, 80)),
                           layout=layout, black=(70, 64, 66, 80), orientation=orientation)
     _assert_libraw_parity(rawpy, rnd, nat, kern, p)
+    _assert_libraw_parity(rawpy, rnd, nat, kern, p, balance=np.array((1.0, 0.6, 0.6 / 0.7)))
+
+
+def test_native_demosaic_verifies_balanced_develops_on_their_own(tmp_path, monkeypatch):
+    rawpy, tifffile, rnd, _, _ = _require_native_kernel()
+    monkeypatch.delenv("OPENFOCUS_NATIVE_AHD", raising=False)
+    plain = build_linear_rawpy_postprocess_kwargs(None, rawpy_module=rawpy)
+    balance = linear_demosaic_balance((0.6, 1.0, 0.7), plain, rawpy_module=rawpy)
+    path = _write_native_dng(tifffile, tmp_path / "a.nef", _mosaic_scene(40, 56, 1, black=(64,) * 4))
+
+    def develop(balance, kwargs):
+        calls = []
+        with rawpy.imread(str(path)) as raw:
+            out = rnd.develop_linear_ahd(raw, path, plain, lambda: (calls.append(1), raw.postprocess(**kwargs))[1],
+                                         camera=("Example", "Camera"), is_dng=False, rawpy_module=rawpy,
+                                         admit_check=lambda n: n, balance=balance)
+        return out, len(calls)
+
+    balanced = balanced_linear_kwargs(plain, balance, rawpy_module=rawpy)
+    rnd.reset_verdicts()
+    try:
+        assert develop(None, plain)[1] == 1 and develop(None, plain)[1] == 0
+        first, calls = develop(balance, balanced)
+        assert calls == 1 and len(rnd._verdicts) == 2
+        second, calls = develop(balance, balanced)
+        assert calls == (0 if list(rnd._verdicts.values())[1] else 1)
+        np.testing.assert_array_equal(first, second)
+    finally:
+        rnd.reset_verdicts()
 
 
 @pytest.mark.parametrize("shape", [(22, 22), (23, 29), (37, 22), (61, 47), (22, 1031), (1030, 23)])

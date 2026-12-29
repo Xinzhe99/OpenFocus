@@ -37,6 +37,8 @@ struct Job {
     int width;
     int color[2][2];
     uint16_t black[2][2];
+    bool scaled;
+    float scale[2][2];
     float xyz_cam[3][3];
     const float* cube_root;
     int flip;
@@ -85,6 +87,14 @@ bool load_mosaic_row(const Job& job, Rings& rings, int y) {
         const uint16_t b = (x & 1) ? b1 : b0;
         smallest = v < smallest ? v : smallest;
         dst[x] = v > b ? static_cast<uint16_t>(v - b) : 0;
+    }
+    if (job.scaled) {
+        const float s0 = job.scale[y & 1][0];
+        const float s1 = job.scale[y & 1][1];
+        for (int x = 0; x < job.width; ++x) {
+            const float v = static_cast<float>(dst[x]) * ((x & 1) ? s1 : s0);
+            dst[x] = v < 65535.0f ? static_cast<uint16_t>(static_cast<int>(v)) : 65535;
+        }
     }
     return smallest == 0;
 }
@@ -410,8 +420,10 @@ bool bayer_ahd_linear_u16(const uint16_t* raw, int64_t raw_stride, int height, i
         for (int j = 0; j < 2; ++j) {
             job.color[i][j] = layout.color[i][j];
             job.black[i][j] = layout.black[i][j];
+            job.scale[i][j] = layout.scale[i][j];
         }
     }
+    job.scaled = layout.scaled;
     for (int i = 0; i < 3; ++i) {
         for (int j = 0; j < 3; ++j) {
             float acc = 0.0f;
