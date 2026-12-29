@@ -14,9 +14,10 @@ from PyQt6.QtWidgets import (
 
 from core import stack_video_export as sve
 from core import timeseries_compare as tc
+from dialogs._timeseries_quality import _TimeseriesQualityMixin
 from dialogs._timeseries_tabs import _TimeseriesTabsMixin
 from dialogs._timeseries_widgets import (
-    _PREVIEW_CANCELLED, _ExportWorker, _ManageExcludedDialog, _MismatchDetailsDialog,
+    _PREVIEW_CANCELLED, _ExportWorker, _MismatchDetailsDialog,
     _PreviewSignals, _PreviewTask, _ScaleBarHost, _ScanWorker, _WatermarkHost,
     _dedupe_folders, _format_folder_text, _parse_folder_text, _theme_of,
 )
@@ -35,7 +36,7 @@ logger = get_logger(__name__)
 # Main Dialog
 # ---------------------------------------------------------------------------
 
-class TimeseriesCompareDialog(_TimeseriesTabsMixin, QDialog):
+class TimeseriesCompareDialog(_TimeseriesTabsMixin, _TimeseriesQualityMixin, QDialog):
     """Interactive time-series raw-layer vs. fused-result comparison and video exporter."""
 
     def __init__(self, parent: Optional[QWidget] = None, *, settings=None) -> None:
@@ -48,6 +49,7 @@ class TimeseriesCompareDialog(_TimeseriesTabsMixin, QDialog):
         self._raw_report = tc.MatchReport()
         self._report = tc.MatchReport()
         self._excluded_tps: set[int] = set()
+        self._init_quality_filter_state()
         self._confirmed_signature: Optional[tuple] = None
         self._panel_size: Optional[tuple[int, int]] = None
         self._last_sample_bgr: Optional[np.ndarray] = None
@@ -271,7 +273,9 @@ class TimeseriesCompareDialog(_TimeseriesTabsMixin, QDialog):
         self._raw_report = report
         self._cache.clear()
         self._confirmed_signature = None
+        self._reset_quality_state_for_new_dataset()
         self._apply_report_filter(preserve_selection=False)
+        self._sync_quality_after_scan()
         if self._report.pairs:
             self._request_preview()
             if (self._report.skipped_raw or self._report.size_outliers) and self.isVisible():
@@ -427,17 +431,17 @@ class TimeseriesCompareDialog(_TimeseriesTabsMixin, QDialog):
         total = len(self._report.pairs)
         cur = self.tp_spin.value()
         lo, hi = self.start_tp_spin.value(), self.end_tp_spin.value()
-        is_excluded = has_pairs and cur in self._excluded_tps
-        is_outside = has_pairs and (cur < lo or cur > hi)
+        effective = self._effective_excluded_tps()
+        is_excluded = has_pairs and cur in effective
         with QSignalBlocker(self.exclude_tp_btn):
             self.exclude_tp_btn.setChecked(is_excluded)
         self.exclude_tp_btn.setText(trans.t("ts_restore_frame_btn" if is_excluded else "ts_exclude_frame_btn"))
-        excl_count = len(self._excluded_tps)
+        excl_count = len(effective)
         self.manage_excluded_btn.setText(
             trans.t("ts_manage_excluded_count_btn").format(count=excl_count) if excl_count else trans.t("ts_manage_excluded_btn")
         )
         trimmed = has_pairs and (lo > 1 or hi < total)
-        self.reset_selection_btn.setEnabled(has_pairs and not busy and (trimmed or excl_count > 0))
+        self.reset_selection_btn.setEnabled(has_pairs and not busy and (trimmed or len(self._excluded_tps) > 0 or len(self._force_keep_tps) > 0))
         if not has_pairs:
             self.selection_status_label.setText("")
             self.canvas.set_overlay_notice("")
@@ -449,12 +453,8 @@ class TimeseriesCompareDialog(_TimeseriesTabsMixin, QDialog):
             else:
                 self.selection_status_label.setText(trans.t("ts_selection_status_all").format(total=total))
             self.selection_status_label.setToolTip(self.selection_status_label.text())
-            if is_excluded:
-                self.canvas.set_overlay_notice(trans.t("ts_overlay_excluded"))
-            elif is_outside:
-                self.canvas.set_overlay_notice(trans.t("ts_overlay_out_of_range"))
-            else:
-                self.canvas.set_overlay_notice("")
+            self.canvas.set_overlay_notice(self._overlay_notice_for_tp(cur))
+        self._update_timeline_strip()
 
     def _on_range_changed(self) -> None:
         lo, hi = self.start_tp_spin.value(), self.end_tp_spin.value()
@@ -487,38 +487,6 @@ class TimeseriesCompareDialog(_TimeseriesTabsMixin, QDialog):
                 self.start_tp_spin.setValue(cur)
         self._sync_controls()
 
-    def _toggle_exclude_current(self) -> None:
-        if not self._report.pairs:
-            return
-        cur = self.tp_spin.value()
-        if cur in self._excluded_tps:
-            self._excluded_tps.discard(cur)
-        else:
-            self._excluded_tps.add(cur)
-        self._sync_controls()
-
-    def _open_manage_excluded(self) -> None:
-        if not self._report.pairs:
-            return
-        dlg = _ManageExcludedDialog(
-            self._report.pairs, self._excluded_tps,
-            on_jump=lambda idx: self.tp_spin.setValue(idx),
-            on_change=self._sync_controls,
-            parent=self,
-        )
-        try:
-            dlg.exec()
-        finally:
-            dlg.deleteLater()
-
-    def _reset_selection(self) -> None:
-        n = len(self._report.pairs)
-        self._excluded_tps.clear()
-        with QSignalBlocker(self.start_tp_spin), QSignalBlocker(self.end_tp_spin):
-            self.start_tp_spin.setValue(1)
-            self.end_tp_spin.setValue(max(1, n))
-        self._sync_controls()
-
     def _active_timepoints(self) -> list[int]:
         n = len(self._report.pairs)
         if not n:
@@ -526,7 +494,8 @@ class TimeseriesCompareDialog(_TimeseriesTabsMixin, QDialog):
         lo = min(n, max(1, self.start_tp_spin.value()))
         hi = min(n, max(lo, self.end_tp_spin.value()))
         step = max(1, self.stride_spin.value())
-        return [i for i in range(lo, hi + 1, step) if i not in self._excluded_tps]
+        excluded = self._effective_excluded_tps()
+        return [i for i in range(lo, hi + 1, step) if i not in excluded]
 
     def _update_layer_readout(self) -> None:
         pair = self._current_pair()
@@ -541,7 +510,7 @@ class TimeseriesCompareDialog(_TimeseriesTabsMixin, QDialog):
         val = float(self.layer_percent_spin.value()) if mode == "percent" else float(self.layer_index_spin.value())
         layer = tc.resolve_layer(pair.raw.frame_count, mode, val) + 1
         info = f"{pair.name} ({idx}/{total})"
-        if idx in self._excluded_tps:
+        if idx in self._effective_excluded_tps():
             info = f"[{trans.t('ts_tag_excluded')}] {info}"
         elif idx < self.start_tp_spin.value() or idx > self.end_tp_spin.value():
             info = f"[{trans.t('ts_tag_out_of_range')}] {info}"
@@ -555,7 +524,7 @@ class TimeseriesCompareDialog(_TimeseriesTabsMixin, QDialog):
             start=self.start_tp_spin.value(),
             end=self.end_tp_spin.value(),
             stride=self.stride_spin.value(),
-            excluded=self._excluded_tps,
+            excluded=self._effective_excluded_tps(),
         )
 
     def _video_options(self) -> sve.VideoExportOptions:
@@ -908,7 +877,11 @@ class TimeseriesCompareDialog(_TimeseriesTabsMixin, QDialog):
         self.progress_bar.setVisible(True)
         self.open_output_btn.setVisible(False)
         self.cancel_btn.setText(trans.t("btn_cancel"))
-        worker = _ExportWorker(pairs, path, settings, vopts, self.hold_spin.value(), self)
+        worker = _ExportWorker(
+            pairs, path, settings, vopts, self.hold_spin.value(), self,
+            save_frames=self.save_frames_chk.isChecked(),
+            frame_format=str(self.frame_format_combo.currentData() or "png"),
+        )
         worker.progress.connect(self._on_export_progress)
         worker.completed.connect(self._on_export_completed)
         self._export_worker = worker
@@ -931,12 +904,24 @@ class TimeseriesCompareDialog(_TimeseriesTabsMixin, QDialog):
             self.export_summary_label.setText(
                 trans.t("ts_export_done").format(names=names, frames=result.frames, width=result.width, height=result.height)
             )
-            QMessageBox.information(
-                self, trans.t("ts_dialog_title"),
-                trans.t("ts_export_done_detail").format(
-                    paths="\n".join(result.paths), frames=result.frames, fps=f"{result.fps:g}",
-                ),
+            detail = trans.t("ts_export_done_detail").format(
+                paths="\n".join(result.paths), frames=result.frames, fps=f"{result.fps:g}",
             )
+            if result.frames_dir:
+                detail += "\n\n" + trans.t("ts_export_done_frames_note").format(
+                    count=result.saved_frames, folder=result.frames_dir,
+                )
+            box = QMessageBox(QMessageBox.Icon.Information, trans.t("ts_dialog_title"), detail, QMessageBox.StandardButton.Ok, self)
+            open_btn = box.addButton(trans.t("ts_open_output_btn"), QMessageBox.ButtonRole.ActionRole)
+            open_frames_btn = (
+                box.addButton(trans.t("ts_open_frames_dir_btn"), QMessageBox.ButtonRole.ActionRole)
+                if result.frames_dir else None
+            )
+            box.exec()
+            if box.clickedButton() is open_btn:
+                self._reveal_path(result.paths[0])
+            elif open_frames_btn is not None and box.clickedButton() is open_frames_btn:
+                self._reveal_path(result.frames_dir)
         elif error == "cancelled":
             self.export_summary_label.setText(trans.t("ts_export_cancelled"))
         else:
@@ -961,6 +946,7 @@ class TimeseriesCompareDialog(_TimeseriesTabsMixin, QDialog):
         self._preview_debounce.stop()
         self._preview_gen += 1
         self._stop_scan()
+        self._stop_quality_scans()
         if self._export_worker is not None and self._export_worker.isRunning():
             self._export_worker.requestInterruption()
             self._export_worker.wait(5000)
