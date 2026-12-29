@@ -834,3 +834,112 @@ def test_timepoint_slider_keeps_generous_width_and_scrubs_preview(qapp, tmp_path
         dlg.close()
         dlg.deleteLater()
         qapp.processEvents()
+
+
+def test_parse_format_frame_ranges_and_slice_pairs_exclusions():
+    assert tc.parse_frame_ranges("3, 5-7，10~11", 12) == {3, 5, 6, 7, 10, 11}
+    assert tc.parse_frame_ranges("7-5", 12) == {5, 6, 7}
+    assert tc.format_frame_ranges({3, 5, 6, 7, 10, 11}) == "3, 5–7, 10–11"
+    with pytest.raises(ValueError):
+        tc.parse_frame_ranges("0-3", 10)
+    with pytest.raises(ValueError):
+        tc.parse_frame_ranges("12", 10)
+    with pytest.raises(ValueError):
+        tc.parse_frame_ranges("abc", 10)
+
+    pairs = tuple(
+        tc.MatchedPair(
+            raw=tc.RawStack(f"tp_{i:02d}", f"/raw/{i}", tc.KIND_FOLDER, (), 5, 64, 48),
+            fused=tc.FusedImage(f"tp_{i:02d}", f"/fused/{i}.png", 64, 48),
+        )
+        for i in range(1, 11)
+    )
+    kept = tc.slice_pairs(pairs, start=2, end=8, stride=1, excluded={3, 6, 7})
+    assert [p.name for p in kept] == ["tp_02", "tp_04", "tp_05", "tp_08"]
+    strided = tc.slice_pairs(pairs, start=1, end=9, stride=2, excluded={3, 7})
+    assert [p.name for p in strided] == ["tp_01", "tp_05", "tp_09"]
+
+
+def test_dialog_frame_range_exclusion_playback_and_manage(qapp, tmp_path):
+    from PyQt6.QtCore import QSettings
+    from dialogs._timeseries_widgets import _ManageExcludedDialog
+    from dialogs.timeseries_compare import TimeseriesCompareDialog
+
+    st = QSettings(str(tmp_path / "tp_curate.ini"), QSettings.Format.IniFormat)
+    dlg = TimeseriesCompareDialog(settings=st)
+    dlg.resize(980, 680)
+    dlg.show()
+    qapp.processEvents()
+    try:
+        pairs = tuple(
+            tc.MatchedPair(
+                raw=tc.RawStack(f"tp_{i:02d}", f"/raw/{i}", tc.KIND_FOLDER, (), 5, 160, 120),
+                fused=tc.FusedImage(f"tp_{i:02d}", f"/fused/{i}.png", 160, 120),
+            )
+            for i in range(1, 11)
+        )
+        dlg._raw_report = tc.MatchReport(pairs)
+        dlg._apply_report_filter(preserve_selection=False)
+        dlg._schedule_preview = lambda: None
+        qapp.processEvents()
+
+        # Slider must still keep generous track width with curation bar present.
+        assert dlg.tp_slider.width() >= 250
+
+        # Set Start = 3, Set End = 8, Exclude frame 5.
+        dlg.tp_spin.setValue(3)
+        dlg._set_current_as_start()
+        dlg.tp_spin.setValue(8)
+        dlg._set_current_as_end()
+        dlg.tp_spin.setValue(5)
+        dlg._toggle_exclude_current()
+
+        assert dlg.start_tp_spin.value() == 3
+        assert dlg.end_tp_spin.value() == 8
+        assert dlg._excluded_tps == {5}
+        assert [p.name for p in dlg._selected_export_pairs()] == ["tp_03", "tp_04", "tp_06", "tp_07", "tp_08"]
+        assert dlg.exclude_tp_btn.isChecked()
+        assert dlg.canvas._overlay_notice != ""
+        assert dlg.reset_selection_btn.isEnabled()
+
+        # Playback skips excluded frame 5 and wraps from 8 back to 3.
+        dlg._playing = True
+        dlg._preview_busy = False
+        dlg.tp_spin.setValue(4)
+        dlg._advance_playback()
+        assert dlg.tp_spin.value() == 6
+        dlg.tp_spin.setValue(8)
+        dlg._advance_playback()
+        assert dlg.tp_spin.value() == 3
+        dlg._stop_playback()
+
+        # Out-of-range frame shows out-of-range overlay notice.
+        dlg.tp_spin.setValue(1)
+        assert dlg.canvas._overlay_notice != ""
+
+        # Manage dialog batch range exclude & restore works and updates main dialog.
+        mgr = _ManageExcludedDialog(pairs, dlg._excluded_tps, on_jump=lambda i: dlg.tp_spin.setValue(i), on_change=dlg._sync_controls, parent=dlg)
+        try:
+            mgr._range_edit.setText("3-4, 6-8")
+            mgr._apply_range(True)
+            assert len(dlg._selected_export_pairs()) == 0
+            assert not dlg.export_btn.isEnabled()
+            mgr._range_edit.setText("6-7")
+            mgr._apply_range(False)
+            assert [p.name for p in dlg._selected_export_pairs()] == ["tp_06", "tp_07"]
+            assert dlg.export_btn.isEnabled()
+        finally:
+            mgr.close()
+            mgr.deleteLater()
+
+        # Reset restores full 1..10 range and clears all exclusions.
+        dlg._reset_selection()
+        assert dlg.start_tp_spin.value() == 1
+        assert dlg.end_tp_spin.value() == 10
+        assert not dlg._excluded_tps
+        assert len(dlg._selected_export_pairs()) == 10
+        assert not dlg.reset_selection_btn.isEnabled()
+    finally:
+        dlg.close()
+        dlg.deleteLater()
+        qapp.processEvents()
