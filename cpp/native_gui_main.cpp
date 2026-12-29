@@ -982,6 +982,7 @@ public:
         }
         refreshBatchList();
         m_batchActive = true;
+        m_batchDoneCount = 0; m_batchElapsedTimer.start();
         m_timer->stop();
         m_startButton->setEnabled(false);
         m_cancelButton->setEnabled(false);
@@ -1016,6 +1017,14 @@ public:
         if (m_statusLabel) set_localized_text(m_statusLabel, "Cancelling batch...");
     }
 
+    QString batchEtaSuffix() const {
+        const int rem = static_cast<int>(m_batchJobs.size()) - m_batchDoneCount;
+        if (!m_batchElapsedTimer.isValid() || m_batchDoneCount <= 0 || rem <= 0) return {};
+        const double el = std::max(0.0, m_batchElapsedTimer.elapsed() / 1000.0);
+        auto fmt = [](qint64 s) { return s >= 3600 ? QString("%1:%2:%3").arg(s / 3600).arg((s % 3600) / 60, 2, 10, QChar('0')).arg(s % 60, 2, 10, QChar('0')) : QString("%1:%2").arg(s / 60, 2, 10, QChar('0')).arg(s % 60, 2, 10, QChar('0')); };
+        return QString(" · %1 / ~%2").arg(fmt(static_cast<qint64>(el)), fmt(static_cast<qint64>(std::round(el * rem / m_batchDoneCount))));
+    }
+
     void onBatchJobStarted(int index) {
         if (index < 0 || index >= m_batchJobs.size()) return;
         BatchJob& job = m_batchJobs[index];
@@ -1025,8 +1034,8 @@ public:
         job.message.clear();
         updateBatchItem(index);
         if (m_statusLabel) {
-            set_localized_text(m_statusLabel, QString("Batch %1/%2 · %3")
-                .arg(index + 1).arg(m_batchJobs.size()).arg(job.label));
+            set_localized_text(m_statusLabel, QString("Batch %1/%2 · %3%4")
+                .arg(index + 1).arg(m_batchJobs.size()).arg(job.label, batchEtaSuffix()));
         }
     }
 
@@ -1042,9 +1051,9 @@ public:
             m_progress->setValue(std::clamp(current, 0, span));
         }
         if (m_statusLabel) {
-            set_localized_text(m_statusLabel, QString("Batch %1/%2 · %3 · %4/%5 · %6")
+            set_localized_text(m_statusLabel, QString("Batch %1/%2 · %3 · %4/%5 · %6%7")
                 .arg(index + 1).arg(m_batchJobs.size()).arg(job.label)
-                .arg(current).arg(total).arg(stage));
+                .arg(current).arg(total).arg(stage, batchEtaSuffix()));
         }
     }
 
@@ -1059,12 +1068,14 @@ public:
         if (job.status == BatchJobState::Completed && job.totalFrames > 0) {
             job.currentFrame = job.totalFrames;
         }
+        ++m_batchDoneCount;
         updateBatchItem(index);
     }
 
     void onBatchFinished(bool allCompleted, int completedCount, int failedCount, bool cancelled) {
         Q_UNUSED(allCompleted);
         m_batchActive = false;
+        m_batchElapsedTimer.invalidate(); m_batchDoneCount = 0;
         double totalMs = 0.0;
         QString details;
         for (const BatchJob& job : m_batchJobs) {
@@ -1939,6 +1950,7 @@ private:
     QString m_batchOutputDir;
     QString m_batchFilenameTemplate;
     bool m_batchActive = false;
+    QElapsedTimer m_batchElapsedTimer; int m_batchDoneCount = 0;
 };
 
 int main(int argc, char** argv) {
