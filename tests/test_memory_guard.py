@@ -2,6 +2,7 @@
 import numpy as np
 import pytest
 
+from constants import FRAME_RAM_BUDGET_BYTES
 from utils import memory
 
 
@@ -258,9 +259,10 @@ def test_streaming_workspace_depends_on_geometry_not_stack_depth(method):
     # Header-only stand-ins make a realistic 100MP budget boundary test without
     # allocating or decoding 100MP pixels (or a thousand-frame source stack).
     frame = SimpleNamespace(shape=(10000, 10000, 3), ndim=3, dtype=np.dtype(np.uint16))
-    small = mff.estimate_peak_bytes(method, [frame] * 2)
+    small = mff.estimate_peak_bytes(method, [frame] * 10)
     deep = mff.estimate_peak_bytes(method, [frame] * 1000)
-    assert deep == small
+    # B keeps small contrast grids per photo, up to the shared RAM cap.
+    assert 0 <= deep - small <= (FRAME_RAM_BUDGET_BYTES if method == 'openfocus_b' else 0)
 
 
 @pytest.mark.parametrize('hook', ['neural_needs_tiles', 'openfocus_a_needs_tiles',

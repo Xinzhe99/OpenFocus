@@ -1232,7 +1232,7 @@ class MultiFocusFusion:
         use_half = openfocus_b_use_half_depth(h, w)
         return imgs, depth_map(
             depth_images, None, 2 * kwargs.get('radius', 8) + 1, kwargs.get('smoothing', 4.) * .24 * (5.0 / 1.2),
-            should_cancel, thread_count=depth_threads, half_resolution=use_half, preserve_detail=use_half,
+            should_cancel, thread_count=depth_threads, half_resolution=use_half, preserve_detail=use_half, _background=True, _files=imgs,
             feather=kwargs.get('feather', 3), return_codes=True, use_gpu=self.use_gpu, device_callback=self._record_openfocus_device)
 
     @staticmethod

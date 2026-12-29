@@ -669,7 +669,7 @@ class LivePreviewSession:
         self._method_cache_lru: list[str] = []
         self._a_burt_levels: list[np.ndarray] | None = None
         self._a_bg_mean_cache: OrderedDict[tuple[int, int, bool], np.ndarray] = OrderedDict()
-        self._b_gray_half = self._b_detail_half = None
+        self._b_gray_half = self._b_detail_half = self._b_background = None
         self._b_detail_top2_cache: OrderedDict[tuple[int, int], tuple[np.ndarray, np.ndarray, np.ndarray]] = OrderedDict()
         self._b_activity_cache: OrderedDict[tuple[int, int, int], tuple[Any, ...]] = OrderedDict()
         self._b_draft_activity_cache: OrderedDict[tuple[int, int, int], tuple[np.ndarray, np.ndarray]] = OrderedDict()
@@ -737,7 +737,7 @@ class LivePreviewSession:
         return approx_array_bytes((
             self._proxy_bgr, self._draft_bgr, self._pix_indices, self._b_gray_half, self._b_detail_half,
             *(self._a_burt_levels or ()), *(self._c_gauss_levels or ()), *(self._c_weight_levels or ()),
-            *self._a_bg_mean_cache.values(), *self._b_smooth_cache.values(),
+            *self._a_bg_mean_cache.values(), *self._b_smooth_cache.values(), *(self._b_background.arrays if self._b_background else ()),
             *(arr for cache in caches for entry in cache.values() for arr in entry),
         ))
 
@@ -758,7 +758,7 @@ class LivePreviewSession:
             self._a_burt_levels = None
             self._a_bg_mean_cache.clear()
         elif method == "openfocus_b":
-            self._b_gray_half = self._b_detail_half = None
+            self._b_gray_half = self._b_detail_half = self._b_background = None
             for cache in (self._b_detail_top2_cache, self._b_activity_cache, self._b_draft_activity_cache, self._b_smooth_cache):
                 cache.clear()
         elif method == "openfocus_c":
@@ -1229,6 +1229,9 @@ class LivePreviewSession:
         n, h, w, _ = proxy_bgr.shape
         hh, hw = max(1, h // 2), max(1, w // 2)
         gray_half, detail_half = np.empty((n, hh, hw), dtype=np.float32), np.empty((n, hh, hw), dtype=np.uint16)
+        from fusion_methods._openfocus_background import BackgroundPick
+        if (background := BackgroundPick.for_preview(n, (hh, hw), self._source_shape)) is not None:
+            background.begin()
 
         def _build_chunk(rng: tuple[int, int]) -> None:
             for i in range(rng[0], rng[1]):
@@ -1236,9 +1239,11 @@ class LivePreviewSession:
                 g_f = _bgr_sum_u16(proxy_bgr[i]).astype(np.float32) * np.float32(1.0 / 3.0)
                 gray_half[i] = cv2.resize(g_f, (hw, hh), interpolation=cv2.INTER_AREA)
                 detail_half[i] = _detail_energy_half(np.clip(g_f, 0.0, 255.0).astype(np.uint8))
+                if background is not None:
+                    background.measure(i, gray_half[i] * np.float32(257))
             _check_cancel(cancel_check)
-        self._run_cache_build("openfocus_b", n * hh * hw * 6, n, _build_chunk, cancel_check, lambda: None)
-        self._b_gray_half, self._b_detail_half = gray_half, detail_half
+        self._run_cache_build("openfocus_b", n * hh * hw * 6 + (background.nbytes if background is not None else 0), n, _build_chunk, cancel_check, lambda: None)
+        self._b_gray_half, self._b_detail_half, self._b_background = gray_half, detail_half, background
         return gray_half, detail_half
 
     def _b_detail_top2(self, start: int, end: int, detail_half: np.ndarray, *, cancel_check: Callable[[], bool] | None) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
@@ -1331,6 +1336,8 @@ class LivePreviewSession:
 
     def _b_gather_output(self, depth: np.ndarray, start: int, end: int, draft: bool, cancel_check: Callable[[], bool] | None) -> tuple[np.ndarray, np.ndarray]:
         assert self._proxy_bgr is not None
+        if self._b_background is not None and end - start >= 2:
+            depth = self._b_background.adjust(depth, start, end + 1, lambda: _check_cancel(cancel_check))
         hist = _histogram_from_continuous_depth(depth, self.frame_count, start, end)
         bgr_sub = (self._ensure_draft_bgr(cancel_check) if draft else self._proxy_bgr)[start : end + 1]
         _, oh, ow, _ = bgr_sub.shape

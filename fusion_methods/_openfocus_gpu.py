@@ -447,7 +447,7 @@ class Merge:
                 source_peak = max(source_peak, res + working)
 
         final_staging = max(pixels * 2 + oh * ow * 2, oh * ow * (2 + np.dtype(np.intp).itemsize))
-        host_staging = max(source_peak, final_staging + axes_bytes) + _WORKSPACE_RESERVE_BYTES
+        host_staging = max(source_peak, final_staging + axes_bytes) + _WORKSPACE_RESERVE_BYTES + getattr(getattr(self, 'background', None), 'host_bytes', 0)
         stream_ch = 1 if frames[0].ndim == 2 else int(frames[0].shape[2])
         is_stream = depth_ingest is not None
         fused_gray = is_stream and getattr(depth_ingest, 'interpolation', None) == 'lanczos' and all(getattr(f, 'dtype', None) in (np.uint8, np.uint16) for f in frames)
@@ -1240,8 +1240,7 @@ class _GpuB:
         ping_pong = bool(getattr(self, '_ping_pong', False))
         from fusion_methods.openfocus_depth import _build_guide_lut, _snap_lut
         from fusion_methods.openfocus_ab import _check_cancel
-
-        cancel = lambda: _check_cancel(should_cancel)
+        cancel, background = lambda: _check_cancel(should_cancel), getattr(self.gpu, 'background', None)
         height, width = int(shape[0]), int(shape[1])
         preserve_detail, half_jpeg = preserve_detail and half_resolution, half_jpeg and half_resolution
         oh, ow = (height // 2, width // 2) if half_resolution else (height, width)
@@ -1338,6 +1337,7 @@ class _GpuB:
                     self.filt.run_buf(half_buf, fine_buf, oh, ow, fine_r)
                     cancel()
                     _enqueue_kernel(self.kernels['activity'], self.q, (m,), None, half_buf, fine_buf, act_raw_buf, np.int32(m), pad=True)
+                if background is not None: background.read(self.cl, self.q, gray_buf if prepared[0] == 'half' or not half_resolution else half_buf, idx)
                 self.filt.run_buf(act_raw_buf, act_buf, oh, ow, coarse_r)
                 code = idx * step
                 if idx == 0:

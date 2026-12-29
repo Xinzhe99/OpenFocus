@@ -11,6 +11,7 @@ from core.registration import RegistrationCancelled, apply_alignment_plan
 from core.render_context import RegistrationDetails, RenderAlignmentMask, store_rendered_focus
 from core.stream_align_fuse import check_streaming_eligibility, stream_align_and_fuse
 from utils import performance_profile, sensor_cleanup
+from utils._linear_tones import linear_stack
 from utils.image_utils import prepare_fusion_input, quantize_fuse_output
 from utils.logging_setup import get_logger
 
@@ -92,7 +93,7 @@ def try_stream_render_align_fuse(worker, *, manual_cleanup: bool):
 
     worker.stage_signal.emit('fuse')
     started = time.monotonic()
-    with profile.stage('fusion', resources=True), profile.stage('fuse'):
+    with profile.stage('fusion', resources=True), profile.stage('fuse'), linear_stack(getattr(worker, 'linear_metadata', None)):
         result, plan = stream_align_and_fuse(
             images, fusion=fusion, reg_params=worker.registration_parameters,
             exposure_match=worker.exposure_match, thread_count=worker.thread_count,
