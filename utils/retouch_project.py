@@ -23,6 +23,7 @@ from utils.file_modes import apply_default_directory_mode, apply_destination_mod
 from utils.path_identity import same_path
 from utils.project_file import (FORMAT_VERSION, PROJECT_SUFFIX, _owned_sidecars, _remove_owned_files,
                                 _retire_owned_files, atomic_json_write)
+from utils._retouch_exposure import valid_saved_matching
 from utils.retouch_checkpoint import _fingerprint, _load_project_snapshot, _save_project_snapshot, pixel_blocks
 
 _ASSET = re.compile(r"generation-[a-z0-9_]{8}/(?:base\.bin|stacked\.bin|frame-\d+\.bin|history\.ofretouch)")
@@ -484,9 +485,7 @@ def validate_retouch_project_state(path, state):
                 register_asset(frame, f"frame-{index + 1:06d}.bin")
             else:
                 _validate_reference(frame, sources)
-        if (matching := session.get("brightness_match")) is not None and not (
-                isinstance(matching, list) and (not matching or (
-                    len(matching) == 2 and type(matching[0]) is bool and type(matching[1]) is int and matching[1] >= 0))):
+        if not valid_saved_matching(session.get("brightness_match"), len(frames)):
             raise ValueError("Invalid retouch project brightness matching")
         if len(assets) != len(owned) or assets != set(owned) or len({a.split("/", 1)[0] for a in assets}) != 1:
             raise ValueError("Invalid retouch project asset generation")

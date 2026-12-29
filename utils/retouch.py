@@ -823,7 +823,7 @@ class RetouchDocument:
         self.frame_index = self._first_usable_frame() if frame_index is None else frame_index
         self.tool, self.diameter, self.hardness, self.opacity, self.exposure = "source", 64, 0.4, 1.0, 0.5
         self.color_tolerance = self.brush_brightness = self.source_offset_x = self.source_offset_y = 0
-        self.brush_auto_brightness, self.photo_gains = False, PhotoGains(context)
+        self.brush_auto_brightness, self.photo_gains = False, PhotoGains(context, self.frames)
         self.clone_mode, self.clone_origin = "area", None
         self._source_index_map: Optional[np.ndarray] = None
         self._source_index_map_origin, self._source_index_map_scale = (0, 0), (1.0, 1.0)

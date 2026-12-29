@@ -207,3 +207,39 @@ def test_a_reopened_project_still_matches_new_strokes(tmp_path, stored):
         del state["retouch_session"]["brightness_match"]
     reopened = load_retouch_project(path, state)[0]
     assert reopened.photo_gains.gain(1) == pytest.approx(1.25 if stored else 1.0, abs=0.01)
+
+
+def test_factors_that_the_render_reports_are_used_and_saved(tmp_path):
+    """A streaming render measures photos before it aligns them, so the aligned ones give other factors."""
+    from dataclasses import replace
+    from controllers.output_manager import OutputRecord
+    from utils.retouch_project import load_retouch_project, save_retouch_project, validate_retouch_project_state
+    photos = _photos()
+    context = build_render_context(photos, photos[0], filenames=["near", "far"], algorithm="openfocus_b",
+                                   fusion_details=replace(_details(**MATCHED), exposure_gains=(1.0, 1.1)))
+    doc, path = RetouchDocument(photos[0].copy(), context), tmp_path / "saved.ofproj"
+    assert doc.photo_gains.known(1) and doc.photo_gains.gain(1) == 1.1
+    save_retouch_project(doc, OutputRecord.create(photos[0], "result", context=context), path)
+    state = json.loads(path.read_text(encoding="utf-8"))
+    assert load_retouch_project(path, state)[0].photo_gains.gain(1) == 1.1
+    for gains in ([1.0], [1.0, 0], [1.0, True], [1.0, [1.0, 1.0]], [1.0, "1"], 1.1):
+        state["retouch_session"]["brightness_match"] = [False, 0, gains]
+        with pytest.raises(ValueError):
+            validate_retouch_project_state(path, state)
+    # Factors for another set of photos say nothing about these.
+    other = replace(context, fusion_details=replace(context.fusion_details, exposure_gains=(1.0, 1.1, 1.2)))
+    assert RetouchDocument(photos[0].copy(), other).photo_gains.gain(1) == pytest.approx(1.25, abs=0.01)
+
+
+def test_photos_are_measured_from_the_copies_once_the_files_are_gone(tmp_path):
+    import cv2
+    from core.source_frames import scan_source
+    paths = [str(tmp_path / f"{index}.png") for index in range(2)]
+    for path, photo in zip(paths, _photos()):
+        assert cv2.imwrite(path, photo)
+    photos = [scan_source(path)[0] for path in paths]
+    doc = _document(photos, _photos()[0], **MATCHED)
+    doc.initialize_checkpoint()
+    for path in paths:
+        (tmp_path / path).unlink()
+    assert doc.photo_gains.gain(1) == pytest.approx(1.25, abs=0.01)
