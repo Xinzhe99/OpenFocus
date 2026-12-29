@@ -592,4 +592,56 @@ int32_t of_mosaic_sample_separable_bilinear(
     return 0;
 }
 
+int32_t of_mosaic_seam_cost(
+        const float* a,
+        const float* b,
+        const float* grad_a_x,
+        const float* grad_a_y,
+        const float* grad_b_x,
+        const float* grad_b_y,
+        const float* dist,
+        const uint8_t* common,
+        float* out_cost,
+        int32_t height,
+        int32_t width,
+        int32_t num_threads) {
+    if (height <= 0 || width <= 0) {
+        return -2;
+    }
+    if (a == nullptr || b == nullptr || dist == nullptr || common == nullptr ||
+        out_cost == nullptr) {
+        return -1;
+    }
+    const bool has_grad = grad_a_x != nullptr && grad_a_y != nullptr &&
+                          grad_b_x != nullptr && grad_b_y != nullptr;
+    if (!has_grad && (grad_a_x != nullptr || grad_a_y != nullptr ||
+                      grad_b_x != nullptr || grad_b_y != nullptr)) {
+        return -1;
+    }
+    const int64_t w = width;
+    auto run_rows = [&](int64_t y0, int64_t y1) {
+        for (int64_t y = y0; y < y1; ++y) {
+            for (int32_t x = 0; x < width; ++x) {
+                const int64_t p = y * w + x;
+                if (common[p] == 0) {
+                    out_cost[p] = INFINITY;
+                    continue;
+                }
+                const int64_t c = p * 3;
+                float value = (std::fabs(a[c] - b[c]) +
+                               std::fabs(a[c + 1] - b[c + 1]) +
+                               std::fabs(a[c + 2] - b[c + 2])) / 3.0f;
+                if (has_grad) {
+                    value += (std::fabs(grad_a_x[p] - grad_b_x[p]) +
+                              std::fabs(grad_a_y[p] - grad_b_y[p])) * 0.125f;
+                }
+                value += 0.5f / (dist[p] + 1.0f);
+                out_cost[p] = value;
+            }
+        }
+    };
+    parallel_bands(height, 32, num_threads, run_rows);
+    return 0;
+}
+
 }  // namespace openfocus

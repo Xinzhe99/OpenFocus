@@ -347,6 +347,76 @@ int32_t of_mosaic_sample_separable_bilinear_py(
     );
 }
 
+int32_t of_mosaic_seam_cost_py(
+    ConstCpuArray a,
+    ConstCpuArray b,
+    ConstCpuArray dist,
+    ConstCpuArray common,
+    AnyCpuArray out_cost,
+    nb::object grad_a_x,
+    nb::object grad_a_y,
+    nb::object grad_b_x,
+    nb::object grad_b_y,
+    int num_threads
+) {
+    if (a.ndim() != 3 || a.shape(2) != 3 || a.dtype() != nb::dtype<float>() || !is_c_contiguous(a)) {
+        throw std::invalid_argument("a must be a C-contiguous (H, W, 3) float32 array");
+    }
+    const int64_t h = static_cast<int64_t>(a.shape(0));
+    const int64_t w = static_cast<int64_t>(a.shape(1));
+    if (h <= 0 || w <= 0) {
+        throw std::invalid_argument("a dimensions must be positive");
+    }
+    if (b.ndim() != 3 || b.shape(2) != 3 || b.dtype() != nb::dtype<float>() || !is_c_contiguous(b) ||
+        static_cast<int64_t>(b.shape(0)) != h || static_cast<int64_t>(b.shape(1)) != w) {
+        throw std::invalid_argument("b must be a C-contiguous (H, W, 3) float32 array matching a");
+    }
+    if (dist.ndim() != 2 || dist.dtype() != nb::dtype<float>() || !is_c_contiguous(dist) ||
+        static_cast<int64_t>(dist.shape(0)) != h || static_cast<int64_t>(dist.shape(1)) != w) {
+        throw std::invalid_argument("dist must be a C-contiguous 2-D float32 array matching a");
+    }
+    if (common.ndim() != 2 || common.dtype() != nb::dtype<uint8_t>() ||
+        !is_c_contiguous(common) || static_cast<int64_t>(common.shape(0)) != h ||
+        static_cast<int64_t>(common.shape(1)) != w) {
+        throw std::invalid_argument("common must be a C-contiguous 2-D uint8 array matching a");
+    }
+    require_2d<float>(out_cost, h, w, "out_cost");
+    std::optional<ConstCpuArray> gax_arr, gay_arr, gbx_arr, gby_arr;
+    auto bind_grad = [&](const nb::object& obj, std::optional<ConstCpuArray>& slot) -> const float* {
+        if (obj.is_none()) {
+            return nullptr;
+        }
+        slot.emplace(nb::cast<ConstCpuArray>(obj));
+        if (slot->ndim() != 2 || slot->dtype() != nb::dtype<float>() ||
+            !is_c_contiguous(*slot) || static_cast<int64_t>(slot->shape(0)) != h ||
+            static_cast<int64_t>(slot->shape(1)) != w) {
+            throw std::invalid_argument("gradient arrays must be C-contiguous 2-D float32 arrays matching a");
+        }
+        return static_cast<const float*>(slot->data());
+    };
+    const float* gax = bind_grad(grad_a_x, gax_arr);
+    const float* gay = bind_grad(grad_a_y, gay_arr);
+    const float* gbx = bind_grad(grad_b_x, gbx_arr);
+    const float* gby = bind_grad(grad_b_y, gby_arr);
+    const bool has_grad = gax != nullptr && gay != nullptr &&
+                          gbx != nullptr && gby != nullptr;
+    if (!has_grad && (gax != nullptr || gay != nullptr || gbx != nullptr || gby != nullptr)) {
+        throw std::invalid_argument("gradient arrays must be provided together or all omitted");
+    }
+    const int32_t h32 = checked_dim(h, "height");
+    const int32_t w32 = checked_dim(w, "width");
+    nb::gil_scoped_release release;
+    return of_mosaic_seam_cost(
+        static_cast<const float*>(a.data()),
+        static_cast<const float*>(b.data()),
+        gax, gay, gbx, gby,
+        static_cast<const float*>(dist.data()),
+        static_cast<const uint8_t*>(common.data()),
+        static_cast<float*>(out_cost.data()),
+        h32, w32, num_threads > 0 ? num_threads : 0
+    );
+}
+
 }  // namespace
 
 void register_mosaic_kernels(nb::module_& m) {
@@ -402,6 +472,20 @@ void register_mosaic_kernels(nb::module_& m) {
         nb::arg("mx"),
         nb::arg("my"),
         nb::arg("dst"),
+        nb::arg("num_threads") = 0
+    );
+    m.def(
+        "of_mosaic_seam_cost",
+        &of_mosaic_seam_cost_py,
+        nb::arg("a"),
+        nb::arg("b"),
+        nb::arg("dist"),
+        nb::arg("common"),
+        nb::arg("out_cost"),
+        nb::arg("grad_a_x") = nb::none(),
+        nb::arg("grad_a_y") = nb::none(),
+        nb::arg("grad_b_x") = nb::none(),
+        nb::arg("grad_b_y") = nb::none(),
         nb::arg("num_threads") = 0
     );
 }

@@ -124,4 +124,24 @@ int32_t of_mosaic_sample_separable_bilinear(
     int32_t num_threads = 0
 );
 
+/**
+ * Compute seam cost for one mosaic child side. Optional gradient pointers must
+ * either all be null (color mode) or all be non-null (color_gradient mode).
+ * Returns 0 on success, negative error code on invalid arguments.
+ */
+int32_t of_mosaic_seam_cost(
+    const float* a,
+    const float* b,
+    const float* grad_a_x,
+    const float* grad_a_y,
+    const float* grad_b_x,
+    const float* grad_b_y,
+    const float* dist,
+    const uint8_t* common,
+    float* out_cost,
+    int32_t height,
+    int32_t width,
+    int32_t num_threads = 0
+);
+
 }  // namespace openfocus
