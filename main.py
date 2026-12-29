@@ -148,7 +148,11 @@ if __name__ == "__main__":
     except ImportError as exc:
         if not exc.name or exc.name.split(".")[0] != "PyQt6":
             raise
-        sys.exit(__import__("core.native_gui", fromlist=["launch_native_gui"]).launch_native_gui(sys.argv[1:]))
+        try:
+            native_rc = __import__("core.native_gui", fromlist=["launch_native_gui"]).launch_native_gui(sys.argv[1:])
+        except FileNotFoundError:
+            raise exc from None
+        sys.exit(native_rc)
     app = OpenFocusApplication(sys.argv)
     _single_server, _instance_lock = acquire_single_instance(
         app, shell_paths=_shell_paths, shell_request=_shell_request,
