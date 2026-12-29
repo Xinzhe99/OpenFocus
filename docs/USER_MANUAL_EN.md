@@ -1174,9 +1174,12 @@ methods use the last.
 
 **Automatic defect repair** in Render Settings is off by default. It looks
 for isolated bright or dark pixels that recur at fixed coordinates and replaces
-them with each input frame's neighborhood median before alignment. It uses the
-loaded frames and needs no calibration image. Inspect the result if the stack
-contains fixed, isolated image detail.
+them with each input frame's neighborhood median before alignment. In stacks of
+five or more frames it also finds the small soft marks that a camera's JPEG
+processing makes of such pixels, which otherwise show as rows of dots. Faint
+marks, marks within 8 pixels of the frame edge, and marks where nothing around
+them moves stay as they are. It uses the loaded frames and needs no calibration
+image. Inspect the result if the stack contains fixed, isolated image detail.
 
 **Render settings → Output → Sharpen fused output** applies an unsharp mask
 after fusion and before conversion to the output bit depth. Sharpening is off

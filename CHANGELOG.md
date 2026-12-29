@@ -14,6 +14,12 @@ Format based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   sorted like a new one. The command line warns when explicitly listed files do
   not follow the focus steps.
 
+### Changed
+- **Automatic defect repair also finds soft marks** in stacks of five or more
+  frames. A camera's JPEG processing spreads a hot pixel into a small soft mark,
+  and alignment turned these marks into rows of dots. The option remains off by
+  default.
+
 ### Fixed
 - **Source Brush paints at the brightness of the merged picture** when the render
   matched the brightness of its photos. Painting the photo that the picture
