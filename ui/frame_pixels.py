@@ -231,7 +231,12 @@ class _PixelProgress(QProgressDialog):
             total = max(done, total)
             if self.maximum() != total:
                 self.setRange(0, total)
-            self._bar.setValue(max(0, done))
+            clamped_done = max(0, done)
+            self._bar.setValue(clamped_done)
+            if 0 < clamped_done < total and total >= 100 and (clamped_done * 100) // total == 0:
+                self._bar.setFormat(f"{clamped_done * 100.0 / total:.1f}%")
+            else:
+                self._bar.setFormat("%p%")
         else:
             from ui.progress import is_waiting, show_waiting
             if not is_waiting(self):
