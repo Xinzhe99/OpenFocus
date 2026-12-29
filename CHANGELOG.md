@@ -32,6 +32,11 @@ Format based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - **Aligned GPU renders on ARM computers**: the OpenCL Lanczos4 warp inside GPU
   fusion can now round like OpenCV's ARM builds, so it passes its check against
   OpenCV instead of sending aligned renders to the slower fallback.
+- **Installed Chinese, Japanese and Korean fonts are found on more Linux
+  distributions**: watermarks and labels with such text failed with a missing
+  font message when the distribution keeps its fonts in another folder. Fonts
+  beyond the first 600 installed files can be chosen by name, and variable fonts
+  are drawn in regular or bold weight instead of their thinnest one.
 
 ## [2.2.4] - 2026-12-29
 
