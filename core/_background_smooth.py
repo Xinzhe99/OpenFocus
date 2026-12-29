@@ -4,6 +4,8 @@ from __future__ import annotations
 import cv2
 import numpy as np
 
+from core import _native
+
 #: Neighbors on a surface are sharpest in nearly the same photo; in empty background the sharpest photo is random.
 _SPREAD_SHARE, _SPREAD_MIN = 0.05, 1.0
 #: A surface must be this much of the stack nearer than the far end to be told apart from the background.
@@ -26,7 +28,7 @@ _GROW_SCALE, _GROW_STEPS, _GROW_CLOSENESS = 4, 12, 0.5
 _GROW_CONTRAST = 0.2
 
 
-def add_offsets(image, fill, fill_offset, real_offset, stack_low, dist, width, reach, rows=512):
+def add_offsets(image, fill, fill_offset, real_offset, stack_low, dist, width, reach, rows=512, threads=0):
     """Match the rebuilt zone and the photo's own background beyond it to the stack's shading, each by itself.
 
     The rebuilt zone takes its color (``fill``) from far away and can be much too bright or dark. An offset that makes
@@ -37,6 +39,16 @@ def add_offsets(image, fill, fill_offset, real_offset, stack_low, dist, width, r
     near = 1 - _smoothstep(cv2.resize(np.asarray(dist, np.float32), small) / np.maximum(cv2.resize(reach, small), 1))
     fill_low = cv2.resize(fill, small, interpolation=cv2.INTER_AREA)
     coarse = fill_offset + near[..., None] * (stack_low - fill_low - fill_offset)
+    kernel = _native.misc_kernel("background_add_offsets")
+    if kernel is not None and image.ndim == 3 and image.shape[2] == 3:
+        out = np.empty(image.shape, np.float32)
+        kernel(np.ascontiguousarray(image, np.float32),
+               np.ascontiguousarray(coarse, np.float32),
+               np.ascontiguousarray(real_offset, np.float32),
+               np.ascontiguousarray(dist, np.float32),
+               np.ascontiguousarray(width, np.float32),
+               out, int(threads))
+        return out
     shift = cv2.resize(coarse.astype(np.float32), size, interpolation=cv2.INTER_LINEAR)
     real_h = cv2.resize(np.asarray(real_offset, np.float32), (size[0], real_offset.shape[0]),
                         interpolation=cv2.INTER_LINEAR)
