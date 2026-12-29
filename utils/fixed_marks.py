@@ -260,6 +260,16 @@ def find_fixed_marks(frames, should_cancel=None):
 
 def fill_marks(source, output, sites, bad, should_cancel=None):
     """Replace ``sites`` in ``output`` by the distance-weighted mean of the sound pixels around them."""
+    import core._native
+    native = getattr(core._native.load_native(), 'sensor_fill_marks_cpp', None)
+    if (native is not None and source.dtype == output.dtype
+            and (source.dtype == np.uint8 or source.dtype == np.uint16)
+            and source.flags.c_contiguous and output.flags.c_contiguous):
+        _check_cancel(should_cancel)
+        bad_u8 = (bad.view(np.uint8) if bad.dtype == np.bool_ and bad.flags.c_contiguous
+                  else np.ascontiguousarray(bad, np.uint8))
+        native(source, output, np.ascontiguousarray(sites, np.int64), bad_u8, _FILL, 0)
+        return
     height, width = source.shape[:2]
     channels, top = _sensor_channels(source), np.iinfo(source.dtype).max
     offsets = np.mgrid[-_FILL:_FILL + 1, -_FILL:_FILL + 1].reshape(2, -1)
