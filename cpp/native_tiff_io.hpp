@@ -27,6 +27,7 @@ struct TiffImageInfo {
     uint16_t predictor = 1;
     uint16_t sample_format = 1;
     uint16_t orientation = 1;
+    std::vector<uint64_t> extra_samples;
     uint32_t rows_per_strip = 0;
     std::vector<uint64_t> strip_offsets;
     std::vector<uint64_t> strip_byte_counts;

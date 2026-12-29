@@ -324,16 +324,18 @@ def test_large_compressed_single_strip_tiff_preview_and_budget(tmp_path, monkeyp
 
 
 def _strip_tiff_extrasamples_tag(path):
-    """Remove TIFF tag 338 (ExtraSamples) from a single-IFD little-endian TIFF to match camera SDK output."""
+    """Remove TIFF tag 338 (ExtraSamples) from a single-IFD TIFF to match camera SDK output."""
     import struct
     raw = bytearray(path.read_bytes())
-    assert raw[:4] == b'II*\x00'
-    ifd_off = struct.unpack_from('<I', raw, 4)[0]
-    count = struct.unpack_from('<H', raw, ifd_off)[0]
+    header = bytes(raw[:4])
+    endian = '<' if header == b'II*\x00' else '>' if header == b'MM\x00*' else None
+    assert endian is not None
+    ifd_off = struct.unpack_from(endian + 'I', raw, 4)[0]
+    count = struct.unpack_from(endian + 'H', raw, ifd_off)[0]
     entries = [bytes(raw[ifd_off + 2 + i * 12:ifd_off + 2 + (i + 1) * 12]) for i in range(count)]
-    kept = [e for e in entries if struct.unpack_from('<H', e, 0)[0] != 338]
+    kept = [e for e in entries if struct.unpack_from(endian + 'H', e, 0)[0] != 338]
     next_ifd = bytes(raw[ifd_off + 2 + count * 12:ifd_off + 6 + count * 12])
-    struct.pack_into('<H', raw, ifd_off, len(kept))
+    struct.pack_into(endian + 'H', raw, ifd_off, len(kept))
     pos = ifd_off + 2
     for e in kept:
         raw[pos:pos + 12] = e
@@ -404,6 +406,107 @@ def test_untagged_rgb32_all_zero_padding_channel_is_accepted_while_mixed_rejecte
     mixed_path = tmp_path / f'rgb32_mixed_{compression}.tiff'
     tifffile.imwrite(mixed_path, pixels, photometric='rgb', compression=compression)
     _strip_tiff_extrasamples_tag(mixed_path)
+    with pytest.raises(UnsupportedTransparency):
+        sources.scan_source(mixed_path, header_only=True)
+    with pytest.raises(UnsupportedTransparency):
+        decode_tiff_page(str(mixed_path))
+
+
+def test_big_endian_16bit_lzw_rgb_loads_and_normalizes(tmp_path):
+    pixels = np.empty((24, 32, 3), np.uint16)
+    pixels[..., 0] = np.arange(32, dtype=np.uint16)[None, :] * 100
+    pixels[..., 1] = 40000
+    pixels[..., 2] = 12000
+    path = tmp_path / 'be_rgb64_lzw.tiff'
+    tifffile.imwrite(path, pixels, photometric='rgb', compression='lzw', byteorder='>')
+    with tifffile.TiffFile(path) as tif:
+        assert tif.byteorder == '>'
+    expected = pixels[..., 2::-1].copy()
+    np.testing.assert_array_equal(decode_tiff_page(str(path)), expected)
+    frame, = sources.scan_source(path)
+    np.testing.assert_array_equal(sources.resolve_frame(frame), expected)
+
+
+def test_big_endian_16bit_grayscale_loads(tmp_path):
+    gray = (np.arange(24 * 32, dtype=np.uint16).reshape(24, 32) * 50)
+    path = tmp_path / 'be_gray16.tiff'
+    tifffile.imwrite(path, gray, photometric='minisblack', byteorder='>')
+    with tifffile.TiffFile(path) as tif:
+        assert tif.byteorder == '>'
+
+    gray_bgr = np.repeat(gray[..., None], 3, axis=2)
+
+    def check(actual):
+        np.testing.assert_array_equal(actual, gray if actual.ndim == 2 else gray_bgr)
+
+    check(decode_tiff_page(str(path)))
+    frame, = sources.scan_source(path)
+    check(sources.resolve_frame(frame))
+
+
+def test_big_endian_16bit_untagged_rgb64_loads(tmp_path):
+    pixels = np.zeros((16, 24, 4), np.uint16)
+    pixels[..., 0] = 1000
+    pixels[..., 1] = 2000
+    pixels[..., 2] = 3000
+    pixels[..., 3] = 65535
+    path = tmp_path / 'be_rgb64_untagged.tiff'
+    tifffile.imwrite(path, pixels, photometric='rgb', compression='lzw', byteorder='>')
+    _strip_tiff_extrasamples_tag(path)
+    with tifffile.TiffFile(path) as tif:
+        page = tif.pages[0]
+        assert page.extrasamples == ()
+        assert tif.byteorder == '>'
+    expected = pixels[..., 2::-1].copy()
+    np.testing.assert_array_equal(decode_tiff_page(str(path)), expected)
+    frame, = sources.scan_source(path)
+    np.testing.assert_array_equal(sources.resolve_frame(frame), expected)
+
+
+@pytest.mark.parametrize('compression', [None, 'lzw'])
+def test_untagged_mono2_opaque_dummy_blank_and_mixed(tmp_path, compression):
+    h, w = 20, 28
+    gray = np.arange(h * w, dtype=np.uint16).reshape(h, w) * 100
+    pixels = np.empty((h, w, 2), np.uint16)
+    pixels[..., 0] = gray
+    pixels[..., 1] = 65535
+
+    def write(name, data):
+        path = tmp_path / f'mono2_{name}_{compression}.tiff'
+        tifffile.imwrite(path, data, photometric='minisblack', planarconfig='contig',
+                         extrasamples=[0], compression=compression)
+        _strip_tiff_extrasamples_tag(path)
+        with tifffile.TiffFile(path) as tif:
+            page = tif.pages[0]
+            assert page.samplesperpixel == 2 and page.extrasamples == ()
+        return path
+
+    gray_bgr = np.repeat(gray[..., None], 3, axis=2)
+
+    def check(actual):
+        np.testing.assert_array_equal(actual, gray if actual.ndim == 2 else gray_bgr)
+
+    opaque_path = write('opaque', pixels)
+    check(decode_tiff_page(str(opaque_path)))
+    frame, = sources.scan_source(opaque_path)
+    check(sources.resolve_frame(frame))
+
+    dummy = pixels.copy()
+    dummy[..., 1] = 0
+    dummy_path = write('dummy', dummy)
+    check(decode_tiff_page(str(dummy_path)))
+    frame, = sources.scan_source(dummy_path)
+    check(sources.resolve_frame(frame))
+
+    blank_path = write('blank', np.zeros((h, w, 2), np.uint16))
+    with pytest.raises(UnsupportedTransparency):
+        sources.scan_source(blank_path, header_only=True)
+    with pytest.raises(UnsupportedTransparency):
+        decode_tiff_page(str(blank_path))
+
+    mixed = dummy.copy()
+    mixed[0, 0, 1] = 32768
+    mixed_path = write('mixed', mixed)
     with pytest.raises(UnsupportedTransparency):
         sources.scan_source(mixed_path, header_only=True)
     with pytest.raises(UnsupportedTransparency):

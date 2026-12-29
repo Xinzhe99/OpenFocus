@@ -505,19 +505,13 @@ def decode_tiff_page(path, page_index=None, *, preserve_grayscale=False, maxwork
             from core._tiff_compat import cmyk_tiff_page_to_bgr
             return _orient_tiff_pixels(page, cmyk_tiff_page_to_bgr(page, maxworkers=maxworkers, path=path))
         if page.samplesperpixel == 2:
+            from core._tiff_compat import decode_tiff_page_compat
             try:
-                samples = page.asarray(maxworkers=maxworkers)
+                return decode_tiff_page_compat(path, page, maxworkers=maxworkers, preserve_grayscale=preserve_grayscale)
             except (ImportError, ValueError) as exc:
+                if isinstance(exc, (UnsupportedTransparency, UnsupportedDepth, UnsupportedColorSpace)):
+                    raise
                 raise UnsupportedTransparency('TIFF alpha cannot be validated without a TIFF codec') from exc
-            gray, alpha = (samples[0], samples[1]) if page.planarconfig == 2 else (samples[..., 0], samples[..., 1])
-            if np.min(alpha) != np.iinfo(samples.dtype).max:
-                raise UnsupportedTransparency(f"Transparent TIFF pages are unsupported: {path}")
-            del samples, alpha
-            gray = np.ascontiguousarray(gray)
-            _validate_depth(path, gray.dtype)
-            if int(page.photometric) == 0:
-                gray = np.iinfo(gray.dtype).max - gray
-            return _orient_tiff_pixels(page, _normalize_bgr(gray, preserve_grayscale=preserve_grayscale))
         if (opencv := _opencv_tiff_page(path, page_index, page, maxworkers)) is not None:
             _validate_depth(path, opencv.dtype)
             if _has_transparency(opencv):
