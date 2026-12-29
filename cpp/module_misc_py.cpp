@@ -371,6 +371,22 @@ void background_add_offsets_py(
         threads);
 }
 
+void background_peel_py(
+    nb::ndarray<const uint8_t, nb::ndim<2>, nb::c_contig, nb::device::cpu> mask,
+    nb::ndarray<const uint8_t, nb::ndim<2>, nb::c_contig, nb::device::cpu> known,
+    nb::ndarray<uint8_t, nb::ndim<2>, nb::c_contig, nb::device::cpu> out,
+    int depth
+) {
+    const int64_t height = static_cast<int64_t>(mask.shape(0));
+    const int64_t width = static_cast<int64_t>(mask.shape(1));
+    if (known.shape(0) != mask.shape(0) || known.shape(1) != mask.shape(1)
+            || out.shape(0) != mask.shape(0) || out.shape(1) != mask.shape(1)) {
+        throw std::invalid_argument("Invalid Auto Background peel shape");
+    }
+    nb::gil_scoped_release release;
+    openfocus::background_peel(mask.data(), known.data(), out.data(), height, width, depth);
+}
+
 // --------------------------------------------------------------------------
 // Sensor-coordinate defect scan, component split and repair
 // --------------------------------------------------------------------------
@@ -831,6 +847,8 @@ void register_misc_bindings(nb::module_& m) {
           nb::arg("coarse").noconvert(), nb::arg("real_offset").noconvert(),
           nb::arg("dist").noconvert(), nb::arg("width_map").noconvert(),
           nb::arg("out").noconvert(), nb::arg("threads") = 0);
+    m.def("background_peel", &background_peel_py, nb::arg("mask").noconvert(),
+          nb::arg("known").noconvert(), nb::arg("out").noconvert(), nb::arg("depth"));
     m.def("of_table_rows", &of_table_rows_py);
     m.def("of_fill_half_axis", &of_fill_half_axis_py);
     m.def("of_fill_linear_axis", &of_fill_linear_axis_py);

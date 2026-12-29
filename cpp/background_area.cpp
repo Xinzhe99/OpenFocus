@@ -36,6 +36,74 @@ AxisMap build_axis_map(int64_t src, int64_t dst) {
 
 }  // namespace
 
+void background_peel(const uint8_t* mask, const uint8_t* known, uint8_t* out,
+                     int64_t height, int64_t width, int depth) {
+    if (height <= 0 || width <= 0) return;
+    const int64_t n = height * width;
+    if (depth <= 0) {
+        for (int64_t p = 0; p < n; ++p) out[p] = mask[p] ? 1 : 0;
+        return;
+    }
+    std::vector<uint8_t> outside(static_cast<size_t>(n));
+    for (int64_t p = 0; p < n; ++p) outside[static_cast<size_t>(p)] = mask[p] ? 0 : 1;
+
+    static constexpr int64_t kDirs8[8][2] = {
+        {-1, -1}, {-1, 0}, {-1, 1}, {0, -1}, {0, 1}, {1, -1}, {1, 0}, {1, 1}};
+    static constexpr int64_t kDirs4[4][2] = {{-1, 0}, {1, 0}, {0, -1}, {0, 1}};
+
+    std::vector<int64_t> cur, prev, next;
+    for (int64_t y = 0; y < height; ++y) {
+        for (int64_t x = 0; x < width; ++x) {
+            const int64_t p = y * width + x;
+            if (!outside[static_cast<size_t>(p)]) continue;
+            bool boundary = false;
+            for (int k = 0; k < 8 && !boundary; ++k) {
+                const int64_t ny = y + kDirs8[k][0], nx = x + kDirs8[k][1];
+                if (ny < 0 || ny >= height || nx < 0 || nx >= width) continue;
+                const int64_t q = ny * width + nx;
+                if (!outside[static_cast<size_t>(q)] && !known[q]) boundary = true;
+            }
+            if (boundary) cur.push_back(p);
+        }
+    }
+
+    auto expand = [&](const std::vector<int64_t>& src, const int64_t (*dirs)[2], int count) {
+        for (int64_t p : src) {
+            const int64_t y = p / width, x = p - y * width;
+            for (int k = 0; k < count; ++k) {
+                const int64_t ny = y + dirs[k][0], nx = x + dirs[k][1];
+                if (ny < 0 || ny >= height || nx < 0 || nx >= width) continue;
+                const int64_t q = ny * width + nx;
+                if (!outside[static_cast<size_t>(q)] && !known[q]) {
+                    outside[static_cast<size_t>(q)] = 1;
+                    next.push_back(q);
+                }
+            }
+        }
+    };
+
+    for (int step = 0; step < depth; ++step) {
+        next.clear();
+        if ((step & 1) == 0) {
+            expand(cur, kDirs8, 8);
+            expand(prev, kDirs8, 8);
+        } else {
+            expand(cur, kDirs4, 4);
+        }
+        if (step == 0) {
+            for (int64_t p = 0; p < n; ++p) {
+                if (known[p]) outside[static_cast<size_t>(p)] = 0;
+            }
+        }
+        if (next.empty() && (step & 1) == 0) break;
+        prev.swap(cur);
+        cur.swap(next);
+        next.clear();
+    }
+
+    for (int64_t p = 0; p < n; ++p) out[p] = outside[static_cast<size_t>(p)] ? 0 : 1;
+}
+
 void background_area4(const uint16_t* image, const bool* mask, const float* gains,
                       int64_t height, int64_t width, float* small, float* coverage, int threads) {
     if (height % 4 || width % 4) {

@@ -12,4 +12,7 @@ void background_add_offsets(const float* image, const float* coarse, const float
                             int64_t height, int64_t width, int64_t small_h, int64_t small_w,
                             int64_t real_h, int64_t real_w, int threads);
 
+void background_peel(const uint8_t* mask, const uint8_t* known, uint8_t* out,
+                     int64_t height, int64_t width, int depth);
+
 }

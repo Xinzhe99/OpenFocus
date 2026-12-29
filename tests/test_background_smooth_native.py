@@ -72,3 +72,30 @@ def test_native_path_avoids_full_resolution_intermediates(monkeypatch):
     out = smooth.add_offsets(*args)
     assert out.shape == (height, width, 3)
     assert empties == [(height, width, 3)]
+
+
+def _peel_inputs(shape):
+    height, width = shape
+    rng = np.random.default_rng(height * 131 + width * 17 + 5)
+    yy, xx = np.mgrid[0:height, 0:width]
+    mask = (rng.random((height, width)) < 0.58) & ((xx + 2 * yy) % 7 != 0)
+    known = (rng.random((height, width)) < 0.34) | ((xx - 1) ** 2 + (yy - 1) ** 2 < max(1, min(height, width) // 3) ** 2)
+    mask[0, ::2] = True
+    mask[-1, 1::3] = False
+    known[0, 1::3] = True
+    known[-1, ::2] = False
+    return mask, known
+
+
+@pytest.mark.parametrize("depth", [0, 1, 2, 3, 7, 20])
+@pytest.mark.parametrize("shape", [(1, 1), (2, 2), (9, 11), (23, 31), (37, 29)])
+def test_native_background_peel_matches_python(monkeypatch, shape, depth):
+    if _native.misc_kernel("background_peel") is None:
+        pytest.skip("requires the native background_peel kernel")
+    mask, known = _peel_inputs(shape)
+    with monkeypatch.context() as patch:
+        patch.setattr(smooth._native, "misc_kernel", lambda name: None)
+        expected = smooth._peel(mask, known, depth)
+    actual = smooth._peel(mask, known, depth)
+    assert actual.dtype == np.bool_
+    np.testing.assert_array_equal(actual, expected)
