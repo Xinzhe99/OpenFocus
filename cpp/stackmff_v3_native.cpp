@@ -1,4 +1,5 @@
 #include "stackmff_native.hpp"
+#include "stackmff_native_common.hpp"
 #include "gpu_opencl_runtime.hpp"
 #include "onnx_mini_loader.hpp"
 #include "thread_pool.hpp"
@@ -7,7 +8,6 @@
 #include <cmath>
 #include <cstdint>
 #include <cstring>
-#include <filesystem>
 #include <memory>
 #include <mutex>
 #include <stdexcept>
@@ -22,27 +22,10 @@ namespace {
 using openfocus::gpu::OpenClContext;
 using openfocus::gpu::OpenClLibrary;
 using openfocus::onnx_mini::TensorF32;
-
-struct FileKey {
-    std::string path;
-    uint64_t size = 0;
-    int64_t mtime = 0;
-    bool operator==(const FileKey& o) const {
-        return size == o.size && mtime == o.mtime && path == o.path;
-    }
-};
-
-FileKey make_file_key(const std::string& path) {
-    FileKey k;
-    k.path = path;
-    std::error_code ec;
-    const auto fs_path = std::filesystem::u8path(path);
-    auto st_size = std::filesystem::file_size(fs_path, ec);
-    if (!ec) k.size = static_cast<uint64_t>(st_size);
-    auto st_time = std::filesystem::last_write_time(fs_path, ec);
-    if (!ec) k.mtime = static_cast<int64_t>(st_time.time_since_epoch().count());
-    return k;
-}
+using detail::ClBuf;
+using detail::FileKey;
+using detail::cpu_gelu;
+using detail::make_file_key;
 
 void require_elems(const TensorF32& t, size_t expected, const char* what) {
     if (t.data.size() < expected) {
@@ -583,22 +566,6 @@ __kernel void v3_ps4_crop(
 }
 )CL";
 
-struct ClBuf {
-    const OpenClLibrary* lib = nullptr;
-    openfocus::gpu::cl::cl_mem mem = nullptr;
-    size_t bytes = 0;
-    ClBuf() = default;
-    ClBuf(const ClBuf&) = delete;
-    ClBuf& operator=(const ClBuf&) = delete;
-    ClBuf(ClBuf&& o) noexcept : lib(o.lib), mem(o.mem), bytes(o.bytes) { o.mem = nullptr; o.bytes = 0; }
-    ClBuf& operator=(ClBuf&& o) noexcept {
-        if (this != &o) { reset(); lib = o.lib; mem = o.mem; bytes = o.bytes; o.mem = nullptr; o.bytes = 0; }
-        return *this;
-    }
-    void reset() { if (mem && lib) lib->api().release_mem_object(mem); mem = nullptr; bytes = 0; }
-    ~ClBuf() { reset(); }
-};
-
 struct IntraClW {
     ClBuf ln1_w, ln1_b, qkv_w, qkv_b, rel_bias, proj_w, proj_b, ln2_w, ln2_b, fc1_w, fc1_b, fc2_w, fc2_b;
 };
@@ -939,10 +906,6 @@ struct V3OpenClEngine {
 // ============================================================================
 // Portable Multi-Threaded C++17 CPU Backend for StackMFF V1 / V2 / V3
 // ============================================================================
-
-inline float cpu_gelu(float x) {
-    return 0.5f * x * (1.0f + std::erff(x * 0.7071067811865475244f));
-}
 
 struct IntraCpuW {
     std::vector<float> ln1_w, ln1_b, qkv_w, qkv_b, rel_bias, proj_w, proj_b, ln2_w, ln2_b, fc1_w, fc1_b, fc2_w, fc2_b;

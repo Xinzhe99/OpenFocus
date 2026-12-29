@@ -1,4 +1,5 @@
 #include "stackmff_native.hpp"
+#include "stackmff_native_common.hpp"
 #include "gpu_opencl_runtime.hpp"
 #include "onnx_mini_loader.hpp"
 #include "simd_dispatch.hpp"
@@ -8,7 +9,6 @@
 #include <cmath>
 #include <cstdint>
 #include <cstring>
-#include <filesystem>
 #include <limits>
 #include <memory>
 #include <mutex>
@@ -24,27 +24,10 @@ namespace {
 using openfocus::gpu::OpenClContext;
 using openfocus::gpu::OpenClLibrary;
 using openfocus::onnx_mini::TensorF32;
-
-struct FileKey {
-    std::string path;
-    uint64_t size = 0;
-    int64_t mtime = 0;
-    bool operator==(const FileKey& o) const {
-        return size == o.size && mtime == o.mtime && path == o.path;
-    }
-};
-
-FileKey make_file_key(const std::string& path) {
-    FileKey k;
-    k.path = path;
-    std::error_code ec;
-    const auto fs_path = std::filesystem::u8path(path);
-    auto st_size = std::filesystem::file_size(fs_path, ec);
-    if (!ec) k.size = static_cast<uint64_t>(st_size);
-    auto st_time = std::filesystem::last_write_time(fs_path, ec);
-    if (!ec) k.mtime = static_cast<int64_t>(st_time.time_since_epoch().count());
-    return k;
-}
+using detail::ClBuf;
+using detail::FileKey;
+using detail::cpu_gelu;
+using detail::make_file_key;
 
 std::vector<float> pack_conv_w(const TensorF32& t) {
     if (t.dims.size() < 4) throw std::runtime_error("Invalid StackMFF V4 conv weight rank");
@@ -700,22 +683,6 @@ __kernel void v4_hc_cat_b_h4(
 }
 )CL";
 
-struct ClBuf {
-    const OpenClLibrary* lib = nullptr;
-    openfocus::gpu::cl::cl_mem mem = nullptr;
-    size_t bytes = 0;
-    ClBuf() = default;
-    ClBuf(const ClBuf&) = delete;
-    ClBuf& operator=(const ClBuf&) = delete;
-    ClBuf(ClBuf&& o) noexcept : lib(o.lib), mem(o.mem), bytes(o.bytes) { o.mem = nullptr; o.bytes = 0; }
-    ClBuf& operator=(ClBuf&& o) noexcept {
-        if (this != &o) { release(); lib = o.lib; mem = o.mem; bytes = o.bytes; o.mem = nullptr; o.bytes = 0; }
-        return *this;
-    }
-    void release() { if (mem && lib) { lib->api().release_mem_object(mem); mem = nullptr; bytes = 0; } }
-    ~ClBuf() { release(); }
-};
-
 struct ClConvNeXtW {
     int C = 0, K = 0;
     ClBuf dw_w, dw_b, norm_w, norm_b, pw1_w, pw1_b, pw2_w, pw2_b, gamma;
@@ -1275,10 +1242,6 @@ struct V4OpenClEngine {
 // ============================================================================
 // Portable Multi-Threaded C++17 CPU Backend for StackMFF V4 (Zero ORT/PyTorch!)
 // ============================================================================
-
-inline float cpu_gelu(float x) {
-    return 0.5f * x * (1.0f + std::erff(x * 0.7071067811865475244f));
-}
 
 struct CpuConvNeXt {
     int C = 0, K = 0;
