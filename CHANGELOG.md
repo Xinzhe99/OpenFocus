@@ -32,6 +32,10 @@ Format based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - **Aligned GPU renders on ARM computers**: the OpenCL Lanczos4 warp inside GPU
   fusion can now round like OpenCV's ARM builds, so it passes its check against
   OpenCV instead of sending aligned renders to the slower fallback.
+- **TIFF checks of the native engine**: files with reversed bit order are refused
+  instead of read with wrong values, a fourth RGB channel is dropped only when
+  the file marks it as unused, and running out of memory while inspecting a file
+  is reported instead of ending the program.
 
 ## [2.2.4] - 2026-12-29
 

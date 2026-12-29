@@ -1450,11 +1450,54 @@ def _patch_tiff_tag(path: Path, code: int, *, new_code: int | None = None, short
             handle.write(struct.pack("<HI", 3, len(shorts)) + struct.pack(f"<{len(shorts)}H", *shorts).ljust(4, b"\0"))
 
 
+@pytest.mark.parametrize("photometric", ["miniswhite", "minisblack", "rgb"])
+def test_reversed_bit_order_is_refused(c_api: ctypes.CDLL, tmp_path: Path, photometric: str):
+    path = tmp_path / "fill_order.tif"
+    shape = (32, 32, 3) if photometric == "rgb" else (32, 32)
+    tifffile.imwrite(path, np.full(shape, 0x80, dtype=np.uint8), photometric=photometric, compression=None,
+                     byteorder="<", extratags=[(65000, "H", 1, 1, False)])
+    info = OfTiffInfo()
+    assert c_api.of_inspect_tiff(os.fsencode(str(path)), ctypes.byref(info)) == OF_STATUS_OK
+    assert info.is_streamable == 1
+
+    _patch_tiff_tag(path, 65000, new_code=266, shorts=(2,))
+    assert c_api.of_inspect_tiff(os.fsencode(str(path)), ctypes.byref(info)) == OF_STATUS_OK
+    assert info.is_streamable == 0
+    c_paths, _keep = _make_c_paths([path, path])
+    out_ptr = ctypes.POINTER(OfImageBuffer)()
+    assert c_api.of_fuse_tiff_stack(
+        c_paths, 2, None, None, OF_PROGRESS_CB(0), None, ctypes.byref(out_ptr)
+    ) == OF_STATUS_UNSUPPORTED
+    assert b"FillOrder=2" in c_api.of_last_error_message()
+
+
+@pytest.mark.skipif(not sys.platform.startswith("linux"), reason="limits the address space of a process")
+def test_running_out_of_memory_while_inspecting_is_reported(openfocus_c_shared_lib: Path, tmp_path: Path):
+    path = tmp_path / "large_rgbx.tif"
+    # A sparse file: 256 MB of zeros that take no disk space.
+    tifffile.memmap(path, shape=(8000, 8000, 4), dtype=np.uint8, photometric="rgb", byteorder="<")
+    _patch_tiff_tag(path, 338, new_code=337)
+    code = """if True:
+        import ctypes, os, resource, sys
+        lib = ctypes.CDLL(sys.argv[1])
+        used = int(open("/proc/self/statm").read().split()[0]) * os.sysconf("SC_PAGE_SIZE")
+        limit = used + 64 * 1024 * 1024
+        resource.setrlimit(resource.RLIMIT_AS, (limit, limit))
+        print(lib.of_inspect_tiff(os.fsencode(sys.argv[2]), ctypes.create_string_buffer(1024)))
+    """
+    result = subprocess.run([sys.executable, "-c", code, str(openfocus_c_shared_lib), str(path)],
+                            capture_output=True, text=True, check=False)
+    assert result.returncode == 0, result.stderr
+    assert int(result.stdout) == OF_STATUS_OUT_OF_MEMORY
+
+
 @pytest.mark.parametrize("dtype", [np.uint8, np.uint16])
 @pytest.mark.parametrize("extra_samples,rgb,fourth,accepted", [
     ((0,), 90, "mixed", True),
     ((1,), 90, "mixed", False),
     ((2,), 90, "mixed", False),
+    ((2, 0), 90, "mixed", False),
+    ((0, 2), 90, "mixed", False),
     ((), 90, "maximum", True),
     ((), 90, "zero", True),
     ((), 90, "mixed", False),

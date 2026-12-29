@@ -101,7 +101,7 @@ of_status_t translate_current_exception(bool runtime_is_io) noexcept {
 void fill_c_tiff_info(
     const openfocus::native_cli::TiffImageInfo& info,
     of_tiff_info_t* out_info
-) noexcept {
+) {
     const bool streamable = openfocus::native_cli::is_streamable_tiff(info, nullptr);
 
     std::memset(out_info, 0, sizeof(of_tiff_info_t));
