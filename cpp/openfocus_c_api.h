@@ -135,12 +135,15 @@ typedef struct of_tiff_info_t {
 } of_tiff_info_t;
 
 /*
- * Parses IFD0 of a Classic TIFF or BigTIFF file without reading pixel data.
+ * Parses IFD0 of a Classic TIFF or BigTIFF file. Pixel data is read only to
+ * check the fourth RGB channel of a file without an ExtraSamples tag.
  * Populates *out_info (including out_info->struct_size = sizeof(of_tiff_info_t)).
  * is_streamable is set for strip-based chunky RGB (photometric=2, samples=3) or
- * grayscale (photometric=1, samples=1) 8/16-bit unsigned TIFFs using
- * uncompressed or PackBits strips and Orientation 1..8; tiled, planar and
- * other layouts report is_streamable=0.
+ * grayscale (photometric=0 or 1, samples=1) 8/16-bit unsigned TIFFs using
+ * uncompressed or PackBits strips and Orientation 1..8. RGB with samples=4 is
+ * accepted when the fourth channel is not alpha: ExtraSamples=0, or no such tag
+ * and a channel that is fully opaque or empty. Tiled, planar and other layouts
+ * report is_streamable=0.
  */
 OF_API of_status_t of_inspect_tiff(const char* path, of_tiff_info_t* out_info);
 
@@ -551,8 +554,8 @@ OF_API void of_session_destroy(of_session_t* session);
 /*
  * Replaces the session's loaded TIFF stack with `count` file and/or directory
  * paths (directories are expanded to naturally sorted .tif/.tiff regular files).
- * Accepts streamable RGB and photometric=1 grayscale 8/16-bit TIFFs
- * (uncompressed or PackBits strips, Orientation 1..8); grayscale frames are
+ * Accepts the 8/16-bit RGB and grayscale TIFFs for which of_inspect_tiff()
+ * reports is_streamable (photometric=0 is inverted); grayscale frames are
  * expanded to R=G=B for rendering and export. Validates and inspects TIFF
  * headers, caches metadata, cancels/joins any active render, and resets stale
  * outputs and DisplayPyramid caches. Passing count == 0 clears the stack

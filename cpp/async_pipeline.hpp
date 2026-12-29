@@ -46,7 +46,7 @@ struct TiffFrameSpec {
     std::string path;
     // Optional in-memory packed RGB payload (native-endian uint8/uint16 chunky
     // RGB). When set, read_rgb_tiff_into copies these bytes instead of opening
-    // `path`; TIFF specs leave it null and keep the existing file path.
+    // `path`. TIFF specs set it only for layouts converted by make_tiff_frame_spec.
     std::shared_ptr<const std::vector<uint8_t>> memory;
     uint64_t data_offset = 0;
     uint64_t data_bytes = 0;

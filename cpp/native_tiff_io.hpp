@@ -48,10 +48,12 @@ TiffImageInfo inspect_tiff_page(const std::string& path, uint32_t page_index);
 // overview (same bounded heuristic as utils/image_loader.py).
 std::vector<uint32_t> tiff_source_page_indices(const std::string& path);
 
-// Validates that ``info`` can be streamed directly by openfocus_core's TIFF
-// reader (uncompressed or PackBits chunky RGB 8-bit/16-bit TIFF, or
-// photometric=1 grayscale samples=1 8-bit/16-bit TIFF, orientations 1..8) and
-// builds the corresponding TiffFrameSpec. Grayscale frames are expanded to
+// Validates that openfocus_core's TIFF reader supports ``info`` (uncompressed or
+// PackBits chunky RGB 8-bit/16-bit TIFF, or photometric=0/1 grayscale samples=1
+// 8-bit/16-bit TIFF, orientations 1..8) and builds the corresponding
+// TiffFrameSpec. photometric=0 grayscale (inverted) and RGB with an unused
+// fourth channel are decoded here in full and kept in TiffFrameSpec::memory;
+// other frames are streamed from the file. Grayscale frames are expanded to
 // R=G=B during decode to match Python/tifffile's default RGB-normalized load.
 // Orientations 2..8 are transformed after decode to match Python/tifffile EXIF
 // orientation; 5..8 swap width/height. Throws std::runtime_error with a clear
