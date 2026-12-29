@@ -1,0 +1,74 @@
+"""Parity and allocation checks for the native add_offsets kernel."""
+import numpy as np
+import pytest
+
+from core import _background_smooth as smooth
+from core import _native
+
+
+def _require_kernel():
+    kernel = _native.misc_kernel("background_add_offsets")
+    if kernel is None:
+        pytest.skip("requires the native background_add_offsets kernel")
+    return kernel
+
+
+def _inputs(shape, small_shape, real_shape):
+    height, width = shape
+    small_h, small_w = small_shape
+    real_h, real_w = real_shape
+    rng = np.random.default_rng(height * 131 + width * 17 + real_h * 7 + real_w)
+    return (
+        rng.uniform(0, 255, (height, width, 3)).astype(np.float32),
+        rng.uniform(0, 255, (small_h, small_w, 3)).astype(np.float32),
+        rng.uniform(-25, 25, (small_h, small_w, 3)).astype(np.float32),
+        rng.uniform(-25, 25, (real_h, real_w, 3)).astype(np.float32),
+        rng.uniform(0, 255, (small_h, small_w, 3)).astype(np.float32),
+        rng.uniform(-0.5, 1.5, (height, width)).astype(np.float32),
+        rng.uniform(0.2, 2.0, (height, width)).astype(np.float32),
+        rng.uniform(0.5, 2.0, (height, width)).astype(np.float32),
+    )
+
+
+@pytest.mark.parametrize(("shape", "small_shape", "real_shape"), [
+    ((23, 31), (7, 11), (9, 13)),
+    ((24, 32), (6, 8), (8, 10)),
+    ((17, 19), (5, 7), (9, 5)),
+    ((18, 22), (6, 9), (6, 8)),
+])
+def test_native_matches_python_fallback(monkeypatch, shape, small_shape, real_shape):
+    _require_kernel()
+    args = _inputs(shape, small_shape, real_shape)
+    expected = None
+    with monkeypatch.context() as patch:
+        patch.setattr(smooth._native, "misc_kernel", lambda name: None)
+        expected = smooth.add_offsets(*args)
+    actual = smooth.add_offsets(*args)
+    assert actual.dtype == np.float32
+    assert actual.shape == (shape[0], shape[1], 3)
+    np.testing.assert_allclose(actual, expected, atol=1e-4, rtol=0)
+
+
+def test_native_path_avoids_full_resolution_intermediates(monkeypatch):
+    _require_kernel()
+    height, width = 65, 97
+    args = _inputs((height, width), (17, 25), (41, 49))
+    original_empty = np.empty
+    empties = []
+
+    def guarded_empty(shape, *args, **kwargs):
+        empties.append(tuple(shape))
+        return original_empty(shape, *args, **kwargs)
+
+    original_resize = smooth.cv2.resize
+
+    def guarded_resize(src, dsize, *args, **kwargs):
+        if isinstance(dsize, (tuple, list)) and len(dsize) == 2:
+            assert int(dsize[0]) * int(dsize[1]) < height * width, "full-resolution resize allocated"
+        return original_resize(src, dsize, *args, **kwargs)
+
+    monkeypatch.setattr(smooth.np, "empty", guarded_empty)
+    monkeypatch.setattr(smooth.cv2, "resize", guarded_resize)
+    out = smooth.add_offsets(*args)
+    assert out.shape == (height, width, 3)
+    assert empties == [(height, width, 3)]
