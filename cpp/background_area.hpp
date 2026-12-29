@@ -15,4 +15,8 @@ void background_add_offsets(const float* image, const float* coarse, const float
 void background_peel(const uint8_t* mask, const uint8_t* known, uint8_t* out,
                      int64_t height, int64_t width, int depth);
 
+void guided_filter_color_cpp(const float* I_rgb, const float* p, float* out,
+                             int32_t height, int32_t width, int32_t r, float eps,
+                             int32_t num_threads = 0);
+
 }

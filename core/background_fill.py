@@ -10,7 +10,7 @@ from typing import Callable, Optional, Sequence
 import cv2
 import numpy as np
 
-from core import _background_smooth as _smooth, frame_storage as _fs, resource_policy as _rp, source_frames as _sf
+from core import _background_smooth as _smooth, _native, frame_storage as _fs, resource_policy as _rp, source_frames as _sf
 from core._background_composite import composite_background_image as _composite_background_image_impl
 from utils.logging_setup import get_logger
 
@@ -356,6 +356,14 @@ def _box(x, r):
 def guided_filter_color(I, p, r, eps):
     """He et al. guided filter with a 3-channel guide I (float32 0-1)."""
     h, w = p.shape
+    kernel = _native.misc_kernel("guided_filter_color")
+    if (kernel is not None and isinstance(r, (int, np.integer)) and r >= 0
+            and I.dtype == np.float32 and p.dtype == np.float32
+            and I.ndim == 3 and I.shape == (h, w, 3) and p.flags.c_contiguous
+            and I.flags.c_contiguous):
+        out = np.empty((h, w), np.float32)
+        kernel(I, p, out, int(r), float(eps))
+        return out
     b = [I[..., c] for c in range(3)]
     m, mp, tmp = [_box(bc, r) for bc in b], _box(p, r), np.empty((h, w), np.float32)
     def cov(x, y, mx, my, diag_eps=0.0):
