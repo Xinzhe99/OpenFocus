@@ -1,5 +1,6 @@
 """Tests for the update checker's version comparison and API parsing."""
 import os
+import subprocess
 import sys
 
 import pytest
@@ -11,6 +12,24 @@ from utils.updater import (
     find_portable_zip_asset,
     check_async,
 )
+
+
+def test_updater_imports_release_notes_lazily():
+    root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    script = (
+        "import sys\n"
+        "import utils.updater as updater\n"
+        "assert 'utils.release_notes' not in sys.modules, 'eager release_notes import'\n"
+        "assert 'en' in updater.LANGUAGES\n"
+        "import utils.release_notes as rn\n"
+        "assert updater.LANGUAGES is rn.LANGUAGES\n"
+        "notes = updater.format_release_notes('1.0', 'v9.9', "
+        "[{'tag_name': 'v9.9', 'body': 'Hello'}], 'en')\n"
+        "assert 'Hello' in notes\n"
+    )
+    result = subprocess.run([sys.executable, "-c", script], cwd=root,
+                            capture_output=True, text=True)
+    assert result.returncode == 0, result.stderr
 
 
 class TestParseVersion:

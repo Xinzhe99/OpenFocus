@@ -9,7 +9,6 @@ import sys
 import threading
 from typing import Callable, Optional, Tuple
 
-from utils.release_notes import LANGUAGES, RELEASE_NOTES, localized_bodies
 from utils.logging_setup import get_logger
 from utils.version_tags import is_beta
 
@@ -38,8 +37,19 @@ _CONTENT_RANGE = re.compile(r"bytes ([0-9]{1,19})-([0-9]{1,19})/([0-9]{1,19})", 
 _MAX_PART_METADATA = 16 * 1024
 
 
+def _release_notes_mod():
+    import utils.release_notes
+    return utils.release_notes
+
+
+def _release_notes_attr(name):
+    if name in globals():
+        return globals()[name]
+    return getattr(_release_notes_mod(), name)
+
+
 def __getattr__(name):
-    """Serve the deferred network seams lazily; importing this module stays network-free."""
+    """Serve deferred seams lazily; importing this module stays network- and notes-free."""
     if name == "open_url":
         from utils.tls import open_url as value
         globals()["open_url"] = value
@@ -48,6 +58,10 @@ def __getattr__(name):
         import urllib.request
         globals()["urllib"] = urllib
         return urllib
+    if name in ("LANGUAGES", "RELEASE_NOTES", "localized_bodies"):
+        value = getattr(_release_notes_mod(), name)
+        globals()[name] = value
+        return value
     raise AttributeError(name)
 
 
@@ -256,7 +270,10 @@ def release_note_entries(current_version: str, latest_tag: str, releases,
                          max_releases: int = _MAX_RELEASE_NOTES) -> list:
     if not parse_version(latest_tag) or max_releases <= 0:
         return []
-    candidates, bundled_by_version = {}, {_note_version(v): bodies for v, bodies in RELEASE_NOTES.items()}
+    release_notes = _release_notes_attr("RELEASE_NOTES")
+    localized = _release_notes_attr("localized_bodies")
+    languages = _release_notes_attr("LANGUAGES")
+    candidates, bundled_by_version = {}, {_note_version(v): bodies for v, bodies in release_notes.items()}
     in_window = lambda ver: not ((parse_version(current_version) and not is_newer(ver, current_version))
                                  or is_newer(ver, latest_tag))
     for item in releases if isinstance(releases, list) else []:
@@ -273,15 +290,15 @@ def release_note_entries(current_version: str, latest_tag: str, releases,
         if not in_window(tag):
             continue
         body = item.get("body", "") if isinstance(item.get("body", ""), str) else ""
-        translations = localized_bodies(body)
+        translations = localized(body)
         if isinstance(supplied := item.get("body_i18n"), dict):
             translations.update({
                 lang: text.strip() for lang, text in supplied.items()
-                if lang in LANGUAGES and isinstance(text, str) and text.strip()
+                if lang in languages and isinstance(text, str) and text.strip()
             })
         bundled = bundled_by_version.get(_note_version(tag), {}) if _beta_number(tag) is None else {}
         translations = {**bundled, **translations}
-        if localized_bodies(body):
+        if localized(body):
             body = translations.get("en", "")
         entry = {
             "tag_name": tag, "body": body.strip()[:12000],
@@ -289,7 +306,7 @@ def release_note_entries(current_version: str, latest_tag: str, releases,
         }
         if entry["body"] or entry["body_i18n"]:
             candidates.setdefault(_note_key(tag), entry)
-    for version, translations in RELEASE_NOTES.items():
+    for version, translations in release_notes.items():
         if in_window(version):
             candidates.setdefault(_note_key(version), {
                 "tag_name": "v" + version, "body": "", "body_i18n": dict(translations),
