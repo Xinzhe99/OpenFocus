@@ -21,9 +21,10 @@ logger = get_logger(__name__)
 UNIDENTIFIED_CAMERAS = frozenset({("OpenFocus", "Linear RAW")})
 TESTED_LIBRAW_VERSIONS = frozenset({(0, 21), (0, 22), (0, 23)})
 TESTED_MACHINES = frozenset({"x86_64", "amd64", "arm64", "aarch64"})
-# LibRaw builds for ARM fuse multiply and add, which tips ties between directions in some frames only,
-# so one matching frame does not prove the next.
-UNBALANCED_ONLY_MACHINES = frozenset({"arm64", "aarch64"})
+# One matching frame does not prove the next where only some frames differ: LibRaw 0.21 steers AHD slightly
+# differently, and its ARM builds fuse multiply and add, which tips ties between directions.
+BALANCED_LIBRAW_VERSIONS = TESTED_LIBRAW_VERSIONS - {(0, 21)}
+BALANCED_MACHINES = frozenset({"x86_64", "amd64"})
 _decode_threads: contextvars.ContextVar[Optional[int]] = contextvars.ContextVar(
     "openfocus_raw_decode_threads", default=None)
 _MAX_THREADS = 64
@@ -43,6 +44,11 @@ _LIBRAW_SIGS = (
 def supported_platform(rawpy_module) -> bool:
     return (platform.machine().lower() in TESTED_MACHINES
             and tuple(getattr(rawpy_module, "libraw_version", ())[:2]) in TESTED_LIBRAW_VERSIONS)
+
+def supports_balance(rawpy_module) -> bool:
+    """Whether the native kernel also matches LibRaw on a mosaic scaled before the demosaic."""
+    return (platform.machine().lower() in BALANCED_MACHINES
+            and tuple(getattr(rawpy_module, "libraw_version", ())[:2]) in BALANCED_LIBRAW_VERSIONS)
 
 @contextmanager
 def native_decode_threads(threads: int) -> Iterator[None]:
@@ -223,8 +229,8 @@ def develop_linear_ahd(raw, path, post_kwargs: dict, libraw_develop: Callable[[]
     key = (make, model, os.path.splitext(os.fspath(path))[1].lower(), height, width)
     scaling = {}
     if balance is not None:
-        if (platform.machine().lower() in UNBALANCED_ONLY_MACHINES or (is_dng and _wide_black_pattern(path))
-                or (scale := _mosaic_scale(raw, color, balance, rawpy_module)) is None):
+        if (not supports_balance(rawpy_module) or (is_dng and _wide_black_pattern(path))
+                or (scale := _mosaic_scale(raw, color, balance)) is None):
             return libraw_develop()
         key, scaling = (*key, 'balanced'), {'scale': scale}
     with _verdict_lock:
@@ -278,16 +284,13 @@ def _wide_black_pattern(path) -> bool:
         logger.debug("Native AHD demosaic: black level pattern not readable", exc_info=True)
         return True
 
-def _mosaic_scale(raw, color, balance, rawpy_module) -> Optional[np.ndarray]:
+def _mosaic_scale(raw, color, balance) -> Optional[np.ndarray]:
     """LibRaw's scale of each site of the 2x2 pattern, rounded the way ``scale_colors`` rounds it."""
     maximum = int(raw.white_level) - int(min(raw.black_level_per_channel))
     if maximum <= 0:
         return None
-    # A different last digit would change samples that land on a whole code. LibRaw went to single precision in 0.22.
-    factors = np.asarray(balance, np.float32)
-    if tuple(rawpy_module.libraw_version[:2]) < (0, 22):
-        return (factors.astype(np.float64) * 65535.0 / maximum).astype(np.float32)[color]
-    return (factors * np.float32(65535) / np.float32(maximum))[color]
+    # Single precision, as in LibRaw 0.22: a different last digit would change samples that land on a whole code.
+    return (np.asarray(balance, np.float32) * np.float32(65535) / np.float32(maximum))[color]
 
 def _plan_native(raw, path, post_kwargs, *, is_dng, rawpy_module):
     if (os.environ.get("OPENFOCUS_NATIVE_AHD", "").strip() == "0"

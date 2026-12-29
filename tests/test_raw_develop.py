@@ -5,7 +5,6 @@ import builtins
 from contextlib import nullcontext
 import io
 import os
-import platform
 from pathlib import Path
 import struct
 import sys
@@ -638,7 +637,7 @@ def _assert_libraw_parity(rawpy, rnd, nat, kern, path, threads=(1, 3), balance=N
         cam, _ = rnd.libraw_probe(path, rawpy)
         flip, mosaic = int(raw.sizes.flip), raw.raw_image_visible
         h, w = mosaic.shape
-        scaling = {} if balance is None else {"scale": rnd._mosaic_scale(raw, color, balance, rawpy)}
+        scaling = {} if balance is None else {"scale": rnd._mosaic_scale(raw, color, balance)}
         results = []
         for scalar in (False, True):
             nat.set_force_scalar(scalar)
@@ -673,15 +672,15 @@ def test_native_demosaic_layout_and_orientation_matches_libraw(tmp_path, layout,
     p = _write_native_dng(tifffile, tmp_path / "frame.dng", _mosaic_scene(46, 62, 1 + orientation, black=(70, 64, 66, 80)),
                           layout=layout, black=(70, 64, 66, 80), orientation=orientation)
     _assert_libraw_parity(rawpy, rnd, nat, kern, p)
-    if platform.machine().lower() not in rnd.UNBALANCED_ONLY_MACHINES:
+    if rnd.supports_balance(rawpy):
         _assert_libraw_parity(rawpy, rnd, nat, kern, p, balance=np.array((1.0, 0.6, 0.6 / 0.7)))
 
 
 @pytest.mark.parametrize("neutral", [(0.6, 1.0, 0.7), (0.45, 1.0, 0.55), (0.9, 1.0, 0.31)])
 def test_native_demosaic_scales_samples_like_libraw(tmp_path, neutral):
     rawpy, tifffile, rnd, _, _ = _native_ctx()
-    if not rnd.supported_platform(rawpy):
-        pytest.skip("not a tested LibRaw")
+    if tuple(rawpy.libraw_version[:2]) not in rnd.BALANCED_LIBRAW_VERSIONS:
+        pytest.skip("LibRaw does not scale in single precision")
     plain = build_linear_rawpy_postprocess_kwargs(None, rawpy_module=rawpy)
     balance = linear_demosaic_balance(neutral, plain, rawpy_module=rawpy)
     # An odd width lets every colour see every sensor code.
@@ -689,7 +688,7 @@ def test_native_demosaic_scales_samples_like_libraw(tmp_path, neutral):
     path = _write_native_dng(tifffile, tmp_path / "ramp.dng", mosaic)
     with rawpy.imread(str(path)) as raw:
         color, black = rnd._bayer_layout(raw)
-        scale = rnd._mosaic_scale(raw, color, balance, rawpy)
+        scale = rnd._mosaic_scale(raw, color, balance)
         developed = raw.postprocess(**balanced_linear_kwargs(plain, balance, rawpy_module=rawpy))
     y, x = np.indices(mosaic.shape)
     sites = color[y % 2, x % 2]
@@ -697,10 +696,20 @@ def test_native_demosaic_scales_samples_like_libraw(tmp_path, neutral):
     np.testing.assert_array_equal(np.take_along_axis(developed, sites[..., None].astype(np.intp), axis=2)[..., 0], expected)
 
 
+@pytest.mark.parametrize("machine, version, expected", [
+    ("x86_64", (0, 22, 2), True), ("AMD64", (0, 22, 0), True), ("x86_64", (0, 21, 4), False),
+    ("arm64", (0, 22, 2), False), ("aarch64", (0, 22, 2), False),
+])
+def test_native_demosaic_balances_only_where_every_frame_matches(monkeypatch, machine, version, expected):
+    from core import raw_native_demosaic as rnd
+    monkeypatch.setattr(rnd.platform, "machine", lambda: machine)
+    assert rnd.supports_balance(SimpleNamespace(libraw_version=version)) is expected
+
+
 def test_native_library_without_scaling_is_asked_only_once(tmp_path, monkeypatch):
     rawpy, tifffile, rnd, _, _ = _require_native_kernel()
     monkeypatch.delenv("OPENFOCUS_NATIVE_AHD", raising=False)
-    monkeypatch.setattr(rnd, "UNBALANCED_ONLY_MACHINES", frozenset())
+    monkeypatch.setattr(rnd, "supports_balance", lambda _rawpy: True)
     refused = []
 
     def older_kernel(raw, color, black, rgb_cam, cube_root, flip, out, num_threads):
@@ -748,10 +757,10 @@ def test_native_demosaic_verifies_balanced_develops_on_their_own(tmp_path, monke
         assert calls == 1
         second, calls = develop(balance, balanced)
         np.testing.assert_array_equal(first, second)
-        if platform.machine().lower() in rnd.UNBALANCED_ONLY_MACHINES:
-            assert calls == 1 and list(rnd._verdicts.values()) == [True]
-        else:
+        if rnd.supports_balance(rawpy):
             assert calls == 0 and list(rnd._verdicts.values()) == [True, True]
+        else:
+            assert calls == 1 and list(rnd._verdicts.values()) == [True]
     finally:
         rnd.reset_verdicts()
 
