@@ -33,7 +33,9 @@ struct RingWarpGainSummary {
 };
 
 // Descriptor for one frame stored in a TIFF file (single-strip or multi-strip,
-// uncompressed or PackBits). ``channels`` is the stored samples-per-pixel:
+// uncompressed or PackBits), or held in ``memory`` as native-endian RGB; then
+// ``channels`` is 3 and ``big_endian`` false whatever the file holds.
+// Otherwise ``channels`` is the stored samples-per-pixel:
 // 3 for chunky RGB, or 1 for grayscale (photometric=1), which is expanded to
 // R=G=B at decode time so downstream fusion kernels still receive packed RGB.
 // The path is UTF-8 so producers can open it portably on Windows, Linux and
@@ -45,8 +47,9 @@ struct RingWarpGainSummary {
 struct TiffFrameSpec {
     std::string path;
     // Optional in-memory packed RGB payload (native-endian uint8/uint16 chunky
-    // RGB). When set, read_rgb_tiff_into copies these bytes instead of opening
-    // `path`. TIFF specs set it only for layouts converted by make_tiff_frame_spec.
+    // RGB). When set, read_rgb_tiff_into reads these bytes instead of opening
+    // `path`, and still applies `orientation` and `swap_rb`. Set for RGB frames
+    // passed in by the caller and for layouts that make_tiff_frame_spec converts.
     std::shared_ptr<const std::vector<uint8_t>> memory;
     uint64_t data_offset = 0;
     uint64_t data_bytes = 0;
