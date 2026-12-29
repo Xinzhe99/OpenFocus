@@ -5,7 +5,25 @@ Format based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+## [2.2.4] - 2026-12-29
+
 ### Added
+- **Zero-dependency native C++17 + OpenCL StackMFF V1–V4 AI engine & focus-surface smoothing**:
+  built-in native inference replaces standalone ONNX Runtime bundling and the
+  obsolete accelerator pack setup (#923, #939), shrinking release installers
+  while adding 2D focus-surface smoothing (`0–50`) with instant cached
+  re-smoothing for StackMFF V2–V4 (#922, #937, #1012).
+- **Batch processing elapsed time, ETA, and sub-1% progress**: shows live
+  elapsed time and adaptive estimated remaining time (`MM:SS` / `H:MM:SS`) in
+  both the desktop Batch Processing progress dialog and native Qt6 GUI batch
+  status bar, and displays 1-decimal progress (`0.5%`) on large batches
+  (`>= 100` stacks) instead of sticking at `0%` (#1131).
+- **Broader DNG 1.5–1.7 and multi-layer microscope TIFF compatibility**:
+  expanded multi-brand DNG 1.5–1.7 / LinearRaw and GainMap opcode support with
+  auxiliary SubIFD filtering (#1050, #1052, #1054, #1106), plus multi-layer
+  microscope TIFF vendor metadata, broad TIFF codec/color-space layouts,
+  embedded thumbnail/mask IFD skipping, and row-seek strided previews for
+  non-memmappable uncompressed TIFFs (#981, #990, #992, #1001, #1004).
 - **Native Qt6 GUI progress toward PyQt retirement**: in-memory raster
   stacks and raster project/watch-folder support, output history with
   select/rename/remove/export and stored-output compare, processing templates
@@ -43,7 +61,12 @@ Format based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   identical output hashes.
 - **Export and startup paths**: word-level PSD PackBits encoding, gray-plane
   reuse, and bounded PSD plane prefetch; SourceFrame lazy lifetime keys; lazy
-  render-queue/managers and deferred standard-library imports in GUI startup.
+  render-queue/managers and deferred standard-library imports in GUI startup;
+  high-core and high-RAM workstation stability hardening (#998).
+- Incremental in-app updates cover the five most recent published stable
+  releases: eligible OpenFocus 2.1.9–2.2.3 installations on Windows x64,
+  macOS Apple silicon, macOS Intel, and Linux x86-64 can update to 2.2.4 with a
+  smaller download.
 - **Fallback cleanup**: removed redundant Python-only fallback loops, unused
   helper aliases, dead C++ native helpers/locals, and unused migration
   leftovers; retained controlled NumPy/cv2 fallbacks for native-absent
@@ -89,6 +112,19 @@ Format based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   helpers remain exported through `utils.watermark` for lazy callers; rotating
   logs count encoded bytes; DNG LinearRaw gain maps honor crop origins,
   replicate monochrome gain across BGR, and map CMY/White CFA codes.
+- **Linux btrfs scratch disk detection & wipe output comparison**: recognizes
+  btrfs volumes and subvolumes as local scratch disks via `/proc/self/mountinfo`
+  and backing device resolution (#1122), and preserves valid output choices in
+  wipe comparison (#1120).
+- **Windows Unicode paths, exit stability & pre-release hardening**: fixed
+  Windows non-ASCII/Unicode path loading in native StackMFF V1–V4 ONNX loaders
+  and `openfocus-native` CLI arguments, fixed intermittent `0xC0000005`
+  process-exit crashes by stopping startup background account jobs and flushing
+  closed main windows before `QApplication` teardown (#1129, #1130), checked
+  native kernel return codes before returning outputs or skipping fallbacks,
+  hardened native OpenCL workspace resizing, TIFF IFD cycle detection, and
+  native Qt6 GUI control/batch/canvas/OLE drop paths, and removed the obsolete
+  Windows installer NVIDIA runtime task (#1124).
 
 ## [2.2.3] - 2026-12-24
 
