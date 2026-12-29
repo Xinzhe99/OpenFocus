@@ -439,7 +439,8 @@ dimensions and available camera metadata. File details load in the background.
 Choose **File → Open Image Frames…** and select the image files to include.
 You can type or paste a folder path into the address bar. After choosing the
 loading scale, the selected files form a new stack, sorted from near to far when
-every file records its focus position and in natural filename order otherwise.
+every file records its focus position and it is clear which end is near, and in
+natural filename order otherwise.
 
 The Windows installer can add **Import into OpenFocus** to File Explorer. Select
 a folder or multiple image files and choose the command; on Windows 11 it may
@@ -2317,7 +2318,7 @@ an input or another output. Batch, grouped and dry-run modes reject this option.
 | `--auto-defect-repair` | Repair persistent isolated hot and dead pixels before alignment in ungrouped stacks. Off by default. |
 | `--base-frame` | Optional post-fusion step: match the output's low frequencies to the `last`/`first` frame (`none` default) |
 | `--sort` | Frame order for `openfocus_a/b/c`: `asc` (default, file order), `desc` (reverse a far-to-near sweep), `off` |
-| `--frame-order` | Folder input: `auto` (default) orders frames near to far by EXIF focus steps when every frame has them (OM SYSTEM focus bracketing starts mid-depth), otherwise by name; `name` always sorts by filename. Explicit file lists keep their order, with a warning when it does not follow the focus steps. The desktop app, batch processing and the watch folder sort newly opened stacks the same way as `auto` |
+| `--frame-order` | Folder input: `auto` (default) orders frames near to far by EXIF focus steps when every frame has them and they show which end is near (OM SYSTEM focus bracketing starts mid-depth), otherwise by name; `name` always sorts by filename. Explicit file lists keep their order, with a warning when it does not follow the focus steps (`name` turns the warning off). The desktop app, batch processing and the watch folder sort newly opened stacks the same way as `auto` |
 | `--sharpen-output` | Enable sharpening of the fused output (off by default) |
 | `--sharpen-strength PERCENT` | Set integer strength from 0 to 200 (default 100). Applies with `--sharpen-output`; 0 leaves the result unchanged. |
 | `--defect-mask-path MASK` | Sensor-coordinate defect mask repaired before registration |

@@ -71,8 +71,8 @@ class StackLoadWorker(_BaseWorker):
         return ordered
 
     def _select_folder_paths(self, paths):
-        paths = self._focus_ordered(paths)
-        return paths if self.filter_append_paths is None else self._filter_folder_append_paths(paths)
+        # Files that the stack already holds must not decide whether the new ones can be sorted.
+        return self._focus_ordered(paths if self.filter_append_paths is None else self._filter_folder_append_paths(paths))
 
     def _load_linear_raw_paths(self, options):
         if self.folder:
@@ -81,9 +81,7 @@ class StackLoadWorker(_BaseWorker):
                            key=lambda p: natural_sort_key(os.path.basename(p)))
         else:
             paths = list(self.filepaths or ([self.video] if self.video else []))
-        paths = self._focus_ordered(_filter_excluded(paths, self.exclude_paths))
-        if self.filter_append_paths is not None:
-            paths = self._filter_folder_append_paths(paths)
+        paths = self._select_folder_paths(_filter_excluded(paths, self.exclude_paths))
         if self.duplicates_only:
             return False, '', [], []
         ok, msg, imgs, names = self.loader.load_linear_raw_stack(

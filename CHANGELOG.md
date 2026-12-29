@@ -8,9 +8,11 @@ Format based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 ### Added
 - **Focus-ordered stacks everywhere**: the desktop app, batch processing and the
   watch folder now sort newly opened stacks from near to far when every file
-  records its focus position, as folder input on the command line already did.
-  Saved projects and restored stacks keep their order. The command line warns
-  when explicitly listed files do not follow the focus steps.
+  records its focus position and the near end is known, as folder input on the
+  command line already did.
+  Saved projects and file selections keep their order; a restored folder is
+  sorted like a new one. The command line warns when explicitly listed files do
+  not follow the focus steps.
 
 ## [2.2.4] - 2026-12-29
 

@@ -116,10 +116,11 @@ def _read_with_exiftool(paths: Sequence[str], *, cancelled=None) -> List[FocusPo
     """Focus positions of all files, or nothing when one cannot be read."""
     groups, room = [], 0
     for path in paths:
-        room -= len(path) + 3
+        size = len(path.encode("utf-16-le", "surrogatepass")) // 2 + 3      # as Windows counts characters
+        room -= size
         if not groups or room < 0:
             groups.append([])
-            room = _EXIFTOOL_ARGUMENTS - len(path) - 3
+            room = _EXIFTOOL_ARGUMENTS - size
         groups[-1].append(path)
     positions = []
     for group in groups:

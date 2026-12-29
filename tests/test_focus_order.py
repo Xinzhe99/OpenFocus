@@ -201,6 +201,10 @@ def test_many_long_names_are_read_in_several_calls(monkeypatch):
     paths = [f"{'folder' * 20}/{index:04d}.jpg" for index in range(600)]
     assert [position.path for position in focus_order._read_with_exiftool(paths)] == paths
     assert len(calls) > 1 and all(sum(len(path) + 3 for path in call) <= 24000 for call in calls)
+    # Windows counts an emoji as two characters.
+    calls.clear()
+    focus_order._read_with_exiftool([f"{chr(0x1F344) * 80}/{index:04d}.jpg" for index in range(200)])
+    assert len(calls) > 1 and all(sum(len(path) + 80 + 3 for path in call) <= 24000 for call in calls)
     monkeypatch.setattr(focus_order, "_exiftool_positions", lambda paths, *, cancelled=None: [] if paths[0] != "a" else read(paths))
     assert focus_order._read_with_exiftool(["a", "b" * 24000]) == [] == focus_order._read_with_exiftool([])
 
@@ -244,3 +248,23 @@ def test_recent_file_selections_are_saved_sorted_and_reopen_as_saved(tmp_path, m
     for options in started:
         options["on_success"]()
     assert saved == [ordered, paths]
+
+
+@pytest.mark.parametrize("linear", [False, True])
+def test_added_folder_is_sorted_without_the_photos_already_loaded(bracket, monkeypatch, linear):
+    """A photo that is there already, and records no focus steps, must not keep the new ones unsorted."""
+    from core import image_loader
+    from core.image_loader import ImageStackLoader
+    from ui.workers import StackLoadWorker
+
+    known = str(bracket / "f0.jpg")
+    assert cv2.imwrite(known, np.zeros((32, 32, 3), np.uint8))
+    loader, loaded = ImageStackLoader(), []
+    if linear:
+        monkeypatch.setattr(image_loader, "is_raw_source", lambda path: path.endswith(".jpg"))
+        monkeypatch.setattr(loader, "load_linear_raw_stack", lambda paths, **_kwargs: loaded.extend(_names(paths)) or (False, "stop here", [], []))
+    worker = StackLoadWorker(loader, folder=str(bracket), linear_raw=linear,
+                             filter_append_paths=lambda paths: ([path for path in paths if path != known], 1))
+    worker.finished_load.connect(lambda _ok, _message, _images, names: linear or loaded.extend(names))
+    worker.run()
+    assert loaded == SORTED and worker.focus_sorted and worker.duplicate_sources == 1
