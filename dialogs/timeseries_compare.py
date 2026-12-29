@@ -415,6 +415,7 @@ class TimeseriesCompareDialog(_TimeseriesTabsMixin, QDialog):
         pair = self._current_pair()
         if pair is None:
             self.tp_info_label.setText("")
+            self.tp_info_label.setToolTip("")
             self.layer_readout.setText("")
             return
         idx = self.tp_spin.value()
@@ -422,7 +423,9 @@ class TimeseriesCompareDialog(_TimeseriesTabsMixin, QDialog):
         mode = str(self.layer_mode_combo.currentData() or "index")
         val = float(self.layer_percent_spin.value()) if mode == "percent" else float(self.layer_index_spin.value())
         layer = tc.resolve_layer(pair.raw.frame_count, mode, val) + 1
-        self.tp_info_label.setText(f"{pair.name} ({idx}/{total})")
+        info = f"{pair.name} ({idx}/{total})"
+        self.tp_info_label.setText(info)
+        self.tp_info_label.setToolTip(info)
         self.layer_readout.setText(trans.t("ts_layer_readout").format(layer=layer, layers=pair.raw.frame_count))
 
     def _selected_export_pairs(self) -> tuple[tc.MatchedPair, ...]:
