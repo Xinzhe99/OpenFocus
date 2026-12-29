@@ -485,8 +485,14 @@ or opening the `.ofproj` directly restores the retouch workspace at the saved
 edit state.
 
 The title bar shows a named project's file name with a `*` while it has unsaved
-changes. An unnamed workspace displays **OpenFocus**. Closing the app or opening
-another project still asks before discarding unsaved edits. Source images are referenced, not copied.
+changes. An unnamed workspace displays **OpenFocus**. Source images are referenced, not copied.
+
+Exporting a result saves your work: without a named project, OpenFocus then quits
+without asking about that stack. It asks if a stacked image was never exported, if
+you changed frames, masks or labels after the export, or if the exported render
+was made before those changes. Method and parameter choices are kept as preferences
+and do not cause a question on their own. A named project instead asks when its file
+does not include your latest changes, even if you exported the image.
 
 ### Processing Templates
 

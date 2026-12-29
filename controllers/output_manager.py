@@ -42,6 +42,7 @@ from utils.settings_store import (
     remember_image_save, set_drag_export_format, set_last_dialog_dir,
 )
 from ui.ui_utils import style_message_box
+from ui.unsaved_work import confirm_quit_without_export, note_exported, stack_edit_state
 
 # Heavy stacks (numpy, cv2, PIL, rawpy) resolve on first attribute use so `import main` stays light.
 cv2, np = _Deferred("cv2"), _Deferred("numpy")
@@ -434,6 +435,7 @@ class OutputRecord:
     source_output_names: tuple = ()
     source_output_ids: tuple = ()
     display_name: str = ""
+    stack_edits: Optional[tuple] = None  # see ui.unsaved_work.stack_edit_state
     elapsed_seconds: Optional[float] = None
 
     @property
@@ -494,6 +496,7 @@ class OutputManager:
 
     def __init__(self, window: Any):
         self.window = window
+        self.exported_stacks: set = set()
         self._output_insertions = self._registration_preview_generation = self._registration_preview_bytes = 0
         self.linear_dng_worker = self.linear_dng_progress = None
         self._stack_thumbnail_worker = self._registration_preview_worker = self._registration_preview_pending = None
@@ -756,6 +759,8 @@ class OutputManager:
         window = self.window
         window.fusion_results.insert(0, image)
         if record is not None:
+            if record.kind in ("fusion", "aligned") and record.stack_lineage:
+                record.stack_edits = stack_edit_state(window)
             record.label, target = label, "registered" if record.kind == "aligned" else "output"
             if not record.scale_bar_initialized:
                 cfg = scalebar.export_cfg(window, target=target, record=record)
@@ -1015,7 +1020,7 @@ class OutputManager:
             image, self.next_retouch_label(base_record.label), context=base_record.context,
             kind="retouch", parent_id=base_record.output_id, exported=False,
         )
-        record.stack_lineage = getattr(base_record, "stack_lineage", 0)
+        record.stack_lineage, record.stack_edits = getattr(base_record, "stack_lineage", 0), getattr(base_record, "stack_edits", None)
         record.scale_bar_config = dict(base_record.scale_bar_config) if base_record.scale_bar_config else None
         record.watermark_config = dict(base_record.watermark_config) if base_record.watermark_config else None
         record.scale_bar_initialized = record.watermark_initialized = True
@@ -1199,6 +1204,7 @@ class OutputManager:
         record.exported, record.exported_image, record.export_path = True, image, path
         record.exported_annotations = deepcopy(annotations if annotations is not None else self._annotation_state(record))
         record.annotations_changed = record.exported_annotations != self._annotation_state(record)
+        note_exported(self, record)
         for row, _item, row_record in self._iter_rows():
             if row_record is record:
                 self._refresh_output_tooltip(row)
@@ -1240,8 +1246,7 @@ class OutputManager:
         return self.export_records(protected) if clicked == "export" else clicked == "discard"
 
     def confirm_unexported_on_exit(self) -> bool:
-        protected = self.protected_records()
-        return True if not protected else self._confirm_protected_removal(protected)
+        return confirm_quit_without_export(self.window)
 
     def sync_output_slider_from_list(self, row: int) -> None:
         if row >= 0:

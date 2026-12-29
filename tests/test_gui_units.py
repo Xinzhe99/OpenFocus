@@ -1568,7 +1568,7 @@ def _retouch_shutdown_window(monkeypatch, force):
         def _confirm_discard_project_changes(self, *_args):
             return record("project")
 
-        def _has_work_in_flight(self):
+        def _has_unfinished_job(self):
             return False
 
         def persist_settings(self):
