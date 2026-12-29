@@ -25,8 +25,10 @@ def try_stream_batch_align_fuse(worker, frames, method, settings, runtime, *, st
             tile_threshold=tile['tile_threshold'],
             defect_mask_path=settings.get('defect_mask_path'),
             flat_field_path=settings.get('flat_field_path'),
-            auto_defect_repair=bool(settings.get('auto_defect_repair')),
+            auto_defect_repair=bool(settings.get('auto_defect_repair') or runtime.get('auto_defect_repair')),
             exposure_match=worker.exposure_match,
+            exposure_match_rgb=worker.exposure_match_rgb,
+            allow_exposure_match_rgb=False,
             exposure_reference_index=getattr(worker, 'exposure_reference_index', None)):
         return None
     fusion = worker._build_fusion(method, resolve_fusion_parameters(method, settings.get('fusion_params')),
