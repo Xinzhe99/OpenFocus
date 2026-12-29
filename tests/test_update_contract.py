@@ -559,7 +559,7 @@ def test_extract_rejects_actual_oversized_link_with_short_reads(tmp_path, monkey
         return original_read(min(size, 1000))
 
     source.read = short_read
-    monkeypatch.setattr(self_update.zipfile, "ZipFile", lambda path: Archive())
+    monkeypatch.setattr(zipfile, "ZipFile", lambda path: Archive())
     with pytest.raises(ValueError, match="too long"):
         self_update.extract_zip("ignored", str(tmp_path / "stage"))
     assert source.closed and reads == [4097, 3097, 2097, 1097, 97]
