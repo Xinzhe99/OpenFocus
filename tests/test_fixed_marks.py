@@ -1,0 +1,249 @@
+"""Hot pixels that the camera has already smeared into small soft marks."""
+from functools import partial
+
+import cv2
+import numpy as np
+import pytest
+
+from utils import fixed_marks
+from utils.fixed_marks import find_fixed_marks, is_sensor_repair
+from utils.sensor_cleanup import repair_persistent_defects
+
+HEIGHT, WIDTH = 260, 300
+SPOTS = ((60, 70), (130, 120), (200, 90))
+SOFT = np.outer((.12, .45, 1, .45, .12), (.12, .45, 1, .45, .12))
+
+
+def _scene(seed=3):
+    """Soft on the left, where the marks are, with sharp detail strewn over the right."""
+    noise = np.random.default_rng(seed).normal(size=(HEIGHT + 200, WIDTH + 200, 3)).astype(np.float32)
+    coarse = cv2.GaussianBlur(noise, (0, 0), 25)
+    fine = cv2.GaussianBlur(noise, (0, 0), 1.2)
+    fine /= fine.std()
+    specks = np.sign(fine[..., :1]) * np.maximum(np.abs(fine[..., :1]) - 1.8, 0) * 60
+    specks[:, :270] = 0
+    return 90 + 15 * coarse / coarse.std() + 2 * fine + specks
+
+
+def _stamp(image, spots, height, shape=SOFT, channels=(0, 1, 2)):
+    reach = shape.shape[0] // 2
+    for row, col in spots:
+        for channel in channels:
+            image[row - reach:row + reach + 1, col - reach:col + reach + 1, channel] += height * shape
+
+
+def _stack(count=9, step=9, spots=SPOTS, height=40, *, wander=(), absent=(), **stamp):
+    """Photos of a scene that moves by ``step`` pixels each, with marks that keep their place on the sensor.
+
+    They lie four pixels lower in the photos of ``wander`` and are missing from those of ``absent``.
+    """
+    scene, photos = _scene(), []
+    for index in range(count):
+        top, left = 10 + step * index, 20 + step * index // 2
+        photo = scene[top:top + HEIGHT, left:left + WIDTH].copy()
+        if index not in absent:
+            _stamp(photo, [(r + 4 * (index in wander), c) for r, c in spots], height, **stamp)
+        photos.append(np.clip(np.rint(photo), 0, 255).astype(np.uint8))
+    return photos
+
+
+def _covers(sites, spot):
+    return sites is not None and spot[0] * WIDTH + spot[1] in set(sites.tolist())
+
+
+def _strangers(sites, spots=SPOTS, reach=9):
+    rows, cols = np.divmod(sites, WIDTH)
+    return sum(all(max(abs(r - y), abs(c - x)) > reach for y, x in spots) for r, c in zip(rows, cols))
+
+
+def test_soft_marks_are_found_and_filled():
+    photos = _stack()
+    sites = find_fixed_marks(photos)
+    assert all(_covers(sites, spot) for spot in SPOTS)
+    assert _strangers(sites) == 0
+    clean = _stack(spots=())
+    repaired, report = repair_persistent_defects(photos, return_report=True)
+    assert report.count == sites.size
+    for before, after, true in zip(photos, repaired, clean):
+        after = after.full_resolution()
+        for row, col in SPOTS:
+            area = np.s_[row - 1:row + 2, col - 1:col + 2]
+            assert np.abs(after[area].astype(int) - true[area]).mean() < .5 * np.abs(before[area].astype(int) - true[area]).mean()
+        untouched = np.ones(HEIGHT * WIDTH, bool)
+        untouched[sites] = False
+        assert np.array_equal(after.reshape(-1, 3)[untouched], before.reshape(-1, 3)[untouched])
+
+
+def test_mark_in_one_channel_and_dark_mark():
+    photos = _stack(spots=SPOTS[:1], height=40, channels=(2,))
+    for photo in photos:
+        extra = photo.astype(np.float32)
+        _stamp(extra, SPOTS[1:2], -40)
+        photo[...] = np.clip(extra, 0, 255)
+    sites = find_fixed_marks(photos)
+    assert _covers(sites, SPOTS[0]) and _covers(sites, SPOTS[1])
+
+
+def test_wide_mark_of_a_saturated_pixel():
+    """A clipped mark is wider above half its height than a faint one."""
+    wide = np.clip(1.9 * np.exp(-(np.add.outer(np.arange(-4, 5) ** 2, np.arange(-4, 5) ** 2)) / 3.2), 0, 1)
+    assert 12 < (wide >= .5).sum() <= fixed_marks._WIDEST
+    sites = find_fixed_marks(_stack(height=140, shape=wide))
+    assert all(_covers(sites, spot) for spot in SPOTS)
+
+
+def test_large_steady_spot_is_kept():
+    disc = cv2.GaussianBlur(cv2.circle(np.zeros((17, 17), np.float32), (8, 8), 3, 1, -1), (0, 0), .6)
+    assert find_fixed_marks(_stack(height=60, shape=disc)) is None
+
+
+def test_marks_are_covered_where_lens_correction_moved_them():
+    sites = find_fixed_marks(_stack(wander=(3, 4), height=60))
+    assert all(_covers(sites, spot) and _covers(sites, (spot[0] + 4, spot[1])) for spot in SPOTS)
+
+
+def test_speck_that_shows_in_too_few_photos_is_kept():
+    assert find_fixed_marks(_stack(absent=(0, 3, 6), height=70)) is None
+
+
+def test_real_specks_in_a_picture_that_stays_still_are_kept():
+    """Where nothing moves, a small bright speck cannot be told from a mark."""
+    specks = [(r, c) for r in range(30, 240, 35) for c in range(30, 280, 35)]
+    photos = _stack(step=0, spots=specks, height=70)
+    assert find_fixed_marks(photos) is None
+
+
+def test_real_specks_that_move_with_the_picture_are_kept():
+    photos = []
+    for index in range(9):
+        photo = _scene()[10 + 4 * index:10 + 4 * index + HEIGHT, 20:20 + WIDTH].copy()
+        _stamp(photo, [(r - 4 * index, c) for r, c in SPOTS], 70)
+        photos.append(np.clip(photo, 0, 255).astype(np.uint8))
+    assert find_fixed_marks(photos) is None
+
+
+def test_mark_at_the_edge_is_left_alone():
+    assert find_fixed_marks(_stack(spots=((4, 100), (100, 3), (HEIGHT - 4, 60)), height=60)) is None
+
+
+@pytest.mark.parametrize('photos', [
+    pytest.param(lambda: _stack(count=4), id='too few photos'),
+    pytest.param(lambda: [p[:60] for p in _stack()], id='too small'),
+    pytest.param(lambda: _stack(spots=()), id='no marks'),
+    pytest.param(lambda: [np.full((HEIGHT, WIDTH, 3), 80, np.uint8)] * 9, id='flat'),
+])
+def test_nothing_to_repair_returns_the_same_photos(photos):
+    photos = photos()
+    assert find_fixed_marks(photos) is None
+    repaired, report = repair_persistent_defects(photos, return_report=True)
+    assert repaired is photos and report.count == 0
+
+
+@pytest.mark.parametrize('kind', ['uint16', 'gray', 'alpha'])
+def test_other_pixel_layouts(kind):
+    photos = _stack(height=40)
+    if kind == 'uint16':
+        photos = [p.astype(np.uint16) * 257 for p in photos]
+    elif kind == 'gray':
+        photos = [p[..., 1].copy() for p in photos]
+    else:
+        alpha = np.random.default_rng(1).integers(0, 255, (HEIGHT, WIDTH, 1), np.uint8)
+        photos = [np.dstack((p, alpha)) for p in photos]
+    sites = find_fixed_marks(photos)
+    assert all(_covers(sites, spot) for spot in SPOTS)
+    result = repair_persistent_defects(photos)[4].full_resolution()
+    assert result.shape == photos[4].shape and result.dtype == photos[4].dtype
+    row, col = SPOTS[0]
+    assert np.any(result[row, col] != photos[4][row, col])
+    if kind == 'alpha':
+        assert np.array_equal(result[..., 3], photos[4][..., 3])
+
+
+@pytest.mark.parametrize('dense', [False, True])
+def test_marks_join_the_sites_found_by_the_other_detector(dense, monkeypatch):
+    """Sharp single defects and soft marks end in one repair and one report."""
+    photos = _stack()
+    for photo in photos:
+        photo[30, 40] = 255
+    if dense:
+        from utils import sensor_cleanup
+        found = sensor_cleanup._find_persistent_defects
+
+        def as_mask(frames, should_cancel=None):
+            (every, _isolated, _clusters), count = found(frames, should_cancel)
+            mask = np.zeros(HEIGHT * WIDTH, np.uint8)
+            mask[every] = 1
+            return sensor_cleanup.SensorDefectMask(WIDTH, HEIGHT, 0., mask.reshape(HEIGHT, WIDTH)), None, count
+
+        monkeypatch.setattr(sensor_cleanup, '_find_persistent_defects', as_mask)
+    repaired, report = repair_persistent_defects(photos, return_report=True)
+    marks = find_fixed_marks(photos)
+    assert report.count == np.union1d(marks, [30 * WIDTH + 40]).size
+    after = repaired[2].full_resolution()
+    assert after[30, 40].max() < 200
+    assert np.abs(after[SPOTS[0]].astype(int) - photos[2][SPOTS[0]]).max() > 8
+
+
+def test_cancel_stops_the_search():
+    from core.registration import RegistrationCancelled
+    calls = []
+
+    def cancel():
+        calls.append(1)
+        return len(calls) > 3
+
+    with pytest.raises(RegistrationCancelled):
+        find_fixed_marks(_stack(), cancel)
+
+
+def test_repaired_photos_keep_the_thumbnail_exposure_path(tmp_path, monkeypatch):
+    """The repaired spots are too small to show in the mean of a thumbnail."""
+    from core import raw_proxy
+    from core.exposure_proxy import is_fast_exposure_proxy, raw_proxy_exposure_mean
+    from core.raw_proxy import unwrap_jpeg_geometry_chain
+    from core.registration import PerspectiveWarp
+    from core.source_frames import process_frame, scan_source
+    frames = []
+    for index, photo in enumerate(_stack()):
+        path = tmp_path / f'{index}.jpg'
+        assert cv2.imwrite(str(path), cv2.resize(photo, None, fx=4, fy=4), [cv2.IMWRITE_JPEG_QUALITY, 98])
+        frames.append(scan_source(str(path))[0])
+    repair = partial(fixed_marks._repair_and_fill, repair=None, marks=np.array([5000]),
+                     bad=np.zeros(frames[0].shape[:2], np.uint8), should_cancel=None)
+    fixed = process_frame(frames[0], repair)
+    matrix = np.array([[1, 0, 3.5], [0, 1, -2], [0, 0, 1]], np.float64)
+    warped = process_frame(fixed, PerspectiveWarp(None, tuple(matrix.flat), 'float64', (fixed.shape[1], fixed.shape[0])))
+    assert is_fast_exposure_proxy(warped)
+    # Anything that takes its pixels from the file itself must still refuse a repaired photo.
+    assert unwrap_jpeg_geometry_chain(warped) is None
+    monkeypatch.setattr(raw_proxy, 'unwrap_raw_proxy_source', lambda frame: frame if frame is frames[0] else None)
+    decoded = []
+    monkeypatch.setattr(raw_proxy, 'decode_raw_rgb_proxy', lambda source, *_a, **_k: decoded.append(source))
+    assert raw_proxy.unwrap_raw_geometry_chain(warped) is None
+    assert raw_proxy_exposure_mean(warped, None, normalize_uint16=True, match_rgb=False) is None and decoded == [frames[0]]
+    assert not is_sensor_repair(partial(np.clip, a_min=0, a_max=1)) and not is_sensor_repair(None)
+
+
+@pytest.mark.parametrize('budget, reads', [(1 << 40, 1), (0, 2)])
+def test_sampled_photos_are_decoded_once_where_memory_allows(budget, reads, monkeypatch):
+    from core import resource_policy, source_frames
+    photos, counts = _stack(), {}
+    resolve = source_frames.resolve_frame
+
+    def counted(frame, **kwargs):
+        counts[id(frame)] = counts.get(id(frame), 0) + 1
+        return resolve(frame, **kwargs)
+
+    monkeypatch.setattr(resource_policy, 'frame_ram_budget', lambda _snapshot: budget)
+    monkeypatch.setattr(source_frames, 'resolve_frame', counted)
+    sites = find_fixed_marks(photos)
+    assert all(_covers(sites, spot) for spot in SPOTS)
+    assert [counts[id(photo)] for photo in photos] == [reads] * len(photos)
+
+
+def test_a_spot_in_photos_that_show_nothing_else_is_left_alone():
+    """Nothing there tells a mark on the sensor from a small light spot in a scene that keeps still."""
+    across = np.float32([.12, .45, 1, .45, .12])
+    photo = np.full((96, 96, 3), 90, np.uint8)
+    photo[46:51, 46:51] += np.rint(40 * np.outer(across, across)).astype(np.uint8)[..., None]
+    assert find_fixed_marks([photo] * 5) is None

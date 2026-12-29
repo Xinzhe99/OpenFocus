@@ -34,6 +34,10 @@ Format based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   unavailable and restores `QT_QPA_PLATFORMTHEME` after startup.
 
 ### Changed
+- **Automatic defect repair also finds soft marks** in stacks of five or more
+  frames. A camera's JPEG processing spreads a hot pixel into a small soft mark,
+  and alignment turned these marks into rows of dots. The option remains off by
+  default.
 - **Fusion memory and throughput**: per-row-band OpenFocus B/C fusion and
   row-level Gaussian/OpenFocus C scratch with exact output parity; OpenFocus C
   4K uint8 peak RSS −28.5% and uint16 −25.9% (and 4K −84–90 MiB / 8K −647 MiB

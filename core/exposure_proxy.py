@@ -61,10 +61,12 @@ def unwrap_jpeg_exposure_chain(frame: Any) -> Optional[tuple]:
 
     Uses the same processor safety rules as :func:`core.raw_proxy.unwrap_geometry_chain`
     (retained/resolved rasters, warps, crops, alignment, translation, and
-    pass-through exposure gains); only the root type differs.
+    pass-through exposure gains); only the root type differs.  Repaired sensor
+    defects are too few and too small to show in the mean of a 1/8 thumbnail.
     """
     from core import raw_proxy
-    return raw_proxy.unwrap_geometry_chain(frame, _jpeg_proxy_source)
+    from utils.fixed_marks import is_sensor_repair
+    return raw_proxy.unwrap_geometry_chain(frame, _jpeg_proxy_source, is_sensor_repair)
 
 
 def is_jpeg_exposure_proxy(frame: Any) -> bool:
@@ -158,10 +160,11 @@ def _measured_mean(thumbnail: np.ndarray, ops, full_shape, should_cancel,
 def raw_proxy_exposure_mean(frame: Any, should_cancel, *, normalize_uint16: bool, match_rgb: bool):
     """Exposure mean of an unaltered RAW ``SourceFrame`` via its 1024-pixel RGB proxy."""
     from core import raw_proxy, source_frames
+    from utils.fixed_marks import is_sensor_repair
     from utils.image_utils import _exposure_mean
     if isinstance(frame, (np.ndarray, source_frames.RetainedFrame, source_frames.PreparedFrame)):
         return None
-    if (chain := raw_proxy.unwrap_raw_geometry_chain(frame)) is None:
+    if (chain := raw_proxy.unwrap_raw_geometry_chain(frame, is_sensor_repair)) is None:
         return None
     root_source, ops = chain
     if (proxy := raw_proxy.decode_raw_rgb_proxy(root_source, 1024, dtype=root_source.dtype, should_cancel=should_cancel)) is None:
@@ -188,7 +191,8 @@ def _direct_tiff_proxy_source(frame: Any):
 def unwrap_direct_tiff_exposure_chain(frame: Any) -> Optional[tuple]:
     """Geometry-only wrapper chain down to a direct RGB TIFF ``SourceFrame``, else ``None``."""
     from core import raw_proxy
-    return raw_proxy.unwrap_geometry_chain(frame, _direct_tiff_proxy_source)
+    from utils.fixed_marks import is_sensor_repair
+    return raw_proxy.unwrap_geometry_chain(frame, _direct_tiff_proxy_source, is_sensor_repair)
 
 
 def is_direct_tiff_exposure_proxy(frame: Any) -> bool:

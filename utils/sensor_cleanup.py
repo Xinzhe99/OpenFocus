@@ -1163,22 +1163,21 @@ def _repair_persistent_sites(image, *, isolated_sites=None, cluster_sites=None,
 
 def repair_persistent_defects(frames, should_cancel=None, *, return_report=False):
     """Repair recurring defects, optionally returning the sites actually used."""
-    found = _find_persistent_defects(frames, should_cancel)
-    if found is None:
-        if return_report:
-            height, width = frames[0].shape[:2] if len(frames) else (0, 0)
-            return frames, DefectRepairReport(width, height, 0)
-        return frames
     from core.resource_policy import require_memory
     from core.source_frames import process_frame
-    height, width = frames[0].shape[:2]
-    if isinstance(found[0], SensorDefectMask):
+    from utils.fixed_marks import add_marks, find_fixed_marks
+    found = _find_persistent_defects(frames, should_cancel)
+    marks = find_fixed_marks(frames, should_cancel)
+    height, width = frames[0].shape[:2] if len(frames) else (0, 0)
+    if found is None and marks is None:
+        return (frames, DefectRepairReport(width, height, 0)) if return_report else frames
+    all_mask, all_sites, count, workspace, repair = None, None, 0, 0, None
+    if found is not None and isinstance(found[0], SensorDefectMask):
         all_mask, clu_mask, count = found
         workspace = _cleanup_temporary_bytes(frames[0], False)
         repair = partial(_repair_persistent_sites, isolated_mask=all_mask,
                          cluster_bad_mask=clu_mask, should_cancel=should_cancel)
-        all_sites = None
-    else:
+    elif found is not None:
         (all_sites, iso_sites, clu_sites), count = found
         clu_bad = None
         if clu_sites.size:
@@ -1189,14 +1188,19 @@ def repair_persistent_defects(frames, should_cancel=None, *, return_report=False
         workspace = min(all_sites.size, _DEFECT_BATCH) * 128
         repair = partial(_repair_persistent_sites, isolated_sites=iso_sites,
                          cluster_sites=clu_sites, cluster_bad_mask=clu_bad, should_cancel=should_cancel)
+    pixels = None if all_mask is None else all_mask._pixels
+    if marks is not None:
+        repair, all_sites, pixels, count, extra = add_marks(
+            repair, marks, all_sites, pixels, (height, width), should_cancel)
+        workspace += extra
     require_memory(max(frame.nbytes for frame in frames) + workspace)
-    repaired = [process_frame(frame, repair, should_cancel=should_cancel,
+    repaired = [process_frame(frame, repair, should_cancel=should_cancel, store_source=False,
                               scratch_bytes=frame.nbytes + workspace) for frame in frames]
     if not return_report:
         return repaired
     if all_sites is None:
         require_memory((height * width + 7) // 8)
-        packed = np.packbits(all_mask._pixels)
+        packed = np.packbits(pixels)
         packed.flags.writeable = False
         return repaired, DefectRepairReport(width, height, int(count), packed_mask=packed)
     return repaired, DefectRepairReport(width, height, int(count), site_indices=all_sites.tobytes())
