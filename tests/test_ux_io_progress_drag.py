@@ -649,3 +649,119 @@ def test_batch_outputs_and_aligned_stacks_are_not_capped_by_max_history(qapp, tm
         window.close()
         window.deleteLater()
         qapp.processEvents()
+
+
+def test_add_batch_outputs_is_cancellable_and_stops_scanning(qapp, tmp_path, monkeypatch):
+    import controllers.output_manager as output_mod
+    import core.source_frames as sf
+
+    window = QMainWindow()
+    window.output_list = OutputListWidget(window)
+    window.output_list.set_window(window)
+    window.fusion_results = []
+    window.fusion_result = None
+    manager = OutputManager(window)
+    window.output_manager = manager
+
+    paths = []
+    for i in range(6):
+        p = tmp_path / f"batch_cancel_{i}.png"
+        assert cv2.imwrite(str(p), np.full((16, 16, 3), 20 + i * 10, np.uint8))
+        paths.append(str(p))
+
+    captured = {}
+    scanned_paths = []
+    real_scan = sf.scan_source
+
+    def spy_scan(path, *args, **kwargs):
+        scanned_paths.append(path)
+        if len(scanned_paths) == 2:
+            captured["progress"].cancel()
+        return real_scan(path, *args, **kwargs)
+
+    def spy_worker(parent, title, op, *, progress=None, cancellable=False, **kwargs):
+        captured["title"] = title
+        captured["progress"] = progress
+        captured["cancellable"] = cancellable
+        return op()
+
+    monkeypatch.setattr(output_mod, "run_pixel_worker", spy_worker)
+    monkeypatch.setattr(output_mod, "invoke_pixel_worker",
+                        lambda fn, parent, title, op, **kw: fn(parent, title, op, **kw),
+                        raising=False)
+    monkeypatch.setattr(sf, "scan_source", spy_scan)
+    import ui.frame_pixels as fp_mod
+    monkeypatch.setattr(fp_mod, "invoke_pixel_worker",
+                        lambda fn, parent, title, op, **kw: fn(parent, title, op, **kw))
+    try:
+        added = manager.add_batch_outputs(paths)
+        assert captured["title"] == trans.t("msg_loading_stack")
+        assert captured["cancellable"] is True
+        assert captured["progress"] is not None
+        assert added == 0
+        assert len(scanned_paths) == 2
+        assert window.output_list.count() == 0
+    finally:
+        window.close()
+        window.deleteLater()
+        qapp.processEvents()
+
+
+def test_aligned_stack_click_is_cancellable(qapp, tmp_path, monkeypatch):
+    import controllers.output_manager as output_mod
+    import core.source_frames as sf
+    import ui.frame_pixels as fp_mod
+
+    aligned_dir = tmp_path / "stack_aligned_cancel"
+    aligned_dir.mkdir()
+    names = tuple(f"f{i}.png" for i in range(5))
+    for i, name in enumerate(names):
+        assert cv2.imwrite(str(aligned_dir / name), np.full((16, 16, 3), 40 + i * 10, np.uint8))
+
+    window = QMainWindow()
+    window.output_list = OutputListWidget(window)
+    window.fusion_results = []
+    window.fusion_result = None
+    window.registration_results = []
+    window.result_slider = QSlider(window)
+    window.result_control_bar = QWidget(window)
+    window.lbl_result_info = QLabel(window)
+    manager = OutputManager(window)
+    window.output_manager = manager
+
+    record = OutputRecord.create(None, "stack_aligned_cancel", kind="aligned", exported=True)
+    record.export_path = str(aligned_dir)
+    record.aligned_names = names
+    item = QListWidgetItem("stack_aligned_cancel")
+    item.setData(OUTPUT_RECORD_ROLE, record)
+    window.output_list.addItem(item)
+    window.output_list.setCurrentItem(item)
+
+    captured = {}
+    scanned = []
+    real_scan = sf.scan_source
+
+    def spy_scan(path, *args, **kwargs):
+        scanned.append(path)
+        if len(scanned) == 1:
+            captured["progress"].cancel()
+        return real_scan(path, *args, **kwargs)
+
+    def spy_worker(parent, title, op, *, progress=None, cancellable=False, **kwargs):
+        captured["cancellable"] = cancellable
+        captured["progress"] = progress
+        return op()
+
+    monkeypatch.setattr(output_mod, "run_pixel_worker", spy_worker)
+    monkeypatch.setattr(fp_mod, "invoke_pixel_worker",
+                        lambda fn, parent, title, op, **kw: fn(parent, title, op, **kw))
+    monkeypatch.setattr(sf, "scan_source", spy_scan)
+    try:
+        manager.display_output_image_in_result_view(item)
+        assert captured["cancellable"] is True
+        assert len(scanned) == 1
+        assert window.registration_results == []
+    finally:
+        window.close()
+        window.deleteLater()
+        qapp.processEvents()

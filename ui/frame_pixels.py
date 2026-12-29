@@ -314,6 +314,46 @@ def invoke_pixel_worker(worker_fn, parent, title, operation, *, progress=None,
     return worker_fn(parent, title, operation)
 
 
+def scan_sources_cancellable(parent, title, paths, *, worker_fn=None, linear_dng=False, on_error=None):
+    """Scan ``paths`` via ``worker_fn`` with progress + cancel support; returns ``(items, cancelled)``."""
+    progress = PixelProgress()
+
+    def scan_all():
+        import os
+        from core.source_frames import ensure_display_preview, scan_source
+        from utils.linear_dng import is_dng_file
+
+        loaded, total = [], len(paths)
+        for idx, path in enumerate(paths):
+            if progress.cancelled:
+                return []
+            try:
+                frame = None
+                if linear_dng and (os.path.splitext(path)[1].lower() == ".dng" or is_dng_file(path)):
+                    try:
+                        frame = scan_source(path, page_index=0, linear=True)[0]
+                        if not getattr(frame, "preview_is_available", True):
+                            ensure_display_preview(frame, should_cancel=lambda: progress.cancelled)
+                    except Exception:
+                        frame = None
+                if progress.cancelled:
+                    return []
+                loaded.append((path, frame if frame is not None else scan_source(path, page_index=0)[0]))
+            except Exception as exc:
+                if on_error is None:
+                    raise
+                on_error(path, exc)
+            if total > 1:
+                progress.update(idx + 1, total)
+        return loaded
+
+    items = invoke_pixel_worker(
+        run_pixel_worker if worker_fn is None else worker_fn,
+        parent, title, scan_all, progress=progress, cancellable=True,
+    )
+    return ([] if progress.cancelled else items), progress.cancelled
+
+
 def preview_pixels(frame, parent=None):
     """Return bounded display pixels, generating missing previews off Qt."""
     from core.source_frames import ProcessedFrame, SourceFrame, display_image
