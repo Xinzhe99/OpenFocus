@@ -302,3 +302,79 @@ def test_native_fill_marks_matches_numpy_fallback(monkeypatch):
         fallback_out = source.copy()
         fixed_marks.fill_marks(source, fallback_out, sites, bad)
         np.testing.assert_array_equal(native_out, fallback_out)
+
+
+def _shifted_files(tmp_path, kind, count=4, height=1920, width=2560):
+    """Photos of a scene that moves, large enough to be aligned from a reduced copy."""
+    from core.source_frames import scan_source
+    noise = np.random.default_rng(8).normal(size=(height + 96, width + 96)).astype(np.float32)
+    scene = sum(blurred / blurred.std() for blurred in (cv2.GaussianBlur(noise, (0, 0), s) for s in (2, 6, 20)))
+    scene = np.repeat(np.clip(110 + 25 * scene, 0, 255).astype(np.uint8)[..., None], 3, axis=2)
+    frames = []
+    for index in range(count):
+        top, left = 20 + 5 * index, 20 + 7 * index
+        photo = scene[top:top + height, left:left + width]
+        path = tmp_path / f'{index}.{kind}'
+        if kind == 'jpg':
+            assert cv2.imwrite(str(path), photo, [cv2.IMWRITE_JPEG_QUALITY, 92])
+        else:
+            import tifffile
+            tifffile.imwrite(path, photo, photometric='rgb')
+        frames.extend(scan_source(str(path)))
+    return frames
+
+
+def _repair_all(frames, marks=(5000,)):
+    from core.source_frames import process_frame
+    marks, bad = np.array(marks), np.zeros(frames[0].shape[:2], np.uint8)
+    bad.ravel()[marks] = 1
+    repair = partial(fixed_marks._repair_and_fill, repair=None, marks=marks, bad=bad, should_cancel=None)
+    return [process_frame(frame, repair, store_source=False) for frame in frames]
+
+
+@pytest.mark.parametrize('kind', ['jpg', 'tif'])
+def test_repair_does_not_change_the_alignment(kind, tmp_path, monkeypatch):
+    from core import openfocus_alignment as alignment
+    from core.registration import apply_alignment_plan
+    from core.source_frames import ProcessedFrame, resolve_frame
+    frames = _shifted_files(tmp_path, kind)
+    fixed = _repair_all(frames)
+    plain = alignment.estimate_alignment_plan(frames)
+    with monkeypatch.context() as patch:
+        patch.setattr(ProcessedFrame, 'full_resolution', lambda *_a, **_k: pytest.fail('decoded a whole photo'))
+        plan = alignment.estimate_alignment_plan(fixed)
+    assert [t.f8 for t in plan.transforms] == [t.f8 for t in plain.transforms]
+    assert any(not t.is_identity for t in plan.transforms)
+
+    # It is a plan for the repaired photos, and it warps their pixels.
+    plan.validate_sources(fixed)
+    with pytest.raises(ValueError):
+        plan.validate_sources(frames)
+    plan = alignment.AlignmentPlan.from_dict(plan.to_dict())
+    lazy = [resolve_frame(f) for f in apply_alignment_plan(fixed, plan, defer_warps=True)]
+    ready = [resolve_frame(f) for f in apply_alignment_plan(fixed, plan)]
+    usual = [resolve_frame(f) for f in apply_alignment_plan(frames, plain)]
+    for first, second, third in zip(lazy, ready, usual):
+        np.testing.assert_array_equal(first, second)
+        assert first.shape == third.shape and np.count_nonzero((first != third).any(axis=2)) < 200
+
+
+def test_alignment_of_repaired_photos_notices_a_changed_file(tmp_path):
+    from core import openfocus_alignment as alignment
+    from core.registration import apply_alignment_plan
+    fixed = _repair_all(_shifted_files(tmp_path, 'jpg', count=2))
+    plan = alignment.estimate_alignment_plan(fixed)
+    with open(tmp_path / '1.jpg', 'ab') as stream:
+        stream.write(b'x')
+    with pytest.raises(OSError):
+        apply_alignment_plan(fixed, plan)
+
+
+def test_small_repaired_photos_are_aligned_after_the_repair(tmp_path, monkeypatch):
+    """No reduced copy is used for them, so the marks would hold the alignment back."""
+    from core import openfocus_alignment as alignment
+    fixed = _repair_all(_shifted_files(tmp_path, 'jpg', count=2, height=600, width=800))
+    seen, resolve = [], alignment.resolve_frame
+    monkeypatch.setattr(alignment, 'resolve_frame', lambda frame, **k: seen.append(frame) or resolve(frame, **k))
+    alignment.estimate_alignment_plan(fixed)
+    assert {id(frame) for frame in seen} == {id(frame) for frame in fixed}

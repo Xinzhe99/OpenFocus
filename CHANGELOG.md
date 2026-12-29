@@ -33,6 +33,10 @@ Format based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   fusion can now round like OpenCV's ARM builds, so it passes its check against
   OpenCV instead of sending aligned renders to the slower fallback.
 
+- **Automatic defect repair no longer changes the alignment**: repaired JPEG, RAW
+  and TIFF photos were measured at full size and the originals on a reduced copy,
+  so switching the repair on could shift photos and leave repeated edges.
+
 ## [2.2.4] - 2026-12-29
 
 ### Added

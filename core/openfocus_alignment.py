@@ -30,8 +30,8 @@ from core._alignment_fingerprint import (
     SourceFingerprint, _alignment_memory, _alignment_pyramid_bytes as _alignment_pyramid_bytes,
     _alignment_spill_bytes as _alignment_spill_bytes, _alignment_stack_geometry as _alignment_stack_geometry,
     _build_descriptor_source_fingerprint, _build_file_source_fingerprint,
-    _build_source_fingerprint, _direct_tiff_alignment_den, _plan_alignment_workers,
-    _prepare_direct_tiff_proxy_source, _try_prepare_direct_tiff_gray, estimate_alignment_bytes as estimate_alignment_bytes,
+    _build_source_fingerprint, _decode_jpeg_dct, _direct_tiff_alignment_den, _plan_alignment_workers,
+    _prepare_direct_tiff_proxy_source, _try_prepare_direct_tiff_gray, _unrepaired, estimate_alignment_bytes as estimate_alignment_bytes,
 )
 from core._alignment_grid import (
     _decide, _grid_4d_tables, _score_chunk, enumerate_candidates, gpu_params, map_coords,
@@ -1890,23 +1890,6 @@ def _jpeg_alignment_dct_scale(sources, w, h):
     return scale
 
 
-def _decode_jpeg_dct(path, scale, orientation, should_cancel, *, digest_out=None):
-    """DCT-scaled grayscale JPEG decode plus the full-path orientation fix; the
-    alignment plan consumes one gray channel, so libjpeg skips chroma decoding."""
-    import cv2
-    from core.image_loader import _apply_orientation_value
-    _check_cancel(should_cancel)
-    flag = {2: cv2.IMREAD_REDUCED_GRAYSCALE_2, 4: cv2.IMREAD_REDUCED_GRAYSCALE_4, 8: cv2.IMREAD_REDUCED_GRAYSCALE_8}.get(round(1.0 / scale))
-    if flag is None: return None
-    with open(path, 'rb') as stream:
-        raw = stream.read(os.fstat(stream.fileno()).st_size)
-    if digest_out is not None: digest_out.append(hashlib.sha256(raw).hexdigest())
-    img = cv2.imdecode(np.frombuffer(raw, np.uint8), flag | cv2.IMREAD_IGNORE_ORIENTATION)
-    del raw
-    _check_cancel(should_cancel)
-    return None if img is None else _apply_orientation_value(img, orientation)
-
-
 def estimate_alignment_plan(sources, *, max_shift_ratio=.05, reference_frame=1,
                             rotation=0., magnification=3., should_cancel=None,
                             progress_callback=None, failure_policy='fail',
@@ -1941,12 +1924,17 @@ def estimate_alignment_plan(sources, *, max_shift_ratio=.05, reference_frame=1,
     ref = reference_frame - 1
     active_search = bool(rx or ry or rotation or magnification)
 
+    # Repaired photos are measured on the same reduced copies as the photos themselves,
+    # or switching the repair on would align the stack differently.
+    given, frames = sources, [_unrepaired(frame) for frame in sources]
+    repaired = any(frame is not source for frame, source in zip(frames, sources))
     from core.raw_proxy import decode_raw_luma_proxy, estimate_raw_proxy_decode_bytes, is_raw_proxy_candidate
     use_raw_proxy = (
         len(sources) >= 2 and min(h, w) >= 256 and (roi is None or min(roi[2], roi[3]) >= 128)
-        and all(is_raw_proxy_candidate(frame) and _can_use_file_digest(frame) for frame in sources)
+        and all(is_raw_proxy_candidate(frame) and _can_use_file_digest(frame) for frame in frames)
     )
-    if use_raw_proxy:
+    # The search for defects may have cached the photos; that must not change the measurement either.
+    if use_raw_proxy and not repaired:
         from core import frame_resolution_cache as _frc
         _sc = _frc.current()
         if all((_sc is not None and _sc.get(frame, should_cancel=should_cancel) is not None)
@@ -1957,7 +1945,7 @@ def estimate_alignment_plan(sources, *, max_shift_ratio=.05, reference_frame=1,
     proxy_w, proxy_h = (w + 1) // 2, (h + 1) // 2
     scale_x = scale_y = 1.0
     if use_raw_proxy:
-        proxy_ref_full = decode_raw_luma_proxy(sources[ref], None, dtype=np.uint16, should_cancel=should_cancel)
+        proxy_ref_full = decode_raw_luma_proxy(frames[ref], None, dtype=np.uint16, should_cancel=should_cancel)
         if proxy_ref_full is None or min(proxy_ref_full.shape[:2]) < 64:
             proxy_ref_full = None
             use_raw_proxy = False
@@ -1965,17 +1953,19 @@ def estimate_alignment_plan(sources, *, max_shift_ratio=.05, reference_frame=1,
             proxy_h, proxy_w = proxy_ref_full.shape[:2]
             scale_x, scale_y = float(w) / float(proxy_w), float(h) / float(proxy_h)
 
-    jpeg_dct_scale = _jpeg_alignment_dct_scale(sources, w, h) if not use_raw_proxy else 1.0
+    jpeg_dct_scale = _jpeg_alignment_dct_scale(frames, w, h) if not use_raw_proxy else 1.0
     use_jpeg_proxy = jpeg_dct_scale < 1.0
     if use_jpeg_proxy:
-        proxy_h, proxy_w = _jpeg_dct_proxy_dims(sources[0], int(round(1.0 / jpeg_dct_scale)))
+        proxy_h, proxy_w = _jpeg_dct_proxy_dims(frames[0], int(round(1.0 / jpeg_dct_scale)))
         scale_x, scale_y = float(w) / float(proxy_w), float(h) / float(proxy_h)
-    tiff_proxy_den = _direct_tiff_alignment_den(sources, w, h) if (not use_raw_proxy and not use_jpeg_proxy) else 1
+    tiff_proxy_den = _direct_tiff_alignment_den(frames, w, h) if (not use_raw_proxy and not use_jpeg_proxy) else 1
     use_tiff_proxy = tiff_proxy_den > 1
     if use_tiff_proxy:
         proxy_h, proxy_w = h // tiff_proxy_den, w // tiff_proxy_den
         scale_x = scale_y = float(tiff_proxy_den)
     use_proxy_dims = use_raw_proxy or use_jpeg_proxy or use_tiff_proxy
+    if use_proxy_dims:
+        sources = frames
 
     est_h, est_w = (proxy_h, proxy_w) if use_proxy_dims else (h, w)
     if use_raw_proxy:
@@ -2070,9 +2060,16 @@ def estimate_alignment_plan(sources, *, max_shift_ratio=.05, reference_frame=1,
                                          if needs_pyramid else None)
 
     def prepare_source(source_index, cancelled):
+        frame = sources[source_index]
+        if frame is given[source_index]:
+            return measure_source(source_index, frame, compute_digest, cancelled)
+        # The plan belongs to the repaired photo, whose pixels are not decoded here.
+        _identity, *measured = measure_source(source_index, frame, False, cancelled)
+        return (_build_descriptor_source_fingerprint(given[source_index], include_context=True), *measured)
+
+    def measure_source(source_index, frame, compute_digest, cancelled):
         nonlocal proxy_ref_full
         _check_cancel(cancelled)
-        frame = sources[source_index]
         if use_raw_proxy:
             if source_index == ref and proxy_ref_full is not None:
                 proxy_full, proxy_ref_full = proxy_ref_full, None
