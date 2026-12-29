@@ -17,6 +17,11 @@ enum class UiLanguage {
     French = 5,
     German = 6,
     Spanish = 7,
+    Russian = 8,
+    Portuguese = 9,
+    Italian = 10,
+    Dutch = 11,
+    Polish = 12,
 };
 
 QString translate_text(const QString& english);
