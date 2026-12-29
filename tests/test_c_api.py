@@ -1344,8 +1344,9 @@ def test_oriented_streamable_tiff_matches_python_orientation(c_api: ctypes.CDLL,
     (np.uint16, "packbits", ">"),
 ], ids=["u8_raw_le", "u16_raw_be", "u8_pb_le", "u16_pb_be"])
 @pytest.mark.parametrize("orientation", [1, 6])
+@pytest.mark.parametrize("photometric", ["miniswhite", "minisblack"])
 def test_grayscale_streamable_tiff_parity_with_python(
-    c_api: ctypes.CDLL, tmp_path: Path, dtype, compression, byteorder: str, orientation: int,
+    c_api: ctypes.CDLL, tmp_path: Path, dtype, compression, byteorder: str, orientation: int, photometric: str,
 ):
     from core.image_loader import decode_image
 
@@ -1360,7 +1361,7 @@ def test_grayscale_streamable_tiff_parity_with_python(
     for idx, frame in enumerate(frames):
         path = tmp_path / f"gray_{dtype.__name__}_{orientation}_{idx}.tif"
         tifffile.imwrite(
-            path, frame, photometric="minisblack", compression=compression,
+            path, frame, photometric=photometric, compression=compression,
             rowsperstrip=4, byteorder=byteorder,
             resolution=(250, 250), resolutionunit="CENTIMETER",
             extratags=[(274, "H", 1, orientation, False)],
@@ -1371,7 +1372,7 @@ def test_grayscale_streamable_tiff_parity_with_python(
     assert c_api.of_inspect_tiff(os.fsencode(str(frame_paths[0])), ctypes.byref(info)) == OF_STATUS_OK
     assert (info.width, info.height, info.bits_per_sample, info.channels) == (
         cols, rows, np.dtype(dtype).itemsize * 8, 1)
-    assert info.photometric == 1 and info.is_streamable == 1
+    assert info.photometric == (photometric == "minisblack") and info.is_streamable == 1
     um = ctypes.c_double()
     assert c_api.of_detect_tiff_calibration_um(
         os.fsencode(str(frame_paths[0])), ctypes.byref(um)) == OF_STATUS_OK
@@ -1407,8 +1408,9 @@ def test_grayscale_unsupported_layout_diagnostics(c_api: ctypes.CDLL, tmp_path: 
     cases = (
         ("tiled", np.zeros((32, 32), dtype=np.uint8),
          {"photometric": "minisblack", "tile": (16, 16)}, b"tiled TIFFs"),
-        ("miniswhite", np.zeros((32, 32), dtype=np.uint8),
-         {"photometric": "miniswhite", "compression": None}, b"photometric=1"),
+        ("palette", np.zeros((32, 32), dtype=np.uint8),
+         {"photometric": "palette", "colormap": np.zeros((3, 256), dtype=np.uint16), "compression": None},
+         b"photometric=0/1"),
         ("int16", np.zeros((32, 32), dtype=np.int16),
          {"photometric": "minisblack", "compression": None}, b"unsigned integer"),
     )
