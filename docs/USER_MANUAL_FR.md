@@ -601,8 +601,9 @@ reconstruire, ajuster et mélanger ses pixels.
    **Arrière-plan automatique…**.
 2. Choisissez l'arrière-plan :
    - **Automatique** (recommandé) utilise l'arrière-plan doux, sauf si la pile
-     a enregistré une grande partie de l'arrière-plan nette. Il utilise alors
-     l'arrière-plan net.
+     a enregistré une grande partie de l'arrière-plan nette ou si le sujet se
+     prolonge dans l'arrière-plan au-delà de la dernière image nette. Il utilise
+     alors l'arrière-plan net.
    - **Arrière-plan doux** utilise l'image où l'arrière-plan est le plus flou.
    - **Arrière-plan net** utilise l'image dont la mise au point est la plus
      lointaine.

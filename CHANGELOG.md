@@ -24,6 +24,11 @@ Format based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - **Source Brush paints at the brightness of the merged picture** when the render
   matched the brightness of its photos. Painting the photo that the picture
   already shows left a darker or brighter area.
+- **Auto background keeps smooth subjects and blurry near foreground** as they
+  were stacked, instead of painting the background photo over them.
+- **Automatic in Auto background uses the far-focus frame when the subject
+  continues into the background** past the last sharp frame. The softest frame
+  ended such subjects in an abrupt step from sharp to blurry.
 
 ## [2.2.4] - 2026-12-29
 
