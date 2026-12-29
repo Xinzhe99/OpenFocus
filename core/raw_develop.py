@@ -259,6 +259,58 @@ def build_linear_rawpy_postprocess_kwargs(
         _apply_develop_enums(kwargs, settings.normalized(), rawpy_mod, include_color=False)
     return kwargs
 
+_MOST_BALANCE = 8.0         # largest gain between two colours; more would leave the weaker one too few codes
+
+def linear_demosaic_balance(neutral: Sequence[float], post_kwargs: Mapping[str, Any], *, rawpy_module=None):
+    """RGB factors, at most 1, to scale a camera-linear mosaic by before demosaicing; ``None`` for no scaling.
+
+    Demosaicing takes red and blue detail from green, which only holds when gray gives the three equal
+    values. Without white balance the detail comes out too strong and leaves green and magenta fringes.
+    Callers pass mosaics only and divide the factors out again with :func:`undo_linear_balance`.
+    """
+    if post_kwargs.get("half_size"):
+        return None         # each output pixel already has all three colours
+    rawpy_mod = _resolve_rawpy(rawpy_module)
+    bilinear = getattr(getattr(rawpy_mod, "DemosaicAlgorithm", None), "LINEAR", None)
+    if bilinear is not None and post_kwargs.get("demosaic_algorithm") == bilinear:
+        return None         # colours are interpolated one by one
+    gains = 1.0 / np.asarray(neutral, dtype=np.float64)
+    if gains.shape != (3,) or not np.isfinite(gains).all() or np.any(gains <= 0):
+        return None
+    gains = np.minimum(gains / gains.min(), _MOST_BALANCE)
+    return None if gains.max() < 1.001 else gains / gains.max()
+
+def balanced_linear_kwargs(post_kwargs: Mapping[str, Any], balance, *, rawpy_module=None) -> dict[str, Any]:
+    """Postprocess kwargs that scale the mosaic by ``balance`` and its sensor range to 65535."""
+    kwargs = dict(post_kwargs)
+    red, green, blue = (float(value) for value in balance)
+    # A maximum taken from the photo itself would give each photo of a stack its own brightness.
+    kwargs.update(user_wb=[red, green, blue, green], no_auto_scale=False, adjust_maximum_thr=0.0)
+    # Any mode but clipping scales the strongest colour by 1, so nothing saturates before the sensor does.
+    modes = _resolve_rawpy(rawpy_module).HighlightMode
+    if kwargs.get("highlight_mode", modes.Clip) == modes.Clip:
+        kwargs["highlight_mode"] = modes.Ignore
+    return kwargs
+
+def undo_linear_balance(rgb: np.ndarray, balance, *, bgr: bool, should_cancel=None) -> np.ndarray:
+    """Divide ``balance`` out of balanced RGB codes, in place where possible, optionally giving BGR."""
+    matrix = np.zeros((3, 4), np.float32)
+    for channel, factor in enumerate(balance):
+        row = 2 - channel if bgr else channel
+        matrix[row, channel] = 1.0 / factor
+        # LibRaw cuts codes off below the point; aim for the middle of what each code stands for.
+        matrix[row, 3] = 0.0 if factor == 1 else 0.5 / factor
+    out = rgb if rgb.flags.writeable else np.empty_like(rgb)
+    rows = max(1, (4 << 20) // max(1, rgb.shape[1] * 6))
+    for start in range(0, rgb.shape[0], rows):
+        _check_develop_cancel(should_cancel)
+        band = rgb[start:start + rows]
+        restored = cv2.transform(band, matrix)
+        if band.min() == 0:         # black stays black
+            restored[(band == 0)[..., ::-1] if bgr else band == 0] = 0
+        out[start:start + rows] = restored
+    return out
+
 def _candidate_dng_converter_paths() -> list[str]:
     candidates: list[str] = []
     if sys.platform == "win32":

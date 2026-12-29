@@ -13,6 +13,7 @@ from contextlib import contextmanager
 from typing import Any, Callable, Iterator, Optional
 
 import numpy as np
+import tifffile
 
 from utils.logging_setup import get_logger
 
@@ -20,6 +21,10 @@ logger = get_logger(__name__)
 UNIDENTIFIED_CAMERAS = frozenset({("OpenFocus", "Linear RAW")})
 TESTED_LIBRAW_VERSIONS = frozenset({(0, 21), (0, 22), (0, 23)})
 TESTED_MACHINES = frozenset({"x86_64", "amd64", "arm64", "aarch64"})
+# One matching frame does not prove the next where only some frames differ: LibRaw 0.21 steers AHD slightly
+# differently, and its ARM builds fuse multiply and add, which tips ties between directions.
+BALANCED_LIBRAW_VERSIONS = TESTED_LIBRAW_VERSIONS - {(0, 21)}
+BALANCED_MACHINES = frozenset({"x86_64", "amd64"})
 _decode_threads: contextvars.ContextVar[Optional[int]] = contextvars.ContextVar(
     "openfocus_raw_decode_threads", default=None)
 _MAX_THREADS = 64
@@ -39,6 +44,11 @@ _LIBRAW_SIGS = (
 def supported_platform(rawpy_module) -> bool:
     return (platform.machine().lower() in TESTED_MACHINES
             and tuple(getattr(rawpy_module, "libraw_version", ())[:2]) in TESTED_LIBRAW_VERSIONS)
+
+def supports_balance(rawpy_module) -> bool:
+    """Whether the native kernel also matches LibRaw on a mosaic scaled before the demosaic."""
+    return (platform.machine().lower() in BALANCED_MACHINES
+            and tuple(getattr(rawpy_module, "libraw_version", ())[:2]) in BALANCED_LIBRAW_VERSIONS)
 
 @contextmanager
 def native_decode_threads(threads: int) -> Iterator[None]:
@@ -204,8 +214,12 @@ def reset_verdicts() -> None:
 
 def develop_linear_ahd(raw, path, post_kwargs: dict, libraw_develop: Callable[[], np.ndarray], *,
                        camera: tuple[str, str], is_dng: bool, rawpy_module,
-                       admit_check: Callable[[int], Any]) -> np.ndarray:
-    """LibRaw's linear develop of ``raw``, using the native kernel once verified identical."""
+                       admit_check: Callable[[int], Any], balance=None) -> np.ndarray:
+    """LibRaw's linear develop of ``raw``, using the native kernel once verified identical.
+
+    ``balance`` holds the RGB factors that ``libraw_develop`` scales the mosaic by
+    (see ``raw_develop.balanced_linear_kwargs``); ``post_kwargs`` are the ones without them.
+    """
     make, model = (str(part).strip() for part in camera)
     if (not make or not model or (make, model) in UNIDENTIFIED_CAMERAS
             or (native := _plan_native(raw, path, post_kwargs, is_dng=is_dng, rawpy_module=rawpy_module)) is None):
@@ -213,6 +227,12 @@ def develop_linear_ahd(raw, path, post_kwargs: dict, libraw_develop: Callable[[]
     kernel, color, black, cam, table, flip, mosaic = native
     height, width = mosaic.shape
     key = (make, model, os.path.splitext(os.fspath(path))[1].lower(), height, width)
+    scaling = {}
+    if balance is not None:
+        if (not supports_balance(rawpy_module) or (is_dng and _wide_black_pattern(path))
+                or (scale := _mosaic_scale(raw, color, balance)) is None):
+            return libraw_develop()
+        key, scaling = (*key, 'balanced'), {'scale': scale}
     with _verdict_lock:
         verdict, zero_prone = _verdicts.get(key), key in _zero_prone
     if verdict is False or (zero_prone and not mosaic.all()):
@@ -226,9 +246,13 @@ def develop_linear_ahd(raw, path, post_kwargs: dict, libraw_develop: Callable[[]
             return libraw_develop()
     out = np.empty(shape, dtype=np.uint16)
     try:
-        saw_zero = kernel(mosaic, color, black, cam, table, flip, out, decode_threads())
+        saw_zero = kernel(mosaic, color, black, cam, table, flip, out, decode_threads(), **scaling)
     except (TypeError, ValueError) as exc:
         logger.warning("Native AHD demosaic refused %s: %s", os.fspath(path), exc)
+        del out
+        if isinstance(exc, TypeError):      # an older native library, which would refuse every frame
+            with _verdict_lock:
+                _verdicts[key] = False
         return libraw_develop()
     if saw_zero:
         with _verdict_lock:
@@ -248,6 +272,25 @@ def develop_linear_ahd(raw, path, post_kwargs: dict, libraw_develop: Callable[[]
         logger.warning("Native AHD demosaic differs from LibRaw for %s %s (%dx%d, %d pixels); "
                        "keeping LibRaw for this camera", key[0], key[1], width, height, differing)
     return reference
+
+def _wide_black_pattern(path) -> bool:
+    """Whether a DNG may repeat its black level over more than 2x2 sites, which RawPy does not report."""
+    try:
+        with tifffile.TiffFile(path) as tif:
+            pages = [page for top in tif.pages for page in (top, *(getattr(top, "pages", None) or ()))]
+            repeats = [page.tags.get(50713) for page in pages]
+            return any(tag is not None and max(np.atleast_1d(tag.value)) > 2 for tag in repeats)
+    except Exception:
+        logger.debug("Native AHD demosaic: black level pattern not readable", exc_info=True)
+        return True
+
+def _mosaic_scale(raw, color, balance) -> Optional[np.ndarray]:
+    """LibRaw's scale of each site of the 2x2 pattern, rounded the way ``scale_colors`` rounds it."""
+    maximum = int(raw.white_level) - int(min(raw.black_level_per_channel))
+    if maximum <= 0:
+        return None
+    # Single precision, as in LibRaw 0.22: a different last digit would change samples that land on a whole code.
+    return (np.asarray(balance, np.float32) * np.float32(65535) / np.float32(maximum))[color]
 
 def _plan_native(raw, path, post_kwargs, *, is_dng, rawpy_module):
     if (os.environ.get("OPENFOCUS_NATIVE_AHD", "").strip() == "0"

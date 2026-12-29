@@ -606,8 +606,8 @@ def load_linear_raw(path, scale_factor=1.0, *, before_decode=None, develop_setti
     _ensure(is_dng or os.path.splitext(os.fspath(path))[1].lower() != '.dng',
             "Invalid DNG: DNGVersion tag is missing or unreadable")
     from core.raw_develop import (
-        RawDevelopSettings, _check_develop_cancel, build_linear_rawpy_postprocess_kwargs,
-        load_raw_develop_settings,
+        RawDevelopSettings, _check_develop_cancel, balanced_linear_kwargs, build_linear_rawpy_postprocess_kwargs,
+        linear_demosaic_balance, load_raw_develop_settings, undo_linear_balance,
     )
     from core.raw_sessions import open_unpacked_raw
     fallback_cfg = (develop_settings.normalized() if isinstance(develop_settings, RawDevelopSettings)
@@ -663,10 +663,14 @@ def load_linear_raw(path, scale_factor=1.0, *, before_decode=None, develop_setti
             effective_settings = (None if (use_implicit_default or not isinstance(develop_settings, RawDevelopSettings))
                                   and fallback_cfg.is_default() else fallback_cfg)
             post_kwargs = build_linear_rawpy_postprocess_kwargs(effective_settings, half_size=half_size, rawpy_module=rawpy)
+            balance = (linear_demosaic_balance(metadata.as_shot_neutral, post_kwargs, rawpy_module=rawpy)
+                       if pattern is not None and raw.num_colors == 3 else None)
+            decode_kwargs = (post_kwargs if balance is None
+                             else balanced_linear_kwargs(post_kwargs, balance, rawpy_module=rawpy))
             from core.raw_native_demosaic import develop_linear_ahd
             _check_develop_cancel(should_cancel)
             rgb = develop_linear_ahd(
-                raw, opened_path, post_kwargs, lambda: raw.postprocess(**post_kwargs),
+                raw, opened_path, post_kwargs, lambda: raw.postprocess(**decode_kwargs), balance=balance,
                 camera=(metadata.camera_make, metadata.camera_model), is_dng=dng_metadata is not None,
                 rawpy_module=rawpy, admit_check=lambda extra: require_memory((0 if half_size else decode_bytes) + extra),
             )
@@ -696,7 +700,10 @@ def load_linear_raw(path, scale_factor=1.0, *, before_decode=None, develop_setti
         post_scratch = max(post_scratch, rgb.nbytes + resize_bytes + 65536 * 10)
     require_memory(post_scratch)
     is_bgr = mono_bgr
-    if white != 65535:
+    if balance is not None:
+        # The balanced develop already spans the sensor range.
+        rgb, is_bgr = undo_linear_balance(rgb, balance, bgr=True, should_cancel=should_cancel), True
+    elif white != 65535:
         rgb, is_bgr = _apply_lut_bands(rgb, _build_linear_lut(0.0, white), is_bgr, should_cancel)
     _check_develop_cancel(should_cancel)
     if opcode_context is not None and opcode_context.gain_maps:

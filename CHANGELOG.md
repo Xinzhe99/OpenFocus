@@ -50,6 +50,12 @@ Format based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   environments with native-vs-fallback parity tests.
 
 ### Fixed
+- **Color fringes in camera-linear RAW stacks**: photos opened as
+  "Camera-linear RAW (Linear DNG)" no longer get green and magenta fringes
+  along edges. They were demosaiced without white balance, which made red and
+  blue detail too strong; the mosaic is now balanced for demosaicing and the
+  balance divided out again, so pixels and exported Linear DNG files stay
+  camera-linear. Stacks already rendered in this mode need a new render.
 - **Fullscreen dialog close abort**: OpenFocus no longer aborts when Python
   garbage collection deletes a closed dialog with fullscreen controls (F11),
   such as Batch Processing, RAW Develop, depth map, scale bar, watermark or
