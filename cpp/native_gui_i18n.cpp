@@ -561,6 +561,11 @@ struct CatalogRow {
     const char* fr;
     const char* de;
     const char* es;
+    const char* ru;
+    const char* pt;
+    const char* it;
+    const char* nl;
+    const char* pl;
 };
 
 const CatalogRow kCatalogRows[] = {
@@ -575,6 +580,11 @@ enum class ResolvedLanguage {
     French,
     German,
     Spanish,
+    Russian,
+    Portuguese,
+    Italian,
+    Dutch,
+    Polish,
 };
 
 const CatalogRow* catalog_row(const QString& english) {
@@ -596,6 +606,11 @@ const char* catalog_translation(const CatalogRow& row, ResolvedLanguage language
         case ResolvedLanguage::French: return row.fr;
         case ResolvedLanguage::German: return row.de;
         case ResolvedLanguage::Spanish: return row.es;
+        case ResolvedLanguage::Russian: return row.ru;
+        case ResolvedLanguage::Portuguese: return row.pt;
+        case ResolvedLanguage::Italian: return row.it;
+        case ResolvedLanguage::Dutch: return row.nl;
+        case ResolvedLanguage::Polish: return row.pl;
         case ResolvedLanguage::Chinese:
         case ResolvedLanguage::English:
             break;
@@ -873,7 +888,7 @@ const QVector<QPair<QString, QString>>& prefix_translations() {
     return prefixes;
 }
 
-constexpr int kLanguageCount = 8;
+constexpr int kLanguageCount = 13;
 
 bool g_installed = false;
 ResolvedLanguage g_resolved_language = ResolvedLanguage::English;
@@ -910,6 +925,26 @@ UiLanguage language_from_name(const QString& name) {
         normalized == QStringLiteral("español") || normalized == QStringLiteral("espanol")) {
         return UiLanguage::Spanish;
     }
+    if (normalized == QStringLiteral("russian") || normalized == QStringLiteral("ru") ||
+        normalized == QStringLiteral("русский")) {
+        return UiLanguage::Russian;
+    }
+    if (normalized == QStringLiteral("portuguese") || normalized == QStringLiteral("pt") ||
+        normalized == QStringLiteral("português") || normalized == QStringLiteral("portugues")) {
+        return UiLanguage::Portuguese;
+    }
+    if (normalized == QStringLiteral("italian") || normalized == QStringLiteral("it") ||
+        normalized == QStringLiteral("italiano")) {
+        return UiLanguage::Italian;
+    }
+    if (normalized == QStringLiteral("dutch") || normalized == QStringLiteral("nl") ||
+        normalized == QStringLiteral("nederlands")) {
+        return UiLanguage::Dutch;
+    }
+    if (normalized == QStringLiteral("polish") || normalized == QStringLiteral("pl") ||
+        normalized == QStringLiteral("polski")) {
+        return UiLanguage::Polish;
+    }
     return UiLanguage::System;
 }
 
@@ -922,6 +957,11 @@ QString language_to_name(UiLanguage language) {
         case UiLanguage::French: return QStringLiteral("french");
         case UiLanguage::German: return QStringLiteral("german");
         case UiLanguage::Spanish: return QStringLiteral("spanish");
+        case UiLanguage::Russian: return QStringLiteral("russian");
+        case UiLanguage::Portuguese: return QStringLiteral("portuguese");
+        case UiLanguage::Italian: return QStringLiteral("italian");
+        case UiLanguage::Dutch: return QStringLiteral("dutch");
+        case UiLanguage::Polish: return QStringLiteral("polish");
         case UiLanguage::System: break;
     }
     return QStringLiteral("system");
@@ -955,6 +995,11 @@ ResolvedLanguage resolve_language(UiLanguage selection, const QLocale& locale) {
         case UiLanguage::French: return ResolvedLanguage::French;
         case UiLanguage::German: return ResolvedLanguage::German;
         case UiLanguage::Spanish: return ResolvedLanguage::Spanish;
+        case UiLanguage::Russian: return ResolvedLanguage::Russian;
+        case UiLanguage::Portuguese: return ResolvedLanguage::Portuguese;
+        case UiLanguage::Italian: return ResolvedLanguage::Italian;
+        case UiLanguage::Dutch: return ResolvedLanguage::Dutch;
+        case UiLanguage::Polish: return ResolvedLanguage::Polish;
         case UiLanguage::System: break;
     }
     switch (locale.language()) {
@@ -964,6 +1009,11 @@ ResolvedLanguage resolve_language(UiLanguage selection, const QLocale& locale) {
         case QLocale::French: return ResolvedLanguage::French;
         case QLocale::German: return ResolvedLanguage::German;
         case QLocale::Spanish: return ResolvedLanguage::Spanish;
+        case QLocale::Russian: return ResolvedLanguage::Russian;
+        case QLocale::Portuguese: return ResolvedLanguage::Portuguese;
+        case QLocale::Italian: return ResolvedLanguage::Italian;
+        case QLocale::Dutch: return ResolvedLanguage::Dutch;
+        case QLocale::Polish: return ResolvedLanguage::Polish;
         default: return ResolvedLanguage::English;
     }
 }
@@ -1155,7 +1205,11 @@ bool run_i18n_smoke(QWidget* window, const QString& tempSettingsFile, QString* e
         {UiLanguage::System, "de_DE", ResolvedLanguage::German},
         {UiLanguage::System, "es_ES", ResolvedLanguage::Spanish},
         {UiLanguage::System, "en_US", ResolvedLanguage::English},
-        {UiLanguage::System, "ru_RU", ResolvedLanguage::English},
+        {UiLanguage::System, "ru_RU", ResolvedLanguage::Russian},
+        {UiLanguage::System, "pt_BR", ResolvedLanguage::Portuguese},
+        {UiLanguage::System, "it_IT", ResolvedLanguage::Italian},
+        {UiLanguage::System, "nl_NL", ResolvedLanguage::Dutch},
+        {UiLanguage::System, "pl_PL", ResolvedLanguage::Polish},
         {UiLanguage::English, "zh_CN", ResolvedLanguage::English},
         {UiLanguage::Chinese, "en_US", ResolvedLanguage::Chinese},
         {UiLanguage::Japanese, "en_US", ResolvedLanguage::Japanese},
@@ -1163,6 +1217,11 @@ bool run_i18n_smoke(QWidget* window, const QString& tempSettingsFile, QString* e
         {UiLanguage::French, "en_US", ResolvedLanguage::French},
         {UiLanguage::German, "en_US", ResolvedLanguage::German},
         {UiLanguage::Spanish, "en_US", ResolvedLanguage::Spanish},
+        {UiLanguage::Russian, "en_US", ResolvedLanguage::Russian},
+        {UiLanguage::Portuguese, "en_US", ResolvedLanguage::Portuguese},
+        {UiLanguage::Italian, "en_US", ResolvedLanguage::Italian},
+        {UiLanguage::Dutch, "en_US", ResolvedLanguage::Dutch},
+        {UiLanguage::Polish, "en_US", ResolvedLanguage::Polish},
     };
     for (const auto& item : resolutionCases) {
         if (resolve_language(item.selection, QLocale(QString::fromLatin1(item.locale))) !=
@@ -1195,7 +1254,9 @@ bool run_i18n_smoke(QWidget* window, const QString& tempSettingsFile, QString* e
     }
     const UiLanguage catalogLanguages[] = {
         UiLanguage::Japanese, UiLanguage::Korean, UiLanguage::French,
-        UiLanguage::German, UiLanguage::Spanish,
+        UiLanguage::German, UiLanguage::Spanish, UiLanguage::Russian,
+        UiLanguage::Portuguese, UiLanguage::Italian, UiLanguage::Dutch,
+        UiLanguage::Polish,
     };
     for (UiLanguage language : catalogLanguages) {
         write_language_setting(tempSettingsFile, language);
@@ -1263,6 +1324,11 @@ bool run_i18n_smoke(QWidget* window, const QString& tempSettingsFile, QString* e
         {UiLanguage::French, "Fichier", "Langue"},
         {UiLanguage::German, "Datei", "Sprache"},
         {UiLanguage::Spanish, "Archivo", "Idioma"},
+        {UiLanguage::Russian, "Файл", "Язык"},
+        {UiLanguage::Portuguese, "Arquivo", "Idioma"},
+        {UiLanguage::Italian, "File", "Lingua"},
+        {UiLanguage::Dutch, "Bestand", "Taal"},
+        {UiLanguage::Polish, "Plik", "Język"},
     };
     for (const auto& item : catalogCases) {
         apply_language_selection(item.selection, false, QString());
@@ -1401,6 +1467,11 @@ void install_language_controls(QWidget* parent, QMenu* viewMenu, const QString& 
         {UiLanguage::French, "Français"},
         {UiLanguage::German, "Deutsch"},
         {UiLanguage::Spanish, "Español"},
+        {UiLanguage::Russian, "Русский"},
+        {UiLanguage::Portuguese, "Português"},
+        {UiLanguage::Italian, "Italiano"},
+        {UiLanguage::Dutch, "Nederlands"},
+        {UiLanguage::Polish, "Polski"},
     };
     for (int i = 0; i < kLanguageCount; ++i) {
         QAction* action = languageMenu->addAction(QString::fromUtf8(items[i].label));

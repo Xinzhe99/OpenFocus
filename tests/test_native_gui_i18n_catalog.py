@@ -16,6 +16,23 @@ def _load_generator():
     return module
 
 
+EXPECTED_LANGUAGES = {
+    "en", "zh", "ja", "ko", "fr", "de", "es", "ru", "pt", "it", "nl", "pl",
+}
+
+
+def test_native_gui_catalog_covers_all_languages():
+    gen = _load_generator()
+    assert set(("en", "zh", *gen.LANGUAGES)) == EXPECTED_LANGUAGES
+    assert len(gen.LANGUAGES) == 10
+    packs = gen.load_packs()
+    assert set(packs) == EXPECTED_LANGUAGES - {"zh"}
+    assert (gen.CATALOG_DIR / "zh.json").is_file()
+    for _english, key in gen.mapping_items():
+        for pack in packs.values():
+            assert pack.get(key)
+
+
 def test_native_gui_catalog_include_is_in_sync():
     gen = _load_generator()
     assert gen.OUTPUT.read_text(encoding="utf-8") == gen.render()
