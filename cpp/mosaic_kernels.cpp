@@ -513,4 +513,83 @@ int32_t of_mosaic_masked_sample(
     return 0;
 }
 
+int32_t of_mosaic_sample_separable_bilinear(
+        const float* src,
+        int32_t src_h,
+        int32_t src_w,
+        const float* mx,
+        const float* my,
+        float* dst,
+        int32_t out_h,
+        int32_t out_w,
+        int32_t num_threads) {
+    if (src_h <= 0 || src_w <= 0 || out_h < 0 || out_w < 0) {
+        return -2;
+    }
+    if (out_h == 0 || out_w == 0) {
+        return 0;
+    }
+    if (src == nullptr || mx == nullptr || my == nullptr || dst == nullptr) {
+        return -1;
+    }
+    std::vector<int32_t> ix0(static_cast<size_t>(out_w));
+    std::vector<int32_t> ix1(static_cast<size_t>(out_w));
+    std::vector<float> wx(static_cast<size_t>(out_w));
+    for (int32_t x = 0; x < out_w; ++x) {
+        const float u = mx[x];
+        const float fl = std::floor(u);
+        const int32_t i0 = (fl >= -1.0f && fl < static_cast<float>(src_w))
+            ? static_cast<int32_t>(fl) : -2;
+        ix0[static_cast<size_t>(x)] = i0;
+        ix1[static_cast<size_t>(x)] = i0 + 1;
+        wx[static_cast<size_t>(x)] = u - fl;
+    }
+    const int64_t sw = src_w;
+    const int64_t ow = out_w;
+    auto run_rows = [&](int64_t y0, int64_t y1) {
+        for (int64_t y = y0; y < y1; ++y) {
+            const float v = my[y];
+            const float fl = std::floor(v);
+            const int32_t j0 = (fl >= -1.0f && fl < static_cast<float>(src_h))
+                ? static_cast<int32_t>(fl) : -2;
+            const int32_t j1 = j0 + 1;
+            const float wy1 = v - fl;
+            const float wy0 = 1.0f - wy1;
+            const float* row0 = (j0 >= 0 && j0 < src_h)
+                ? src + static_cast<int64_t>(j0) * sw : nullptr;
+            const float* row1 = (j1 >= 0 && j1 < src_h)
+                ? src + static_cast<int64_t>(j1) * sw : nullptr;
+            float* out_row = dst + y * ow;
+            for (int32_t x = 0; x < out_w; ++x) {
+                const int32_t x0 = ix0[static_cast<size_t>(x)];
+                const int32_t x1 = ix1[static_cast<size_t>(x)];
+                const float f = wx[static_cast<size_t>(x)];
+                const float wx0 = 1.0f - f;
+                const bool vx0 = x0 >= 0 && x0 < src_w;
+                const bool vx1 = x1 >= 0 && x1 < src_w;
+                float sum = 0.0f;
+                if (row0 != nullptr) {
+                    if (vx0) {
+                        sum += row0[x0] * (wy0 * wx0);
+                    }
+                    if (vx1) {
+                        sum += row0[x1] * (wy0 * f);
+                    }
+                }
+                if (row1 != nullptr) {
+                    if (vx0) {
+                        sum += row1[x0] * (wy1 * wx0);
+                    }
+                    if (vx1) {
+                        sum += row1[x1] * (wy1 * f);
+                    }
+                }
+                out_row[x] = sum;
+            }
+        }
+    };
+    parallel_bands(out_h, 32, num_threads, run_rows);
+    return 0;
+}
+
 }  // namespace openfocus
