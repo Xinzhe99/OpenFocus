@@ -97,9 +97,12 @@ class _RetouchToolsMixin:
         return bool(mask[int(ly), int(lx)])
 
     def _set_tool(self, tool: str) -> None:
+        self._cancel_waiting_stroke()
+        before = self.doc.tool
         if self.doc.stroke_active or not self.doc.set_tool(tool):
             self._sync_tool_buttons()
             return
+        self._swap_hardness(before, tool)
         if tool != "clone" and self._picking_clone_origin:
             self._picking_clone_origin = False
             self.btn_pick_clone.blockSignals(True)
@@ -113,8 +116,8 @@ class _RetouchToolsMixin:
 
     def _sync_tool_buttons(self) -> None:
         self._syncing_tools = True
-        for btn, name in ((self.rb_source, "source"), (self.rb_restore, "restore"),
-                          (self.rb_exposure, "exposure"), (self.rb_clone, "clone")):
+        for btn, name in ((self.rb_source, "source"), (self.rb_detail, "detail"),
+                          (self.rb_restore, "restore"), (self.rb_exposure, "exposure"), (self.rb_clone, "clone")):
             btn.setChecked(self.doc.tool == name)
         self.rb_clone_area.setChecked(self.doc.clone_mode == "area")
         self.rb_clone_pattern.setChecked(self.doc.clone_mode == "pattern")
@@ -263,8 +266,13 @@ class _RetouchToolsMixin:
         self._set_notice(trans.t("retouch_located_frame").format(i=idx + 1, n=self.doc.frame_count))
         return idx
 
+    @property
+    def _stroke_busy(self) -> bool:
+        """Whether a stroke is painted, or waits for its detail and is painted then."""
+        return self.doc.stroke_active or self._waiting_stroke is not None
+
     def _on_brush_changed(self, _value=None) -> None:
-        if not self.doc.stroke_active:
+        if not self._stroke_busy:
             self.doc.set_brush(self.num_diameter.value(),
                                self.num_hardness.value() / 100.0,
                                self.num_opacity.value() / 100.0)
@@ -279,11 +287,13 @@ class _RetouchToolsMixin:
             trans.t("retouch_color_tolerance_off") if tol == 0
             else trans.t("retouch_color_tolerance_val").format(tol))
         br = self.num_brightness.value()
+        self.num_detail_strength.set_label(
+            trans.t("retouch_detail_strength").format(self.num_detail_strength.value()))
         self.num_brightness.set_label(trans.t("retouch_brightness_val").format(f"{'+' if br > 0 else ''}{br}"))
 
     def _bump_diameter(self, factor: float) -> None:
         """Resize the brush from a shortcut (`_NumberRow.setValue` is silent)."""
-        if self.doc.stroke_active:
+        if self._stroke_busy:
             return
         value = self.num_diameter.value()
         new = int(round(value * factor))
@@ -299,12 +309,17 @@ class _RetouchToolsMixin:
     def _action_blocked(self, *, allow_stroke: bool = False) -> bool:
         """True while a modal child, preview hold, or active stroke blocks edits."""
         return (self.preview_mode is not None or self._edit_dialog is not None
-                or self._checkpoint_dialog is not None or (not allow_stroke and self.doc.stroke_active))
+                or self._checkpoint_dialog is not None or (not allow_stroke and self._stroke_busy))
+
+    def _painting_blocked(self) -> bool:
+        return self._applying or self._confirm_box is not None or self._action_blocked()
 
     def begin_stroke(self, x: float, y: float) -> bool:
-        if (self._applying or self._confirm_box is not None or self._action_blocked()
-                or (self.doc.tool == 'source' and not self._has_current_source())):
+        if self._painting_blocked() or (self.doc.tool == 'source' and not self._has_current_source()):
             return False
+        return self._wait_for_detail(x, y) if self.doc.tool == "detail" else self._start_stroke(x, y)
+
+    def _start_stroke(self, x: float, y: float) -> bool:
         if not self.doc.source_valid_at(x, y):
             self._set_notice(trans.t("retouch_clone_pick_required" if (
                 self.doc.tool == "clone" and self.doc.clone_origin is None) else "retouch_source_unavailable"))
@@ -326,7 +341,11 @@ class _RetouchToolsMixin:
         return True
 
     def stroke_to(self, x: float, y: float) -> None:
-        if not self.doc.stroke_active:
+        if (waiting := self._waiting_stroke) is not None:
+            if not waiting.released:
+                waiting.points.append((x, y))
+            return
+        if not self.doc.stroke_active or self._wait_for_next_part(x, y):
             return
         failed_before = self.doc._stroke_failure is not None
         try:
@@ -348,6 +367,9 @@ class _RetouchToolsMixin:
         self._update_controls()
 
     def end_stroke(self) -> None:
+        if self._waiting_stroke is not None:
+            self._waiting_stroke.released = True
+            return
         if not self.doc.stroke_active:
             return
         try:
@@ -361,6 +383,11 @@ class _RetouchToolsMixin:
             QMessageBox.warning(self, trans.t("msg_warning"), trans.t("retouch_stroke_too_large"))
         elif status == "record_limit":
             self._show_record_limit()
+        elif status == "empty" and self.doc.tool == "detail":
+            if self.doc.detail_step:
+                self._say_no_detail()
+            else:
+                self._set_notice(trans.t("retouch_detail_empty"))
 
     def _stroke_failed(self, error):
         try:
@@ -372,7 +399,7 @@ class _RetouchToolsMixin:
         QMessageBox.critical(self, trans.t('msg_error'), str(error))
 
     def _cancel_stroke(self) -> None:
-        if self.doc.stroke_active:
+        if not self._cancel_waiting_stroke(keep_painted=False) and self.doc.stroke_active:
             self.doc.cancel_stroke()
             self._reset_after_stroke(refresh=True)
 
@@ -397,7 +424,7 @@ class _RetouchToolsMixin:
         self._step_history(self.doc.redo)
 
     def _step_history(self, step) -> None:
-        if self._action_blocked(allow_stroke=True):
+        if self._action_blocked(allow_stroke=True) or self._cancel_waiting_stroke(keep_painted=False):
             return
         was_stroke, before_fill = self.doc.stroke_active, self.doc.background_fill
         rect = step(return_rect=True)

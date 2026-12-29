@@ -8,7 +8,7 @@ in Advanced Settings or `--experimental` in the CLI. StackMFF V1/V2/V3 require
 | Method | Approach | Main controls |
 |---|---|---|
 | A | Uses the Burt-pyramid focus response and blends low-detail backgrounds. | Radius and smoothing |
-| B | Blends neighboring frames according to a smoothed depth map. | Radius and smoothing (`feather` defaults to 3 in CLI and recipes) |
+| B | Blends neighboring frames according to a smoothed depth map. | Radius, smoothing and recovery of hidden detail (`feather` defaults to 3 in CLI and recipes) |
 | C | Combines focus information across image pyramid levels. | Smoothing; no radius control |
 
 The defaults are R8/S4 for A, R8/S4/F3 for B and S4 for C. Set these on the
@@ -97,6 +97,32 @@ depth processing requires sufficient host and verified device memory; otherwise
 bounded GPU activity and merging can still run. A compatible GPU driver and
 compiler are required. Unavailable devices and device failures fall back to CPU.
 See [GPU support](GPU_SUPPORT.md).
+
+**Recover hidden detail** (`--param recover_detail=true`) is off by
+default. In the photos that are focused on a detailed background, a near object is a
+wide blur that covers the background beside it. B shows the near photo there, so the
+object gets a band around it where the background is only blurry. The far photos still
+show the background's fine detail through that blur, only weaker. With the setting on, B
+adds that detail to the band after merging (`fusion_methods/_openfocus_recover.py`) and
+strengthens it by up to three times, depending on how much the blur hides. The color and
+brightness of the band hardly change, so a bright or dark band remains visible. Detail
+counts only when neighboring photos agree on it. A strong piece that stands alone is
+dropped, because it looks like a stray mark. What no photo shows cannot come back.
+
+In our test stacks the setting clearly helped where thin near objects stood in front of
+a detailed background. In others it changed little or added small pieces that looked out
+of place, such as a short part of a hair whose rest is hidden in every photo. The Detail
+Brush in the retouch window (`utils/_retouch_detail.py`) adds detail in the same spirit,
+but only where it is painted, and works on the result of any method.
+
+The step has to know which end of the stack is near. When the files do not record their
+focus position, the first photo is taken to be the nearest; if that is wrong, almost
+nothing is added. It reads and aligns the photos a second time, so it cannot use the
+single-pass GPU pipeline that aligns and merges together, and a render takes roughly
+two to five times as long. It needs about 25 bytes per pixel more memory, plus up to
+1 GiB of photos. The exported depth map does not change. The live preview and the
+standalone C++ renderer do not have this step.
+
 With GPU acceleration enabled, OpenFocus A, OpenFocus C, Guided Filter,
 GFG-FGF, DCT and DTCWT can run full-image fusion on a compatible OpenCL GPU.
 Insufficient memory, an unavailable device or a device failure can cause CPU

@@ -1,0 +1,312 @@
+"""OpenFocus B can bring back background detail that a near object's blur hides."""
+from unittest.mock import patch
+
+import cv2
+import numpy as np
+import pytest
+
+from core.algorithms import depth_parameters, get_fusion, resolve_fusion_parameters
+from fusion_methods import _openfocus_recover as recovery
+from fusion_methods import openfocus_bc
+
+COUNT, HEIGHT, WIDTH = 12, 640, 800
+STEP = 65535 // (COUNT - 1)
+NEAR, FAR = 1, 10
+STEM = np.s_[:, 360:440]
+BAND = np.s_[60:-60, 442:454]             # beside the stem, where the merged picture shows the near photo
+
+
+def _fine(picture):
+    picture = np.asarray(picture, np.float32)
+    return cv2.GaussianBlur(picture, (0, 0), .7) - cv2.GaussianBlur(picture, (0, 0), 1.5)
+
+
+@pytest.fixture(scope='module')
+def scene():
+    """A green stem in front of a detailed background, and the background alone."""
+    rng = np.random.default_rng(5)
+    texture = cv2.GaussianBlur(rng.normal(0, 1, (HEIGHT, WIDTH)).astype(np.float32), (0, 0), 1.)
+    background = np.repeat((80 + 22 * texture / texture.std())[..., None], 3, 2)
+    stem = np.zeros((HEIGHT, WIDTH), np.float32)
+    stem[STEM] = 1
+    color = np.float32([40, 220, 90])
+    frames = []
+    for index in range(COUNT):
+        cover = cv2.GaussianBlur(stem, (0, 0), .5 + 2.2 * abs(index - NEAR))[..., None]
+        behind = cv2.GaussianBlur(background, (0, 0), .3 + .5 * abs(index - FAR))
+        image = cover * color + (1 - cover) * behind + rng.normal(0, .4, (HEIGHT, WIDTH, 3))
+        frames.append(np.clip(np.rint(image), 0, 255).astype(np.uint8))
+    return frames, background
+
+
+@pytest.fixture(scope='module')
+def codes():
+    codes = np.full((HEIGHT, WIDTH), FAR * STEP, np.uint16)
+    codes[:, 344:456] = NEAR * STEP
+    return codes
+
+
+def _merged(frames, codes, **options):
+    return np.array(openfocus_bc.openfocus_b_impl(list(frames), depth_override=codes, _depth_override_is_codes=True,
+                                                  use_gpu=False, **options))
+
+
+def _rendered(frames, codes, **options):
+    """As ``_merged``, through a render's own depth pass."""
+    real = openfocus_bc._depth
+
+    def depth(photos, *args, **kwargs):
+        real(photos, *args, **kwargs)
+        return codes.copy()
+
+    with patch.object(openfocus_bc, '_depth', depth):
+        return np.array(openfocus_bc.openfocus_b_impl(list(frames), use_gpu=False, **options))
+
+
+def _match(picture, background):
+    """How much of the background's fine detail the picture shows in the band."""
+    shown, wanted = _fine(picture)[BAND], _fine(background)[BAND]
+    return float((shown * wanted).sum() / (wanted * wanted).sum())
+
+
+def test_hidden_detail_comes_back_and_the_rest_stays(scene, codes):
+    frames, background = scene
+    plain, recovered = _merged(frames, codes), _merged(frames, codes, recover_detail=True)
+    assert _match(plain, background) < .15
+    assert _match(recovered, background) > .4
+    change = np.abs(recovered.astype(int) - plain)
+    assert change[:, 370:430].max() <= 1          # the stem
+    assert change[:, :250].max() == 0 and change[:, 550:].max() == 0
+    # color and brightness hardly change: only fine detail is added
+    wide = [cv2.GaussianBlur(np.asarray(picture, np.float32), (0, 0), 12)[BAND] for picture in (plain, recovered)]
+    assert np.abs(wide[1] - wide[0]).max() < 2.5
+
+
+def test_the_setting_is_off_by_default(scene, codes, monkeypatch):
+    assert resolve_fusion_parameters('openfocus_b')['recover_detail'] is False
+    monkeypatch.setattr(recovery, 'recover_detail', lambda *_args, **_options: pytest.fail('recovery ran'))
+    _merged(scene[0], codes)
+
+
+def test_depth_export_does_not_depend_on_the_setting():
+    values = resolve_fusion_parameters('openfocus_b', {'radius': 5, 'recover_detail': True})
+    assert depth_parameters('openfocus_b', values) == {'radius': 5, 'smoothing': 4.0, 'feather': 3}
+    assert 'recover_detail' not in {spec.key for spec in get_fusion('openfocus_b').depth.parameters}
+
+
+def test_the_near_end_may_come_last(scene, codes):
+    frames, background = scene
+    plain = _merged(frames, codes)
+    reverse = ((COUNT - 1) * STEP - codes.astype(np.int64)).astype(np.uint16)
+    results = []
+    for near_last in (True, False):
+        step = recovery.DetailRecovery.for_stack(reverse, STEP, COUNT, near_last)
+        results.append(step.apply(plain.copy(), lambda index: (frames[COUNT - 1 - index], 256)))
+    np.testing.assert_allclose(results[0].astype(int), _merged(frames, codes, recover_detail=True), atol=1)
+    # taken the wrong way round, the step finds next to nothing to add
+    assert abs(_match(results[1], background) - _match(plain, background)) < .05 < _match(results[0], background)
+
+
+def test_the_files_tell_which_end_is_near(scene, codes, monkeypatch, caplog):
+    frames, _ = scene
+    asked = []
+    monkeypatch.setattr('core.focus_order.frames_near_last', lambda frames, **_: asked.append(len(frames)))
+    with caplog.at_level('INFO'):
+        _merged(frames, codes, recover_detail=True)
+    assert asked == [COUNT] and 'first photo is taken to be the nearest' in caplog.text
+
+
+@pytest.mark.parametrize('kind', ['uint16', 'gray', 'odd', 'transparent'])
+def test_other_pictures(scene, codes, kind):
+    frames, background = scene
+    if kind == 'uint16':
+        frames = [frame.astype(np.uint16) * 257 for frame in frames]
+    elif kind == 'gray':
+        frames, background = [frame[..., 1] for frame in frames], background[..., 0]
+    elif kind == 'odd':
+        frames, codes = [frame[:-1, :-3] for frame in frames], codes[:-1, :-3]
+        background = background[:-1, :-3]
+    else:
+        frames = [np.dstack([frame, np.full(frame.shape[:2], 200, np.uint8)]) for frame in frames]
+    plain, recovered = _merged(frames, codes), _merged(frames, codes, recover_detail=True)
+    assert recovered.shape == plain.shape and recovered.dtype == plain.dtype
+    if kind == 'transparent':
+        np.testing.assert_array_equal(recovered[..., 3], plain[..., 3])
+        plain, recovered = plain[..., :3], recovered[..., :3]
+    assert _match(plain, background) < .15 and _match(recovered, background) > .4
+
+
+def test_camera_linear_photos_are_judged_as_they_look(scene, codes, monkeypatch):
+    """Dark places have small values there, so the same detail once looked too faint to count."""
+    from types import SimpleNamespace
+    from core.source_frames import PreparedFrame
+    from fusion_methods._openfocus_recover import recover_detail
+    from utils._linear_tones import LinearTones
+    from utils.linear_dng import LinearDNGMetadata
+    metadata = LinearDNGMetadata(color_matrix=((0.9, -0.2, -0.1), (-0.4, 1.2, 0.2), (0., 0.2, 0.6)),
+                                 as_shot_neutral=(0.5, 1., 0.7))
+    tones, (frames, _background) = LinearTones(metadata), scene
+    monkeypatch.setattr('core.focus_order.frames_near_last', lambda *_args, **_options: False)
+    seen = [np.rint(frame * np.float32(.45) * 257).astype(np.uint16) for frame in frames]
+    linear = [np.rint(tones.stored(frame / np.float32(257)) * 257).astype(np.uint16) for frame in seen]
+
+    def recovered(photos, metadata=None):
+        merged = _merged(photos, codes)
+        assert merged.dtype == np.float32 and abs(merged.mean() - photos[0].mean() / 257) < 3      # 8-bit levels
+        marked = [PreparedFrame(photo, None, photo.shape, photo.dtype, original=SimpleNamespace(linear_metadata=metadata))
+                  for photo in photos]         # as a render hands them over
+        return merged, recover_detail(merged.copy(), codes, marked, lambda index: (photos[index], 1))
+    (plain, as_seen), (stored, result), (_same, missed) = recovered(seen), recovered(linear, metadata), recovered(linear)
+    look = tones.shown(np.rint(result * 257).astype(np.uint16))
+    before = tones.shown(np.rint(stored * 257).astype(np.uint16))
+    gained, wanted = (look - before)[BAND], (as_seen - plain)[BAND]
+    assert wanted.std() > .5 and np.corrcoef(gained.ravel(), wanted.ravel())[0, 1] > .9
+    assert .8 < gained.std() / wanted.std() < 1.25
+    assert (missed != stored).mean() < .5 * (result != stored).mean()
+    np.testing.assert_array_equal(result[:, :250], stored[:, :250])
+    assert result.min() >= 0 and result.max() <= 255
+
+
+def test_a_strong_piece_that_stands_alone_is_dropped(scene, codes):
+    step = recovery.DetailRecovery.for_stack(codes, STEP, COUNT)
+    share, subject = np.zeros((HEIGHT, WIDTH), np.uint8), np.zeros((HEIGHT, WIDTH), np.uint8)
+    correction = np.zeros((HEIGHT, WIDTH, 3), np.int16)
+    alone, weak, filled = np.s_[100:112, 100:104], np.s_[100:112, 400:404], np.s_[350:600, 300:500]
+    for place, level in ((alone, 80), (weak, 40), (filled, 80)):
+        share[place], correction[place] = 255, level * recovery._UNIT
+    before = correction.copy()
+    step._drop_lone(correction, share, {'band': np.ones(step.grid_shape, np.float32), 'subject': subject})
+    assert np.abs(correction[alone]).max() < .1 * np.abs(before[alone]).max()
+    np.testing.assert_array_equal(correction[weak], before[weak])
+    np.testing.assert_array_equal(correction[filled], before[filled])
+
+
+def test_canceling_stops_the_step(scene, codes):
+    from core.registration import RegistrationCancelled
+
+    frames, _ = scene
+    calls = []
+
+    def photo(index):
+        calls.append(index)
+        return frames[index], 256
+
+    def cancel():
+        if len(calls) > 3:
+            raise RegistrationCancelled()
+
+    with pytest.raises(RegistrationCancelled):
+        recovery.DetailRecovery.for_stack(codes, STEP, COUNT).apply(_merged(frames, codes), photo, cancel)
+    assert len(calls) < COUNT
+
+
+@pytest.mark.parametrize('side, count', [(180, COUNT), (800, 2)])
+def test_small_pictures_and_short_stacks_are_left_alone(side, count):
+    assert recovery.DetailRecovery.for_stack(np.zeros((side, side), np.uint16), 1, count) is None
+
+
+def test_streaming_is_refused(scene, codes):
+    from types import SimpleNamespace
+
+    from core.stream_align_fuse import check_streaming_eligibility
+
+    frames = [SimpleNamespace(shape=(1200, 1200, 3), dtype=np.dtype(np.uint8))] * 2
+    asked = dict(steps=('openfocus',), algorithm='openfocus_b', use_gpu=True, frames=frames)
+    assert check_streaming_eligibility(**asked, fusion_parameters={'recover_detail': True}).reason == 'recover_detail'
+    assert check_streaming_eligibility(**asked, fusion_parameters={'recover_detail': False}).reason != 'recover_detail'
+
+
+def test_progress_and_tiles(scene, codes):
+    frames, background = scene
+    steps = []
+    whole = _merged(frames, codes, recover_detail=True, progress_callback=lambda done, total: steps.append((done, total)))
+    assert steps[-1][0] <= steps[-1][1] and [done for done, _ in steps] == sorted(done for done, _ in steps)
+    plain = _merged(frames, codes)
+    tiled = recovery.recover_tiled(plain.copy(), codes, frames, frames.__getitem__, None)
+    np.testing.assert_array_equal(tiled, whole)
+
+
+def test_a_render_in_tiles_has_the_step_too(scene, codes, monkeypatch):
+    from core.multi_focus_fusion import MultiFocusFusion
+    from fusion_methods import openfocus_depth
+
+    frames, background = scene
+    real, results = openfocus_depth.depth_map, []
+    monkeypatch.setattr(openfocus_depth, 'depth_map', lambda *args, **kwargs: real(*args, **kwargs) is None or codes.copy())
+    for recover in (True, False):
+        fusion = MultiFocusFusion('openfocus_b', use_gpu=False, tile_enabled=True, tile_block_size=512, tile_threshold=600,
+                                  exposure_match=False, fusion_parameters={'recover_detail': recover})
+        fusion.align_images = lambda *args, **kwargs: None
+        results.append(np.asarray(fusion.fuse(list(frames)), np.float32))
+    tiles, plain = results
+    assert _match(plain, background) < .15 and _match(tiles, background) > .4
+    whole = recovery.recover_tiled(plain.astype(np.uint8), codes, frames, frames.__getitem__, None)
+    np.testing.assert_array_equal(tiles, whole)
+
+
+@pytest.mark.parametrize('kind', ['float', 'smaller', 'positions'])
+def test_photos_and_depth_that_come_as_other_numbers(scene, codes, kind):
+    frames, background = scene
+    if kind == 'float':
+        plain, recovered = (_merged([frame.astype(np.float32) for frame in frames], codes, recover_detail=on) for on in (False, True))
+        assert np.abs(recovered - _merged(frames, codes, recover_detail=True)).mean() < .75     # 8-bit results are rounded
+    elif kind == 'smaller':
+        size = WIDTH * 4 // 5, HEIGHT * 4 // 5
+        small = cv2.resize(codes, size, interpolation=cv2.INTER_NEAREST)
+        plain, recovered = (_merged(frames, small, img_resize=size, recover_detail=on) for on in (False, True))
+        assert recovered.shape == (size[1], size[0], 3) and (recovered != plain).any()
+        return
+    else:
+        plain, recovered = (np.asarray(openfocus_bc.openfocus_b_impl(
+            list(frames), depth_override=codes / np.float32(STEP), use_gpu=False, recover_detail=on)) for on in (False, True))
+    assert _match(plain, background) < .15 and _match(recovered, background) > .4
+
+
+def test_the_result_does_not_depend_on_what_was_in_memory_before(scene, codes, monkeypatch):
+    """An odd last row and column, and places that no photo is read for, once held whatever was there."""
+    frames, codes = [frame[:-1, :-3] for frame in scene[0]], codes[:-1, :-3]
+    plain, results, create = _merged(frames, codes), [], recovery.create_transient_frame
+    for value in (0, 255):
+        def filled(shape, dtype, value=value):
+            image = create(shape, dtype)
+            image[...] = value
+            return image
+        monkeypatch.setattr(recovery, 'create_transient_frame', filled)
+        step = recovery.DetailRecovery.for_stack(codes, STEP, COUNT)
+        results.append(step.apply(plain.copy(), lambda index: (frames[index], 256)))
+    np.testing.assert_array_equal(*results)
+
+
+def test_looking_up_the_near_end_can_be_canceled(scene, codes, monkeypatch):
+    from core.registration import RegistrationCancelled
+    asked = []
+
+    def look(_frames, cancelled):
+        asked.append(cancelled())
+
+    def cancel():
+        raise RegistrationCancelled()
+
+    monkeypatch.setattr('core.focus_order.frames_near_last', look)
+    with pytest.raises(RegistrationCancelled):
+        recovery.recover_detail(_merged(scene[0], codes), codes, scene[0], lambda index: (scene[0][index], 256), cancel)
+    assert not asked
+
+
+def test_a_render_in_tiles_does_not_fill_the_photo_cache(scene, codes):
+    from core import source_frames
+    kept = []
+
+    def photo(index):
+        kept.append(source_frames._retain_decoded_sources.get())
+        return scene[0][index]
+
+    recovery.recover_tiled(_merged(scene[0], codes), codes, scene[0], photo, None)
+    assert kept and not any(kept)
+
+
+def test_an_area_is_rendered_from_the_whole_picture():
+    from core.algorithms import resolve_runner
+    margins = [resolve_runner(get_fusion('openfocus_b').roi)(resolve_fusion_parameters('openfocus_b', {'recover_detail': on}), 5000, 4000)[0]
+               for on in (False, True)]
+    assert margins[0] < 500 and margins[1] >= 5000      # without it, an area stays quick

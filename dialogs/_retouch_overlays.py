@@ -6,13 +6,15 @@ import weakref
 import cv2
 import numpy as np
 from PyQt6.QtCore import Qt
-from PyQt6.QtGui import QIcon, QImage, QPixmap
+from PyQt6.QtGui import QColor, QIcon, QImage, QPixmap
 from PyQt6.QtWidgets import QComboBox, QGridLayout, QLabel, QSpinBox, QWidget
 
 from dialogs._retouch_ui import _retouch_attr
+from dialogs._retouch_widgets import _ensure_bgr
 from dialogs._retouch_workers import _DepthMapWorker, _SharpnessWorker
 from locales import trans
 from ui._qt_builders import repolish
+from ui.styles import tokens
 from utils.colormap import get_lut, lut_preview_bgr
 from utils.design_tokens import SPACE
 
@@ -27,7 +29,7 @@ class _RetouchOverlaysMixin:
         self._update_controls()
 
     def _press_preview(self, mode: str) -> None:
-        if not self.doc.stroke_active and self.preview_mode is None:
+        if not self._stroke_busy and self.preview_mode is None:
             self._set_preview_state(mode)
 
     def _release_preview(self, mode: str) -> None:
@@ -293,6 +295,20 @@ class _RetouchOverlaysMixin:
             if amount.any():
                 out += (np.array(colour, np.float32) - out) * amount[..., None]
         return np.clip(out, 0, 255).astype(np.uint8)
+
+    def _tint(self, display, region=None):
+        """The result with the missing data and the changed places marked, where that is switched on."""
+        display = self._tint_missing(display, region)
+        if not self.chk_changes.isChecked():
+            return display
+        from utils._retouch_changes import tint_changes
+        accent = QColor(tokens()["accent"])
+        y0, y1, x0, x1 = region or (0, self.doc.height, 0, self.doc.width)
+        return tint_changes(_ensure_bgr(display), self.doc, (slice(y0, y1), slice(x0, x1)), self._display_image,
+                            (accent.blue(), accent.green(), accent.red()))
+
+    def _toggle_changes(self, _checked: bool) -> None:
+        self._refresh_result_display()
 
     def _toggle_missing(self, _checked: bool) -> None:
         self._refresh_result_display()

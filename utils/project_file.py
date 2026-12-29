@@ -219,8 +219,17 @@ def atomic_json_write(path, data, *, should_cancel=None, indent=2, suffix='.tmp'
         raise
 
 
+def _leave_out_unused(settings):
+    """A version without the recover_detail setting refuses it, so it is written only when it is on."""
+    values = settings["method_parameters"].get("openfocus_b", {})
+    if not values.get("recover_detail"):
+        values.pop("recover_detail", None)
+    return settings
+
+
 def save_template(window, path):
-    atomic_json_write(path, {"openfocus_template": TEMPLATE_VERSION, "settings": template_from_state(_collect_state(window))})
+    settings = _leave_out_unused(template_from_state(_collect_state(window)))
+    atomic_json_write(path, {"openfocus_template": TEMPLATE_VERSION, "settings": settings})
 
 
 def load_template(path):
@@ -361,6 +370,7 @@ def _collect_state(window, *, should_cancel=None) -> Dict[str, Any]:
     settings["method_parameters"] = {
         s.id: resolve_fusion_parameters(s.id, window.fusion_parameters_for(s.id)) for s in fusion_algorithms()
     }
+    _leave_out_unused(settings)
     reg_for, reg_mem = getattr(window, "registration_parameters_for", None), getattr(window, "_registration_parameters_by_method", {})
     settings["registration_parameters"] = {
         s.id: (reg_for(s.id) if callable(reg_for) else desktop_registration_parameters(s.id, reg_mem.get(s.id)))
@@ -436,13 +446,14 @@ def _multipage_container_for(name: str, folder: str) -> str:
 def _owned_sidecars(project_path, *, should_cancel=None, reference=False):
     root = os.path.abspath(str(project_path) + ".sources")
     try:
-        manifest = _read_project_json(project_path, should_cancel=should_cancel, reference=reference).get("owned_sidecars", [])
+        state = _read_project_json(project_path, should_cancel=should_cancel, reference=reference)
+        manifests = state.get("owned_sidecars", []), state.get("optional_sidecars", [])
     except (OSError, ValueError, AttributeError, MemoryError, RecursionError):
         return set()
-    if not isinstance(manifest, list):
+    if not all(isinstance(manifest, list) for manifest in manifests):
         return set()
     owned = set()
-    for relative in manifest:
+    for relative in (*manifests[0], *manifests[1]):
         _check_project_cancel(should_cancel)
         if not isinstance(relative, str) or os.path.isabs(relative):
             continue
@@ -898,6 +909,8 @@ def _normalize_algorithm_settings(settings, *, legacy=True, old_parameters=False
         resolved = resolve_fusion_parameters(name, values)
         if name == "stackmffv3":
             values.setdefault("inference_scale", resolved["inference_scale"])
+        if name == "openfocus_b":       # a project from before this setting was rendered without it
+            values.setdefault("recover_detail", False)
         if name in ("stackmffv2", "stackmffv3", "stackmffv4"):
             values.setdefault("smoothing", resolved["smoothing"])
         settings["method_parameters"][name] = {k: resolved[k] for k in values}

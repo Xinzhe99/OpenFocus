@@ -572,12 +572,28 @@ def _iter_active_merge_sources(frames, active, max_slots: int, prepare_fn, threa
             should_cancel=should_cancel, timing_pipeline=timing_pipeline, on_yield=hint_next, use_native_limit=False,
         )
 
+def _recover_detail(output, depth, frames, img_resize, should_cancel, progress_callback=None, done=0, total=0):
+    """Add the background's fine detail that a near object's blur hides beside it."""
+    from core import source_frames
+    from fusion_methods._openfocus_recover import recover_detail
+    from fusion_methods.openfocus_ab import _check_cancel
+
+    def photo(index):
+        with source_frames.without_source_cache_growth(), source_frames.without_storing_resolved_frames():
+            return _source_codes(frames[index], img_resize, should_cancel)
+
+    progress = None
+    if progress_callback is not None:
+        def progress(share):
+            progress_callback(done + int(share * (total - 1 - done)), total)
+    return recover_detail(output, depth, frames, photo, lambda: _check_cancel(should_cancel), progress)
+
 @execution_job
 def openfocus_b_impl(input_source, img_resize=None, kernel_size: int = 17, thread_count: int = None,
                      depth_smoothing: float = 1.44, should_cancel=None, depth_override=None, progress_callback=None,
                      *, feather: int = 0, use_gpu: bool = True, device_callback=None, focus_callback=None,
                      live_preview=None, _depth_override_is_codes=False,
-                     device_ingest=None, device_epilogue=None):
+                     recover_detail: bool = False, device_ingest=None, device_epilogue=None):
     """Fuse source codes, optionally accelerating ordered merge on an OpenCL GPU."""
     _validate_feather(feather)
     from core import resource_policy, source_frames
@@ -590,7 +606,12 @@ def openfocus_b_impl(input_source, img_resize=None, kernel_size: int = 17, threa
     configure_rows(frames, img_resize, 'openfocus_b', thread_count, should_cancel)
     smoothing, count = (1.44 if depth_smoothing is None else float(depth_smoothing)), len(frames)
     activity_steps = count if depth_override is None else 0
-    total = activity_steps + count + 1
+    recover_steps = count if recover_detail else 0
+    total = activity_steps + count + recover_steps + 1
+    if recover_detail:
+        device_epilogue = None      # sharpening and base correction come after the added detail
+        if getattr(device_ingest, 'is_streaming', False):
+            raise GpuError('Detail recovery reads the photos twice, which streaming cannot do')
     if progress_callback is not None:
         progress_callback(0, total)
     _check_cancel(should_cancel)
@@ -865,12 +886,16 @@ def openfocus_b_impl(input_source, img_resize=None, kernel_size: int = 17, threa
         merge_sources(False, result, depth)
     if focus_callback is not None:
         focus_callback(depth, (65535 // (count - 1)) * (count - 1))
-    del depth
+    if not recover_detail:
+        del depth
     source_frames.SOURCE_CACHE.clear()
     _check_cancel(should_cancel)
     if output is None:
         output = _output_codes(result, frames, should_cancel)
     del result
+    if recover_detail:
+        output = _recover_detail(output, depth, frames, img_resize, should_cancel, progress_callback, activity_steps + count, total)
+        del depth
     if progress_callback is not None:
         progress_callback(total, total)
     _check_cancel(should_cancel)

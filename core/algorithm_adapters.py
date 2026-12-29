@@ -41,6 +41,8 @@ def roi_openfocus_a(parameters, width, height):
 
 
 def roi_openfocus_b(parameters, width, height):
+    if parameters.get('recover_detail'):
+        return max(width, height), 1        # it judges the whole picture on one grid
     return max(96, parameters['radius'] + ceil(4 * parameters['smoothing'] * .24) + 2), 1
 
 
@@ -62,7 +64,12 @@ def openfocus_a_resources(height, width, parameters, frames):
 def openfocus_b_resources(height, width, parameters, frames):
     _native, fixed = _openfocus_fixed(height, width, 64, 160)
     half_planes = 6 * ((height + 1) // 2) * ((width + 1) // 2) * 2
-    return fixed, max(height * width * 8, half_planes)
+    recovery = 0
+    if parameters.get('recover_detail'):
+        # It runs after the merge, next to the result and the depth.
+        from fusion_methods._openfocus_recover import DetailRecovery
+        recovery = height * width * 8 + DetailRecovery.estimate(height, width)
+    return fixed, max(height * width * 8, half_planes, recovery)
 
 
 def openfocus_c_resources(height, width, parameters, frames):

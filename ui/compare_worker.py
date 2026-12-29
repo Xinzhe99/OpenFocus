@@ -12,7 +12,7 @@ import numpy as np
 from PyQt6.QtCore import QThread, pyqtSignal
 
 from core import frame_resolution_cache
-from core.algorithms import get_fusion, resolve_fusion_parameters, resolve_runner
+from core.algorithms import depth_parameters, get_fusion, resolve_fusion_parameters, resolve_runner
 from core.frame_storage import scratch_directory, store_frame
 from core.registration import RegistrationCancelled
 from core.resource_policy import heavy_job
@@ -284,7 +284,7 @@ class PreviewWorker(_CancellableWorker):
     cpu_fallback = pyqtSignal(str, tuple)
 
     def __init__(self, images, methods, per_method, shared, region,
-                 roi_only=True, parent=None, *, defect_repair=None, aligned=False):
+                 roi_only=True, parent=None, *, defect_repair=None, aligned=False, linear_metadata=None):
         super().__init__(parent)
         configure_native_worker_stack(self)
         self.images, self.methods = images, tuple(methods)
@@ -293,6 +293,7 @@ class PreviewWorker(_CancellableWorker):
         self.region = tuple(region) if region is not None else None
         self.roi_only, self._materialized_images = bool(roi_only), None
         self.rendered_depth, self.aligned, self.fusion_details, self.defect_repair = {}, aligned, {}, defect_repair
+        self.linear_metadata = linear_metadata
 
     def _settings(self, method):
         own, shared = self.per_method.get(method, {}), self.shared
@@ -385,6 +386,7 @@ class PreviewWorker(_CancellableWorker):
     def _fuse(self, method):
         from core.fusion_diagnostics import log_effective_fusion
         from core.multi_focus_fusion import MultiFocusFusion
+        from utils._linear_tones import linear_stack
         from utils.image_utils import prepare_fusion_input, quantize_fuse_output
 
         if not self.images:
@@ -430,13 +432,13 @@ class PreviewWorker(_CancellableWorker):
                     stored[0].flags.writeable = False
                     depth = {'index': stored[0], 'valid_rect': stored[1], 'frame_count': len(inputs),
                              'reverse_order': fusion.descriptor.sort_frames and fusion.sort_mode == 'desc',
-                             'parameters': dict(constructor['fusion_parameters']), 'method': method, 'roi_rect': None}
+                             'parameters': depth_parameters(method, constructor['fusion_parameters']), 'method': method, 'roi_rect': None}
 
             params['focus_callback'] = capture
             if self.aligned:
                 validity = RenderAlignmentMask(geometry, None, self._should_cancel)
                 observer = observe_resolved_frames(validity.capture)
-        with observer:
+        with observer, linear_stack(self.linear_metadata):
             result = fusion.fuse(input_source=inputs, img_resize=None, should_cancel=self._should_cancel,
                                  cpu_fallback_callback=lambda reasons: self.cpu_fallback.emit(method, reasons), **params)
         if self._should_cancel():

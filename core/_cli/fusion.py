@@ -81,6 +81,7 @@ def _stream_fusion_eligible(args, images, steps, fusion_order, reference_index, 
         defect_mask_path=getattr(args, "defect_mask_path", None),
         dust_map=getattr(args, "dust_map", None),
         fusion_color=getattr(args, "_fusion_color_plan", None),
+        fusion_parameters=getattr(args, "_fusion_parameters", None),
         exposure_match=bool(getattr(args, "exposure_match", True)),
         exposure_reference_index=reference_index,
         alignment_report=getattr(args, "alignment_report", None)))

@@ -736,7 +736,7 @@ def test_diameter_shortcut_updates_the_document(workspace):
 
     row = _NumberRow("Diameter", 1, 2048, 64)
     applied = []
-    host = SimpleNamespace(doc=SimpleNamespace(stroke_active=False), num_diameter=row,
+    host = SimpleNamespace(doc=SimpleNamespace(stroke_active=False), _stroke_busy=False, num_diameter=row,
                            _on_brush_changed=lambda: applied.append(row.value()))
     try:
         for factor, expected in ((1.25, 80), (0.8, 64)):

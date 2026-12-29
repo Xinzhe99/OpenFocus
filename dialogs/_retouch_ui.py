@@ -73,8 +73,8 @@ class _RetouchUiMixin:
             self.btn_load_checkpoint, self.btn_save_project, self.btn_before,
             self.btn_locate_frame, self.btn_shortcuts,
             self.frame_list, self.frame_spin, self.frame_slider, self.btn_prev, self.btn_next,
-            self.rb_source, self.rb_restore, self.rb_exposure, self.rb_clone,
-            self.num_exposure, self.num_diameter, self.num_hardness, self.num_opacity,
+            self.rb_source, self.rb_detail, self.rb_restore, self.rb_exposure, self.rb_clone,
+            self.num_detail_strength, self.chk_detail_auto, self.num_exposure, self.num_diameter, self.num_hardness, self.num_opacity,
             self.num_color_tolerance, self.num_brightness, self.chk_auto_brightness,
             self.spin_offset_x, self.spin_offset_y, self.btn_auto_align, self.btn_reset_offset,
             self.rb_clone_area, self.rb_clone_pattern, self.btn_pick_clone,
@@ -203,6 +203,7 @@ class _RetouchUiMixin:
         tool_strip = make_hbox(margins=0, spacing=6)
         for idx, (attr, tool, name_key, tip, cid) in enumerate((
             ("rb_source", "source", "retouch_tool_source", trans.t("retouch_help") + " (B)", None),
+            ("rb_detail", "detail", "retouch_tool_detail", trans.t("retouch_detail_hint") + " (D)", "retouch_tool_detail"),
             ("rb_restore", "restore", "retouch_tool_restore", trans.t("retouch_help_restore") + " (E)", None),
             ("rb_exposure", "exposure", "retouch_tool_exposure",
              _canvas_shortcut_tip("retouch_exposure_hint", exposure_key), None),
@@ -293,6 +294,7 @@ class _RetouchUiMixin:
         side.addWidget(self.source_options_box)
         register_help_target(self.source_options_box, "retouch_source_options")
 
+        self._build_detail_card(side, no_key)
         self.clone_options_box, clone_opts = make_card("card", margins=SPACE["sm"], spacing=SPACE["xs"])
         self.clone_mode_group = QButtonGroup(self)
         for idx, (attr, mode, key, tip) in enumerate((
@@ -331,6 +333,9 @@ class _RetouchUiMixin:
         ov_layout.addWidget(self.lbl_depth_state)
         self.depth_overlay_controls = self._build_depth_overlay_controls()
         ov_layout.addWidget(self.depth_overlay_controls)
+        self.chk_changes, _ = _make_check_option(
+            ov_layout, "retouch_show_changes", trans.t("retouch_show_changes_hint") + "\n" + no_key,
+            self._toggle_changes, control_id="retouch_show_changes")
         self.btn_auto_bg = _eliding_btn(
             trans.t("retouch_auto_bg") + "…", self._auto_background, layout=ov_layout,
             tip=_canvas_shortcut_tip("retouch_auto_bg_hint", auto_bg_key),
@@ -550,7 +555,8 @@ class _RetouchUiMixin:
                 (', / .', 'retouch_shortcut_frames'), ('F9', 'retouch_locate_frame_hint'),
                 ('F11', 'compare_fullscreen'))),
             ('retouch_tools', (
-                ('B', 'retouch_tool_source'), ('E', 'retouch_tool_restore'), ('S', 'retouch_tool_clone'),
+                ('B', 'retouch_tool_source'), ('D', 'retouch_tool_detail'), ('E', 'retouch_tool_restore'),
+                ('S', 'retouch_tool_clone'),
                 (chr(exposure_key), 'retouch_tool_exposure'), ('Alt + Click', 'retouch_clone_pick_hint'),
                 ('Shift + ↑↓←→', 'retouch_local_offset_hint'), ('[ / ]', 'retouch_diameter'),
                 (trans.t('retouch_shortcut_ctrl_wheel'), 'retouch_diameter'),

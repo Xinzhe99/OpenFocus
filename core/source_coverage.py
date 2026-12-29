@@ -112,6 +112,11 @@ class SourceCoverage:
     def valid_at(self, x, y):
         return bool(self._valid(np.float64(x), np.float64(y)))
 
+    def area(self, rows, columns):
+        """Which pixels of one area the photo covers."""
+        x, y = np.arange(columns.start, columns.stop, dtype=np.float64), np.arange(rows.start, rows.stop, dtype=np.float64)
+        return np.broadcast_to(self._valid(x, y[:, None]), (len(y), len(x)))
+
     def mask(self, frame_shape, display_shape, *, should_cancel=None):
         """Evaluate at native or display pixel centers with bounded row workspace."""
         from core.registration import _check_cancel

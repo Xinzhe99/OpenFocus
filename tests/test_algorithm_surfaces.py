@@ -463,7 +463,7 @@ def test_saved_fraction_survives_other_edits_and_method_switch(algorithm_host):
     panel.editors['radius'].stepUp()
     host.set_fusion_method('openfocus_c')
     host.set_fusion_method(method)
-    assert panel.values() == {'radius': 9, 'smoothing': exact, 'feather': 3}
+    assert panel.values() == {'radius': 9, 'smoothing': exact, 'feather': 3, 'recover_detail': False}
     editor = panel.editors['smoothing']
     editor.selectAll()
     QTest.keyClicks(editor, '7')

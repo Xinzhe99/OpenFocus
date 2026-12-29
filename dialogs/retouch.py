@@ -49,6 +49,7 @@ _DEPTH_OPACITY_DEFAULT = 45
 _SHARPNESS_WORKERS = set()
 _DEPTH_MAP_WORKERS = set()
 _SOURCE_WORKERS = set()
+_DETAIL_WORKERS = set()
 _FILMSTRIP_WORKERS = set()
 _FILMSTRIP_SIZE_MIN = 48
 _FILMSTRIP_SIZE_MAX = 112
@@ -153,6 +154,8 @@ from dialogs._retouch_workers import (  # noqa: E402
     RetouchProjectLoadDialog as RetouchProjectLoadDialog,
     StandaloneRetouchLoadDialog as StandaloneRetouchLoadDialog,
 )
+from dialogs._retouch_detail import _DetailWorker as _DetailWorker, _RetouchDetailMixin, _SHOW_WAIT_MS  # noqa: E402
+from dialogs._retouch_sharp_source import _KEEP_BYTES, _REST_MS, _RetouchSharpSourceMixin  # noqa: E402
 from dialogs._retouch_overlays import _RetouchOverlaysMixin  # noqa: E402
 from dialogs._retouch_session_io import _RetouchSessionIOMixin  # noqa: E402
 from dialogs._retouch_tools import _RetouchToolsMixin  # noqa: E402
@@ -162,6 +165,8 @@ from dialogs._retouch_ui import _RetouchUiMixin  # noqa: E402
 class RetouchDialog(
     _RetouchUiMixin,
     _RetouchToolsMixin,
+    _RetouchDetailMixin,
+    _RetouchSharpSourceMixin,
     _RetouchOverlaysMixin,
     _RetouchSessionIOMixin,
     QDialog,
@@ -181,6 +186,7 @@ class RetouchDialog(
         self._source_published = self._source_worker = self._gain_worker = None
         self._display_previews, self._display_preview_bytes = {}, 0
         self._display_proxy_cache, self._display_proxy_cache_bytes = OrderedDict(), 0
+        self._display_proxy_budget, self._sharp_failed = _KEEP_BYTES[0], set()
         self._source_qimage = self._pure_source_qimage = None
         self._source_display = self._source_clean_display = self._source_masked_display = None
         self._source_valid = self._source_geometry = self._source_display_index = None
@@ -201,6 +207,8 @@ class RetouchDialog(
         self._notice_timer = self._make_timer(self._clear_notice)
         self._f9_flash_timer = self._make_timer(self._clear_f9_frame_highlight)
         self._depth_style_timer = self._make_timer(self._render_depth_overlay, 35)
+        self._detail_timer = self._make_timer(self._show_detail_wait, _SHOW_WAIT_MS)
+        self._sharp_timer = self._make_timer(self._load_sharp_source, _REST_MS)
 
         self.window_main, self.record, self.apply_callback = window_main, record, apply_callback
         self.input_paths, self._resumable_project_path = tuple(input_paths), project_path
@@ -348,10 +356,12 @@ class RetouchDialog(
         self._set_source_header(index, loading=False)
         self._update_controls()
         self._update_status()
+        self._update_sharp_source()
 
     def _select_frame(self, index: int, initial: bool = False) -> None:
         if not initial and (self.doc.stroke_active or (index == self.doc.frame_index and self._source_ready)):
             return
+        self._cancel_waiting_stroke()
         if not self.doc.set_frame(index):
             return
         index = self.doc.frame_index
@@ -370,6 +380,7 @@ class RetouchDialog(
         self._update_canvases()
         if self._source_worker is not None:
             self._source_worker.requestInterruption()
+        self._drop_sharp_source()
         self._source_request += 1
         self._update_controls()
         self._update_status()
@@ -395,7 +406,7 @@ class RetouchDialog(
     def _remember_display_proxy(self, index: int, display, valid, masked_display) -> None:
         if display is None:
             return
-        budget, entry = 64 * 1024 * 1024, (display, valid, masked_display)
+        budget, entry = self._display_proxy_budget, (display, valid, masked_display)
         entry_bytes = self._proxy_entry_bytes(entry)
         if entry_bytes > budget:
             return
@@ -592,7 +603,7 @@ class RetouchDialog(
 
     def _refresh_result_display(self, display=None) -> None:
         if display is None:
-            display = _ensure_bgr(self._tint_missing(self._display_image(self.doc.working)))
+            display = _ensure_bgr(self._tint(self._display_image(self.doc.working)))
         self._result_display = np.ascontiguousarray(display)
         self._result_qimage = _qimage_from_bgr(self._result_display, copy=False)
         self.result_canvas.set_result_display(self._result_display)
@@ -602,13 +613,16 @@ class RetouchDialog(
         if self._result_qimage is None or self._result_display is None:
             self._refresh_result_display()
             return
+        if self.chk_changes.isChecked():
+            from utils._retouch_changes import reach
+            rect = reach(rect, self.doc.width, self.doc.height)
         x0, y0, x1, y1 = rect
         missing_on = self.doc.background_fill is not None and self.chk_missing.isChecked()
         if not (self._result_display is self.doc.working and not missing_on):
             display = self._display_image(self.doc.working[y0:y1, x0:x1])
             if self._result_display.ndim == 3 and display.ndim == 2:
                 display = cv2.cvtColor(display, cv2.COLOR_GRAY2BGR)
-            self._result_display[y0:y1, x0:x1] = self._tint_missing(display, (y0, y1, x0, x1))
+            self._result_display[y0:y1, x0:x1] = self._tint(display, (y0, y1, x0, x1))
         self._result_qimage = _qimage_from_bgr(self._result_display, copy=False)
         self.result_canvas.patch_result_display(self._result_display, rect)
 
@@ -667,6 +681,7 @@ class RetouchDialog(
     def _update_views(self) -> None:
         self._update_canvases()
         self._update_status()
+        self._update_sharp_source()
 
     def canvas_resized(self) -> None:
         if self._ui_ready and not self._closing and self.doc is not None and is_qobject_alive(self):
@@ -786,12 +801,11 @@ class RetouchDialog(
         self.btn_apply.setEnabled(self._can_apply())
         if self._confirm_apply_button is not None:
             self._confirm_apply_button.setEnabled(self._can_apply())
-        self.btn_before.setEnabled(not blocked and self.preview_mode != "source")
+        self.btn_before.setEnabled(not self._stroke_busy and self.preview_mode != "source")
         self.btn_locate_frame.setEnabled(idle and self.doc.frame_count > 1)
         self.chk_sharp.setEnabled(not sources_busy)
-        self.chk_depth_map.setEnabled(idle and self.doc.frame_count > 1)
-        for w in (self.rb_source, self.rb_restore, self.rb_exposure, self.rb_clone,
-                  self.num_diameter, self.num_hardness, self.num_opacity,
+        self.chk_depth_map.setEnabled(idle and not self._stroke_busy and self.doc.frame_count > 1)
+        for w in (self.rb_source, self.rb_detail, self.rb_restore, self.rb_exposure, self.rb_clone,
                   self.frame_list, self.frame_spin, self.frame_slider):
             w.setEnabled(idle if w in (self.frame_list, self.frame_spin, self.frame_slider) else not blocked)
 
@@ -806,6 +820,13 @@ class RetouchDialog(
         self.btn_auto_align.setEnabled(source_tool and not sources_busy and not preview)
         self.btn_reset_offset.setEnabled(
             source_tool and not blocked and (self.doc.source_offset_x != 0 or self.doc.source_offset_y != 0))
+        detail_tool = self.doc.tool == "detail"
+        self.detail_options_box.setVisible(detail_tool)
+        self.chk_detail_auto.setEnabled(detail_tool and not blocked)
+        self.num_detail_strength.setEnabled(detail_tool and not self._stroke_busy)
+        for w in (self.num_diameter, self.num_hardness, self.num_opacity):
+            w.setEnabled(not self._stroke_busy)
+        self.btn_detail_all.setEnabled(self._whole_picture_possible and idle and not sources_busy)
         self.clone_options_box.setVisible(clone_tool)
         self.rb_clone_area.setEnabled(clone_tool and not blocked)
         self.rb_clone_pattern.setEnabled(clone_tool and not blocked)
@@ -831,7 +852,8 @@ class RetouchDialog(
             self._owned_help_manager.uninstall()
             self._owned_help_manager = None
         self._save_geometry()
-        for timer in (self._source_timer, self._notice_timer, self._f9_flash_timer, self._depth_style_timer):
+        for timer in (self._source_timer, self._notice_timer, self._f9_flash_timer, self._depth_style_timer,
+                      self._detail_timer):
             if timer is not None:
                 timer.stop()
         self._filmstrip_delegate.stop()
@@ -845,6 +867,10 @@ class RetouchDialog(
         for worker in (self._source_worker, self._gain_worker):
             if worker is not None:
                 worker.requestInterruption()
+        self._drop_sharp_source()
+        self._waiting_stroke = None
+        self._detail_request += 1
+        self._drop_detail_worker()
         self._source_ready, self._source_published = False, None
         safe_disconnect(self._focus_signal, self._on_focus_changed)
         for worker_attr, req_attr, ready_slot, cb_attr in (
@@ -954,6 +980,7 @@ class RetouchDialog(
             event.accept()
             return
         if not (self._applied or self._allow_close):
+            self._cancel_waiting_stroke()       # what is painted of it stays, and counts as unsaved
             if self.doc.stroke_active:
                 self.end_stroke()
             if self._has_unsaved_changes():
@@ -969,7 +996,7 @@ class RetouchDialog(
     def changeEvent(self, event) -> None:
         if (self._ui_ready and not self._closing
                 and event.type() == QEvent.Type.ActivationChange and not self.isActiveWindow()):
-            if self.doc.stroke_active:
+            if self.doc.stroke_active or self._waiting_stroke is not None:
                 self.end_stroke()
             self._reset_held_input()
         super().changeEvent(event)
@@ -1007,7 +1034,7 @@ class RetouchDialog(
             return False
 
         if key == Qt.Key.Key_Escape:
-            if self.doc.stroke_active:
+            if self.doc.stroke_active or self._waiting_stroke is not None:
                 self._cancel_stroke()
             elif self.preview_mode is not None:
                 self._clear_preview()
@@ -1030,6 +1057,8 @@ class RetouchDialog(
                 return False
             if self.preview_mode is not None or self.doc.stroke_active:
                 return False
+            if self._waiting_stroke is not None:
+                return True                     # the focus stays where it is
             mode = "before" if key == Qt.Key.Key_Tab else "source"
             self._press_preview(mode)
             if self.preview_mode == mode:
@@ -1063,6 +1092,7 @@ class RetouchDialog(
             Qt.Key.Key_Plus: lambda: self._zoom_step(1), Qt.Key.Key_Equal: lambda: self._zoom_step(1),
             Qt.Key.Key_Minus: lambda: self._zoom_step(-1),
             Qt.Key.Key_B: lambda: self._set_tool("source"),
+            Qt.Key.Key_D: lambda: self._set_tool("detail"),
             Qt.Key.Key_E: lambda: self._set_tool("restore"),
             Qt.Key.Key_S: lambda: self._set_tool("clone"),
             Qt.Key.Key_BracketLeft: lambda: self._bump_diameter(0.8),

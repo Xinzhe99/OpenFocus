@@ -128,6 +128,8 @@ def _run_preview_command(argv: List[str]) -> int:
                     raise ValueError(f"{flag} is not available for method '{args.method}'")
                 params[key] = val
         params.update(_parameter_assignments(args.param))
+        if params.pop("recover_detail", False):
+            facade()._say("warning: recover_detail needs a full render; the preview does not show it", file=sys.stderr)
 
         req = LivePreviewRequest(
             method=args.method,

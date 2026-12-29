@@ -29,6 +29,7 @@ def try_stream_batch_align_fuse(worker, frames, method, settings, runtime, *, st
             exposure_match=worker.exposure_match,
             exposure_match_rgb=worker.exposure_match_rgb,
             allow_exposure_match_rgb=False,
+            fusion_parameters=settings.get('fusion_params'),
             exposure_reference_index=getattr(worker, 'exposure_reference_index', None)):
         return None
     fusion = worker._build_fusion(method, resolve_fusion_parameters(method, settings.get('fusion_params')),

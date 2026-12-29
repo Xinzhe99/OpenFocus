@@ -58,7 +58,7 @@ class PhotoGains:
         #: Factors that the render reported. The streaming one measures photos before it aligns them.
         self.rendered = None
         self._take_rendered(getattr(context.fusion_details, "exposure_gains", None))
-        self._means, self._lock = {}, Lock()
+        self._means, self._lock, self._all_lock = {}, Lock(), Lock()
         #: Replay paints with the gain saved in the stroke instead of a new measurement.
         self.replayed = None
 
@@ -100,6 +100,12 @@ class PhotoGains:
             means = fusion._exposure_gains_for_source(
                 [self._frames[index].image for index in missing], cancelled, normalize_uint16=True, reference_index=None)
             self._means.update(zip(missing, means))
+
+    def measure_all(self, cancelled=None):
+        """Measure every photo, several at a time. A single one does not have to wait for this."""
+        if self.matching is not None and self.rendered is None:
+            with self._all_lock:
+                self._measure(range(len(self._frames)), cancelled)
 
     def gain(self, index, cancelled=None):
         """Brightness factor of a photo: a number, or one per color channel (B, G, R)."""

@@ -13,6 +13,18 @@ Format based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   Saved projects and file selections keep their order; a restored folder is
   sorted like a new one. The command line warns when explicitly listed files do
   not follow the focus steps.
+- **Recover hidden detail in OpenFocus B**: an option that brings back background
+  detail beside a near object, where the blur of that object hides it in the
+  merged picture. It is off by default, reads the photos a second time and makes
+  renders take longer. The live preview and the standalone C++ renderer do not
+  have it.
+- **Detail Brush in Retouch**: adds only the detail that a photo shows and the
+  picture lacks, without copying the photo's blur or brightness. OpenFocus can
+  choose the photos, or recover hidden detail in the whole picture at once.
+  **Show changes** tints what retouching changed, and saved retouch projects
+  keep the depth map that recovering hidden detail needs.
+- **Sharp source photos in Retouch**: a large photo first appears as a quick
+  preview and becomes sharp when it stays selected for a moment.
 
 ### Changed
 - **Automatic defect repair also finds soft marks** in stacks of five or more
