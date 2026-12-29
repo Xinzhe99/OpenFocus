@@ -309,9 +309,8 @@ def actual_device_report():
 
 def cached_device():
     """Return the latest verified device, or None before probing."""
-    pack, native_cl = _STATE.pack, _STATE.native_opencl
-    return (pack[0][0] if pack and pack[0]
-            else 'OPENCL' if native_cl and native_cl[0] else _STATE.device)
+    pack = _STATE.pack
+    return pack[0][0] if pack and pack[0] else _STATE.device
 
 
 def is_accelerator(kind):

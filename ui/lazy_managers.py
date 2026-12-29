@@ -60,6 +60,7 @@ class LazyManagersMixin:
     @render_manager.setter
     def render_manager(self, value):
         self.__dict__["_render_manager_instance"] = value
+        self.__dict__["_render_manager_wired"] = False
 
     @property
     def render_queue(self):

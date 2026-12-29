@@ -127,7 +127,8 @@ QString sanitize_filename_component(const QString& input, int maxLength) {
         }
         return values;
     }();
-    if (reserved.contains(cleaned.toUpper())) return cleaned + QStringLiteral("_file");
+    const QString stem = cleaned.section(QLatin1Char('.'), 0, 0).trimmed().toUpper();
+    if (reserved.contains(stem)) return cleaned + QStringLiteral("_file");
     return cleaned;
 }
 

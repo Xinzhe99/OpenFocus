@@ -252,7 +252,7 @@ int32_t of_depth_render_indices_py(
     views.reserve(static_cast<size_t>(count));
     int32_t channels = 0;
     int32_t frame_ndim = -1;
-    bool any_u16 = false, any_u8 = false;
+    bool any_u16 = false;
     for (nb::handle item : frames) {
         ConstCpuArray frame = nb::cast<ConstCpuArray>(item);
         if (frame.ndim() != 2 && frame.ndim() != 3) {
@@ -285,7 +285,6 @@ int32_t of_depth_render_indices_py(
         view.channels = static_cast<int32_t>(ch);
         if (frame.dtype() == nb::dtype<uint8_t>()) {
             view.is_u16 = false;
-            any_u8 = true;
         } else if (frame.dtype() == nb::dtype<uint16_t>()) {
             view.is_u16 = true;
             any_u16 = true;

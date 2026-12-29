@@ -38,15 +38,21 @@ FileKey make_file_key(const std::string& path) {
     FileKey k;
     k.path = path;
     std::error_code ec;
-    auto st_size = std::filesystem::file_size(path, ec);
+    const auto fs_path = std::filesystem::u8path(path);
+    auto st_size = std::filesystem::file_size(fs_path, ec);
     if (!ec) k.size = static_cast<uint64_t>(st_size);
-    auto st_time = std::filesystem::last_write_time(path, ec);
+    auto st_time = std::filesystem::last_write_time(fs_path, ec);
     if (!ec) k.mtime = static_cast<int64_t>(st_time.time_since_epoch().count());
     return k;
 }
 
 std::vector<float> pack_conv_w(const TensorF32& t) {
+    if (t.dims.size() < 4) throw std::runtime_error("Invalid StackMFF V4 conv weight rank");
     int Co = (int)t.dims[0], Ci = (int)t.dims[1], Kh = (int)t.dims[2], Kw = (int)t.dims[3];
+    if (Co <= 0 || Ci <= 0 || Kh <= 0 || Kw <= 0
+            || t.data.size() < (size_t)Co * (size_t)Ci * (size_t)Kh * (size_t)Kw) {
+        throw std::runtime_error("Invalid StackMFF V4 conv weight shape");
+    }
     std::vector<float> out((size_t)Kh * Kw * Ci * Co);
     for (int co = 0; co < Co; ++co)
         for (int ci = 0; ci < Ci; ++ci)
@@ -58,7 +64,12 @@ std::vector<float> pack_conv_w(const TensorF32& t) {
 }
 
 std::vector<float> pack_dw_w(const TensorF32& t) {
+    if (t.dims.size() < 4) throw std::runtime_error("Invalid StackMFF V4 depthwise weight rank");
     int C = (int)t.dims[0], Kh = (int)t.dims[2], Kw = (int)t.dims[3];
+    if (C <= 0 || Kh <= 0 || Kw <= 0
+            || t.data.size() < (size_t)C * (size_t)Kh * (size_t)Kw) {
+        throw std::runtime_error("Invalid StackMFF V4 depthwise weight shape");
+    }
     std::vector<float> out((size_t)Kh * Kw * C);
     for (int c = 0; c < C; ++c)
         for (int ky = 0; ky < Kh; ++ky)
@@ -1004,90 +1015,92 @@ struct V4OpenClEngine {
         if (ws.N == N && ws.H == H && ws.Ww == Ww && ws.BcMax == BcMax
             && ws.cache_e1 == cache_e1 && ws.cache_e2_f4 == cache_e2_f4) return;
         ws = Workspace{};
-        ws.N = N; ws.H = H; ws.Ww = Ww; ws.BcMax = BcMax;
-        ws.cache_e1 = cache_e1; ws.cache_e2_f4 = cache_e2_f4;
+        Workspace next;
+        next.N = N; next.H = H; next.Ww = Ww; next.BcMax = BcMax;
+        next.cache_e1 = cache_e1; next.cache_e2_f4 = cache_e2_f4;
         const int H2 = (H + 1) / 2, W2 = (Ww + 1) / 2;
         const int H4 = (H2 + 1) / 2, W4 = (W2 + 1) / 2;
         const int H8 = (H4 + 1) / 2, W8 = (W4 + 1) / 2;
         const int H16 = (H8 + 1) / 2, W16 = (W8 + 1) / 2;
         const int np1 = H * Ww, np2 = H2 * W2, np4 = H4 * W4, np8 = H8 * W8, np16 = H16 * W16;
 
-        ws.d_luma = make_rw_f32((size_t)BcMax * np1);
-        ws.d_e1 = make_rw_f16((size_t)BcMax * np1 * 16);
-        ws.d_e1_t = make_rw_f16((size_t)BcMax * np1 * 16);
-        ws.d_e2_t1 = make_rw_f16((size_t)BcMax * np2 * 32);
-        ws.d_e2_t2 = make_rw_f16((size_t)BcMax * np2 * 32);
-        ws.d_e2_hid = make_rw_f16((size_t)BcMax * np2 * 64);
-        ws.d_e4_t1 = make_rw_f16((size_t)BcMax * np4 * 48);
-        ws.d_e4_t2 = make_rw_f16((size_t)BcMax * np4 * 48);
-        ws.d_e4_t3 = make_rw_f16((size_t)BcMax * np4 * 48);
-        ws.d_e4_hid = make_rw_f16((size_t)BcMax * np4 * 96);
-        ws.d_pms_d = make_rw_f16((size_t)BcMax * np8 * 24);
-        ws.d_pms_b = make_rw_f16((size_t)BcMax * np8 * 24);
-        ws.d_pms_t1 = make_rw_f16((size_t)BcMax * np8 * 24);
-        ws.d_pms_t2 = make_rw_f16((size_t)BcMax * np8 * 48);
-        ws.d_pms_up = make_rw_f16((size_t)BcMax * np4 * 24);
-        ws.d_fn = make_rw_f16((size_t)BcMax * np4 * 48);
-        ws.d_qraw = make_rw_f16((size_t)BcMax * np4 * 4);
-        ws.d_vraw = make_rw_f16((size_t)BcMax * np4 * 48);
+        next.d_luma = make_rw_f32((size_t)BcMax * np1);
+        next.d_e1 = make_rw_f16((size_t)BcMax * np1 * 16);
+        next.d_e1_t = make_rw_f16((size_t)BcMax * np1 * 16);
+        next.d_e2_t1 = make_rw_f16((size_t)BcMax * np2 * 32);
+        next.d_e2_t2 = make_rw_f16((size_t)BcMax * np2 * 32);
+        next.d_e2_hid = make_rw_f16((size_t)BcMax * np2 * 64);
+        next.d_e4_t1 = make_rw_f16((size_t)BcMax * np4 * 48);
+        next.d_e4_t2 = make_rw_f16((size_t)BcMax * np4 * 48);
+        next.d_e4_t3 = make_rw_f16((size_t)BcMax * np4 * 48);
+        next.d_e4_hid = make_rw_f16((size_t)BcMax * np4 * 96);
+        next.d_pms_d = make_rw_f16((size_t)BcMax * np8 * 24);
+        next.d_pms_b = make_rw_f16((size_t)BcMax * np8 * 24);
+        next.d_pms_t1 = make_rw_f16((size_t)BcMax * np8 * 24);
+        next.d_pms_t2 = make_rw_f16((size_t)BcMax * np8 * 48);
+        next.d_pms_up = make_rw_f16((size_t)BcMax * np4 * 24);
+        next.d_fn = make_rw_f16((size_t)BcMax * np4 * 48);
+        next.d_qraw = make_rw_f16((size_t)BcMax * np4 * 4);
+        next.d_vraw = make_rw_f16((size_t)BcMax * np4 * 48);
 
-        ws.d_hmax = make_rw_f32((size_t)np2 * 32);
-        ws.d_hsum = make_rw_f32((size_t)np2 * 32);
-        ws.d_cmax = make_rw_f32((size_t)np4 * 48);
-        ws.d_csum = make_rw_f32((size_t)np4 * 48);
-        ws.d_csumsq = make_rw_f32((size_t)np4 * 48);
-        ws.d_cpeak = make_rw_f32((size_t)np4 * 4);
-        ws.d_cmass = make_rw_f32((size_t)np4 * 4);
-        ws.d_cpnum = make_rw_f32((size_t)np4 * 192);
-        ws.d_cmean = make_rw_f32((size_t)np4 * 48);
-        ws.d_cstd = make_rw_f32((size_t)np4 * 48);
-        ws.d_protos = make_rw_f16((size_t)np4 * 192);
-        ws.d_sucat = make_rw_f16((size_t)np4 * 336);
+        next.d_hmax = make_rw_f32((size_t)np2 * 32);
+        next.d_hsum = make_rw_f32((size_t)np2 * 32);
+        next.d_cmax = make_rw_f32((size_t)np4 * 48);
+        next.d_csum = make_rw_f32((size_t)np4 * 48);
+        next.d_csumsq = make_rw_f32((size_t)np4 * 48);
+        next.d_cpeak = make_rw_f32((size_t)np4 * 4);
+        next.d_cmass = make_rw_f32((size_t)np4 * 4);
+        next.d_cpnum = make_rw_f32((size_t)np4 * 192);
+        next.d_cmean = make_rw_f32((size_t)np4 * 48);
+        next.d_cstd = make_rw_f32((size_t)np4 * 48);
+        next.d_protos = make_rw_f16((size_t)np4 * 192);
+        next.d_sucat = make_rw_f16((size_t)np4 * 336);
 
-        ws.d_s4a = make_rw_f16(np4 * 48); ws.d_s4 = make_rw_f16(np4 * 48);
-        ws.d_s8a = make_rw_f16(np8 * 48); ws.d_s8 = make_rw_f16(np8 * 48); ws.d_s8t = make_rw_f16(np8 * 48); ws.d_s8h = make_rw_f16(np8 * 96);
-        ws.d_s16a = make_rw_f16(np16 * 48); ws.d_s16 = make_rw_f16(np16 * 48); ws.d_s16t = make_rw_f16(np16 * 48); ws.d_s16h = make_rw_f16(np16 * 96);
-        ws.d_u8 = make_rw_f16(np8 * 48); ws.d_u4 = make_rw_f16(np4 * 48);
-        ws.d_ref = make_rw_f16(np4 * 48); ws.d_pdelta = make_rw_f16(np4 * 192);
-        ws.d_pk = make_rw_f16(np4 * 192); ws.d_pv = make_rw_f16(np4 * 192);
+        next.d_s4a = make_rw_f16(np4 * 48); next.d_s4 = make_rw_f16(np4 * 48);
+        next.d_s8a = make_rw_f16(np8 * 48); next.d_s8 = make_rw_f16(np8 * 48); next.d_s8t = make_rw_f16(np8 * 48); next.d_s8h = make_rw_f16(np8 * 96);
+        next.d_s16a = make_rw_f16(np16 * 48); next.d_s16 = make_rw_f16(np16 * 48); next.d_s16t = make_rw_f16(np16 * 48); next.d_s16h = make_rw_f16(np16 * 96);
+        next.d_u8 = make_rw_f16(np8 * 48); next.d_u4 = make_rw_f16(np4 * 48);
+        next.d_ref = make_rw_f16(np4 * 48); next.d_pdelta = make_rw_f16(np4 * 192);
+        next.d_pk = make_rw_f16(np4 * 192); next.d_pv = make_rw_f16(np4 * 192);
 
-        ws.d_cat4 = make_rw_f16((size_t)BcMax * np4 * 288);
-        ws.d_f4u = make_rw_f16((size_t)BcMax * np4 * 48);
-        ws.d_f4r = make_rw_f16((size_t)BcMax * np4 * 48);
-        ws.d_m16a = make_rw_f16((size_t)BcMax * np16 * 24);
-        ws.d_m16 = make_rw_f16((size_t)BcMax * np16 * 24);
-        ws.d_m16t1 = make_rw_f16((size_t)BcMax * np16 * 24);
-        ws.d_m16t2 = make_rw_f16((size_t)BcMax * np16 * 48);
-        ws.d_mu8 = make_rw_f16((size_t)BcMax * np8 * 24);
-        ws.d_hccat = make_rw_f16((size_t)BcMax * np2 * 96);
-        ws.d_e2u = make_rw_f16((size_t)BcMax * np2 * 32);
-        ws.d_e2r = make_rw_f16((size_t)BcMax * np2 * 32);
-        ws.d_up2p = make_rw_f16((size_t)BcMax * np4 * 32);
-        ws.d_u2 = make_rw_f16((size_t)BcMax * np2 * 32);
-        ws.d_d2 = make_rw_f16((size_t)BcMax * np2 * 32);
-        ws.d_up1p = make_rw_f16((size_t)BcMax * np2 * 16);
-        ws.d_u1 = make_rw_f16((size_t)BcMax * np1 * 16);
-        ws.d_log = make_rw_f32((size_t)BcMax * np1);
+        next.d_cat4 = make_rw_f16((size_t)BcMax * np4 * 288);
+        next.d_f4u = make_rw_f16((size_t)BcMax * np4 * 48);
+        next.d_f4r = make_rw_f16((size_t)BcMax * np4 * 48);
+        next.d_m16a = make_rw_f16((size_t)BcMax * np16 * 24);
+        next.d_m16 = make_rw_f16((size_t)BcMax * np16 * 24);
+        next.d_m16t1 = make_rw_f16((size_t)BcMax * np16 * 24);
+        next.d_m16t2 = make_rw_f16((size_t)BcMax * np16 * 48);
+        next.d_mu8 = make_rw_f16((size_t)BcMax * np8 * 24);
+        next.d_hccat = make_rw_f16((size_t)BcMax * np2 * 96);
+        next.d_e2u = make_rw_f16((size_t)BcMax * np2 * 32);
+        next.d_e2r = make_rw_f16((size_t)BcMax * np2 * 32);
+        next.d_up2p = make_rw_f16((size_t)BcMax * np4 * 32);
+        next.d_u2 = make_rw_f16((size_t)BcMax * np2 * 32);
+        next.d_d2 = make_rw_f16((size_t)BcMax * np2 * 32);
+        next.d_up1p = make_rw_f16((size_t)BcMax * np2 * 16);
+        next.d_u1 = make_rw_f16((size_t)BcMax * np1 * 16);
+        next.d_log = make_rw_f32((size_t)BcMax * np1);
 
         const int nchunks = (N + BcMax - 1) / BcMax;
         if (cache_e1) {
-            ws.e1_cache.resize(nchunks);
+            next.e1_cache.resize(nchunks);
             for (int ci = 0; ci < nchunks; ++ci) {
                 int bc = std::min(BcMax, N - ci * BcMax);
-                ws.e1_cache[ci] = make_rw_f16((size_t)bc * np1 * 16);
+                next.e1_cache[ci] = make_rw_f16((size_t)bc * np1 * 16);
             }
         }
         if (cache_e2_f4) {
-            ws.e2_cache.resize(nchunks); ws.f4_cache.resize(nchunks);
+            next.e2_cache.resize(nchunks); next.f4_cache.resize(nchunks);
             for (int ci = 0; ci < nchunks; ++ci) {
                 int bc = std::min(BcMax, N - ci * BcMax);
-                ws.e2_cache[ci] = make_rw_f16((size_t)bc * np2 * 32);
-                ws.f4_cache[ci] = make_rw_f16((size_t)bc * np4 * 48);
+                next.e2_cache[ci] = make_rw_f16((size_t)bc * np2 * 32);
+                next.f4_cache[ci] = make_rw_f16((size_t)bc * np4 * 48);
             }
         } else {
-            ws.d_e2_cur = make_rw_f16((size_t)BcMax * np2 * 32);
-            ws.d_f4_cur = make_rw_f16((size_t)BcMax * np4 * 48);
+            next.d_e2_cur = make_rw_f16((size_t)BcMax * np2 * 32);
+            next.d_f4_cur = make_rw_f16((size_t)BcMax * np4 * 48);
         }
+        ws = std::move(next);
     }
 
     void run_logits(const float* input_nhw, int N, int H, int Ww, float* logits_nhw) {

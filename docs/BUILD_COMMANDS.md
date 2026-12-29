@@ -76,7 +76,7 @@ The release builds macOS on both `macos-latest` (Apple Silicon) and
 `macos-15-intel`, exporting `MACOSX_DEPLOYMENT_TARGET=14.0` to match the
 bundled PyQt6 wheels. On Intel, `requirements.txt` pins `rawpy==0.25.1`
 because later releases publish Apple Silicon wheels only, and
-`opencv-python<5.1` because newer OpenCV wheels require macOS 15.
+`opencv-python-headless<4.13` because 4.13–5.0 Intel macOS wheels omit FFmpeg videoio (4.12.x supports macOS 13+ with full codecs).
 
 ## Linux desktop package
 
@@ -180,7 +180,7 @@ Ubuntu mirror with the Ubuntu archive signing key for the required packages.
 
 The CPU depth kernel runs the native C++ extension or plain NumPy. Keep
 `--additional-hooks-dir hooks` for the remaining collection hooks. The packaged
-smoke command executes OpenFocus B as well as the three neural checkpoints.
+smoke command executes OpenFocus B as well as the four neural checkpoints.
 
 TIFF LZW decoding requires `imagecodecs>=2024.9.22` alongside `tifffile`.
 The imagecodecs hook collects the LZW and shared codec extensions, their native

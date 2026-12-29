@@ -358,6 +358,10 @@ OF_API of_status_t of_tiff_source_pages(
             return OF_STATUS_INVALID_ARG;
         }
         for (size_t i = 0; i < pages.size(); ++i) {
+            if (pages[i] > static_cast<uint32_t>(std::numeric_limits<int32_t>::max())) {
+                set_last_error("of_tiff_source_pages: page index exceeds int32 range");
+                return OF_STATUS_UNSUPPORTED;
+            }
             out_pages[i] = static_cast<int32_t>(pages[i]);
         }
         return OF_STATUS_OK;

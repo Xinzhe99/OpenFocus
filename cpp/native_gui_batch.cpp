@@ -125,10 +125,15 @@ QString batch_default_output_path(
     const QString dir = outputDir.isEmpty() ? first.absolutePath() : QDir(outputDir).absolutePath();
     const QString ext = output_format_suffix(format);
     const QDir host(dir);
+#ifdef Q_OS_WIN
+    const Qt::CaseSensitivity pathCase = Qt::CaseInsensitive;
+#else
+    const Qt::CaseSensitivity pathCase = Qt::CaseSensitive;
+#endif
     auto taken = [&](const QString& path) {
         if (QFileInfo::exists(path)) return true;
         for (const BatchJob& job : pending) {
-            if (job.outputPath == path) return true;
+            if (job.outputPath.compare(path, pathCase) == 0) return true;
         }
         return false;
     };
@@ -477,7 +482,7 @@ BatchJobState runBatchJob(
     }
     const QByteArray utf8Path = absolute.toUtf8();
     if (!annotation_active(annotation) && !scalebar_active(job.scalebar)
-            && !brush_active(job.brush) && !labels_active(job.labels)
+            && !brush_active(job.brush) && !labels_active(resolvedLabels)
             && (job.format == 0 || job.format == 1)) {
         const of_status_t rc = job.format == 1
             ? (cropped

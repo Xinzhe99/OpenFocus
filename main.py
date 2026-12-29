@@ -180,6 +180,7 @@ from ui._main_hooks import (
     ask_choice_box as _ask_choice_box,  # noqa: F401
     log_suppressed as _log_suppressed,
     open_modal_dialog as _open_modal_dialog,  # noqa: F401
+    peek_lazy_attr as _peek_lazy_attr,
     push_undo_entry as _push_undo_entry,
     raise_and_focus as _raise_and_focus,  # noqa: F401
     reject_if_rgba as _reject_if_rgba,  # noqa: F401
@@ -402,12 +403,6 @@ def update_manager_for(window) -> 'UpdateManager':
         manager = _resolve_lazy('UpdateManager')(window)
         window.update_manager = manager
     return manager
-
-
-def _peek_lazy_attr(window, attr: str, private_attr: str):
-    if getattr(type(window), attr, None) is getattr(OpenFocus, attr, None):
-        return window.__dict__.get(private_attr)
-    return getattr(window, attr, getattr(window, private_attr, None))
 
 
 def _lazy_fn(module_name: str, attr: str):
@@ -1672,6 +1667,8 @@ class OpenFocus(
                 self.restore_roi_selection(selection)
         if (manager := _peek_lazy_attr(self, 'render_manager', '_render_manager_instance')) is not None and getattr(self, 'btn_render', None) is not None:
             manager.refresh_action_labels()
+        else:
+            refresh_idle_render_gate(self)
         if callable(refresh_badge := getattr(getattr(self, 'source_manager', None), 'refresh_exposure_reference_badge', None)):
             refresh_badge()
         if callable(invalidate := getattr(self, '_invalidate_aligned_preview', None)):

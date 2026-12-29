@@ -6,6 +6,7 @@
 #include <nanobind/stl/vector.h>
 
 #include <cstdint>
+#include <limits>
 #include <stdexcept>
 #include <string>
 #include <vector>
@@ -57,6 +58,11 @@ int64_t check_row_packed_layout(
     const int64_t row_stride = (h > 1) ? static_cast<int64_t>(arr.stride(0)) : (w * c);
     if (row_stride < w * c) {
         throw std::invalid_argument(std::string(name) + " has unsupported negative or overlapping row stride");
+    }
+    if (h < 0 || w < 0
+        || h > std::numeric_limits<int32_t>::max()
+        || w > std::numeric_limits<int32_t>::max()) {
+        throw std::invalid_argument(std::string(name) + " dimensions exceed int32 range");
     }
     *out_h = static_cast<int32_t>(h);
     *out_w = static_cast<int32_t>(w);

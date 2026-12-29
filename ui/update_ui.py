@@ -292,7 +292,7 @@ class UpdateUIMixin:
 
         if (loader := getattr(self, "_standalone_retouch_load_dialog", None)) is not None:
             cancel(loader.reject)
-        if (render := getattr(self, "render_manager", None)) is not None:
+        if (render := peek_lazy_attr(self, "render_manager", "_render_manager_instance")) is not None:
             cancel(render.cancel_pending_start)
             if (cw := getattr(render, "context_worker", None)) is not None:
                 cancel(cw.cancel)
@@ -304,9 +304,9 @@ class UpdateUIMixin:
             for worker in (getattr(source, "_review_worker", None), *tuple(getattr(source, "_retiring_review_workers", ()))):
                 if worker is not None and worker.isRunning():
                     cancel(worker.cancel)
-        if (exports := getattr(self, "export_manager", None)) is not None:
+        if (exports := peek_lazy_attr(self, "export_manager", "_export_manager_instance")) is not None:
             cancel(exports.cancel_active_exports)
-        output = getattr(self, "output_manager", None)
+        output = peek_lazy_attr(self, "output_manager", "_output_manager_instance")
         if (dng := getattr(output, "linear_dng_worker", None)) is not None and dng.isRunning():
             cancel(dng.cancel)
             if (progress := getattr(output, "linear_dng_progress", None)) is not None:

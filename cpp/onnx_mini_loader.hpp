@@ -2,6 +2,7 @@
 
 #include <cstdint>
 #include <cstring>
+#include <filesystem>
 #include <fstream>
 #include <stdexcept>
 #include <string>
@@ -41,17 +42,17 @@ inline void skip_field(const uint8_t* buf, size_t len, size_t& pos, uint32_t wir
             (void)read_varint(buf, len, pos);
             break;
         case 1:
-            if (pos + 8 > len) throw std::runtime_error("onnx_mini: truncated 64-bit field");
+            if (len - pos < 8) throw std::runtime_error("onnx_mini: truncated 64-bit field");
             pos += 8;
             break;
         case 2: {
             uint64_t n = read_varint(buf, len, pos);
-            if (pos + n > len) throw std::runtime_error("onnx_mini: truncated length-delimited field");
+            if (n > len - pos) throw std::runtime_error("onnx_mini: truncated length-delimited field");
             pos += static_cast<size_t>(n);
             break;
         }
         case 5:
-            if (pos + 4 > len) throw std::runtime_error("onnx_mini: truncated 32-bit field");
+            if (len - pos < 4) throw std::runtime_error("onnx_mini: truncated 32-bit field");
             pos += 4;
             break;
         default:
@@ -75,8 +76,8 @@ inline TensorF32 parse_tensor_proto(const uint8_t* buf, size_t len, int32_t& out
             t.dims.push_back(static_cast<int64_t>(read_varint(buf, len, pos)));
         } else if (field_num == 1 && wire_type == 2) {
             uint64_t n = read_varint(buf, len, pos);
+            if (n > len - pos) throw std::runtime_error("onnx_mini: truncated packed dims");
             size_t end = pos + static_cast<size_t>(n);
-            if (end > len) throw std::runtime_error("onnx_mini: truncated packed dims");
             while (pos < end) {
                 t.dims.push_back(static_cast<int64_t>(read_varint(buf, len, pos)));
             }
@@ -84,26 +85,26 @@ inline TensorF32 parse_tensor_proto(const uint8_t* buf, size_t len, int32_t& out
             out_data_type = static_cast<int32_t>(read_varint(buf, len, pos));
         } else if (field_num == 4 && wire_type == 2) {
             uint64_t n = read_varint(buf, len, pos);
-            if (pos + n > len || (n % 4) != 0) throw std::runtime_error("onnx_mini: bad float_data");
+            if (n > len - pos || (n % 4) != 0) throw std::runtime_error("onnx_mini: bad float_data");
             size_t count = static_cast<size_t>(n) / 4;
             size_t old_size = t.data.size();
             t.data.resize(old_size + count);
             std::memcpy(t.data.data() + old_size, buf + pos, static_cast<size_t>(n));
             pos += static_cast<size_t>(n);
         } else if (field_num == 4 && wire_type == 5) {
-            if (pos + 4 > len) throw std::runtime_error("onnx_mini: truncated float");
+            if (len - pos < 4) throw std::runtime_error("onnx_mini: truncated float");
             float v = 0.0f;
             std::memcpy(&v, buf + pos, 4);
             t.data.push_back(v);
             pos += 4;
         } else if (field_num == 8 && wire_type == 2) {
             uint64_t n = read_varint(buf, len, pos);
-            if (pos + n > len) throw std::runtime_error("onnx_mini: truncated name");
+            if (n > len - pos) throw std::runtime_error("onnx_mini: truncated name");
             t.name.assign(reinterpret_cast<const char*>(buf + pos), static_cast<size_t>(n));
             pos += static_cast<size_t>(n);
         } else if (field_num == 9 && wire_type == 2) {
             uint64_t n = read_varint(buf, len, pos);
-            if (pos + n > len) throw std::runtime_error("onnx_mini: truncated raw_data");
+            if (n > len - pos) throw std::runtime_error("onnx_mini: truncated raw_data");
             raw_ptr = buf + pos;
             raw_len = static_cast<size_t>(n);
             pos += static_cast<size_t>(n);
@@ -121,7 +122,7 @@ inline TensorF32 parse_tensor_proto(const uint8_t* buf, size_t len, int32_t& out
 }
 
 inline std::vector<uint8_t> read_file_bytes(const std::string& path) {
-    std::ifstream f(path, std::ios::binary | std::ios::ate);
+    std::ifstream f(std::filesystem::u8path(path), std::ios::binary | std::ios::ate);
     if (!f) {
         throw std::runtime_error("onnx_mini: cannot open file: " + path);
     }
@@ -147,7 +148,7 @@ inline void locate_graph(const std::vector<uint8_t>& bytes, const uint8_t*& grap
         uint32_t wire_type = static_cast<uint32_t>(tag & 7);
         if (field_num == 7 && wire_type == 2) {
             uint64_t n = read_varint(bytes.data(), bytes.size(), pos);
-            if (pos + n > bytes.size()) throw std::runtime_error("onnx_mini: truncated graph");
+            if (n > bytes.size() - pos) throw std::runtime_error("onnx_mini: truncated graph");
             graph_ptr = bytes.data() + pos;
             graph_len = static_cast<size_t>(n);
             return;
@@ -173,7 +174,7 @@ inline std::vector<TensorF32> load_onnx_f32_initializers_seq(const std::string& 
         uint32_t wire_type = static_cast<uint32_t>(tag & 7);
         if (field_num == 5 && wire_type == 2) {
             uint64_t n = detail::read_varint(graph_ptr, graph_len, gpos);
-            if (gpos + n > graph_len) throw std::runtime_error("onnx_mini: truncated initializer");
+            if (n > graph_len - gpos) throw std::runtime_error("onnx_mini: truncated initializer");
             int32_t dtype = 0;
             TensorF32 t = detail::parse_tensor_proto(graph_ptr + gpos, static_cast<size_t>(n), dtype);
             gpos += static_cast<size_t>(n);

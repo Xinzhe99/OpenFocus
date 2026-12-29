@@ -125,8 +125,7 @@ def normalize(value: str) -> str:
 
 def canonical(value: str) -> str:
     """Normalize English for comparison, ignoring trailing ellipsis/colon."""
-    normalized = normalize(value).rstrip(".: ").strip()
-    return normalized[3:].strip() if normalized.endswith("...") else normalized
+    return normalize(value).rstrip(".: ").strip()
 
 
 def native_add_strings() -> set[str]:

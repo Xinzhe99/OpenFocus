@@ -68,6 +68,8 @@ def decode_strip_runs(page, maxworkers, *, swap_rb: bool = False):
     except (KeyError, ImportError, NotImplementedError):
         return None
     rows, width, samples = int(page.imagelength), int(page.imagewidth), int(page.samplesperpixel)
+    if samples not in (1, 3, 4):
+        return None
     per_strip, strips = int(page.rowsperstrip), len(page.dataoffsets)
     if (workers := max(1, min(int(maxworkers or 1), strips, os.cpu_count() or 1))) < 2:
         return None

@@ -240,19 +240,27 @@ bool extract_hdrop_paths(IDataObject* dataObject, QStringList* paths, QString* e
     }
     QStringList result;
     QString localError;
-    const HDROP drop = static_cast<HDROP>(medium.hGlobal);
-    const UINT count = DragQueryFileW(drop, 0xffffffffu, nullptr, 0);
-    if (count > kMaxShellDropPaths) {
-        localError = QStringLiteral("Explorer supplied too many paths");
+    if (medium.tymed != TYMED_HGLOBAL || medium.hGlobal == nullptr) {
+        localError = QStringLiteral("Explorer did not provide filesystem paths");
     } else {
-        for (UINT index = 0; index < count; ++index) {
-            const UINT length = DragQueryFileW(drop, index, nullptr, 0);
-            std::vector<wchar_t> buffer(static_cast<size_t>(length) + 1, L'\0');
-            if (length == 0 || DragQueryFileW(drop, index, buffer.data(), length + 1) != length) {
-                localError = QStringLiteral("Could not read an Explorer selection");
-                break;
+        const HDROP drop = static_cast<HDROP>(medium.hGlobal);
+        const UINT count = DragQueryFileW(drop, 0xffffffffu, nullptr, 0);
+        if (count > kMaxShellDropPaths) {
+            localError = QStringLiteral("Explorer supplied too many paths");
+        } else {
+            for (UINT index = 0; index < count; ++index) {
+                const UINT length = DragQueryFileW(drop, index, nullptr, 0);
+                if (length == 0 || length >= 32768) {
+                    localError = QStringLiteral("Could not read an Explorer selection");
+                    break;
+                }
+                std::vector<wchar_t> buffer(static_cast<size_t>(length) + 1, L'\0');
+                if (DragQueryFileW(drop, index, buffer.data(), length + 1) != length) {
+                    localError = QStringLiteral("Could not read an Explorer selection");
+                    break;
+                }
+                result.append(QString::fromWCharArray(buffer.data(), static_cast<qsizetype>(length)));
             }
-            result.append(QString::fromWCharArray(buffer.data(), static_cast<qsizetype>(length)));
         }
     }
     ReleaseStgMedium(&medium);

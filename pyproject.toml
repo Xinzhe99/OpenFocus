@@ -46,7 +46,7 @@ dependencies = [
 dynamic = ["version"]
 
 # `pip install openfocus` installs the headless CLI with its scientific and
-# image format dependencies, including the runtime for experimental AI methods.
+# image format dependencies, including built-in native CPU inference for AI methods.
 
 [project.scripts]
 openfocus = "core.cli:main"

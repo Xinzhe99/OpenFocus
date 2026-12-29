@@ -232,7 +232,7 @@ void CanvasWidget::wheelEvent(QWheelEvent* event) {
 void CanvasWidget::mousePressEvent(QMouseEvent* event) {
     if (!m_session || m_frameCount <= 0 || event->button() != Qt::LeftButton) { event->ignore(); return; }
     if (m_brushMode) {
-        if (m_hasOutput && !m_sourcePreview && !m_wipeEnabled) {
+        if (m_hasOutput && !m_sourcePreview && !m_wipeEnabled && !m_outputCompare) {
             const QRectF target = outputTargetRect();
             if (target.width() > 0.0 && target.height() > 0.0 && target.contains(event->position())) {
                 emit brushDabPainted(normalizeOutputPoint(event->position(), target));
@@ -263,7 +263,7 @@ void CanvasWidget::mouseMoveEvent(QMouseEvent* event) {
     if (m_brushMode) {
         const QRectF target = outputTargetRect();
         m_brushHover = event->position();
-        m_brushHasHover = m_hasOutput && !m_sourcePreview && !m_wipeEnabled
+        m_brushHasHover = m_hasOutput && !m_sourcePreview && !m_wipeEnabled && !m_outputCompare
             && target.width() > 0.0 && target.height() > 0.0 && target.contains(m_brushHover);
         if (m_brushPainting && (event->buttons() & Qt::LeftButton) && m_brushHasHover) {
             const double spacing = std::max(3.0, m_brush.diameter
@@ -356,7 +356,10 @@ void CanvasWidget::dragEnterEvent(QDragEnterEvent* event) {
 void CanvasWidget::dropEvent(QDropEvent* event) {
     if (!event->mimeData() || !event->mimeData()->hasUrls()) { event->ignore(); return; }
     QStringList paths;
-    for (const QUrl& url : event->mimeData()->urls()) paths << url.toLocalFile();
+    for (const QUrl& url : event->mimeData()->urls()) {
+        const QString localPath = url.toLocalFile();
+        if (!localPath.isEmpty()) paths << localPath;
+    }
     if (paths.isEmpty()) { event->ignore(); return; }
     emit filesDropped(paths);
     event->accept();
@@ -401,6 +404,19 @@ QImage CanvasWidget::renderSourcePreviewSnapshot(int vw, int vh) {
     if (viewW <= 0 || viewH <= 0) return {};
     const double zoom = std::min(vw / static_cast<double>(viewW), vh / static_cast<double>(viewH));
     if (!(zoom > 0.0) || !std::isfinite(zoom)) return {};
+    struct ViewStateGuard {
+        double& zoom;
+        double& srcX;
+        double& srcY;
+        double savedZoom;
+        double savedSrcX;
+        double savedSrcY;
+        ~ViewStateGuard() {
+            zoom = savedZoom;
+            srcX = savedSrcX;
+            srcY = savedSrcY;
+        }
+    } viewGuard{m_zoom, m_srcX, m_srcY, m_zoom, m_srcX, m_srcY};
     m_zoom = std::clamp(zoom, 0.05, 64.0);
     m_srcX = (viewW - vw / m_zoom) / 2.0;
     m_srcY = (viewH - vh / m_zoom) / 2.0;
@@ -499,6 +515,19 @@ bool CanvasWidget::renderIntoImpl(int vw, int vh, bool forceSource, QByteArray* 
     const double zoom = std::min(vw / static_cast<double>(viewW),
                                  vh / static_cast<double>(viewH));
     if (!(zoom > 0.0) || !std::isfinite(zoom)) return false;
+    struct ViewStateGuard {
+        double& zoom;
+        double& srcX;
+        double& srcY;
+        double savedZoom;
+        double savedSrcX;
+        double savedSrcY;
+        ~ViewStateGuard() {
+            zoom = savedZoom;
+            srcX = savedSrcX;
+            srcY = savedSrcY;
+        }
+    } viewGuard{m_zoom, m_srcX, m_srcY, m_zoom, m_srcX, m_srcY};
     m_zoom = std::clamp(zoom, 0.05, 64.0);
     m_srcX = (viewW - vw / m_zoom) / 2.0;
     m_srcY = (viewH - vh / m_zoom) / 2.0;

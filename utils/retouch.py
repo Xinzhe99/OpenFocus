@@ -544,7 +544,8 @@ def apply_dab(
         dst_view = target[ty0:ty1, tx0:tx1]
         dc, sc = (1 if dst_view.ndim == 2 else dst_view.shape[2]), (1 if src.ndim == 2 else src.shape[2])
         if dc in (1, 3) and sc in (1, 3) and not (dc == 1 and sc == 3):
-            dab_fn(dst_view, src, np.ascontiguousarray(blend, dtype=np.float32), dc, sc, 1.0, 0); return tx0, ty0, tx1, ty1
+            if dab_fn(dst_view, src, np.ascontiguousarray(blend, dtype=np.float32), dc, sc, 1.0, 0) == 0:
+                return tx0, ty0, tx1, ty1
     cur = target[ty0:ty1, tx0:tx1].astype(np.float32)
     if cur.ndim == 2 and src.ndim == 3: src = cv2.cvtColor(src, cv2.COLOR_BGR2GRAY)
     src -= cur; src *= blend[..., None] if cur.ndim == 3 else blend; cur += src

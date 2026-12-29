@@ -115,6 +115,8 @@ public:
             delete m_batchRunner;
             m_batchRunner = nullptr;
         }
+        delete m_renderSettings;
+        m_renderSettings = nullptr;
     }
 
     bool openPaths(const QStringList& paths, const QList<int>& requestedExcluded = QList<int>(), bool recordRecent = true, const QList<int>& explicitPages = QList<int>()) {

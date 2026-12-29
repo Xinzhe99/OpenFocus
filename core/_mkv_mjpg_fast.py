@@ -9,6 +9,7 @@ returns ``None`` so callers transparently fall back to ``cv2.VideoCapture``.
 from __future__ import annotations
 
 import io
+import math
 import os
 import struct
 from typing import BinaryIO, Optional
@@ -368,7 +369,10 @@ def _probe_mkv_header_fast(path: str) -> Optional[tuple[int, int, int]]:
         else:
             buf.seek(esize, os.SEEK_CUR)
         if video_track is not None and seg_duration > 0 and video_track[3] > 0:
-            est = int(round(seg_duration * ts_scale / video_track[3]))
+            raw = seg_duration * ts_scale / video_track[3]
+            if not math.isfinite(raw):
+                return None
+            est = int(round(raw))
             return (est, video_track[1], video_track[2]) if est > 0 else None
     return None
 
