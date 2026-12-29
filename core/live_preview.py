@@ -68,7 +68,7 @@ def _resolve_fast_live_preview_engine(method: str) -> str | None:
 
 _LP_KERNEL_NAMES = ('update_max', 'merge_max', 'argmax_u8_chunk',
                     'gather_indexed_band', 'gather_continuous_band',
-                    'gather_normalized_detail_band')
+                    'gather_normalized_detail_band', 'detail_top2_u16')
 _NATIVE_KERNEL_NAMES = tuple(f'of_lp_{name}' for name in _LP_KERNEL_NAMES)
 _NATIVE_LOCK = threading.Lock()
 _NATIVE_STATE = 0  # 0 untried, 1 available, 2 unavailable
@@ -90,7 +90,7 @@ def _ensure_native() -> bool:
 
 
 def _bind_native_kernels(mod) -> bool:
-    """Bind the six native ``of_lp_*`` preview kernels when all six exist."""
+    """Bind the seven native ``of_lp_*`` preview kernels when all seven exist."""
     fns = [getattr(mod, n, None) for n in _NATIVE_KERNEL_NAMES]
     if not all(fns):
         return False
@@ -1247,29 +1247,35 @@ class LivePreviewSession:
             return cached
         d_sub = detail_half[start : end + 1]
         m, hh, hw = d_sub.shape
-
-        def _eval_det_chunk(rng: tuple[int, int]) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
-            det_best, det_second = np.zeros((hh, hw), dtype=np.uint16), np.zeros((hh, hw), dtype=np.uint16)
-            det_winner = np.zeros((hh, hw), dtype=np.int16)
-            mask1, mask2 = np.empty((hh, hw), dtype=np.uint8), np.empty((hh, hw), dtype=np.uint8)
-            m1_b, m2_b = mask1.view(bool), mask2.view(bool)
-            for local_i in range(rng[0], rng[1]):
-                _check_cancel(cancel_check)
-                det = d_sub[local_i]
-                cv2.compare(det, det_best, cv2.CMP_GT, dst=mask1)
-                cv2.compare(det, det_second, cv2.CMP_GT, dst=mask2)
-                np.copyto(det_second, det, where=m2_b & ~m1_b)
-                np.copyto(det_second, det_best, where=m1_b)
-                np.copyto(det_best, det, where=m1_b)
-                np.copyto(det_winner, local_i, where=m1_b)
-            return det_best, det_second, det_winner
-        chunks = list(self._pool_map(_eval_det_chunk, chunk_ranges(m, self._compute_workers)))
-        _check_cancel(cancel_check)
-        det_best, det_second, det_winner = chunks[0]
-        for db, ds, dw in chunks[1:]:
-            take_d1 = db > det_best
-            det_second = np.where(take_d1, np.maximum(det_best, ds), np.maximum(det_second, db))
-            det_best, det_winner = np.where(take_d1, db, det_best), np.where(take_d1, dw, det_winner)
+        if _ensure_native() and d_sub.dtype == np.uint16 and d_sub.dtype.isnative:
+            det_best, det_second = np.empty((hh, hw), dtype=np.uint16), np.empty((hh, hw), dtype=np.uint16)
+            det_winner = np.empty((hh, hw), dtype=np.int16)
+            _check_cancel(cancel_check)
+            _LP_KERNELS['detail_top2_u16'](d_sub, det_best, det_second, det_winner, self._compute_workers)
+            _check_cancel(cancel_check)
+        else:
+            def _eval_det_chunk(rng: tuple[int, int]) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+                det_best, det_second = np.zeros((hh, hw), dtype=np.uint16), np.zeros((hh, hw), dtype=np.uint16)
+                det_winner = np.zeros((hh, hw), dtype=np.int16)
+                mask1, mask2 = np.empty((hh, hw), dtype=np.uint8), np.empty((hh, hw), dtype=np.uint8)
+                m1_b, m2_b = mask1.view(bool), mask2.view(bool)
+                for local_i in range(rng[0], rng[1]):
+                    _check_cancel(cancel_check)
+                    det = d_sub[local_i]
+                    cv2.compare(det, det_best, cv2.CMP_GT, dst=mask1)
+                    cv2.compare(det, det_second, cv2.CMP_GT, dst=mask2)
+                    np.copyto(det_second, det, where=m2_b & ~m1_b)
+                    np.copyto(det_second, det_best, where=m1_b)
+                    np.copyto(det_best, det, where=m1_b)
+                    np.copyto(det_winner, local_i, where=m1_b)
+                return det_best, det_second, det_winner
+            chunks = list(self._pool_map(_eval_det_chunk, chunk_ranges(m, self._compute_workers)))
+            _check_cancel(cancel_check)
+            det_best, det_second, det_winner = chunks[0]
+            for db, ds, dw in chunks[1:]:
+                take_d1 = db > det_best
+                det_second = np.where(take_d1, np.maximum(det_best, ds), np.maximum(det_second, db))
+                det_best, det_winner = np.where(take_d1, db, det_best), np.where(take_d1, dw, det_winner)
         return lru_put(self._b_detail_top2_cache, key, (det_best.astype(np.float32), det_second.astype(np.float32), det_winner.astype(np.float32)), 3)
 
     def _b_compute_activity(self, g_sub: np.ndarray, radius: int, cancel_check: Callable[[], bool] | None,

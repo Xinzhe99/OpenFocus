@@ -1,6 +1,10 @@
 """Native/fallback parity and native-absent coverage for the live preview kernels."""
 from __future__ import annotations
 
+from collections import OrderedDict
+from concurrent.futures import ThreadPoolExecutor
+import threading
+
 import numpy as np
 import pytest
 
@@ -108,6 +112,92 @@ def test_gather_normalized_detail_native_matches_fallback(monkeypatch):
     _native_mode(monkeypatch, False)
     fallback = lp._gather_normalized_detail_parallel(fine, coarse, winner, (th, tw))
     np.testing.assert_array_equal(native, fallback)
+
+
+def _detail_top2_reference(d_sub: np.ndarray) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    m, h, w = d_sub.shape
+    best = np.zeros((h, w), dtype=np.uint16)
+    second = np.zeros((h, w), dtype=np.uint16)
+    winner = np.zeros((h, w), dtype=np.int16)
+    for local_i in range(m):
+        det = d_sub[local_i]
+        take_best = det > best
+        second = np.where(take_best, best, np.where(det > second, det, second))
+        winner = np.where(take_best, np.int16(local_i), winner)
+        best = np.where(take_best, det, best)
+    return best, second, winner
+
+
+def _run_b_detail_top2(monkeypatch, enabled: bool, detail_half: np.ndarray,
+                       start: int = 0, end: int | None = None):
+    if end is None:
+        end = detail_half.shape[0] - 1
+    _native_mode(monkeypatch, enabled)
+    workers = 4
+    session = object.__new__(lp.LivePreviewSession)
+    session._lock = threading.RLock()
+    session._closed = False
+    session._compute_workers = workers
+    session._b_detail_top2_cache = OrderedDict()
+    with ThreadPoolExecutor(max_workers=workers) as pool:
+        session._pool = pool
+        return session._b_detail_top2(start, end, detail_half, cancel_check=None)
+
+
+def _detail_top2_cases() -> dict[str, np.ndarray]:
+    rng = _rng(23)
+    h, w = 9, 13
+    ramp = np.arange(h * w, dtype=np.uint16).reshape(h, w)
+    ties = np.zeros((6, h, w), dtype=np.uint16)
+    ties[0], ties[1], ties[2], ties[3], ties[4], ties[5] = 10, 10, 4, 10, 4, 7
+    ties[:, :2, :3] = 0
+    ties[2:, 3, :] = 3
+    ascending = np.stack([(i * 1000 + (ramp % 97) + 5).astype(np.uint16) for i in range(5)])
+    descending = np.ascontiguousarray(ascending[::-1])
+    single = (((ramp.astype(np.int32) * 37 + 11) % 65536).astype(np.uint16))[None]
+    random_base = rng.integers(0, 65536, (9, h, w), dtype=np.uint16)
+    storage = np.empty((random_base.shape[0] * 2, h, w), dtype=np.uint16)
+    storage[::2] = random_base
+    storage[1::2] = 65000
+    strided = storage[::2]
+    assert not strided.flags.c_contiguous
+    return {
+        "single_zero": np.zeros((1, h, w), dtype=np.uint16),
+        "single_frame": single,
+        "ties": ties,
+        "ascending": ascending,
+        "descending": descending,
+        "multi_random": rng.integers(0, 65536, (7, 70, 67), dtype=np.uint16),
+        "strided_axis0": strided,
+    }
+
+
+@pytest.mark.parametrize("case_name", [
+    "single_zero", "single_frame", "ties", "ascending", "descending", "multi_random", "strided_axis0",
+])
+def test_detail_top2_native_matches_python_reference(monkeypatch, case_name):
+    d_sub = _detail_top2_cases()[case_name]
+    native = _run_b_detail_top2(monkeypatch, True, d_sub)
+    fallback = _run_b_detail_top2(monkeypatch, False, d_sub)
+    expected = _detail_top2_reference(d_sub)
+    for got in (native, fallback):
+        assert got[0].dtype == got[1].dtype == got[2].dtype == np.float32
+        np.testing.assert_array_equal(got[0], expected[0].astype(np.float32))
+        np.testing.assert_array_equal(got[1], expected[1].astype(np.float32))
+        np.testing.assert_array_equal(got[2], expected[2].astype(np.float32))
+
+
+def test_detail_top2_subrange_matches_reference(monkeypatch):
+    rng = _rng(29)
+    detail = rng.integers(0, 65536, (12, 8, 10), dtype=np.uint16)
+    detail[5] = detail[4]  # tie across the subrange end boundary
+    native = _run_b_detail_top2(monkeypatch, True, detail, 3, 9)
+    fallback = _run_b_detail_top2(monkeypatch, False, detail, 3, 9)
+    expected = _detail_top2_reference(detail[3:10])
+    for got in (native, fallback):
+        for actual, ref in zip(got, expected):
+            np.testing.assert_array_equal(actual, ref.astype(np.float32))
+    assert np.all((native[2] >= 0) & (native[2] <= 6))  # local index, not absolute frame index
 
 
 def test_live_preview_helpers_keep_native_absent_fallback(monkeypatch):
