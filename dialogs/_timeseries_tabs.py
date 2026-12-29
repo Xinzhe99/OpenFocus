@@ -6,7 +6,7 @@ from typing import Optional
 from PyQt6.QtCore import Qt
 from PyQt6.QtWidgets import (
     QCheckBox, QComboBox, QDoubleSpinBox, QFormLayout, QFrame, QLabel, QLineEdit,
-    QProgressBar, QScrollArea, QSlider, QSpinBox, QSplitter, QTabWidget, QToolButton,
+    QProgressBar, QScrollArea, QSizePolicy, QSlider, QSpinBox, QSplitter, QTabWidget, QToolButton,
     QWidget,
 )
 
@@ -71,7 +71,7 @@ class _TimeseriesTabsMixin:
         self.canvas = _ComparisonCanvas(preview_pane)
         preview_lay.addWidget(self.canvas, 1)
 
-        # Playback + Timepoint bar
+        # Playback + Timepoint scrubber bar
         tp_card, tp_lay = make_card("tsControlCard", margins=(10, 8, 10, 8), spacing=6)
         tp_row = make_hbox(margins=0, spacing=6)
         self.prev_tp_btn = make_button("‹", lambda: self._step_timepoint(-1), object_name="secondaryButton", tooltip=trans.t("ts_prev_tp_hint"), auto_default=False, parent=tp_card)
@@ -79,10 +79,20 @@ class _TimeseriesTabsMixin:
         self.next_tp_btn = make_button("›", lambda: self._step_timepoint(1), object_name="secondaryButton", tooltip=trans.t("ts_next_tp_hint"), auto_default=False, parent=tp_card)
         self.tp_slider = QSlider(Qt.Orientation.Horizontal, tp_card)
         self.tp_slider.setRange(1, 1)
+        self.tp_slider.setMinimumWidth(180)
         self.tp_spin = QSpinBox(tp_card)
         self.tp_spin.setRange(1, 1)
+        for w in (self.prev_tp_btn, self.play_btn, self.next_tp_btn):
+            w.setFixedWidth(32)
+            tp_row.addWidget(w)
+        tp_row.addWidget(self.tp_slider, 1)
+        tp_row.addWidget(self.tp_spin)
+
+        # Current timepoint readout + zoom + snapshot bar
+        meta_row = make_hbox(margins=0, spacing=6)
         self.tp_info_label = QLabel("", tp_card)
         self.tp_info_label.setObjectName("mutedLabel")
+        self.tp_info_label.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
         fit_label = trans.t("retouch_fit_short").replace(" (F)", "").replace("（F）", "")
         self.zoom_out_btn = make_button("−", lambda: self.canvas.zoom_by(1.0 / 1.25), object_name="secondaryButton", auto_default=False, parent=tp_card)
         self.zoom_out_btn.setFixedWidth(28)
@@ -93,18 +103,13 @@ class _TimeseriesTabsMixin:
         self.zoom_readout_label = QLabel("", tp_card)
         self.zoom_readout_label.setObjectName("mutedLabel")
         self.save_frame_btn = make_button(trans.t("ts_save_frame_btn"), self._save_current_frame, object_name="secondaryButton", tooltip=trans.t("ts_save_frame_hint"), enabled=False, auto_default=False, parent=tp_card)
-        for w in (self.prev_tp_btn, self.play_btn, self.next_tp_btn):
-            w.setFixedWidth(32)
-            tp_row.addWidget(w)
-        tp_row.addWidget(self.tp_slider, 1)
-        tp_row.addWidget(self.tp_spin)
-        tp_row.addWidget(self.tp_info_label)
-        tp_row.addWidget(self.zoom_out_btn)
-        tp_row.addWidget(self.fit_btn)
-        tp_row.addWidget(self.zoom_btn)
-        tp_row.addWidget(self.zoom_in_btn)
-        tp_row.addWidget(self.zoom_readout_label)
-        tp_row.addWidget(self.save_frame_btn)
+        meta_row.addWidget(self.tp_info_label, 1)
+        meta_row.addWidget(self.zoom_out_btn)
+        meta_row.addWidget(self.fit_btn)
+        meta_row.addWidget(self.zoom_btn)
+        meta_row.addWidget(self.zoom_in_btn)
+        meta_row.addWidget(self.zoom_readout_label)
+        meta_row.addWidget(self.save_frame_btn)
 
         # Layer selection bar
         layer_row = make_hbox(margins=0, spacing=6)
@@ -112,6 +117,7 @@ class _TimeseriesTabsMixin:
         self.layer_mode_combo = self._make_combo(_LAYER_MODE_KEYS, tip="ts_layer_mode_hint")
         self.layer_slider = QSlider(Qt.Orientation.Horizontal, tp_card)
         self.layer_slider.setRange(1, 1)
+        self.layer_slider.setMinimumWidth(140)
         self.layer_index_spin = QSpinBox(tp_card)
         self.layer_index_spin.setRange(1, 9999)
         self.layer_index_spin.setToolTip(trans.t("ts_layer_index_hint"))
@@ -130,6 +136,7 @@ class _TimeseriesTabsMixin:
         layer_row.addWidget(self.layer_readout)
 
         tp_lay.addLayout(tp_row)
+        tp_lay.addLayout(meta_row)
         tp_lay.addLayout(layer_row)
         preview_lay.addWidget(tp_card)
         splitter.addWidget(preview_pane)
@@ -457,6 +464,7 @@ class _TimeseriesTabsMixin:
         self.canvas.wipeSplitChanged.connect(self._on_canvas_wipe_drag)
         self.canvas.zoomChanged.connect(self._on_canvas_zoom_changed)
 
+        self.tp_slider.sliderPressed.connect(self._stop_playback)
         self.tp_slider.valueChanged.connect(self._on_tp_slider_changed)
         self.tp_spin.valueChanged.connect(self._on_tp_spin_changed)
         self.layer_mode_combo.currentIndexChanged.connect(self._on_layer_mode_changed)
