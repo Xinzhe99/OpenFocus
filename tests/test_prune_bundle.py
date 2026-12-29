@@ -626,6 +626,37 @@ def test_symlink_aliases_to_pruned_libraries_removed(tmp_path):
     assert not link.is_symlink()
 
 
+def test_macos_symlink_to_emptied_translations_dir_removed(tmp_path):
+    """PyInstaller mirrors Contents/Frameworks dirs into Contents/Resources via symlinks."""
+    root = tmp_path / "OpenFocus.app"
+    fw_trans = root / "Contents" / "Frameworks" / "PyQt6" / "Qt6" / "translations"
+    res_qt = root / "Contents" / "Resources" / "PyQt6" / "Qt6"
+    _write(fw_trans / "qtbase_en.qm")
+    _write(fw_trans / "qtbase_zh_CN.qm")
+    _write(root / "Contents" / "MacOS" / "OpenFocus", "bin")
+    res_qt.mkdir(parents=True, exist_ok=True)
+    res_trans = res_qt / "translations"
+    try:
+        os.symlink("../../../Frameworks/PyQt6/Qt6/translations", res_trans, target_is_directory=True)
+    except (OSError, NotImplementedError):
+        pytest.skip("symlinks unavailable")
+
+    dry = prune(root, "macos", dry_run=True)
+    assert dry["qt-translations"][0] == 3  # 2 .qm files + 1 directory symlink
+    assert res_trans.is_symlink()
+
+    prune(root, "macos")
+    assert not fw_trans.exists()
+    assert not res_trans.is_symlink()
+    assert not res_trans.exists()
+    # Zero dangling symlinks anywhere in the pruned app bundle.
+    for dirpath, dirnames, filenames in os.walk(root, followlinks=False):
+        for name in (*dirnames, *filenames):
+            entry = Path(dirpath) / name
+            if entry.is_symlink():
+                assert entry.resolve(strict=True).is_relative_to(root.resolve())
+
+
 @pytest.mark.parametrize("platform", PLATFORMS)
 def test_dry_run_deletes_nothing(tmp_path, platform):
     root, _payload = _build_bundle(tmp_path, platform)

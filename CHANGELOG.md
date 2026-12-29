@@ -5,6 +5,15 @@ Format based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+### Added
+- **Focus-ordered stacks everywhere**: the desktop app, batch processing and the
+  watch folder now sort newly opened stacks from near to far when every file
+  records its focus position and the near end is known, as folder input on the
+  command line already did.
+  Saved projects and file selections keep their order; a restored folder is
+  sorted like a new one. The command line warns when explicitly listed files do
+  not follow the focus steps.
+
 ### Fixed
 - **Source Brush paints at the brightness of the merged picture** when the render
   matched the brightness of its photos. Painting the photo that the picture

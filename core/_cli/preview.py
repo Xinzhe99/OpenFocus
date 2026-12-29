@@ -10,7 +10,7 @@ from typing import Any, List, Optional, Tuple
 from constants import ALIGN_DEFAULT
 from core.algorithms import FUSION_DEFAULT, get_fusion
 from core._cli.args import _parameter_assignments
-from core._cli.inputs import _filter_companion_jpegs, _list_folder_images
+from core._cli.inputs import _filter_companion_jpegs, _list_folder_images, _warn_focus_order
 from core._cli.runtime import EXIT_ERROR, EXIT_OK, EXIT_USAGE, emit_json, emit_json_error, facade
 from core._cli.spec import JsonAwareArgumentParser
 
@@ -105,6 +105,7 @@ def _run_preview_command(argv: List[str]) -> int:
                 paths, _how = order_by_focus(paths)
         else:
             paths = _filter_companion_jpegs(raw_inputs) if args.prefer_raw else raw_inputs
+            _warn_focus_order(args, paths)
         if not paths:
             raise ValueError("No supported images found in input")
 

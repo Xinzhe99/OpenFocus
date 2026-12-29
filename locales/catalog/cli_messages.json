@@ -364,6 +364,20 @@
       "oczekiwano liczby całkowitej od 0 do {maximum}",
       "0 から {maximum} までの整数が必要です"
     ],
+    "focus_order_warning": [
+      "Warning: these files are not listed in focus order, which can leave blurry lines in the result. List them from near to far, or pass a folder that contains only this stack: {order}",
+      "警告：这些文件未按对焦顺序列出，结果中可能出现模糊的线条。请按由近到远的顺序列出，或传入仅包含此图像栈的文件夹：{order}",
+      "Advertencia: estos archivos no están en orden de enfoque, lo que puede dejar líneas borrosas en el resultado. Indíquelos de cerca a lejos o use una carpeta que contenga solo esta pila: {order}",
+      "Warnung: Diese Dateien sind nicht in Fokusreihenfolge angegeben, was unscharfe Linien im Ergebnis hinterlassen kann. Geben Sie sie von nah nach fern an oder übergeben Sie einen Ordner, der nur diesen Stapel enthält: {order}",
+      "Avertissement : ces fichiers ne sont pas dans l’ordre de mise au point, ce qui peut laisser des lignes floues dans le résultat. Indiquez-les du plus proche au plus lointain ou passez un dossier contenant uniquement cette pile : {order}",
+      "Предупреждение: файлы указаны не в порядке фокусировки, из-за чего в результате могут появиться размытые линии. Укажите их от ближнего к дальнему или передайте папку, содержащую только этот стек: {order}",
+      "경고: 파일이 초점 순서대로 나열되지 않아 결과에 흐릿한 선이 남을 수 있습니다. 가까운 곳에서 먼 곳 순으로 나열하거나 이 스택만 들어 있는 폴더를 지정하세요: {order}",
+      "Aviso: estes arquivos não estão em ordem de foco, o que pode deixar linhas borradas no resultado. Liste-os de perto para longe ou informe uma pasta que contenha apenas esta pilha: {order}",
+      "Avviso: questi file non sono in ordine di messa a fuoco e il risultato può contenere linee sfocate. Elencarli da vicino a lontano o indicare una cartella che contenga solo questo stack: {order}",
+      "Waarschuwing: deze bestanden staan niet op scherpstelvolgorde, waardoor wazige lijnen in het resultaat kunnen ontstaan. Geef ze op van dichtbij naar veraf of geef een map op die alleen deze stapel bevat: {order}",
+      "Ostrzeżenie: pliki nie są podane w kolejności ostrości, co może pozostawić rozmyte linie w wyniku. Podaj je od bliskich do dalekich albo wskaż folder zawierający tylko ten stos: {order}",
+      "警告: ファイルがフォーカス順に並んでいないため、結果にぼけた線が残ることがあります。近い順に指定するか、このスタックだけを含むフォルダーを指定してください: {order}"
+    ],
     "missing_input": [
       "Input not found: {path}",
       "找不到输入：{path}",
