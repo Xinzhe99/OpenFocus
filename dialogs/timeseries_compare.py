@@ -265,7 +265,7 @@ class TimeseriesCompareDialog(_TimeseriesTabsMixin, QDialog):
         self._apply_report_filter(preserve_selection=False)
         if self._report.pairs:
             self._request_preview()
-            if self._report.skipped_raw and self.isVisible():
+            if (self._report.skipped_raw or self._report.size_outliers) and self.isVisible():
                 self._confirm_mismatches()
         else:
             self.canvas.set_pixmap(None, status=trans.t("ts_status_no_matches"))
@@ -295,10 +295,23 @@ class TimeseriesCompareDialog(_TimeseriesTabsMixin, QDialog):
 
     def _confirm_mismatches(self) -> bool:
         rep = self._report
-        if not rep.skipped_raw:
+        if not rep.skipped_raw and not rep.size_outliers:
             return True
         sig = rep.signature()
         if self._confirmed_signature == sig:
+            return True
+        outlier_sample = ", ".join(
+            f"{p.fused.name} ({p.fused.width}\u00d7{p.fused.height})"
+            for p in rep.size_outliers[:5]
+        )
+        if len(rep.size_outliers) > 5:
+            outlier_sample += ", …"
+        if not rep.skipped_raw:
+            msg = trans.t("ts_outliers_notice_body").format(
+                count=len(rep.size_outliers), matched=len(rep.pairs), sample=outlier_sample,
+            )
+            QMessageBox.information(self, trans.t("ts_outliers_notice_title"), msg)
+            self._confirmed_signature = sig
             return True
         sample = ", ".join(r.name for r in rep.skipped_raw[:5])
         if len(rep.skipped_raw) > 5:
@@ -306,6 +319,10 @@ class TimeseriesCompareDialog(_TimeseriesTabsMixin, QDialog):
         msg = trans.t("ts_mismatch_confirm_body").format(
             skipped=len(rep.skipped_raw), matched=len(rep.pairs), sample=sample,
         )
+        if rep.size_outliers:
+            msg += "\n\n" + trans.t("ts_outliers_combined_note").format(
+                count=len(rep.size_outliers), sample=outlier_sample,
+            )
         ans = QMessageBox.question(
             self, trans.t("ts_mismatch_confirm_title"), msg,
             QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
