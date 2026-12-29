@@ -15,6 +15,23 @@ from fusion_methods._openfocus_gpu_base import (
 from utils.logging_setup import get_logger
 
 _log = get_logger(__name__)
+# OpenCV builds that contract multiply-add, such as its ARM wheels, round sampling
+# phases and float tap sums once instead of twice. FUSED_HOST repeats that, with
+# the first product fused onto the rounded second one, so taps 0 and 1 stay a pair.
+_ARITHMETIC = '''
+#define PAIR_int(p0, w0, p1, w1) ((p0) * (w0) + (p1) * (w1))
+#define MAC_int(sum, p, w) ((sum) + (p) * (w))
+#ifdef FUSED_HOST
+#define PHASE(p, q, r) fma((p), (double)dx, fma((p), (double)x0, (q) * y) + (r))
+#define PAIR_float(p0, w0, p1, w1) fma((p0), (w0), (p1) * (w1))
+#define MAC_float(sum, p, w) fma((p), (w), (sum))
+#else
+#define PHASE(p, q, r) ((((p) * x0 + (q) * y) + (r)) + (p) * dx)
+#define PAIR_float(p0, w0, p1, w1) ((p0) * (w0) + (p1) * (w1))
+#define MAC_float(sum, p, w) ((sum) + (p) * (w))
+#endif
+'''
+_FUSED_OPTIONS = ['-DFUSED_HOST=1']
 _BODY = Template('''
 __kernel void k_opencl_ingest_lanczos4_$tag(
         __global const $pixel *src, __global float *dst,
@@ -27,9 +44,9 @@ __kernel void k_opencl_ingest_lanczos4_$tag(
     // Match OpenCV's block-row origin so half-phase ties need no host repair.
     int dx = dst_h >= 16 ? (x & 63) : x % (1024 / dst_h);
     int x0 = x - dx;
-    double scale = 32.0 / (((g * x0 + h * y) + i) + g * dx);
-    double fx = (((a * x0 + b * y) + c) + a * dx) * scale;
-    double fy = (((d * x0 + e * y) + f) + d * dx) * scale;
+    double scale = 32.0 / PHASE(g, h, i);
+    double fx = PHASE(a, b, c) * scale;
+    double fy = PHASE(d, e, f) * scale;
     int qx = convert_int_rte(fx), qy = convert_int_rte(fy);
     int sx = (qx >> 5) - 3, sy = (qy >> 5) - 3;
     __global const $coeff *coeffs = weights + (((qy & 31) * 32 + (qx & 31)) * 64);
@@ -40,14 +57,16 @@ __kernel void k_opencl_ingest_lanczos4_$tag(
         size_t row_step = (size_t)src_w * 3;
         for (int j = 0; j < 8; ++j, row += row_step) {
             __global const $coeff *w = coeffs + j * 8;
-            $coeff w0 = w[0];
-            $acc r0 = row[0] * w0, r1 = row[1] * w0, r2 = row[2] * w0;
-            for (int k = 1; k < 8; ++k) {
+            $coeff w0 = w[0], w1 = w[1];
+            $acc r0 = PAIR_$acc(($acc)row[0], w0, ($acc)row[3], w1);
+            $acc r1 = PAIR_$acc(($acc)row[1], w0, ($acc)row[4], w1);
+            $acc r2 = PAIR_$acc(($acc)row[2], w0, ($acc)row[5], w1);
+            for (int k = 2; k < 8; ++k) {
                 $coeff wk = w[k];
                 __global const $pixel *p = row + k * 3;
-                r0 += p[0] * wk;
-                r1 += p[1] * wk;
-                r2 += p[2] * wk;
+                r0 = MAC_$acc(r0, ($acc)p[0], wk);
+                r1 = MAC_$acc(r1, ($acc)p[1], wk);
+                r2 = MAC_$acc(r2, ($acc)p[2], wk);
             }
             s0 += r0; s1 += r1; s2 += r2;
         }
@@ -64,8 +83,8 @@ __kernel void k_opencl_ingest_lanczos4_$tag(
             __global const $pixel *row = src + ((size_t)sy * src_w + sx) * channels + ch;
             for (int j = 0; j < 8; ++j, row += (size_t)src_w * channels) {
                 __global const $coeff *w = coeffs + j * 8;
-                $acc r = row[0] * w[0];
-                for (int k = 1; k < 8; ++k) r += row[k * channels] * w[k];
+                $acc r = PAIR_$acc(($acc)row[0], w[0], ($acc)row[channels], w[1]);
+                for (int k = 2; k < 8; ++k) r = MAC_$acc(r, ($acc)row[k * channels], w[k]);
                 sum += r;
             }
         } else {
@@ -78,7 +97,7 @@ __kernel void k_opencl_ingest_lanczos4_$tag(
                     int xx = sx + k;
                     if (border_replicate) { xx = clamp(xx, 0, src_w - 1); }
                     else if (xx < 0 || xx >= src_w) continue;
-                    sum += row[xx * channels] * coeffs[j * 8 + k];
+                    sum = MAC_$acc(sum, ($acc)row[xx * channels], coeffs[j * 8 + k]);
                 }
             }
         }
@@ -99,9 +118,9 @@ __kernel void k_opencl_ingest_lanczos4_gray_$tag(
     if (x >= dst_w || y >= dst_h) return;
     int dx = dst_h >= 16 ? (x & 63) : x % (1024 / dst_h);
     int x0 = x - dx;
-    double dscale = 32.0 / (((g * x0 + h * y) + i) + g * dx);
-    double fx = (((a * x0 + b * y) + c) + a * dx) * dscale;
-    double fy = (((d * x0 + e * y) + f) + d * dx) * dscale;
+    double dscale = 32.0 / PHASE(g, h, i);
+    double fx = PHASE(a, b, c) * dscale;
+    double fy = PHASE(d, e, f) * dscale;
     int qx = convert_int_rte(fx), qy = convert_int_rte(fy);
     int sx = (qx >> 5) - 3, sy = (qy >> 5) - 3;
     __global const $coeff *coeffs = weights + (((qy & 31) * 32 + (qx & 31)) * 64);
@@ -114,14 +133,16 @@ __kernel void k_opencl_ingest_lanczos4_gray_$tag(
             size_t row_step = (size_t)src_w * 3;
             for (int j = 0; j < 8; ++j, row += row_step) {
                 __global const $coeff *w = coeffs + j * 8;
-                $coeff w0 = w[0];
-                $acc r0 = row[0] * w0, r1 = row[1] * w0, r2 = row[2] * w0;
-                for (int k = 1; k < 8; ++k) {
+                $coeff w0 = w[0], w1 = w[1];
+                $acc r0 = PAIR_$acc(($acc)row[0], w0, ($acc)row[3], w1);
+                $acc r1 = PAIR_$acc(($acc)row[1], w0, ($acc)row[4], w1);
+                $acc r2 = PAIR_$acc(($acc)row[2], w0, ($acc)row[5], w1);
+                for (int k = 2; k < 8; ++k) {
                     $coeff wk = w[k];
                     __global const $pixel *p = row + k * 3;
-                    r0 += p[0] * wk;
-                    r1 += p[1] * wk;
-                    r2 += p[2] * wk;
+                    r0 = MAC_$acc(r0, ($acc)p[0], wk);
+                    r1 = MAC_$acc(r1, ($acc)p[1], wk);
+                    r2 = MAC_$acc(r2, ($acc)p[2], wk);
                 }
                 s0 += r0; s1 += r1; s2 += r2;
             }
@@ -137,7 +158,9 @@ __kernel void k_opencl_ingest_lanczos4_gray_$tag(
                     else if (xx < 0 || xx >= src_w) continue;
                     $coeff wk = coeffs[j * 8 + k];
                     __global const $pixel *p = row + (size_t)xx * 3;
-                    s0 += p[0] * wk; s1 += p[1] * wk; s2 += p[2] * wk;
+                    s0 = MAC_$acc(s0, ($acc)p[0], wk);
+                    s1 = MAC_$acc(s1, ($acc)p[1], wk);
+                    s2 = MAC_$acc(s2, ($acc)p[2], wk);
                 }
             }
         }
@@ -158,8 +181,8 @@ __kernel void k_opencl_ingest_lanczos4_gray_$tag(
             __global const $pixel *row = src + ((size_t)sy * src_w + sx) * channels + ch;
             for (int j = 0; j < 8; ++j, row += (size_t)src_w * channels) {
                 __global const $coeff *w = coeffs + j * 8;
-                $acc r = row[0] * w[0];
-                for (int k = 1; k < 8; ++k) r += row[k * channels] * w[k];
+                $acc r = PAIR_$acc(($acc)row[0], w[0], ($acc)row[channels], w[1]);
+                for (int k = 2; k < 8; ++k) r = MAC_$acc(r, ($acc)row[k * channels], w[k]);
                 sum += r;
             }
         } else {
@@ -172,7 +195,7 @@ __kernel void k_opencl_ingest_lanczos4_gray_$tag(
                     int xx = sx + k;
                     if (border_replicate) { xx = clamp(xx, 0, src_w - 1); }
                     else if (xx < 0 || xx >= src_w) continue;
-                    sum += row[xx * channels] * coeffs[j * 8 + k];
+                    sum = MAC_$acc(sum, ($acc)row[xx * channels], coeffs[j * 8 + k]);
                 }
             }
         }
@@ -294,9 +317,9 @@ __kernel void k_opencl_merge_lanczos4_${tag}_${dtag}(
     }
     int dx = dst_full_h >= 16 ? (x & 63) : x % (1024 / dst_full_h);
     int x0 = x - dx;
-    double dscale = 32.0 / (((g * x0 + h * y) + i) + g * dx);
-    double fx = (((a * x0 + b * y) + c) + a * dx) * dscale;
-    double fy = (((d * x0 + e * y) + f) + d * dx) * dscale;
+    double dscale = 32.0 / PHASE(g, h, i);
+    double fx = PHASE(a, b, c) * dscale;
+    double fy = PHASE(d, e, f) * dscale;
     int qx = convert_int_rte(fx), qy = convert_int_rte(fy);
     int sx = (qx >> 5) - 3, sy = (qy >> 5) - 3;
     __global const $coeff *coeffs = weights + (((qy & 31) * 32 + (qx & 31)) * 64);
@@ -309,14 +332,16 @@ __kernel void k_opencl_merge_lanczos4_${tag}_${dtag}(
             size_t row_step = (size_t)src_w * 3;
             for (int j = 0; j < 8; ++j, row += row_step) {
                 __global const $coeff *w = coeffs + j * 8;
-                $coeff w0 = w[0];
-                $acc r0 = row[0] * w0, r1 = row[1] * w0, r2 = row[2] * w0;
-                for (int k = 1; k < 8; ++k) {
+                $coeff w0 = w[0], w1 = w[1];
+                $acc r0 = PAIR_$acc(($acc)row[0], w0, ($acc)row[3], w1);
+                $acc r1 = PAIR_$acc(($acc)row[1], w0, ($acc)row[4], w1);
+                $acc r2 = PAIR_$acc(($acc)row[2], w0, ($acc)row[5], w1);
+                for (int k = 2; k < 8; ++k) {
                     $coeff wk = w[k];
                     __global const $pixel *p = row + k * 3;
-                    r0 += p[0] * wk;
-                    r1 += p[1] * wk;
-                    r2 += p[2] * wk;
+                    r0 = MAC_$acc(r0, ($acc)p[0], wk);
+                    r1 = MAC_$acc(r1, ($acc)p[1], wk);
+                    r2 = MAC_$acc(r2, ($acc)p[2], wk);
                 }
                 s0 += r0; s1 += r1; s2 += r2;
             }
@@ -334,7 +359,9 @@ __kernel void k_opencl_merge_lanczos4_${tag}_${dtag}(
                     else if (xx < 0 || xx >= src_w) continue;
                     $coeff wk = coeffs[j * 8 + k];
                     __global const $pixel *p = row + (size_t)xx * 3;
-                    s0 += p[0] * wk; s1 += p[1] * wk; s2 += p[2] * wk;
+                    s0 = MAC_$acc(s0, ($acc)p[0], wk);
+                    s1 = MAC_$acc(s1, ($acc)p[1], wk);
+                    s2 = MAC_$acc(s2, ($acc)p[2], wk);
                 }
             }
         }
@@ -363,8 +390,8 @@ __kernel void k_opencl_merge_lanczos4_${tag}_${dtag}(
             __global const $pixel *row = src + ((size_t)(sy - src_y_off) * src_w + sx) * channels + ch;
             for (int j = 0; j < 8; ++j, row += (size_t)src_w * channels) {
                 __global const $coeff *w = coeffs + j * 8;
-                $acc r = row[0] * w[0];
-                for (int k = 1; k < 8; ++k) r += row[k * channels] * w[k];
+                $acc r = PAIR_$acc(($acc)row[0], w[0], ($acc)row[channels], w[1]);
+                for (int k = 2; k < 8; ++k) r = MAC_$acc(r, ($acc)row[k * channels], w[k]);
                 sum += r;
             }
         } else {
@@ -379,7 +406,7 @@ __kernel void k_opencl_merge_lanczos4_${tag}_${dtag}(
                     int xx = sx + k;
                     if (border_replicate) { xx = clamp(xx, 0, src_w - 1); }
                     else if (xx < 0 || xx >= src_w) continue;
-                    sum += row[xx * channels] * coeffs[j * 8 + k];
+                    sum = MAC_$acc(sum, ($acc)row[xx * channels], coeffs[j * 8 + k]);
                 }
             }
         }
@@ -401,7 +428,7 @@ _U16_SUB = dict(tag='u16', pixel='ushort', coeff='float', acc='float', zero='0.0
                 rounded1='convert_ushort_rte(clamp(s1, 0.0f, 65535.0f))',
                 rounded2='convert_ushort_rte(clamp(s2, 0.0f, 65535.0f))')
 _SOURCE = (
-    '#pragma OPENCL EXTENSION cl_khr_fp64 : enable\n#pragma OPENCL FP_CONTRACT OFF\n'
+    '#pragma OPENCL EXTENSION cl_khr_fp64 : enable\n#pragma OPENCL FP_CONTRACT OFF\n' + _ARITHMETIC
     + _BODY.substitute(**_U8_SUB) + _BODY.substitute(**_U16_SUB)
     + _GRAY_BODY.substitute(**_U8_SUB) + _GRAY_BODY.substitute(**_U16_SUB)
     + _IDENTITY_GRAY_BODY.substitute(**_U8_SUB) + _IDENTITY_GRAY_BODY.substitute(**_U16_SUB)
@@ -425,12 +452,17 @@ def supports_exact_lanczos(device) -> bool:
         return False
 
 
+class _MismatchError(GpuError):
+    """The device ran the check, but its pixels differ from OpenCV's."""
+
+
 @dataclass
 class _Resources:
     context: object
     weights: tuple
     program: object = None
     verified: bool = False
+    mismatch: str = ''
     kernels: tuple = ()
     gray_kernels: tuple = ()
     identity_gray_kernels: tuple = ()
@@ -461,28 +493,66 @@ def lanczos_weight_buffers(cl, context, device) -> tuple:
         return _resources(cl, context, device).weights
 
 
+def _set_program(cl, entry, program):
+    def pairs(name, suffix=''):
+        return tuple(cl.Kernel(program, f'k_opencl_{name}_{tag}{suffix}') for tag in ('u8', 'u16'))
+
+    # Swap all kernels at once, so one entry never mixes two builds.
+    (entry.kernels, entry.gray_kernels, entry.identity_gray_kernels, entry.merge_kernels,
+     entry.identity_merge_kernels, entry.program) = (
+        pairs('ingest_lanczos4'), pairs('ingest_lanczos4_gray'), pairs('ingest_identity_gray'),
+        tuple(zip(pairs('merge_lanczos4', '_u16'), pairs('merge_lanczos4', '_i64'))),
+        tuple(zip(pairs('merge_identity', '_u16'), pairs('merge_identity', '_i64'))), program)
+
+
+def _has_fast_fma(cl, device) -> bool:
+    try:
+        fma = cl.device_fp_config.FMA
+        return bool(device.single_fp_config & fma and device.double_fp_config & fma)
+    except Exception:
+        _log.debug('OpenCL fma capability query failed', exc_info=True)
+        return False
+
+
+def _matching_program(cl, device, context, entry):
+    """Return the build that reproduces the installed OpenCV, or raise GpuError."""
+    queue = cl.CommandQueue(context, device=device)
+    program = entry.program or _build_cached_program(cl, device, context, _SOURCE)
+    try:
+        _self_check(cl, queue, program, *entry.weights)
+        return program
+    except _MismatchError as exc:
+        if not _has_fast_fma(cl, device):
+            raise
+        mismatch = exc
+    try:
+        program = _build_cached_program(cl, device, context, _SOURCE, options=_FUSED_OPTIONS)
+        _self_check(cl, queue, program, *entry.weights)
+    except _MismatchError:
+        raise
+    except Exception as exc:
+        _log.debug('OpenCL Lanczos4 build with fma failed', exc_info=True)
+        raise GpuError(str(mismatch)) from exc
+    return program
+
+
 def _program(cl, device, context, verify):
     entry = _resources(cl, context, device)
-    if entry.program is None:
-        if not supports_exact_lanczos(device):
-            raise GpuError('OpenCL Lanczos4 requires fp64 and round-to-nearest')
-        program = _build_cached_program(cl, device, context, _SOURCE)
-        entry.kernels = tuple(cl.Kernel(program, f'k_opencl_ingest_lanczos4_{tag}') for tag in ('u8', 'u16'))
-        entry.gray_kernels = tuple(cl.Kernel(program, f'k_opencl_ingest_lanczos4_gray_{tag}') for tag in ('u8', 'u16'))
-        entry.identity_gray_kernels = tuple(cl.Kernel(program, f'k_opencl_ingest_identity_gray_{tag}') for tag in ('u8', 'u16'))
-        entry.merge_kernels = tuple(
-            tuple(cl.Kernel(program, f'k_opencl_merge_lanczos4_{tag}_{dtag}') for dtag in ('u16', 'i64'))
-            for tag in ('u8', 'u16')
-        )
-        entry.identity_merge_kernels = tuple(
-            tuple(cl.Kernel(program, f'k_opencl_merge_identity_{tag}_{dtag}') for dtag in ('u16', 'i64'))
-            for tag in ('u8', 'u16')
-        )
-        entry.program = program
+    if entry.mismatch and verify:
+        raise GpuError(entry.mismatch)
+    if entry.program is None and not supports_exact_lanczos(device):
+        raise GpuError('OpenCL Lanczos4 requires fp64 and round-to-nearest')
     if verify and not entry.verified:
-        queue = cl.CommandQueue(context, device=device)
-        _self_check(cl, queue, entry.program, *entry.weights)
+        try:
+            program = _matching_program(cl, device, context, entry)
+        except _MismatchError as exc:  # a transient device error may be retried
+            entry.mismatch = str(exc)
+            raise
+        if program is not entry.program:
+            _set_program(cl, entry, program)
         entry.verified = True
+    elif entry.program is None:
+        _set_program(cl, entry, _build_cached_program(cl, device, context, _SOURCE))
     return entry
 
 
@@ -702,4 +772,4 @@ def _self_check(cl, queue, program, weights_u8, weights_u16):
                                                borderMode=cv_border)
                 diff = np.abs(actual - expected)
                 if not np.all(diff <= 1) or np.any(diff[~_rounding_edges(matrix, height, width)]):
-                    raise GpuError(f'OpenCL Lanczos4 {tag} self-check differed from OpenCV (max {diff.max()})')
+                    raise _MismatchError(f'OpenCL Lanczos4 {tag} self-check differed from OpenCV (max {diff.max()})')
