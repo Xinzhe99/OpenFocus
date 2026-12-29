@@ -600,7 +600,8 @@ e mesclar seus pixels.
 1. Abra o resultado na área de retoque e clique em **Fundo automático…**.
 2. Escolha o fundo:
    - **Automático** (recomendado) usa o fundo suave, salvo se a pilha registrou
-     focada grande parte do fundo. Nesse caso usa o nítido.
+     focada grande parte do fundo ou se o assunto continua no fundo além do
+     último quadro nítido. Nesse caso usa o nítido.
    - **Fundo suave** usa o quadro com o fundo mais desfocado.
    - **Fundo nítido** usa o quadro focado mais longe.
 3. Deixe **Limpar halos nas bordas** ligado para remover halos ao longo das

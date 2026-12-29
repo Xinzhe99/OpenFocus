@@ -1429,8 +1429,9 @@ Background replacement works best for isolated macro or microscope subjects agai
 
 1. Open the result in the retouch workspace and click **Auto background…**.
 2. Under **Background source**, choose a frame selection mode:
-   - **Automatic** (recommended) uses the soft background, unless the stack
-     recorded much of the background in focus. Then it uses the sharp one.
+   - **Automatic** (recommended) uses the soft background. It uses the sharp one
+     if the stack recorded much of the background in focus, or if the subject
+     continues into the background past the last sharp frame.
    - **Soft background** uses the frame where the background is blurriest.
    - **Sharp background** uses the frame focused farthest away.
 3. Under **Subject edges**, leave **Clean edge halos** on to remove halos along the subject's edges. It

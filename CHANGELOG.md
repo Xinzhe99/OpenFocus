@@ -89,6 +89,11 @@ Format based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   helpers remain exported through `utils.watermark` for lazy callers; rotating
   logs count encoded bytes; DNG LinearRaw gain maps honor crop origins,
   replicate monochrome gain across BGR, and map CMY/White CFA codes.
+- **Auto background keeps smooth subjects and blurry near foreground** as they
+  were stacked, instead of painting the background photo over them.
+- **Automatic in Auto background uses the far-focus frame when the subject
+  continues into the background** past the last sharp frame. The softest frame
+  ended such subjects in an abrupt step from sharp to blurry.
 
 ## [2.2.3] - 2026-12-24
 

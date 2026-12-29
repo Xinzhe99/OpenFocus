@@ -10,7 +10,7 @@ from typing import Callable, Optional, Sequence
 import cv2
 import numpy as np
 
-from core import frame_storage as _fs, resource_policy as _rp, source_frames as _sf
+from core import _background_smooth as _smooth, frame_storage as _fs, resource_policy as _rp, source_frames as _sf
 from core._background_composite import composite_background_image as _composite_background_image_impl
 from utils.logging_setup import get_logger
 
@@ -727,19 +727,19 @@ def near_foreground(sub_half, G, near_end, far_end, frame_medians=None, ratio=4.
     del e_near, e_far
     front = _morph(_morph(front, cv2.MORPH_OPEN, _ksize(7)), cv2.MORPH_CLOSE, _ksize(21)) & eligible
     front, keep, _ = _filter_components(front, min_area * front.size)
+    broad = _smooth.near_areas(sub_half, G[near_end] * np.float32(ref / max(float(medians[near_end]), 1e-6)), G[far_end], _px(32.0), valid) & eligible
     if not keep.any():
-        return np.zeros(sub_half.shape, bool)
+        return broad
     count, labels, stats, _ = cv2.connectedComponentsWithStats((eligible & ~front).astype(np.uint8), connectivity=4)
     cross = cv2.getStructuringElement(cv2.MORPH_CROSS, (3, 3))
     touching = np.zeros(count, bool)
     touching[labels[cv2.dilate(front.astype(np.uint8), cross) > 0]] = True
-    height, width = front.shape
-    x, y, w, h, area = stats.T
+    (height, width), (x, y, w, h, area) = front.shape, stats.T
     enclosed = (x > 0) & (y > 0) & (x + w < width) & (y + h < height)
     enclosed[labels[cv2.dilate((~eligible).astype(np.uint8), cross) > 0]] = False
     keep_gap = touching & (enclosed | (area < max_gap * front.size))
     keep_gap[0] = False
-    return front | keep_gap[labels]
+    return front | keep_gap[labels] | broad
 
 
 def protect_focused_objects(sub_half, G, k_bg, fused_half, ratio=6.0, factor=4.0, keep_share=0.25,
@@ -1210,14 +1210,14 @@ def _select_background_frame(G, sub_half, idx, away, near_end, known_far, N, pre
     protected = protect(k_bg)
     free = max(1.0 - float(sub_half.mean()), 1e-6)
     recorded_share = float(protected.mean() - sub_half.mean()) / free
-    if preset == "auto" and background_frame is None and recorded_share > AUTO_SHARP_SHARE and far_end != k_soft:
-        k_bg, used = far_end, "sharp"
-        protected = protect(k_bg)
+    if preset == "auto" and background_frame is None and far_end != k_soft and (recorded_share > AUTO_SHARP_SHARE or _smooth.outline_drop(
+            sub_half, idx, G[k_soft] * np.float32(frame_medians[far_end] / max(float(frame_medians[k_soft]), 1e-6)), G[far_end], far_end, N, _sigma(1.0)) > _smooth.MAX_DROP):
+        k_bg, used, protected = far_end, "sharp", protect(far_end)
     if keep_soft_parts:
         protected = protect_focused_objects(
             protected, G, k_bg, gray_fused * (frame_medians[k_bg] / gray_fused_median),
             frame_medians=frame_medians, cancelled=cancelled)
-    return protected, k_bg, used, far_end, recorded_share, free
+    return _smooth.smooth_subject(protected, G, idx, far_end, _sigma(6.0), min_island * sub_half.size, color_half, MAX_SUBJECT_DEFAULT, lambda: _check_cancel(cancelled)), k_bg, used, far_end, recorded_share, free
 
 
 def _replace_background(frames: Sequence[np.ndarray], fused: np.ndarray, *, preset: str = "auto", clean: bool = True,
@@ -1267,7 +1267,7 @@ def _replace_background(frames: Sequence[np.ndarray], fused: np.ndarray, *, pres
         _check_cancel(cancelled)
         stage_index, stage_name = stage_index + 1, msg
         _notify(advance, 0.)
-    margin, feather, halo_fill, min_island = _px(2.0), _px(6.0), _px(32.0), 2e-5
+    margin, feather, halo_fill, min_island, big = _px(2.0), _px(6.0), _px(32.0), 2e-5, 0.08 * float(np.hypot(H, W))
     step("preparing source frames")
     if disk_backed or decode:
         _sf.select_frame_scratch(frames, preferred_size=scratch_bytes + (sum(f.nbytes for f in frames) if clean and decode else 0), should_cancel=cancelled)
@@ -1358,18 +1358,18 @@ def _replace_background(frames: Sequence[np.ndarray], fused: np.ndarray, *, pres
     bgf, size_cap = _apply_match_gains(selected, gains), object_size_cap(sub_half, (H, W))
     del selected
     fill_width = blur(np.maximum(np.float32(halo_fill), np.minimum(1.25 * _resize_hw(rmap, (H, W), cv2.INTER_LINEAR), size_cap)).astype(np.float32), _sigma(48.0))
-    del rmap
     bgf, _ratio = match_noise(bgf, fz, dist)
+    offset = lambda image, mask: blur(lp_background(fz, mask, big) - lp_background(image, mask, big), big / 16)
+    real_offset = offset(bgf, (~sub) & (dist > 0.8 * fill_width))
     step("rebuilding the background beside the subject")
     bgf, est = fill_halo_zone(bgf, dist, sub, fill_width)
     alpha = np.minimum(alpha, _smoothstep(np.clip((dist - margin) / edge_width_map(fz, est, sub, dist, lo=feather), 0, 1).astype(np.float32)))
     step("matching the stack's shading")
-    big, bgm = 0.08 * float(np.hypot(H, W)), (~sub) & (dist > _px(2))
-    bgf = bgf + _resize_hw(blur(lp_background(fz, bgm, big) - lp_background(bgf, bgm, big), big / 16), (H, W), cv2.INTER_LINEAR)
-    del bgm
-    bgf = natural_near_background(bgf, fz, sub, dist, np.clip(2.5 * np.asarray(fill_width, np.float32), _px(48), _px(400)))
+    bgm, reach = (~sub) & (dist > _px(2)), np.clip(2.5 * np.asarray(fill_width, np.float32), _px(48), _px(400))
+    bgf = natural_near_background(_smooth.add_offsets(
+        bgf, est, offset(est, bgm), real_offset, lp_background(fz, bgm, _px(6.0)), dist, fill_width, reach), fz, sub, dist, reach)
     alpha = np.minimum(alpha, 1 - soft_object_mask(fz, est, dist, sub, fill_width))
-    del fill_width
+    del fill_width, bgm, reach
     step("mapping missing data")
     ks_sub, peak_t = idx[sub_half], thresh.get("peak", otsu_threshold(peak))
     bg_miss, soft, _, _, Wmap = missing_data_map(

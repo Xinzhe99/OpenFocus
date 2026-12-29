@@ -637,8 +637,9 @@ verwerking kan de pixels reconstrueren, aanpassen en mengen.
    **Automatische achtergrond…**.
 2. Kies de achtergrond:
    - **Automatisch** (aanbevolen) gebruikt de zachte achtergrond, tenzij de
-     stapel een groot deel van de achtergrond scherp heeft vastgelegd. Dan
-     gebruikt het de scherpe.
+     stapel een groot deel van de achtergrond scherp heeft vastgelegd of het
+     onderwerp voorbij het laatste scherpe frame in de achtergrond doorloopt.
+     Dan gebruikt het de scherpe.
    - **Zachte achtergrond** gebruikt het frame met de onscherpste achtergrond.
    - **Scherpe achtergrond** gebruikt het frame met de verste focus.
 3. Laat **Randhalo's opschonen** aan om halo's langs de randen van het onderwerp

@@ -600,7 +600,8 @@ ricostruire, correggere e fondere i suoi pixel.
 1. Apri il risultato nell'area di ritocco e fai clic su **Sfondo automatico…**.
 2. Scegli lo sfondo:
    - **Automatico** (consigliato) usa lo sfondo morbido, a meno che la pila
-     abbia registrato a fuoco gran parte dello sfondo. In quel caso usa quello
+     abbia registrato a fuoco gran parte dello sfondo o il soggetto prosegua
+     nello sfondo oltre l'ultimo fotogramma nitido. In quel caso usa quello
      nitido.
    - **Sfondo morbido** usa il fotogramma con lo sfondo più sfocato.
    - **Sfondo nitido** usa il fotogramma con il fuoco più lontano.

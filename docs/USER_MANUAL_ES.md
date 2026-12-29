@@ -600,7 +600,8 @@ procesamiento puede reconstruir, ajustar y mezclar los píxeles del fondo.
 1. Abre el resultado en el espacio de retoque y pulsa **Fondo automático…**.
 2. Elige el fondo:
    - **Automático** (recomendado) usa el fondo suave, salvo que la pila haya
-     registrado enfocada gran parte del fondo. Entonces usa el nítido.
+     registrado enfocada gran parte del fondo o que el sujeto continúe en el
+     fondo más allá del último fotograma nítido. Entonces usa el nítido.
    - **Fondo suave** usa el fotograma con el fondo más desenfocado.
    - **Fondo nítido** usa el fotograma enfocado más lejos.
 3. Deja activado **Limpiar halos en los bordes** para quitar los halos de los
