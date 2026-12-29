@@ -384,6 +384,7 @@ def save_retouch_project(doc, record, path, *, protected_paths=(), cancelled=Non
             "retouch_session": {
                 "version": 1, "label": record.label, "base": base, "stacked": stacked,
                 "checkpoint": history, "context": context, "frame_index": doc.frame_index,
+                "brightness_match": doc.photo_gains.saved_matching(),
             },
         }
         if record.display_name:
@@ -483,6 +484,10 @@ def validate_retouch_project_state(path, state):
                 register_asset(frame, f"frame-{index + 1:06d}.bin")
             else:
                 _validate_reference(frame, sources)
+        if (matching := session.get("brightness_match")) is not None and not (
+                isinstance(matching, list) and (not matching or (
+                    len(matching) == 2 and type(matching[0]) is bool and type(matching[1]) is int and matching[1] >= 0))):
+            raise ValueError("Invalid retouch project brightness matching")
         if len(assets) != len(owned) or assets != set(owned) or len({a.split("/", 1)[0] for a in assets}) != 1:
             raise ValueError("Invalid retouch project asset generation")
     except (KeyError, TypeError, OverflowError, RecursionError) as exc:
@@ -525,6 +530,7 @@ def load_retouch_project(path, state, *, cancelled=None):
             context = RenderContext(context_id=new_context_id(), width=base.shape[1], height=base.shape[0],
                                     dtype=base.dtype, frames=tuple(frames), **metadata)
             doc = prepare_retouch_document(base, context, cancelled=cancelled, restoring=True)
+            doc.photo_gains.restore_matching(session.get("brightness_match"))
             if session["stacked"] is not None:
                 doc.stacked_image = _read_pixels(project, session["stacked"], cancelled)
             frozen = {"base": {k: session["base"][k] for k in _SPEC_KEYS},

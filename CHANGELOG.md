@@ -50,6 +50,9 @@ Format based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   environments with native-vs-fallback parity tests.
 
 ### Fixed
+- **Source Brush paints at the brightness of the merged picture** when the render
+  matched the brightness of its photos. Painting the photo that the picture
+  already shows left a darker or brighter area.
 - **Color fringes in camera-linear RAW stacks**: photos opened as
   "Camera-linear RAW (Linear DNG)" no longer get green and magenta fringes
   along edges. They were demosaiced without white balance, which made red and

@@ -339,8 +339,8 @@ class MultiFocusFusion:
                 finally:
                     for fut in futures:
                         fut.cancel()
-        target = means[reference_index]
-        return [_exposure_gain_for_means(m, target) for m in means]
+        if reference_index is None: return means    # for tools that compare photos later
+        return [_exposure_gain_for_means(m, means[reference_index]) for m in means]
 
     def _gpu_base_correction(self, fused, base, *, out_dtype, should_cancel):
         """Base-correct on the OpenCL device; ``None`` on fallback."""
