@@ -5,7 +5,25 @@ Format based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+### Added
+- **Focus-ordered stacks everywhere**: the desktop app, batch processing and the
+  watch folder now sort newly opened stacks from near to far when every file
+  records its focus position and the near end is known, as folder input on the
+  command line already did.
+  Saved projects and file selections keep their order; a restored folder is
+  sorted like a new one. The command line warns when explicitly listed files do
+  not follow the focus steps.
+
+### Changed
+- **Automatic defect repair also finds soft marks** in stacks of five or more
+  frames. A camera's JPEG processing spreads a hot pixel into a small soft mark,
+  and alignment turned these marks into rows of dots. The option remains off by
+  default.
+
 ### Fixed
+- **Source Brush paints at the brightness of the merged picture** when the render
+  matched the brightness of its photos. Painting the photo that the picture
+  already shows left a darker or brighter area.
 - **Auto background keeps smooth subjects and blurry near foreground** as they
   were stacked, instead of painting the background photo over them.
 - **Automatic in Auto background uses the far-focus frame when the subject

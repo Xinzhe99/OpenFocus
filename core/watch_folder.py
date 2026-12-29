@@ -278,6 +278,7 @@ def _render_stack_body(
     *, partial_path: str = "", partial_signature: str = "",
 ) -> _RenderProduct:
     from core import frame_resolution_cache
+    from core.focus_order import order_by_focus
     from core.frame_storage import scratch_directory
     from core.image_loader import RAW_FORMATS
     from core.multi_focus_fusion import MultiFocusFusion
@@ -317,8 +318,12 @@ def _render_stack_body(
                 filenames = [f"{candidate.name}_frame_{idx:04d}.png" for idx in range(len(images))]
             else:
                 load_fn = loader.load_linear_raw_stack if ext == "dng" else loader.load_from_filepaths
+                try:
+                    stack_paths, _how = order_by_focus(candidate.file_paths, cancelled=should_cancel)
+                except InterruptedError as exc:
+                    raise RegistrationCancelled() from exc
                 ok, message, images, filenames = load_fn(
-                    list(candidate.file_paths), thread_count=config.thread_count, resource_preference=config.resource_preference)
+                    stack_paths, thread_count=config.thread_count, resource_preference=config.resource_preference)
                 if should_cancel():
                     raise RegistrationCancelled()
                 if not ok or not images:

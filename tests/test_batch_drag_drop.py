@@ -357,7 +357,7 @@ def test_open_frames_uses_stack_import_and_honors_cancel(tmp_path, monkeypatch, 
         assert len(loads) == 1
         on_success = loads[0].pop("on_success")
         assert loads == [dict(filepaths=paths[::-1], scale=0.5, append=False,
-                              linear_raw=True, required_frame_paths=())]
+                              linear_raw=True, required_frame_paths=(), focus_order=True)]
         assert not getattr(host_window, "recent_files", [])
         host_window.image_source_paths = paths[::-1]
         on_success()

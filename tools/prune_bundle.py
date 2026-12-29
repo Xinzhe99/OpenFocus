@@ -499,13 +499,20 @@ def _is_ucrtbase_alias(name: str, directory: Path, platform: str) -> bool:
 
 
 def _add_symlink_alias_removals(root: Path, removals, subtree_dirs) -> None:
-    """Also remove symlinks whose target is being pruned with the payload."""
-    targets = {}
+    """Also remove symlinks whose target or emptied target directory is pruned."""
+    targets: dict[str, str] = {}
+    removed_paths: set[Path] = set()
+    subtree_real: list[tuple[str, str]] = []
     for path, category, _ignored_size in removals:
         targets[os.path.realpath(path)] = category
+        removed_paths.add(path)
     for child, category in subtree_dirs:
-        targets[os.path.realpath(child)] = category
-    existing = {path for path, _, _ in removals}
+        real_child = os.path.realpath(child)
+        targets[real_child] = category
+        subtree_real.append((real_child, category))
+        removed_paths.add(child)
+
+    all_links: list[Path] = []
     for dirpath, dirnames, filenames in os.walk(root, followlinks=False):
         dirnames.sort()
         current = Path(dirpath)
@@ -514,13 +521,63 @@ def _add_symlink_alias_removals(root: Path, removals, subtree_dirs) -> None:
             name for name in dirnames if (current / name).is_symlink()))
         for name in names:
             link = current / name
-            if link in existing or not link.is_symlink():
+            if link.is_symlink():
+                all_links.append(link)
+
+    def _category_for_real(real_target: str) -> str | None:
+        category = targets.get(real_target)
+        if category is not None:
+            return category
+        for prefix, sub_cat in subtree_real:
+            if real_target.startswith(prefix + os.sep):
+                return sub_cat
+        return None
+
+    emptied_dirs: dict[Path, str] = {}
+    existing = {path for path, _, _ in removals}
+    while True:
+        changed = False
+        # Identify real directories that _remove_empty_parents will delete.
+        candidate_parents = {path.parent for path in removed_paths}
+        candidate_parents.update(parent.parent for parent in emptied_dirs)
+        for parent in sorted(candidate_parents, key=lambda item: len(item.parts), reverse=True):
+            while (parent != root and parent not in emptied_dirs
+                   and parent.is_dir() and not parent.is_symlink()):
+                try:
+                    children = list(parent.iterdir())
+                except OSError:
+                    break
+                if not children or not all(
+                        child in removed_paths or child in emptied_dirs
+                        for child in children):
+                    break
+                # Attribute the emptied directory to the category of its first removed child.
+                cat = None
+                for child in children:
+                    cat = emptied_dirs.get(child) or targets.get(os.path.realpath(child))
+                    if cat is not None:
+                        break
+                cat = cat or "qt-unused-modules"
+                emptied_dirs[parent] = cat
+                targets[os.path.realpath(parent)] = cat
+                removed_paths.add(parent)
+                changed = True
+                parent = parent.parent
+
+        for link in all_links:
+            if link in existing:
                 continue
-            category = targets.get(os.path.realpath(link))
+            category = _category_for_real(os.path.realpath(link))
             if category is None:
                 continue
             removals.append((link, category, _size(link)))
             existing.add(link)
+            removed_paths.add(link)
+            targets[os.path.realpath(link)] = category
+            changed = True
+
+        if not changed:
+            break
 
 
 def _is_stray_dev_file(name: str, relative: Path, patterns) -> bool:
@@ -642,6 +699,13 @@ def _megabytes(size: int) -> float:
     return size / (1024 * 1024)
 
 
+def _unlink_symlink(path: Path) -> None:
+    try:
+        os.unlink(path)
+    except OSError:
+        os.rmdir(path)
+
+
 def prune(root: Path, platform: str, dry_run: bool = False) -> dict[str, tuple[int, int]]:
     """Prune one bundle; returns ``{category: (file_count, bytes)}``."""
     removals, subtree_dirs = collect_removals(root, platform)
@@ -658,12 +722,12 @@ def prune(root: Path, platform: str, dry_run: bool = False) -> dict[str, tuple[i
     else:
         for path, _category, _size in removals:
             if path.is_symlink():
-                os.unlink(path)
+                _unlink_symlink(path)
             else:
                 path.unlink(missing_ok=True)
         for child, _category in subtree_dirs:
             if child.is_symlink():
-                os.unlink(child)
+                _unlink_symlink(child)
             elif child.exists():
                 shutil.rmtree(child)
         _remove_empty_parents(root, removals, subtree_dirs)

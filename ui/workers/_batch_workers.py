@@ -239,7 +239,7 @@ class BatchWorker(_BaseWorker):
                                 raise missing_groups[source_path, name]
                             with heavy_job(lambda: self.is_cancelled), scratch_directory(separate=True):
                                 if split:
-                                    sliced = self._apply_frame_range(data)
+                                    sliced = self._apply_frame_range(self._focus_ordered(data, lambda item: item[0]))
                                     if self.processing_settings.get('format', 'png').lstrip('.').lower() == 'dng':
                                         self._source_icc_profile = b''
                                     else:
@@ -581,7 +581,14 @@ class BatchWorker(_BaseWorker):
         if not (image_files := self.image_loader.folder_image_files(folder_path, self._excluded_frame_paths)):
             raise ValueError("No supported image files found in the folder")
         image_files.sort(key=lambda x: natural_sort_key(x[0]))
-        return [path for _, path in image_files]
+        return [path for _, path in self._focus_ordered(image_files, lambda item: item[1])]
+
+    def _focus_ordered(self, items, path_of):
+        from core.focus_order import order_items_by_focus
+        try:
+            return order_items_by_focus(items, path_of, cancelled=lambda: self.is_cancelled)
+        except InterruptedError as exc:
+            raise RegistrationCancelled() from exc
 
     def process_single_folder(self, folder_path):
         if self.processing_settings.get('group_size', 0):
@@ -597,6 +604,7 @@ class BatchWorker(_BaseWorker):
             self._linear_dng_metadata = None
             def _filter_folder_paths(paths):
                 nonlocal pre_sliced
+                paths = self._focus_ordered(paths, lambda path: path)
                 if not self._frame_range.is_active:
                     return paths
                 if len(paths) == 1 and os.path.splitext(paths[0])[1].lower() in ('.tif', '.tiff'):
@@ -607,7 +615,7 @@ class BatchWorker(_BaseWorker):
                 folder_path, scale_factor=scale, thread_count=self.thread_count,
                 resource_preference=getattr(self, 'resource_preference', PREFERENCE_DEFAULT),
                 exclude_paths=self._excluded_frame_paths,
-                filter_paths=_filter_folder_paths if self._frame_range.is_active else None)
+                filter_paths=_filter_folder_paths)
             self._raise_if_cancelled()
             self._folder_load_outcome = getattr(self.image_loader, 'last_load_outcome', None)
             if getattr(self.image_loader, 'failed_count', 0) or not success or not images:
@@ -673,7 +681,7 @@ class BatchWorker(_BaseWorker):
             if cond:
                 raise ValueError(msg)
         files = sorted(self.image_loader.folder_image_files(folder_path, self._excluded_frame_paths), key=lambda item: natural_sort_key(item[0]))
-        files = self._apply_frame_range(files, min_frames=2)
+        files = self._apply_frame_range(self._focus_ordered(files, lambda item: item[1]), min_frames=2)
         if len(paths := [p for _, p in files]) < 2:
             raise ValueError('Fusion requires at least two frames')
         scale, mask_path, denoise = float(settings.get('load_scale_factor', 1.0)), settings.get('defect_mask_path', ''), bool(settings.get('sensor_denoise', False))

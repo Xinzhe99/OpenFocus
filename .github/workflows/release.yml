@@ -559,7 +559,9 @@ jobs:
         run: python -c "from pathlib import Path; assert any(p.parent.name == 'pyopencl' for p in Path('dist/OpenFocus.app/Contents').rglob('_cl*.so')), 'PyOpenCL extension missing from bundle'"
 
       - name: Ad-hoc codesign
-        run: codesign --force --deep -s - dist/OpenFocus.app
+        run: |
+          codesign --force --deep -s - dist/OpenFocus.app
+          codesign --verify --deep --strict dist/OpenFocus.app
 
       - name: Verify packaged CLI and desktop control
         env:

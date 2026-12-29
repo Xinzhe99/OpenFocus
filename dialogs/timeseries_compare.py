@@ -45,6 +45,7 @@ class TimeseriesCompareDialog(_TimeseriesTabsMixin, QDialog):
         self.setMinimumSize(980, 680)
         self._window = parent
         self._settings = settings
+        self._raw_report = tc.MatchReport()
         self._report = tc.MatchReport()
         self._confirmed_signature: Optional[tuple] = None
         self._panel_size: Optional[tuple[int, int]] = None
@@ -213,35 +214,58 @@ class TimeseriesCompareDialog(_TimeseriesTabsMixin, QDialog):
         if not self._closing and generation == self._scan_gen and total > 0:
             self.match_status_label.setText(f"{trans.t('ts_status_scanning')} ({done}/{total})")
 
-    def _on_scan_completed(self, generation: int, report: object, error: str) -> None:
-        if self._closing or generation != self._scan_gen:
-            return
-        if error or not isinstance(report, tc.MatchReport):
-            self._report = tc.MatchReport()
-            self._panel_size = None
-            self.match_status_label.setText(trans.t("ts_status_scan_failed").format(error=error))
-            self.canvas.set_pixmap(None, status=error)
-            self._sync_controls()
-            return
-        self._report = report
-        self._cache.clear()
-        self._confirmed_signature = None
-        self._panel_size = tc.common_panel_size(report.pairs, str(self.align_combo.currentData() or "center_crop"))
-        n = len(report.pairs)
+    def _apply_report_filter(self, *, preserve_selection: bool = False) -> None:
+        current_name = self._current_pair().name if preserve_selection and self._current_pair() is not None else ""
+        self._report = self._raw_report.with_size_outliers_excluded(self.exclude_outliers_chk.isChecked())
+        self._panel_size = tc.common_panel_size(
+            self._report.pairs, str(self.align_combo.currentData() or "center_crop"),
+        )
+        n = len(self._report.pairs)
+        target_idx = 1
+        if current_name and n > 0:
+            for idx, pair in enumerate(self._report.pairs, 1):
+                if pair.name == current_name:
+                    target_idx = idx
+                    break
+            else:
+                target_idx = min(n, max(1, self.tp_spin.value()))
         with QSignalBlocker(self.tp_slider), QSignalBlocker(self.tp_spin), QSignalBlocker(self.start_tp_spin), QSignalBlocker(self.end_tp_spin):
             self.tp_slider.setRange(1, max(1, n))
             self.tp_spin.setRange(1, max(1, n))
-            self.tp_slider.setValue(1)
-            self.tp_spin.setValue(1)
+            self.tp_slider.setValue(target_idx)
+            self.tp_spin.setValue(target_idx)
             self.start_tp_spin.setRange(1, max(1, n))
             self.end_tp_spin.setRange(1, max(1, n))
             self.start_tp_spin.setValue(1)
             self.end_tp_spin.setValue(max(1, n))
         self._update_match_status()
         self._sync_controls()
-        if n > 0:
+
+    def _on_exclude_outliers_toggled(self) -> None:
+        if not self._raw_report.pairs and not self._raw_report.size_outliers:
+            return
+        self._apply_report_filter(preserve_selection=True)
+        if self._report.pairs:
+            self._schedule_preview()
+
+    def _on_scan_completed(self, generation: int, report: object, error: str) -> None:
+        if self._closing or generation != self._scan_gen:
+            return
+        if error or not isinstance(report, tc.MatchReport):
+            self._raw_report = tc.MatchReport()
+            self._report = tc.MatchReport()
+            self._panel_size = None
+            self.match_status_label.setText(trans.t("ts_status_scan_failed").format(error=error))
+            self.canvas.set_pixmap(None, status=error)
+            self._sync_controls()
+            return
+        self._raw_report = report
+        self._cache.clear()
+        self._confirmed_signature = None
+        self._apply_report_filter(preserve_selection=False)
+        if self._report.pairs:
             self._request_preview()
-            if report.skipped_raw and self.isVisible():
+            if self._report.skipped_raw and self.isVisible():
                 self._confirm_mismatches()
         else:
             self.canvas.set_pixmap(None, status=trans.t("ts_status_no_matches"))
@@ -251,16 +275,19 @@ class TimeseriesCompareDialog(_TimeseriesTabsMixin, QDialog):
         matched = len(rep.pairs)
         skipped_raw = len(rep.skipped_raw)
         ignored_fused = len(rep.ignored_fused)
+        outliers = len(rep.size_outliers)
         if not matched:
             self.match_status_label.setText(trans.t("ts_status_no_matches"))
-        elif rep.has_mismatches:
-            self.match_status_label.setText(
-                trans.t("ts_status_matched_with_skips").format(
+        else:
+            if skipped_raw or ignored_fused:
+                text = trans.t("ts_status_matched_with_skips").format(
                     matched=matched, skipped_raw=skipped_raw, ignored_fused=ignored_fused,
                 )
-            )
-        else:
-            self.match_status_label.setText(trans.t("ts_status_matched_clean").format(matched=matched))
+            else:
+                text = trans.t("ts_status_matched_clean").format(matched=matched)
+            if outliers:
+                text = f"{text} · {trans.t('ts_status_outliers_excluded').format(count=outliers)}"
+            self.match_status_label.setText(text)
         self.mismatch_btn.setEnabled(rep.has_mismatches)
 
     def _show_mismatches(self) -> None:

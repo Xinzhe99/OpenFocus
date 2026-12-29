@@ -1433,7 +1433,7 @@ openfocus retouch replay edits.ofretouch --base fused.png --sources frame1.png f
 | `--base-frame` | 선택적 후처리 단계: 출력의 저주파를 `last`/`first` 프레임에 맞춥니다(기본값 `none`) |
 | `--sharpen-output` | 합성 후 양자화 전에 가벼운 언샤프 마스크 적용. 기본값 꺼짐 |
 | `--sort` | `openfocus_a/b/c`의 프레임 순서: `asc`(기본값, 파일 순서), `desc`(원경→근경 스윕 반전), `off` |
-| `--frame-order` | 폴더 입력: `auto`(기본값)는 모든 프레임에 EXIF 초점 단계가 있으면 가까운 곳에서 먼 곳 순으로 정렬합니다(OM SYSTEM 초점 브라케팅은 중간 깊이에서 시작). 없으면 이름순. `name`은 항상 파일 이름순. 직접 나열한 파일은 순서를 유지 |
+| `--frame-order` | 폴더 입력: `auto`(기본값)는 모든 프레임에 EXIF 초점 단계가 있고 어느 쪽이 가까운지 알 수 있으면 가까운 곳에서 먼 곳 순으로 정렬합니다(OM SYSTEM 초점 브라케팅은 중간 깊이에서 시작). 없으면 이름순. `name`은 항상 파일 이름순. 직접 나열한 파일은 순서를 유지. 데스크톱 앱, 일괄 처리, 감시 폴더도 새로 연 스택을 `auto`와 같은 방식으로 정렬합니다. 파일 목록이 초점 단계 순서를 따르지 않으면 경고를 표시합니다(`name`을 지정하면 표시하지 않음) |
 | `--defect-mask-path MASK` | 센서 좌표 결함 마스크. 0이 아닌 픽셀을 정합 전에 복구 |
 | `--sensor-denoise` | 융합된 출력 프레임에 보수적인 센서 노이즈 제거 적용 |
 | `--kernel, -k` | `kernel_size`를 선언한 방식의 커널 크기. A/B/C 매개변수는 `--param`으로 지정합니다 |

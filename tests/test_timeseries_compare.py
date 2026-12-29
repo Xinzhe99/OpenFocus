@@ -644,6 +644,24 @@ def test_common_panel_size_resists_extreme_crop_outliers():
     w, h = tc.common_panel_size(large)
     assert (w, h) == (1595, 1085)
 
+    # Asymmetric alignment-crop outliers (narrow portrait + short strip) must never
+    # collapse aspect ratio in either scale_fill or center_crop, and filter_size_outliers
+    # isolates them cleanly.
+    mixed = [_pair(i, 1608, 1104, 1580, 1084) for i in range(18)]
+    mixed.append(_pair(18, 1608, 1104, 800, 1016))   # narrow outlier
+    mixed.append(_pair(19, 1608, 1104, 1527, 757))   # short outlier
+    assert tc.common_panel_size(mixed, "scale_fill") == (1580, 1084)
+    cw, ch = tc.common_panel_size(mixed, "center_crop")
+    assert (cw, ch) == (1580, 1084)
+    kept, outliers = tc.filter_size_outliers(mixed)
+    assert len(kept) == 18
+    assert [p.fused.width for p in outliers] == [800, 1527]
+    report = tc.MatchReport(tuple(mixed))
+    filtered = report.with_size_outliers_excluded(True)
+    assert len(filtered.pairs) == 18 and len(filtered.size_outliers) == 2 and filtered.has_mismatches
+    restored = filtered.with_size_outliers_excluded(False)
+    assert len(restored.pairs) == 20 and len(restored.size_outliers) == 0
+
 
 def test_dialog_fullscreen_chrome_and_canvas_zoom_pan(qapp, tmp_path):
     from PyQt6.QtCore import QPoint, QSettings
