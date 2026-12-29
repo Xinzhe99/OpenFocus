@@ -17,8 +17,9 @@ import numpy as np
 from core._timeseries_render import (  # noqa: F401
     AnnotationSettings, BadgeStyle, LabelStyle, PanelAnnotator, RenderedTimepoint,
     RenderSettings, SourceCache, TimepointInfo, compose, composite_size,
-    divider_width, ease_in_out, even_size, expand_text, render_timepoint,
-    save_comparison_frame, slice_pairs, wipe_position,
+    divider_width, ease_in_out, even_size, expand_text, format_frame_ranges,
+    parse_frame_ranges, render_timepoint, save_comparison_frame, slice_pairs,
+    wipe_position,
 )
 from core._timeseries_scan import (  # noqa: F401
     ALIGN_MODES, BADGE_POSITIONS, CORNERS, DEFAULT_LABEL_TEXT, DUAL_STREAM_SUFFIXES,

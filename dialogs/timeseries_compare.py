@@ -16,9 +16,9 @@ from core import stack_video_export as sve
 from core import timeseries_compare as tc
 from dialogs._timeseries_tabs import _TimeseriesTabsMixin
 from dialogs._timeseries_widgets import (
-    _PREVIEW_CANCELLED, _ExportWorker, _MismatchDetailsDialog, _PreviewSignals,
-    _PreviewTask, _ScaleBarHost, _ScanWorker, _WatermarkHost, _dedupe_folders,
-    _format_folder_text, _parse_folder_text, _theme_of,
+    _PREVIEW_CANCELLED, _ExportWorker, _ManageExcludedDialog, _MismatchDetailsDialog,
+    _PreviewSignals, _PreviewTask, _ScaleBarHost, _ScanWorker, _WatermarkHost,
+    _dedupe_folders, _format_folder_text, _parse_folder_text, _theme_of,
 )
 from locales import trans
 from ui.context_help import register_help_target
@@ -47,6 +47,7 @@ class TimeseriesCompareDialog(_TimeseriesTabsMixin, QDialog):
         self._settings = settings
         self._raw_report = tc.MatchReport()
         self._report = tc.MatchReport()
+        self._excluded_tps: set[int] = set()
         self._confirmed_signature: Optional[tuple] = None
         self._panel_size: Optional[tuple[int, int]] = None
         self._last_sample_bgr: Optional[np.ndarray] = None
@@ -216,11 +217,19 @@ class TimeseriesCompareDialog(_TimeseriesTabsMixin, QDialog):
 
     def _apply_report_filter(self, *, preserve_selection: bool = False) -> None:
         current_name = self._current_pair().name if preserve_selection and self._current_pair() is not None else ""
+        prev_excluded_names = (
+            {self._report.pairs[i - 1].name for i in self._excluded_tps if 1 <= i <= len(self._report.pairs)}
+            if preserve_selection else set()
+        )
         self._report = self._raw_report.with_size_outliers_excluded(self.exclude_outliers_chk.isChecked())
         self._panel_size = tc.common_panel_size(
             self._report.pairs, str(self.align_combo.currentData() or "center_crop"),
         )
         n = len(self._report.pairs)
+        self._excluded_tps = (
+            {idx for idx, pair in enumerate(self._report.pairs, 1) if pair.name in prev_excluded_names}
+            if prev_excluded_names else set()
+        )
         target_idx = 1
         if current_name and n > 0:
             for idx, pair in enumerate(self._report.pairs, 1):
@@ -380,9 +389,12 @@ class TimeseriesCompareDialog(_TimeseriesTabsMixin, QDialog):
         has_pairs = bool(self._report.pairs)
         busy = self._export_worker is not None and self._export_worker.isRunning()
         for w in (self.prev_tp_btn, self.play_btn, self.next_tp_btn, self.tp_slider, self.tp_spin,
+                  self.set_in_btn, self.set_out_btn, self.exclude_tp_btn, self.manage_excluded_btn,
                   self.layer_slider, self.save_frame_btn):
             w.setEnabled(has_pairs and not busy)
-        self.export_btn.setEnabled(has_pairs and not busy)
+        selected_pairs = self._selected_export_pairs()
+        self.export_btn.setEnabled(bool(selected_pairs) and not busy)
+        self._sync_curation_controls(has_pairs, busy, len(selected_pairs))
 
         is_pct = self.layer_mode_combo.currentData() == "percent"
         self.layer_index_spin.setVisible(not is_pct)
@@ -411,6 +423,111 @@ class TimeseriesCompareDialog(_TimeseriesTabsMixin, QDialog):
         self._update_layer_readout()
         self._update_export_summary()
 
+    def _sync_curation_controls(self, has_pairs: bool, busy: bool, kept_count: int) -> None:
+        total = len(self._report.pairs)
+        cur = self.tp_spin.value()
+        lo, hi = self.start_tp_spin.value(), self.end_tp_spin.value()
+        is_excluded = has_pairs and cur in self._excluded_tps
+        is_outside = has_pairs and (cur < lo or cur > hi)
+        with QSignalBlocker(self.exclude_tp_btn):
+            self.exclude_tp_btn.setChecked(is_excluded)
+        self.exclude_tp_btn.setText(trans.t("ts_restore_frame_btn" if is_excluded else "ts_exclude_frame_btn"))
+        excl_count = len(self._excluded_tps)
+        self.manage_excluded_btn.setText(
+            trans.t("ts_manage_excluded_count_btn").format(count=excl_count) if excl_count else trans.t("ts_manage_excluded_btn")
+        )
+        trimmed = has_pairs and (lo > 1 or hi < total)
+        self.reset_selection_btn.setEnabled(has_pairs and not busy and (trimmed or excl_count > 0))
+        if not has_pairs:
+            self.selection_status_label.setText("")
+            self.canvas.set_overlay_notice("")
+        else:
+            if trimmed or excl_count:
+                self.selection_status_label.setText(
+                    trans.t("ts_selection_status_filtered").format(kept=kept_count, total=total, start=lo, end=hi, excluded=excl_count)
+                )
+            else:
+                self.selection_status_label.setText(trans.t("ts_selection_status_all").format(total=total))
+            self.selection_status_label.setToolTip(self.selection_status_label.text())
+            if is_excluded:
+                self.canvas.set_overlay_notice(trans.t("ts_overlay_excluded"))
+            elif is_outside:
+                self.canvas.set_overlay_notice(trans.t("ts_overlay_out_of_range"))
+            else:
+                self.canvas.set_overlay_notice("")
+
+    def _on_range_changed(self) -> None:
+        lo, hi = self.start_tp_spin.value(), self.end_tp_spin.value()
+        if lo > hi:
+            if self.sender() is self.start_tp_spin:
+                with QSignalBlocker(self.end_tp_spin):
+                    self.end_tp_spin.setValue(lo)
+            else:
+                with QSignalBlocker(self.start_tp_spin):
+                    self.start_tp_spin.setValue(hi)
+        self._sync_controls()
+
+    def _set_current_as_start(self) -> None:
+        if not self._report.pairs:
+            return
+        cur = self.tp_spin.value()
+        with QSignalBlocker(self.start_tp_spin), QSignalBlocker(self.end_tp_spin):
+            self.start_tp_spin.setValue(cur)
+            if self.end_tp_spin.value() < cur:
+                self.end_tp_spin.setValue(cur)
+        self._sync_controls()
+
+    def _set_current_as_end(self) -> None:
+        if not self._report.pairs:
+            return
+        cur = self.tp_spin.value()
+        with QSignalBlocker(self.start_tp_spin), QSignalBlocker(self.end_tp_spin):
+            self.end_tp_spin.setValue(cur)
+            if self.start_tp_spin.value() > cur:
+                self.start_tp_spin.setValue(cur)
+        self._sync_controls()
+
+    def _toggle_exclude_current(self) -> None:
+        if not self._report.pairs:
+            return
+        cur = self.tp_spin.value()
+        if cur in self._excluded_tps:
+            self._excluded_tps.discard(cur)
+        else:
+            self._excluded_tps.add(cur)
+        self._sync_controls()
+
+    def _open_manage_excluded(self) -> None:
+        if not self._report.pairs:
+            return
+        dlg = _ManageExcludedDialog(
+            self._report.pairs, self._excluded_tps,
+            on_jump=lambda idx: self.tp_spin.setValue(idx),
+            on_change=self._sync_controls,
+            parent=self,
+        )
+        try:
+            dlg.exec()
+        finally:
+            dlg.deleteLater()
+
+    def _reset_selection(self) -> None:
+        n = len(self._report.pairs)
+        self._excluded_tps.clear()
+        with QSignalBlocker(self.start_tp_spin), QSignalBlocker(self.end_tp_spin):
+            self.start_tp_spin.setValue(1)
+            self.end_tp_spin.setValue(max(1, n))
+        self._sync_controls()
+
+    def _active_timepoints(self) -> list[int]:
+        n = len(self._report.pairs)
+        if not n:
+            return []
+        lo = min(n, max(1, self.start_tp_spin.value()))
+        hi = min(n, max(lo, self.end_tp_spin.value()))
+        step = max(1, self.stride_spin.value())
+        return [i for i in range(lo, hi + 1, step) if i not in self._excluded_tps]
+
     def _update_layer_readout(self) -> None:
         pair = self._current_pair()
         if pair is None:
@@ -424,6 +541,10 @@ class TimeseriesCompareDialog(_TimeseriesTabsMixin, QDialog):
         val = float(self.layer_percent_spin.value()) if mode == "percent" else float(self.layer_index_spin.value())
         layer = tc.resolve_layer(pair.raw.frame_count, mode, val) + 1
         info = f"{pair.name} ({idx}/{total})"
+        if idx in self._excluded_tps:
+            info = f"[{trans.t('ts_tag_excluded')}] {info}"
+        elif idx < self.start_tp_spin.value() or idx > self.end_tp_spin.value():
+            info = f"[{trans.t('ts_tag_out_of_range')}] {info}"
         self.tp_info_label.setText(info)
         self.tp_info_label.setToolTip(info)
         self.layer_readout.setText(trans.t("ts_layer_readout").format(layer=layer, layers=pair.raw.frame_count))
@@ -434,6 +555,7 @@ class TimeseriesCompareDialog(_TimeseriesTabsMixin, QDialog):
             start=self.start_tp_spin.value(),
             end=self.end_tp_spin.value(),
             stride=self.stride_spin.value(),
+            excluded=self._excluded_tps,
         )
 
     def _video_options(self) -> sve.VideoExportOptions:
@@ -447,7 +569,7 @@ class TimeseriesCompareDialog(_TimeseriesTabsMixin, QDialog):
     def _update_export_summary(self) -> None:
         pairs = self._selected_export_pairs()
         if not pairs:
-            self.export_summary_label.setText("")
+            self.export_summary_label.setText(trans.t("ts_export_empty_selection") if self._report.pairs else "")
             return
         try:
             plan = tc.plan_export(pairs, self._build_render_settings(), self._video_options(), hold_frames=self.hold_spin.value())
@@ -592,7 +714,16 @@ class TimeseriesCompareDialog(_TimeseriesTabsMixin, QDialog):
     def _advance_playback(self) -> None:
         if not self._playing or not self._report.pairs or self._preview_busy:
             return
-        self._step_timepoint(1)
+        active = self._active_timepoints()
+        if not active:
+            self._stop_playback()
+            return
+        cur = self.tp_spin.value()
+        nxt = next((i for i in active if i > cur), active[0])
+        if nxt == cur:
+            self._stop_playback()
+            return
+        self.tp_spin.setValue(nxt)
 
     def _fit_zoom(self) -> None:
         self.canvas.set_fit_view()
@@ -646,6 +777,18 @@ class TimeseriesCompareDialog(_TimeseriesTabsMixin, QDialog):
                 return
             if key == Qt.Key.Key_1:
                 self.canvas.set_actual_size(True)
+                event.accept()
+                return
+            if key == Qt.Key.Key_BracketLeft:
+                self._set_current_as_start()
+                event.accept()
+                return
+            if key == Qt.Key.Key_BracketRight:
+                self._set_current_as_end()
+                event.accept()
+                return
+            if key in (Qt.Key.Key_X, Qt.Key.Key_Delete):
+                self._toggle_exclude_current()
                 event.accept()
                 return
         super().keyPressEvent(event)

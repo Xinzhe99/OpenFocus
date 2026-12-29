@@ -88,6 +88,23 @@ class _TimeseriesTabsMixin:
         tp_row.addWidget(self.tp_slider, 1)
         tp_row.addWidget(self.tp_spin)
 
+        # Frame range & exclusion curation bar (keeps tp_slider full width)
+        curation_row = make_hbox(margins=0, spacing=6)
+        self.set_in_btn = make_button(trans.t("ts_set_in_btn"), self._set_current_as_start, object_name="secondaryButton", tooltip=trans.t("ts_set_in_hint"), auto_default=False, parent=tp_card)
+        self.set_out_btn = make_button(trans.t("ts_set_out_btn"), self._set_current_as_end, object_name="secondaryButton", tooltip=trans.t("ts_set_out_hint"), auto_default=False, parent=tp_card)
+        self.exclude_tp_btn = make_button(trans.t("ts_exclude_frame_btn"), self._toggle_exclude_current, object_name="secondaryButton", checkable=True, tooltip=trans.t("ts_exclude_frame_hint"), auto_default=False, parent=tp_card)
+        self.manage_excluded_btn = make_button(trans.t("ts_manage_excluded_btn"), self._open_manage_excluded, object_name="secondaryButton", tooltip=trans.t("ts_manage_excluded_hint"), auto_default=False, parent=tp_card)
+        self.selection_status_label = QLabel("", tp_card)
+        self.selection_status_label.setObjectName("mutedLabel")
+        self.selection_status_label.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
+        self.reset_selection_btn = make_button(trans.t("ts_reset_selection_btn"), self._reset_selection, object_name="secondaryButton", tooltip=trans.t("ts_reset_selection_hint"), auto_default=False, parent=tp_card)
+        curation_row.addWidget(self.set_in_btn)
+        curation_row.addWidget(self.set_out_btn)
+        curation_row.addWidget(self.exclude_tp_btn)
+        curation_row.addWidget(self.manage_excluded_btn)
+        curation_row.addWidget(self.selection_status_label, 1)
+        curation_row.addWidget(self.reset_selection_btn)
+
         # Current timepoint readout + zoom + snapshot bar
         meta_row = make_hbox(margins=0, spacing=6)
         self.tp_info_label = QLabel("", tp_card)
@@ -136,6 +153,7 @@ class _TimeseriesTabsMixin:
         layer_row.addWidget(self.layer_readout)
 
         tp_lay.addLayout(tp_row)
+        tp_lay.addLayout(curation_row)
         tp_lay.addLayout(meta_row)
         tp_lay.addLayout(layer_row)
         preview_lay.addWidget(tp_card)
@@ -485,10 +503,12 @@ class _TimeseriesTabsMixin:
         ):
             sig.connect(self._on_visual_option_changed)
 
+        for sig in (self.start_tp_spin.valueChanged, self.end_tp_spin.valueChanged):
+            sig.connect(self._on_range_changed)
         for sig in (
-            self.start_tp_spin.valueChanged, self.end_tp_spin.valueChanged, self.stride_spin.valueChanged,
-            self.hold_spin.valueChanged, self.fps_spin.valueChanged, self.format_combo.currentIndexChanged,
-            self.quality_combo.currentIndexChanged, self.resolution_combo.currentIndexChanged,
+            self.stride_spin.valueChanged, self.hold_spin.valueChanged, self.fps_spin.valueChanged,
+            self.format_combo.currentIndexChanged, self.quality_combo.currentIndexChanged,
+            self.resolution_combo.currentIndexChanged,
         ):
             sig.connect(self._update_export_summary)
 
