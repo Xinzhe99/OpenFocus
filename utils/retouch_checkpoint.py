@@ -384,6 +384,11 @@ def _validate_and_apply_operation(doc, op, limit, points_count, *, replay=None, 
         has_auto_gain = 'auto_brightness_gain' in op
         if has_auto_gain:
             _number(op['auto_brightness_gain'], 0.5, 2.0)
+        photo_gain = op.get('photo_gain', 1.0)
+        _ensure(not isinstance(photo_gain, list) or len(photo_gain) == 3, 'Invalid photo brightness')
+        _max_gain = float(np.finfo(np.float32).max)
+        for channel in photo_gain if isinstance(photo_gain, list) else (photo_gain,):
+            _ensure(_number(channel, 0, _max_gain) > 0, 'Invalid photo brightness')
         source_offset = None
         if 'source_offset' in op:
             so = _validate_pair(op['source_offset'], list, 'Invalid source offset')
@@ -415,6 +420,7 @@ def _validate_and_apply_operation(doc, op, limit, points_count, *, replay=None, 
             replay.set_color_tolerance(color_tol)
             replay.set_brush_brightness(brightness)
             replay.set_brush_auto_brightness(has_auto_gain)
+            replay.photo_gains.replayed = photo_gain
             replay.set_source_offset(*source_offset) if source_offset is not None else replay.reset_source_offset()
             if clone_info is not None:
                 replay.set_clone_mode(clone_info[0])

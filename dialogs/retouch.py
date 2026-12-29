@@ -146,6 +146,7 @@ from dialogs._retouch_workers import (  # noqa: E402
     _RetouchProgressDialog as _RetouchProgressDialog,
     _RetouchProjectWorker as _RetouchProjectWorker,
     _SharpnessWorker as _SharpnessWorker,
+    _PhotoGainWorker as _PhotoGainWorker,
     _SourceWorker as _SourceWorker,
     _ToneDialog as _ToneDialog,
     _release_dialog_buffers as _release_dialog_buffers,
@@ -177,7 +178,7 @@ class RetouchDialog(
         self._syncing_frames = self._syncing_tools = False
         self._source_ready = self._source_loading = False
         self._source_request = 0
-        self._source_published = self._source_worker = None
+        self._source_published = self._source_worker = self._gain_worker = None
         self._display_previews, self._display_preview_bytes = {}, 0
         self._display_proxy_cache, self._display_proxy_cache_bytes = OrderedDict(), 0
         self._source_qimage = self._pure_source_qimage = None
@@ -417,6 +418,7 @@ class RetouchDialog(
         if cached is not None:
             self._display_proxy_cache.move_to_end(index)
             self._publish_source(index, request, *cached)
+            self._measure_photo_gain(index)
             return
 
         metadata = getattr(self.record.context, 'linear_dng_metadata', None)
@@ -523,6 +525,28 @@ class RetouchDialog(
             self._filmstrip_delegate.invalidate(worker.index)
             self.frame_list.viewport().update()
         self._publish_source(worker.index, worker.request, worker.display, display_valid, worker.masked_display)
+        self._measure_photo_gain(worker.index)
+
+    def _measure_photo_gain(self, index) -> None:
+        if self._gain_worker is not None:
+            self._gain_worker.requestInterruption()
+            self._gain_worker = None
+        if self.doc.photo_gains.known(index):
+            return
+        worker = self._gain_worker = _PhotoGainWorker(self.doc.photo_gains, index)
+        _SOURCE_WORKERS.add(worker)
+        dialog_ref = weakref.ref(self)
+
+        def finished():
+            _SOURCE_WORKERS.discard(worker)
+            dialog = dialog_ref()
+            if dialog is not None and dialog._gain_worker is worker:
+                dialog._gain_worker = None
+            worker.photo_gains = None
+            worker.deleteLater()
+
+        worker.finished.connect(finished)
+        worker.start()
 
     def _clear_source_display(self) -> None:
         self._source_qimage = self._pure_source_qimage = None
@@ -818,8 +842,9 @@ class RetouchDialog(
             self.result_canvas._hud_timer.stop()
         self._held_keys.clear()
         self.space_down = False
-        if self._source_worker is not None:
-            self._source_worker.requestInterruption()
+        for worker in (self._source_worker, self._gain_worker):
+            if worker is not None:
+                worker.requestInterruption()
         self._source_ready, self._source_published = False, None
         safe_disconnect(self._focus_signal, self._on_focus_changed)
         for worker_attr, req_attr, ready_slot, cb_attr in (

@@ -24,10 +24,13 @@ from ui.context_help import register_help_target
 from utils.colormap import get_lut
 from utils.design_tokens import SPACE
 from utils.image_utils import to_display_uint8
+from utils.logging_setup import get_logger
 from utils.platform_utils import configure_native_worker_stack
 from utils.retouch import (RetouchDocument, adjust_tones,
                            retouch_filmstrip_preview)
 from widgets.wipe_compare import WipeCompareWidget, wipe_tooltip
+
+_logger = get_logger(__name__)
 
 def _bind_dialog_symbols():
     """Function-nested back-edges; the arch cycle graph counts only top-level imports."""
@@ -176,6 +179,23 @@ class _SourceWorker(QThread):
                 self.error = exc
 
 
+class _PhotoGainWorker(QThread):
+    """Measure the shown photo's brightness before the first stroke needs it."""
+
+    def __init__(self, photo_gains, index):
+        super().__init__()
+        configure_native_worker_stack(self)
+        self.photo_gains, self.index = photo_gains, index
+
+    def run(self):
+        try:
+            self.photo_gains.gain(self.index, self.isInterruptionRequested)
+        except Exception:
+            # The stroke measures again and reports a photo that cannot be read.
+            if not self.isInterruptionRequested():
+                _logger.debug("photo brightness not measured", exc_info=True)
+
+
 class _StandaloneRetouchWorker(QThread):
     progress = pyqtSignal(int, int)
 
@@ -293,6 +313,8 @@ def _release_dialog_buffers(dialog_ref):
     dialog._closing = True
     if dialog._source_worker is not None:
         dialog._source_worker.requestInterruption()
+    if (gain_worker := getattr(dialog, "_gain_worker", None)) is not None:
+        gain_worker.requestInterruption()
     for name in ("doc", "record", "_source_qimage", "_pure_source_qimage",
                  "_source_display", "_source_clean_display", "_source_masked_display",
                  "_source_valid", "_source_geometry", "_source_display_index", "_source_published",

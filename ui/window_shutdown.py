@@ -241,7 +241,7 @@ class WindowShutdownMixin:
                 if (op := getattr(dialog, name, None)) is not None:
                     op.reject()
                     dialog_busy = True
-            for name in ("_sharpness_worker", "_depth_map_worker", "_source_worker"):
+            for name in ("_sharpness_worker", "_depth_map_worker", "_source_worker", "_gain_worker"):
                 if (w := getattr(dialog, name, None)) is not None and w.isRunning():
                     w.requestInterruption()
                     dialog_busy = True

@@ -167,3 +167,30 @@ def test_fast_depth_map_half_native_pipelined_matches_serial():
     pipelined = depth_mod.depth_map(
         frames, img_resize=None, kernel_size=17, smoothing=0.96, should_cancel=None, thread_count=4)
     np.testing.assert_array_equal(pipelined, serial)
+
+
+@pytest.mark.parametrize('match', [True, False])
+def test_streaming_render_reports_the_exposure_gains_that_it_used(match, monkeypatch):
+    from core.render_context import FusionDetails
+    monkeypatch.setattr('fusion_methods._openfocus_gpu_post.GpuPostChain', lambda: object())
+    frames = _shifted_stack(count=3, h=256, w=256)
+    frames[1] = (frames[1] * 0.5).astype(np.uint8)
+    seen = {}
+
+    class _Fusion:
+        algorithm, exposure_match, exposure_match_rgb = 'openfocus_b', match, False
+
+        def fuse(self, imgs, img_resize=None, *, _streaming_device_ingest, **kwargs):
+            seen.update({index: _streaming_device_ingest.gain(index) for index in range(len(imgs))})
+            self.fusion_details = FusionDetails('openfocus_b', (256, 256), (), ())
+            return np.asarray(imgs[0]).copy()
+
+    fusion = _Fusion()
+    stream_align_and_fuse(frames, fusion=fusion, exposure_match=match, thread_count=1, reg_params={
+        'max_shift_x_ratio': 0.05, 'max_shift_y_ratio': 0.05, 'rotation': 0.0, 'magnification': 0.0,
+        'auto_crop': True, 'interpolation': 'lanczos', 'reference_frame': 1})
+    if match:
+        assert fusion.fusion_details.exposure_gains == tuple(seen.values())
+        assert fusion.fusion_details.exposure_gains[1] == pytest.approx(2, abs=0.05)
+    else:
+        assert fusion.fusion_details.exposure_gains is None

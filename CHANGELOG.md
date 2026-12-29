@@ -14,6 +14,11 @@ Format based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   sorted like a new one. The command line warns when explicitly listed files do
   not follow the focus steps.
 
+### Fixed
+- **Source Brush paints at the brightness of the merged picture** when the render
+  matched the brightness of its photos. Painting the photo that the picture
+  already shows left a darker or brighter area.
+
 ## [2.2.4] - 2026-12-29
 
 ### Added
