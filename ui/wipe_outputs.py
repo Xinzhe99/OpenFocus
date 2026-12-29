@@ -7,9 +7,14 @@ renders are inserted or rows move. Functions take the main window.
 """
 from __future__ import annotations
 
+import logging
+import os
+
 from PyQt6.QtCore import QSignalBlocker, Qt
 
 from locales import trans
+
+logger = logging.getLogger(__name__)
 
 
 def right_follows(window) -> bool:
@@ -44,6 +49,13 @@ def left_row(window) -> int:
     return output_row(window, window.combo_wipe_left.currentData())
 
 
+def right_shown_row(window) -> int:
+    """Output-list row B shows. While B follows an aligned stack, _wipe_right_index() is a frame number instead."""
+    if right_follows(window) and window.fusion_results:
+        return window.output_list.currentRow()
+    return window._wipe_right_index()
+
+
 def output_name(window, row: int) -> str:
     item = window.output_list.item(row)
     return (item.text().strip() if item is not None else "") or trans.t("wipe_result_fmt").format(row + 1)
@@ -53,7 +65,7 @@ def sync_choices(window) -> None:
     """List every output by name after each dropdown's first entry; a side whose output is gone falls back."""
     entries = [(output_key(window, row), output_name(window, row)) for row in range(output_count(window))]
     _sync_choice(window.combo_wipe_right, entries, lambda combo: 0)
-    right = output_key(window, window._wipe_right_index())
+    right = output_key(window, right_shown_row(window))
     if _sync_choice(window.combo_wipe_left, entries,
                     lambda combo: next((i for i in range(1, combo.count()) if combo.itemData(i) != right), 0)):
         show_left_mode(window)
@@ -93,12 +105,48 @@ def on_right_changed(window, _index: int = 0) -> None:
         window._update_wipe_images()
 
 
+def loaded_stack_frame(window, record):
+    """The frame already read for a stack that is only stored as files, if any."""
+    return getattr(window, "_wipe_stack_frames", {}).get(record.output_id, ("", None))[1]
+
+
+def _stack_frame(window, record):
+    """An aligned stack's current frame.
+
+    A batch stack keeps file names instead of frames. Only the header is read here; the Wipe
+    view decodes the pixels in its worker, as it does for other frames without a preview.
+    """
+    count = len(record.aligned_frames or record.aligned_names)
+    if not count:
+        return None
+    index = max(0, min(window.current_result_index, count - 1))
+    if record.aligned_frames:
+        return record.aligned_frames[index]
+    path = os.path.join(record.export_path, record.aligned_names[index])
+    frames = getattr(window, "_wipe_stack_frames", None)
+    if frames is None:
+        frames = window._wipe_stack_frames = {}
+    if frames.get(record.output_id, ("", None))[0] != path:
+        from core.source_frames import scan_source
+        try:
+            frame = scan_source(path, header_only=True, page_index=0)[0]
+        except Exception as exc:
+            # Kept as unreadable until Wipe is reopened, so a refresh does not retry it every time.
+            logger.warning("Wipe cannot read aligned frame %s: %s", path, exc)
+            frame = None
+        frames[record.output_id] = (path, frame)
+    return loaded_stack_frame(window, record)
+
+
+def right_unreadable(window, image) -> bool:
+    return image is None and not right_follows(window)
+
+
 def output_image(window, index: int):
     if window.fusion_results:
         record = window.output_manager.record_for_row(index)
         if record is not None and record.kind == "aligned":
-            frames = record.aligned_frames
-            return frames[max(0, min(window.current_result_index, len(frames) - 1))] if frames else None
+            return _stack_frame(window, record)
         return window.fusion_results[index] if 0 <= index < len(window.fusion_results) else None
     return window.registration_results[index] if 0 <= index < len(window.registration_results) else None
 
@@ -142,11 +190,14 @@ def update_output_images(window) -> None:
     left_pyramid = left_entry[4] if left_pix is not None and left_entry is not None and len(left_entry) > 4 else None
     independent = bool(left_image is not None and right_image is not None
                        and left_image.shape[:2] != right_image.shape[:2])
+    unreadable = left_image is None or right_unreadable(window, right_image)
+    notice = (trans.t("msg_display_registration_failed_text") if unreadable
+              else trans.t("wipe_sizes_differ") if independent else "")
     window.wipe_widget.set_images(
         left_pix, right_pix, f"A: {output_title(window, row)}", f"B: {right_title(window)}",
         left_size=(left_image.shape[1], left_image.shape[0]) if left_image is not None else None,
         right_size=(right_image.shape[1], right_image.shape[0]) if right_image is not None else None,
-        independent=independent, notice=trans.t("wipe_sizes_differ") if independent else "",
+        independent=independent, notice=notice,
         left_native=left_native, right_native=right_native,
         left_pyramid=left_pyramid, right_pyramid=right_pyramid,
     )

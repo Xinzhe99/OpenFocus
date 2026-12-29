@@ -87,7 +87,9 @@ def resolve_wipe_right_record(host, image, target):
         if (record_for_row := getattr(host.output_manager, "record_for_row", None)) is not None:
             for row in range(host.output_list.count()):
                 cand = record_for_row(row)
-                if cand is not None and cand.kind == "aligned" and any(f is image for f in (cand.aligned_frames or ())):
+                if cand is not None and cand.kind == "aligned" and (
+                        any(f is image for f in (cand.aligned_frames or ()))
+                        or _wipe_outputs.loaded_stack_frame(host, cand) is image):
                     return cand
         selected = host.output_manager.record_for_item(host.output_list.currentItem())
         if selected is not None and selected.kind == "aligned":
@@ -189,6 +191,7 @@ class WipeCompareMixin:
             self.wipe_widget.clear()
             self._wipe_source_cache = None
             self._wipe_pix_cache = {}
+            self._wipe_stack_frames = {}
             if (sizes := self._wipe_normal_sizes) is not None:
                 # QSplitter scales the saved sizes to the current view width.
                 self._wipe_normal_sizes = None
@@ -368,7 +371,8 @@ class WipeCompareMixin:
         right_title = _wipe_outputs.right_title(self)
         record = self._wipe_record()
         independent = bool(frame is not None and record is not None and record.kind == "aligned")
-        notices = ([trans.t("wipe_source_unavailable")] if frame is None else
+        notices = ([trans.t("msg_display_registration_failed_text")] if _wipe_outputs.right_unreadable(self, right_image) else
+                   [trans.t("wipe_source_unavailable")] if frame is None else
                    ([trans.t("wipe_source_historical")] if stale else [])
                    + ([trans.t("wipe_alignment_independent")] if independent else []))
         self.wipe_widget.set_images(

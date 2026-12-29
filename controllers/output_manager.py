@@ -630,14 +630,14 @@ class OutputManager:
         record = self.record_for_item(item)
         if record is None:
             return
-        name = item.text().strip()
-        name = name if name != record.label else ""
+        name = "" if item.text().strip() == record.label else item.text().strip()
         if name == record.display_name and item.text() == record.display_label:
             return
         record.display_name = name
         with QSignalBlocker(self.window.output_list):
             item.setText(record.display_label)
             self._refresh_output_tooltip(self.window.output_list.row(item))
+        refresh_wipe(self.window)  # its lists and titles show output names
 
     def move_output_rows(self, first: int, last: int, destination: int) -> None:
         results, count = self.window.fusion_results, last - first + 1
