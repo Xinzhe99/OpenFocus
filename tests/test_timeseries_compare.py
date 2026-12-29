@@ -663,6 +663,51 @@ def test_common_panel_size_resists_extreme_crop_outliers():
     assert len(restored.pairs) == 20 and len(restored.size_outliers) == 0
 
 
+def test_dialog_notifies_user_when_size_outliers_are_excluded(qapp, tmp_path, monkeypatch):
+    from PyQt6.QtCore import QSettings
+    from dialogs.timeseries_compare import TimeseriesCompareDialog
+
+    def _pair(i: int, fw: int, fh: int) -> tc.MatchedPair:
+        return tc.MatchedPair(
+            tc.RawStack(f"tp_{i:02d}", f"/raw/{i}", tc.KIND_VIDEO, (), 10, 1608, 1104),
+            tc.FusedImage(f"tp_{i:02d}.png", f"/fused/{i}.png", fw, fh),
+            "exact",
+        )
+
+    infos: list[tuple[str, str]] = []
+    questions: list[tuple[str, str]] = []
+    monkeypatch.setattr(QMessageBox, "information", staticmethod(
+        lambda _p, title, body, *a, **kw: (infos.append((title, body)), QMessageBox.StandardButton.Ok)[1]
+    ))
+    monkeypatch.setattr(QMessageBox, "question", staticmethod(
+        lambda _p, title, body, *a, **kw: (questions.append((title, body)), QMessageBox.StandardButton.Yes)[1]
+    ))
+
+    st = QSettings(str(tmp_path / "outlier_prompt.ini"), QSettings.Format.IniFormat)
+    dlg = TimeseriesCompareDialog(settings=st)
+    try:
+        pairs = tuple([_pair(i, 1580, 1084) for i in range(6)] + [_pair(6, 800, 1016)])
+        # Outlier-only report notifies via QMessageBox.information once per signature.
+        dlg._raw_report = tc.MatchReport(pairs)
+        dlg._apply_report_filter(preserve_selection=False)
+        assert len(dlg._report.size_outliers) == 1
+        assert dlg._confirm_mismatches() is True
+        assert len(infos) == 1 and "800\u00d71016" in infos[0][1]
+        assert dlg._confirm_mismatches() is True and len(infos) == 1
+
+        # Combined skipped_raw + size_outliers surfaces both in one QMessageBox.question.
+        unmatched = (tc.RawStack("tp_missing", "/raw/missing", tc.KIND_FOLDER, (), 0, 0, 0),)
+        dlg._raw_report = tc.MatchReport(pairs, unmatched_raw=unmatched)
+        dlg._confirmed_signature = None
+        dlg._apply_report_filter(preserve_selection=False)
+        assert dlg._confirm_mismatches() is True
+        assert len(questions) == 1 and "tp_missing" in questions[0][1] and "800\u00d71016" in questions[0][1]
+    finally:
+        dlg.close()
+        dlg.deleteLater()
+        qapp.processEvents()
+
+
 def test_dialog_fullscreen_chrome_and_canvas_zoom_pan(qapp, tmp_path):
     from PyQt6.QtCore import QPoint, QSettings
     from PyQt6.QtGui import QMouseEvent, QPixmap, QWheelEvent
