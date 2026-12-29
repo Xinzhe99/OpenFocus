@@ -23,7 +23,7 @@ from utils.file_modes import apply_default_directory_mode, apply_destination_mod
 from utils.path_identity import same_path
 from utils.project_file import (FORMAT_VERSION, PROJECT_SUFFIX, _owned_sidecars, _remove_owned_files,
                                 _retire_owned_files, atomic_json_write)
-from utils._retouch_exposure import valid_saved_matching
+from utils._retouch_exposure import merge_matching, valid_saved_matching
 from utils.retouch_checkpoint import _fingerprint, _load_project_snapshot, _save_project_snapshot, pixel_blocks
 
 _ASSET = re.compile(r"generation-[a-z0-9_]{8}/(?:base\.bin|stacked\.bin|frame-\d+\.bin|history\.ofretouch)")
@@ -539,4 +539,8 @@ def load_retouch_project(path, state, *, cancelled=None):
             _check_cancel(cancelled)
     except (KeyError, TypeError, OverflowError, RecursionError) as exc:
         raise ValueError("Invalid retouch project metadata") from exc
-    return doc, replace(context, frames=tuple(reference_frames)), session["label"]
+    parameters, gains = context.parameters, doc.photo_gains
+    if gains.rendered is not None or gains.matching != merge_matching(context):
+        # A result that is edited further from this context keeps the matching.
+        parameters = {**parameters, **gains.as_parameters()}
+    return doc, replace(context, frames=tuple(reference_frames), parameters=parameters), session["label"]

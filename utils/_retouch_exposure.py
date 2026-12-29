@@ -5,11 +5,14 @@ import math
 from threading import Lock
 
 
+def _settings(context):
+    # Projects restored from disk keep the parameters but not the fusion details.
+    return {**(context.parameters or {}), **dict(getattr(context.fusion_details, "options", ()))}
+
+
 def merge_matching(context):
     """``(reference index, by color)`` when the merge matched the brightness of its photos, else ``None``."""
-    count = len(context.frames)
-    # Projects restored from disk keep the parameters but not the fusion details.
-    settings = {**(context.parameters or {}), **dict(getattr(context.fusion_details, "options", ()))}
+    count, settings = len(context.frames), _settings(context)
     if count < 2 or not settings.get("exposure_match"):
         return None
     reference = settings.get("exposure_reference_index")
@@ -26,15 +29,24 @@ def merge_matching(context):
     return reference, bool(settings.get("exposure_match_rgb"))
 
 
-def stroke_gain(stroke):
-    """Everything that a Source Brush stroke multiplies its photo by: a number, or one per color channel."""
-    gain = (1.0 + float(stroke.get("brightness", 0)) / 100.0) * float(stroke.get("auto_brightness_gain", 1.0))
+def stroke_gains(stroke):
+    """What a Source Brush stroke multiplies its photo by.
+
+    First the factor of the merge, which is one per color channel or one for all. The merge clipped its result,
+    so the brightness set for the brush is a second step.
+    """
     photo = stroke.get("photo_gain", 1.0)
-    return tuple(gain * channel for channel in photo) if isinstance(photo, list) else gain * photo
+    return (tuple(photo) if isinstance(photo, list) else photo,
+            (1.0 + float(stroke.get("brightness", 0)) / 100.0) * float(stroke.get("auto_brightness_gain", 1.0)))
 
 
 def _is_gain(value):
     return isinstance(value, (int, float)) and not isinstance(value, bool) and math.isfinite(value) and value > 0
+
+
+def _are_gains(value, count):
+    return isinstance(value, (list, tuple)) and len(value) == count and all(
+        (len(gain) == 3 and all(map(_is_gain, gain))) if isinstance(gain, (list, tuple)) else _is_gain(gain) for gain in value)
 
 
 def valid_saved_matching(value, count):
@@ -44,8 +56,7 @@ def valid_saved_matching(value, count):
     if not (isinstance(value, list) and len(value) in (2, 3) and type(value[0]) is bool
             and type(value[1]) is int and value[1] >= 0):
         return False
-    return len(value) == 2 or (isinstance(value[2], list) and len(value[2]) == count and all(
-        (len(gain) == 3 and all(map(_is_gain, gain))) if isinstance(gain, list) else _is_gain(gain) for gain in value[2]))
+    return len(value) == 2 or _are_gains(value[2], count)
 
 
 class PhotoGains:
@@ -55,23 +66,31 @@ class PhotoGains:
         # The document's own list: it replaces photos by copies, which stay readable when the files are gone.
         self._frames = context.frames if frames is None else frames
         self.matching = merge_matching(context)
-        #: Factors that the render reported. The streaming one measures photos before it aligns them.
+        #: Factors that the render reported. It may have measured the photos before they were aligned or cropped.
         self.rendered = None
-        self._take_rendered(getattr(context.fusion_details, "exposure_gains", None))
-        self._means, self._lock = {}, Lock()
-        #: Replay paints with the gain saved in the stroke instead of a new measurement.
+        details = context.fusion_details
+        self._take_rendered(_settings(context).get("exposure_gains") if details is None else details.exposure_gains)
+        self._measured, self._lock = {}, Lock()
+        #: Replay paints with the gains saved in the stroke, by name, instead of new measurements.
         self.replayed = None
 
     def _take_rendered(self, gains):
-        if self.matching is not None and gains and len(gains) == len(self._frames):
+        if self.matching is not None and _are_gains(gains, len(self._frames)):
             self.rendered = tuple(tuple(map(float, gain)) if isinstance(gain, (tuple, list)) else float(gain) for gain in gains)
+
+    def _rendered_lists(self):
+        return [] if self.rendered is None else [[list(g) if isinstance(g, tuple) else g for g in self.rendered]]
 
     def saved_matching(self):
         """What a project stores: by color, the reference photo and the render's own factors if known, or nothing."""
+        return [] if self.matching is None else [self.matching[1], self.matching[0], *self._rendered_lists()]
+
+    def as_parameters(self):
+        """The same as render parameters, which ``PhotoGains`` reads where a context has no fusion details."""
         if self.matching is None:
-            return []
-        gains = [] if self.rendered is None else [[list(g) if isinstance(g, tuple) else g for g in self.rendered]]
-        return [self.matching[1], self.matching[0], *gains]
+            return {"exposure_match": False}
+        return {"exposure_match": True, "exposure_reference_index": self.matching[0], "exposure_match_rgb": self.matching[1],
+                "exposure_gains": next(iter(self._rendered_lists()), None)}
 
     def restore_matching(self, value):
         """Take over what ``saved_matching`` gave; ``None`` comes from projects that did not store it."""
@@ -82,24 +101,23 @@ class PhotoGains:
 
     def known(self, index):
         return (self.matching is None or self.rendered is not None or index == self.matching[0]
-                or {index, self.matching[0]} <= self._means.keys())
+                or index in self._measured)
 
     def stroke_entry(self, index):
         """What a stroke records about its photo; nothing when the merge left the photo as it was."""
-        gain = self.gain(index) if self.replayed is None else self.replayed
+        if self.replayed is not None:
+            return dict(self.replayed)
+        gain = self.gain(index)
         if gain == 1.0:
             return {}
         return {"photo_gain": list(gain) if isinstance(gain, (tuple, list)) else float(gain)}
 
-    def _measure(self, indices, cancelled):
-        """Brightness of photos that are not known yet."""
-        missing = [index for index in dict.fromkeys(indices) if index not in self._means]
-        if missing:
-            from core.multi_focus_fusion import MultiFocusFusion
-            fusion = MultiFocusFusion("openfocus_b", use_gpu=False, exposure_match_rgb=self.matching[1])
-            means = fusion._exposure_gains_for_source(
-                [self._frames[index].image for index in missing], cancelled, normalize_uint16=True, reference_index=None)
-            self._means.update(zip(missing, means))
+    def _measure(self, index, cancelled):
+        """Always together with the reference: a thumbnail and a whole photo give brightness on different scales."""
+        from core.multi_focus_fusion import MultiFocusFusion
+        fusion = MultiFocusFusion("openfocus_b", use_gpu=False, exposure_match_rgb=self.matching[1])
+        pair = [self._frames[i].image for i in (self.matching[0], index)]
+        return fusion._exposure_gains_for_source(pair, cancelled, normalize_uint16=True)[1]
 
     def gain(self, index, cancelled=None):
         """Brightness factor of a photo: a number, or one per color channel (B, G, R)."""
@@ -107,8 +125,9 @@ class PhotoGains:
             return 1.0
         if self.rendered is not None:
             return self.rendered[index]
-        if not self.known(index):
-            with self._lock:
-                self._measure((self.matching[0], index), cancelled)
-        from utils.image_utils import _exposure_gain_for_means
-        return _exposure_gain_for_means(self._means[index], self._means[self.matching[0]])
+        if index in self._measured:         # without waiting for another photo that is being measured
+            return self._measured[index]
+        with self._lock:
+            if index not in self._measured:
+                self._measured[index] = self._measure(index, cancelled)
+            return self._measured[index]

@@ -174,6 +174,20 @@ def raw_proxy_exposure_mean(frame: Any, should_cancel, *, normalize_uint16: bool
     return None if warped is None else _exposure_mean(warped, should_cancel, normalize_uint16=normalize_uint16, match_rgb=match_rgb)
 
 
+def raw_reference_mean(frames, index, should_cancel, *, match_rgb: bool):
+    """Brightness of a RAW reference photo from its thumbnail, or ``None`` if it is decoded already or not RAW.
+
+    This saves developing it twice. It is also what the depth proxies of OpenFocus B are compared with.
+    """
+    from core import frame_resolution_cache
+    if index is None or not isinstance(frames, list):
+        return None
+    scope = frame_resolution_cache.current()
+    if scope is not None and scope.get(frames[index], should_cancel=should_cancel) is not None:
+        return None
+    return raw_proxy_exposure_mean(frames[index], should_cancel, normalize_uint16=True, match_rgb=match_rgb)
+
+
 def _direct_tiff_proxy_source(frame: Any):
     """The root uncompressed RGB TIFF ``SourceFrame`` when geometry-only."""
     from core.source_frames import SourceFrame
@@ -296,6 +310,25 @@ def fast_proxy_exposure_mean(frame: Any, should_cancel, *, normalize_uint16: boo
 def is_fast_exposure_proxy(frame: Any) -> bool:
     """Whether ``frame`` has a lightweight 1/8 JPEG or direct-TIFF exposure proxy."""
     return is_jpeg_exposure_proxy(frame) or is_direct_tiff_exposure_proxy(frame)
+
+
+def _proxy_kind(frame: Any) -> Optional[str]:
+    from core import raw_proxy
+    from utils.fixed_marks import is_sensor_repair
+    if is_jpeg_exposure_proxy(frame):
+        return 'jpeg'
+    if is_direct_tiff_exposure_proxy(frame):
+        return 'tiff'
+    return 'raw' if raw_proxy.unwrap_raw_geometry_chain(frame, is_sensor_repair) is not None else None
+
+
+def share_a_proxy(frames) -> bool:
+    """Whether thumbnails of one kind can measure all frames.
+
+    Kinds weigh the colors differently: a gray JPEG thumbnail has the luma, the others the mean of the channels.
+    """
+    kind = _proxy_kind(frames[0]) if frames else None
+    return kind is not None and all(_proxy_kind(frame) == kind for frame in frames[1:])
 
 
 def estimate_fast_proxy_bytes(frame: Any, *, match_rgb: bool = False) -> int:

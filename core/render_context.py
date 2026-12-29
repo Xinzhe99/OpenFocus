@@ -188,7 +188,7 @@ class FusionDetails:
     cpu_fallback: bool = False
     fallback_reasons: Tuple[str, ...] = ()
     tile_request: Optional[Tuple[int, int]] = None
-    #: Brightness factor of each photo where the render did not measure the aligned photos themselves.
+    #: Brightness factor that the render gave each photo, where it knows them all at the end.
     exposure_gains: Optional[tuple] = None
 
 
