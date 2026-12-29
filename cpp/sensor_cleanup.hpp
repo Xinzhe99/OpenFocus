@@ -80,4 +80,10 @@ SensorVerifyResult sensor_verify_candidates(
     const std::vector<SensorFrameView>& frames, const int64_t* sites, int64_t count,
     int channels, int color_channels, bool use_median7, int min_votes, int num_threads);
 
+// Distance-weighted fill of fixed marks from sound neighbouring pixels.
+void sensor_fill_marks(const void* src, void* dst, int64_t height, int64_t width,
+                       int pixel_channels, int channels, bool is_u16,
+                       const int64_t* sites, int64_t site_count,
+                       const uint8_t* bad_mask, int radius, int num_threads);
+
 }

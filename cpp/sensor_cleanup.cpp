@@ -941,4 +941,85 @@ void sensor_repair_frame(const void* src, void* dst, int64_t height, int64_t wid
     }
 }
 
+void sensor_fill_marks(const void* src, void* dst, int64_t height, int64_t width,
+                       int pixel_channels, int channels, bool is_u16,
+                       const int64_t* sites, int64_t site_count,
+                       const uint8_t* bad_mask, int radius, int num_threads) {
+    if (height <= 0 || width <= 0 || pixel_channels <= 0 || channels <= 0 ||
+        site_count <= 0 || radius < 0) {
+        return;
+    }
+    const int span = 2 * radius + 1;
+    std::vector<double> weights(static_cast<size_t>(span) * static_cast<size_t>(span));
+    for (int dy = -radius; dy <= radius; ++dy) {
+        const size_t row = static_cast<size_t>(dy + radius) * static_cast<size_t>(span);
+        for (int dx = -radius; dx <= radius; ++dx) {
+            const int d2 = std::max(1, dy * dy + dx * dx);
+            const double f = static_cast<double>(d2);
+            weights[row + static_cast<size_t>(dx + radius)] = 1.0 / (f * f);
+        }
+    }
+    const double top = is_u16 ? 65535.0 : 255.0;
+    auto process = [&](const auto* source, auto* target) {
+        using T = std::remove_pointer_t<decltype(target)>;
+        parallel_bands(site_count, 512, num_threads, [&](int64_t b0, int64_t b1) {
+            std::vector<double> sum(static_cast<size_t>(channels));
+            for (int64_t i = b0; i < b1; ++i) {
+                const int64_t idx = sites[i];
+                if (idx < 0 || idx >= height * width) {
+                    continue;
+                }
+                const int64_t r = idx / width;
+                const int64_t c = idx % width;
+                for (int ch = 0; ch < channels; ++ch) {
+                    sum[static_cast<size_t>(ch)] = 0.0;
+                }
+                double total = 0.0;
+                for (int dy = -radius; dy <= radius; ++dy) {
+                    const int64_t y = r + dy;
+                    if (y < 0 || y >= height) {
+                        continue;
+                    }
+                    const int64_t row = y * width;
+                    const size_t wrow = static_cast<size_t>(dy + radius) * static_cast<size_t>(span);
+                    for (int dx = -radius; dx <= radius; ++dx) {
+                        const int64_t x = c + dx;
+                        if (x < 0 || x >= width) {
+                            continue;
+                        }
+                        const int64_t p = row + x;
+                        if (bad_mask[p] != 0) {
+                            continue;
+                        }
+                        const double w = weights[wrow + static_cast<size_t>(dx + radius)];
+                        total += w;
+                        const int64_t base = p * pixel_channels;
+                        for (int ch = 0; ch < channels; ++ch) {
+                            sum[static_cast<size_t>(ch)] +=
+                                w * static_cast<double>(source[base + ch]);
+                        }
+                    }
+                }
+                if (total > 0.0) {
+                    const int64_t base = idx * pixel_channels;
+                    for (int ch = 0; ch < channels; ++ch) {
+                        double value = std::nearbyint(sum[static_cast<size_t>(ch)] / total);
+                        if (value < 0.0) {
+                            value = 0.0;
+                        } else if (value > top) {
+                            value = top;
+                        }
+                        target[base + ch] = static_cast<T>(value);
+                    }
+                }
+            }
+        });
+    };
+    if (is_u16) {
+        process(static_cast<const uint16_t*>(src), static_cast<uint16_t*>(dst));
+    } else {
+        process(static_cast<const uint8_t*>(src), static_cast<uint8_t*>(dst));
+    }
+}
+
 }

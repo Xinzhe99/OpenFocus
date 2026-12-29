@@ -600,6 +600,41 @@ sensor_verify_candidates_py(
     return {numpy_1d(std::move(result.isolated)), numpy_1d(std::move(result.cluster))};
 }
 
+void sensor_fill_marks_py(
+    ConstAnyCpuArray src,
+    AnyCpuArray dst,
+    nb::ndarray<const int64_t, nb::ro, nb::ndim<1>, nb::c_contig, nb::device::cpu> sites,
+    nb::ndarray<const uint8_t, nb::ro, nb::ndim<2>, nb::c_contig, nb::device::cpu> bad_mask,
+    int64_t radius,
+    int64_t num_threads) {
+    if (src.ndim() < 2 || src.ndim() > 3 || dst.ndim() != src.ndim()) {
+        throw std::invalid_argument("sensor fill source and destination must match 2-D or 3-D rank");
+    }
+    if (!packed_strides(src) || !packed_strides(dst)) {
+        throw std::invalid_argument("sensor fill source and destination must be C-contiguous");
+    }
+    const int64_t h = static_cast<int64_t>(src.shape(0));
+    const int64_t w = static_cast<int64_t>(src.shape(1));
+    const int64_t pc = src.ndim() == 3 ? static_cast<int64_t>(src.shape(2)) : 1;
+    if (static_cast<int64_t>(dst.shape(0)) != h || static_cast<int64_t>(dst.shape(1)) != w ||
+        (src.ndim() == 3 && static_cast<int64_t>(dst.shape(2)) != pc)) {
+        throw std::invalid_argument("sensor fill source and destination shapes must match");
+    }
+    if (static_cast<int64_t>(bad_mask.shape(0)) != h || static_cast<int64_t>(bad_mask.shape(1)) != w) {
+        throw std::invalid_argument("bad_mask shape must match sensor image height and width");
+    }
+    const bool is_u16 = cpu_array_is_u16(src, "sensor fill source");
+    if (cpu_array_is_u16(dst, "sensor fill destination") != is_u16) {
+        throw std::invalid_argument("sensor fill source and destination dtypes must match");
+    }
+    const int channels = pc == 4 ? 3 : static_cast<int>(pc);
+    nb::gil_scoped_release release;
+    openfocus::sensor_fill_marks(
+        src.data(), dst.data(), h, w, static_cast<int>(pc), channels, is_u16,
+        sites.data(), static_cast<int64_t>(sites.shape(0)),
+        bad_mask.data(), static_cast<int>(radius), static_cast<int>(num_threads));
+}
+
 void of_block_variance_u8_band_py(ConstAnyCpuArray src, int64_t orig_h, int64_t orig_w,
                                   int64_t block_size, AnyCpuArray out_var,
                                   int64_t by_start, int64_t by_stop, bool bgr) {
@@ -860,6 +895,9 @@ void register_misc_bindings(nb::module_& m) {
           nb::arg("frames"), nb::arg("candidate_sites"), nb::arg("channels"),
           nb::arg("color_channels"), nb::arg("use_median7"), nb::arg("min_votes"),
           nb::arg("num_threads"));
+    m.def("sensor_fill_marks_cpp", &sensor_fill_marks_py,
+          nb::arg("src"), nb::arg("dst"), nb::arg("sites"), nb::arg("bad_mask"),
+          nb::arg("radius"), nb::arg("num_threads") = 0);
     m.def("of_block_variance_u8_band", &of_block_variance_u8_band_py);
     m.def("of_block_variance_f32", &of_block_variance_f32_py);
     m.def("of_dct_argmax_update_blocks", &of_dct_argmax_update_blocks_py);

@@ -266,3 +266,39 @@ def test_repaired_tiff_photos_are_measured_after_the_repair(tmp_path):
     assert is_fast_exposure_proxy(frame) and fast_proxy_exposure_mean(frame, None) > 1500
     assert not is_fast_exposure_proxy(fixed) and fast_proxy_exposure_mean(fixed, None) is None
     assert np.asarray(fixed.full_resolution() if hasattr(fixed, 'full_resolution') else fixed).mean() == 1000
+
+
+def test_native_fill_marks_matches_numpy_fallback(monkeypatch):
+    from core import _native
+    native = getattr(_native.load_native(), 'sensor_fill_marks_cpp', None)
+    if native is None:
+        import pytest
+        pytest.skip('native fill_marks kernel unavailable')
+    rng = np.random.default_rng(11)
+    rad = fixed_marks._FILL
+    height, width = 24, 32
+    sites = np.array([0, width - 1, (height - 1) * width, height * width - 1,
+                      4 * width + 4, 10 * width + 10], np.int64)
+    cases = []
+    for dtype in (np.uint8, np.uint16):
+        for ch_count in (1, 3):
+            high = 65535 if dtype is np.uint16 else 255
+            source = rng.integers(0, high + 1, size=(height, width, ch_count), dtype=dtype)
+            bad = (rng.random((height, width)) < 0.25).astype(np.uint8)
+            bad[10 - rad:10 + rad + 1, 10 - rad:10 + rad + 1] = 1
+            native_out = source.copy()
+            fixed_marks.fill_marks(source, native_out, sites, bad)
+            cases.append((source, bad, native_out))
+    original = _native.load_native
+
+    class _FallbackOnly:
+        def __getattr__(self, name):
+            if name == 'sensor_fill_marks_cpp':
+                raise AttributeError(name)
+            return getattr(original(), name)
+
+    monkeypatch.setattr(_native, 'load_native', lambda: _FallbackOnly())
+    for source, bad, native_out in cases:
+        fallback_out = source.copy()
+        fixed_marks.fill_marks(source, fallback_out, sites, bad)
+        np.testing.assert_array_equal(native_out, fallback_out)
