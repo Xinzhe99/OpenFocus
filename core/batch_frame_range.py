@@ -264,6 +264,7 @@ def list_preview_frames(
     should_cancel: Optional[Callable[[], bool]] = None,
 ) -> list[tuple[str, Any]]:
     """Return ``[(display_name, handle), ...]`` for every frame in ``descriptor`` without full decode."""
+    from core.focus_order import order_items_by_focus
     cancel = should_cancel or (lambda: False)
     if descriptor.kind == "folder":
         from core.image_loader import ImageStackLoader
@@ -272,6 +273,7 @@ def list_preview_frames(
             loader.folder_image_files(str(descriptor.source), descriptor.exclude_paths),
             key=lambda item: natural_sort_key(item[0]),
         )
+        files = order_items_by_focus(files, lambda item: item[1], cancelled=cancel)
         if len(files) == 1 and os.path.splitext(files[0][1])[1].lower() in (".tif", ".tiff"):
             try:
                 import tifffile
@@ -286,7 +288,7 @@ def list_preview_frames(
         return [(name, ("file", path)) for name, path in files]
 
     if descriptor.kind == "split_stack":
-        entries = list(descriptor.source or ())
+        entries = order_items_by_focus(descriptor.source or (), lambda item: item[0] if len(item) > 0 else "", cancelled=cancel)
         out = []
         for idx, item in enumerate(entries):
             if cancel():

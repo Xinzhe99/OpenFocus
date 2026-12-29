@@ -1845,6 +1845,7 @@
   "image_write_tiff_too_large": "TIFF が 4 GiB を超えています。BigTIFF を使用してください。",
   "batch_loading_thumbnails": "プレビューを読み込み中… ({done}/{total})",
   "msg_load_frames_failed": "{loaded} 枚のフレームを読み込みました（読み込めない {failed} 件のファイルをスキップ）。",
+  "msg_load_frames_focus_sorted": "記録されたフォーカス位置に基づき、フレームを近い順に並べ替えました。",
   "msg_load_frames_skipped_derived": "{loaded} 枚のフレームを読み込みました（位置合わせ済みコピー {skipped} 件をスキップ）。",
   "msg_load_frames_partial": "{loaded} 枚のフレームを読み込みました（読み込み不可 {failed} 件、位置合わせ済みコピー {skipped} 件をスキップ）。",
   "advanced_tile_experimental_only_note": "外部タイル分割に対応する実験的手法にのみ適用されます。OpenFocus A/B/C は常に画像全体を処理します。",

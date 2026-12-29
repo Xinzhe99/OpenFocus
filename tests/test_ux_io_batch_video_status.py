@@ -305,6 +305,11 @@ def test_source_manager_surfaces_warning_toast_for_failed_and_skipped_frames(qap
         loader.skipped_derived_count = 4
         manager._show_load_issues_notice(worker, loaded_count=10)
         assert bar.currentMessage() == trans.t("msg_load_frames_partial").format(loaded=10, failed=1, skipped=4)
+
+        loader.failed_count = loader.skipped_derived_count = 0
+        worker.focus_sorted = True
+        manager._show_load_issues_notice(worker, loaded_count=10)
+        assert bar.currentMessage() == trans.t("msg_load_frames_focus_sorted")
     finally:
         bar.close()
         bar.deleteLater()
