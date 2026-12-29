@@ -202,3 +202,11 @@ def test_places_that_alignment_left_empty_are_not_foreground():
     finally:
         bf._SCALE.reset(token)
     assert front[below & valid].mean() > 0.9 and not front[~valid].any()
+
+
+def test_small_background_at_the_border_is_not_a_hole():
+    mask = np.ones((64, 64), bool)
+    mask[:16, :16] = mask[40:44, 60:] = mask[30:36, 30:36] = False
+    filled = smooth._fill_small_holes(mask, 400)
+    assert filled[30:36, 30:36].all()
+    assert not filled[:16, :16].any() and not filled[40:44, 60:].any()

@@ -234,7 +234,10 @@ def _continue_by_color(found, subject, color, sigma):
 
 
 def _fill_small_holes(mask, max_area):
+    """Fill small holes, but not background that only the picture's border cuts off."""
     count, labels, stats, _ = cv2.connectedComponentsWithStats((~mask).astype(np.uint8), connectivity=4)
     small = stats[:, cv2.CC_STAT_AREA] <= max_area
     small[0] = False
+    for edge in (labels[0], labels[-1], labels[:, 0], labels[:, -1]):
+        small[edge] = False
     return mask | small[labels]
