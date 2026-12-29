@@ -536,7 +536,10 @@ def decode_tiff_page(path, page_index=None, *, preserve_grayscale=False, maxwork
                 except (KeyError, ImportError, OSError, ValueError):
                     image = None
     if image is None:
-        ok, decoded = cv2.imdecodemulti(np.memmap(path, dtype=np.uint8, mode='r'), flags=cv2.IMREAD_UNCHANGED, range=(page_index, page_index + 1))
+        ok, decoded = cv2.imdecodemulti(
+            np.memmap(path, dtype=np.uint8, mode='r'),
+            flags=cv2.IMREAD_UNCHANGED | getattr(cv2, 'IMREAD_IGNORE_ORIENTATION', 128),
+            range=(page_index, page_index + 1))
         if ok and len(decoded) == 1:
             from core._source_frame_tiff import _orient_opencv_tiff
             image = _orient_opencv_tiff(page, decoded[0])

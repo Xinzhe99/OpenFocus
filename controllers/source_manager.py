@@ -993,7 +993,7 @@ class SourceManager(QObject):
                 if (widget := getattr(self, name, None)) is not None:
                     widget.hide()
             self._start_queued_render(worker)
-            _call_if(getattr(self.window, "render_manager", None), "_notify_queue_idle")
+            _call_if(getattr(self.window, "render_manager", None), "_notify_queue_idle", defer=False)
             if getattr(worker, "_load_applied", False):
                 self._schedule_render_prewarm(worker._load_stack, worker._load_revision)
         worker.deleteLater()
