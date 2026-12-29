@@ -470,10 +470,13 @@ class BatchWorker(_BaseWorker):
                     frame_profiles, result_profile = [b''] * len(images), b''
                 steps = () if single_ome_plane else alignment_steps(alignment)
                 mask_path, denoise = settings.get('defect_mask_path', ''), bool(settings.get('sensor_denoise', False))
+                auto_defect_repair = bool(settings.get('auto_defect_repair') or runtime.get('auto_defect_repair'))
                 reference, has_method = settings.get('flat_field_path', ''), bool(method and method != 'none')
+                if auto_defect_repair:
+                    images = sensor_cleanup.repair_persistent_defects(images, lambda: self.is_cancelled)
                 lazy_fusion = ((not has_method or get_fusion(method).streaming_sources) and all(s in ('openfocus', 'homography', 'ecc') for s in steps))
                 aligned_images = (list(images) if lazy_fusion else _materialize_pipeline_stack(
-                    images, images, lambda: self.is_cancelled, need_fusion=has_method, exposure_match=self.exposure_match, steps_count=len(steps), manual_cleanup=bool(mask_path or reference)))
+                    images, images, lambda: self.is_cancelled, need_fusion=has_method, exposure_match=self.exposure_match, steps_count=len(steps), manual_cleanup=bool(mask_path or reference or auto_defect_repair)))
                 _preflight_defect_mask(mask_path, scale, original_paths, lambda: self.is_cancelled)
                 if mask_path: aligned_images = _apply_manual_sensor_cleanup(aligned_images, mask_path, lambda: self.is_cancelled, lazy=lazy_fusion)
                 if reference and any(img.ndim == 3 and img.shape[2] == 4 for img in images):
@@ -685,6 +688,7 @@ class BatchWorker(_BaseWorker):
         if len(paths := [p for _, p in files]) < 2:
             raise ValueError('Fusion requires at least two frames')
         scale, mask_path, denoise = float(settings.get('load_scale_factor', 1.0)), settings.get('defect_mask_path', ''), bool(settings.get('sensor_denoise', False))
+        auto_defect_repair = bool(settings.get('auto_defect_repair') or runtime.get('auto_defect_repair'))
         _preflight_defect_mask(mask_path, scale, paths, lambda: self.is_cancelled)
         source_exif = self._frame_exif(paths[0])
         self._sync_loader_metadata(paths)
@@ -711,6 +715,8 @@ class BatchWorker(_BaseWorker):
             group_number += 1
             defer, scope = self._batch_scope(images, steps, method, True)
             with scope:
+                if auto_defect_repair:
+                    images = sensor_cleanup.repair_persistent_defects(images, lambda: self.is_cancelled)
                 reg_width = None
                 if steps:
                     images, reg_width = self._align_batch_frames(images, alignment, defer_warps=defer, need_fusion=True)

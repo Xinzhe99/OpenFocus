@@ -20,15 +20,13 @@ from core.algorithms import (
 )
 from core.video_import import expand_batch_video_folders, is_video_file, video_file_dialog_filter
 from dialogs import batch_controls
-from dialogs.batch_frame_range import BatchFrameRangeControls
 from locales import trans
 from ui._qt_builders import button_bar, labeled_row, make_button, make_group, make_hbox, make_vbox
 from ui.algorithm_combo import apply_method_availability, fill_alignment_combo, fill_fusion_combo, selected_item_enabled
 from ui.algorithm_parameters import AlgorithmParameterPanel
 from ui.context_help import register_help_target
-from ui.sensor_cleanup import SensorCleanupControls
 from ui.file_dialogs import FileDialog
-from utils.output_sharpen import DEFAULT_SHARPEN_STRENGTH, MAX_SHARPEN_STRENGTH
+from utils.output_sharpen import DEFAULT_SHARPEN_STRENGTH
 from utils.settings_store import get_settings
 from utils.logging_setup import get_logger
 from widgets.stepper import StepperSpinBox
@@ -58,8 +56,9 @@ _CONTROL_IDS: tuple[str, ...] = (
     "btn_add_ome", "btn_remove_ome", "ome_list", "btn_add_folder", "btn_add_videos",
     "btn_add_single_folder", "folder_list", "format_combo", "rb_subfolder", "subfolder_name",
     "rb_same_folder", "rb_custom_folder", "custom_folder_path", "fusion_combo", "align_combo",
-    "chk_reverse_order", "chk_exposure_match", "chk_base_correct", "chk_grouping",
-    "chk_sharpen_output", "sharpen_strength_spin", "group_size_spin", "group_overlap_spin", "btn_start",
+    "chk_reverse_order", "chk_auto_defect_repair", "chk_exposure_match", "chk_exposure_match_rgb",
+    "chk_base_correct", "chk_grouping", "chk_sharpen_output", "sharpen_strength_spin",
+    "group_size_spin", "group_overlap_spin", "btn_start",
 )
 
 
@@ -360,26 +359,9 @@ class BatchProcessingDialog(QDialog):
         _add_all(opts_lay, method_card, self.params_rule, self.fusion_parameter_panel, self.registration_parameter_panel)
         self._build_legacy_controls()
 
-        advanced = QWidget()
-        adv_lay = make_vbox(advanced, margins=10, spacing=12)
         self.fusion_parameter_panel.valuesChanged.connect(lambda v: self._fusion_drafts.__setitem__(self._editing_method, dict(v)))
         self.registration_parameter_panel.valuesChanged.connect(lambda v: self._registration_drafts.__setitem__(self._editing_alignment, dict(v)))
-        order_card, order_lay = make_group(trans.t('batch_options_order_brightness'), spacing=8)
-        self._add_checkables(order_lay, QCheckBox, (
-            ('chk_reverse_order', 'chk_reverse_order', None, False, 'chk_reverse_order_hint'),
-            ('chk_exposure_match', 'chk_exposure_match', None, True, 'chk_exposure_match_hint'),
-            ('chk_base_correct', 'chk_base_correct', None, False, 'chk_base_correct_hint'),
-        ))
-        post_card, post_lay = make_group(trans.t('batch_options_postprocess'), spacing=8)
-        self.chk_sharpen_output = batch_controls.make_checkable(QCheckBox, 'chk_sharpen_output', self._sync_sharpen_strength, tooltip_key='chk_sharpen_output_hint')
-        post_lay.addWidget(self.chk_sharpen_output)
-        self.sharpen_strength_spin = batch_controls.make_spin(0, MAX_SHARPEN_STRENGTH, DEFAULT_SHARPEN_STRENGTH, suffix='%')
-        strength_label = QLabel(trans.t('render_sharpen_strength'))
-        strength_label.setBuddy(self.sharpen_strength_spin)
-        self.sharpen_strength_row = self._indented_row(post_lay, strength_label, self.sharpen_strength_spin, stretch=True)
-        self.frame_range_controls = BatchFrameRangeControls(advanced)
-        self.frame_range_controls.btn_preview.clicked.connect(lambda: self.frame_range_controls.open_preview(self))
-        _add_all(adv_lay, order_card, post_card, self.frame_range_controls)
+        advanced = batch_controls.build_options_tab(self)
 
         if last_dir := self._last_pick_dir():
             self.path_input.setText(last_dir)
@@ -456,10 +438,7 @@ class BatchProcessingDialog(QDialog):
         self.flat_field_group = QWidget()
         make_hbox(self.flat_field_group, margins=0).addWidget(batch_controls.label(f"{trans.t('dust_from_file')} ({trans.t('development_label')})", obj=None, tip_key='development_unavailable_hint'))
         self.flat_field_group.setEnabled(False)
-        self.sensor_cleanup = SensorCleanupControls('', False, show_scope=False)
-        self.sensor_cleanup.path.textChanged.connect(lambda: self.update_single_folder_preview())
-        self.finished.connect(lambda _res: self.sensor_cleanup.stop_inspection())
-        _add_all(leg_lay, self.downscale_label, self.downscale_slider, self.downscale_value, self.chk_grouping, self.group_controls, self.group_note, self.flat_field_group, self.sensor_cleanup)
+        _add_all(leg_lay, self.downscale_label, self.downscale_slider, self.downscale_value, self.chk_grouping, self.group_controls, self.group_note, self.flat_field_group)
 
     def _fit_folder_list(self) -> None:
         queue = self.folder_list
@@ -1119,8 +1098,11 @@ class BatchProcessingDialog(QDialog):
         fill_alignment_combo(self.align_combo, window, include_current=alignment)
         self.align_combo.setCurrentIndex(self.align_combo.findData(alignment))
         self.chk_reverse_order.setChecked(bool(getattr(window, 'stack_reverse_order', False)))
+        self.chk_auto_defect_repair.setChecked(bool(getattr(window, 'auto_defect_repair', False)))
+        self.chk_exposure_match_rgb.setChecked(bool(getattr(window, 'exposure_match_rgb', False)))
         self.chk_sharpen_output.setChecked(bool(getattr(window, 'sharpen_output', False)))
         self.sharpen_strength_spin.setValue(getattr(window, 'sharpen_strength', DEFAULT_SHARPEN_STRENGTH))
+        self.sensor_cleanup.set_values(getattr(window, 'defect_mask_path', ''), bool(getattr(window, 'sensor_denoise', False)))
         if callable(getter := getattr(window, 'brightness_option_for', None)):
             cur = self.fusion_combo.currentData()
             self.chk_exposure_match.setChecked(bool(getter('exposure_match', cur)))
@@ -1211,10 +1193,18 @@ class BatchProcessingDialog(QDialog):
             w, enabled = getattr(self, box), (box == 'chk_exposure_match' or not fusion_off)
             w.setEnabled(enabled)
             w.setToolTip(trans.t(hint_key) if enabled else fusion_only_hint)
+        self._sync_exposure_rgb()
         self._sync_sharpen_strength()
+        self.sensor_cleanup.denoise.setEnabled(not fusion_off)
+        self.sensor_cleanup.denoise.setToolTip('' if not fusion_off else fusion_only_hint)
         locked = bool(spec is not None and spec.order_sensitive)
         self.chk_reverse_order.setEnabled(not fusion_off and not locked)
         self.chk_reverse_order.setToolTip(fusion_only_hint if fusion_off else trans.t('chk_reverse_order_locked_hint' if locked else 'chk_reverse_order_hint'))
+
+    def _sync_exposure_rgb(self) -> None:
+        enabled = self.chk_exposure_match.isEnabled() and self.chk_exposure_match.isChecked()
+        self.exposure_match_rgb_row.setVisible(self.chk_exposure_match.isChecked())
+        self.exposure_match_rgb_row.setEnabled(enabled)
 
     def _sync_sharpen_strength(self) -> None:
         self.sharpen_strength_row.setEnabled(self.chk_sharpen_output.isEnabled() and self.chk_sharpen_output.isChecked())
@@ -1248,7 +1238,9 @@ class BatchProcessingDialog(QDialog):
             **self._runtime_settings,
             'base_frame': default_base_frame(fusion_method, self.chk_base_correct.isChecked()),
             'exposure_match': self.chk_exposure_match.isChecked(),
+            'exposure_match_rgb': self.chk_exposure_match_rgb.isChecked(),
             'exposure_reference_index': None,  # workspace row indices are meaningless per batch stack
+            'auto_defect_repair': self.chk_auto_defect_repair.isChecked(),
             'sharpen_output': self.chk_sharpen_output.isChecked(),
             'sharpen_strength': self.sharpen_strength_spin.value(),
             'sort_mode': 'desc' if self.chk_reverse_order.isChecked() else 'asc',
@@ -1269,6 +1261,7 @@ class BatchProcessingDialog(QDialog):
             "save_aligned": True if fusion_method == "none" else self.save_aligned_cb.isChecked(),
             "scale_bar": scale_cfg, 'strip_exif': bool(getattr(self.parent_window, 'strip_exif_on_export', False)),
             "watermark": watermark.settings_from_window(self.parent_window) if self.parent_window is not None else None,
+            'auto_defect_repair': self.chk_auto_defect_repair.isChecked(),
             'defect_mask_path': self.sensor_cleanup.path.text().strip(),
             'sensor_denoise': self.sensor_cleanup.denoise.isChecked(), 'load_scale_factor': self.load_scale_factor,
             'runtime_settings': runtime,
