@@ -189,10 +189,13 @@ def _direct_tiff_proxy_source(frame: Any):
 
 
 def unwrap_direct_tiff_exposure_chain(frame: Any) -> Optional[tuple]:
-    """Geometry-only wrapper chain down to a direct RGB TIFF ``SourceFrame``, else ``None``."""
+    """Geometry-only wrapper chain down to a direct RGB TIFF ``SourceFrame``, else ``None``.
+
+    Not for repaired photos: this proxy picks single pixels instead of averaging them,
+    so a defect that it hits would count many times over.
+    """
     from core import raw_proxy
-    from utils.fixed_marks import is_sensor_repair
-    return raw_proxy.unwrap_geometry_chain(frame, _direct_tiff_proxy_source, is_sensor_repair)
+    return raw_proxy.unwrap_geometry_chain(frame, _direct_tiff_proxy_source)
 
 
 def is_direct_tiff_exposure_proxy(frame: Any) -> bool:

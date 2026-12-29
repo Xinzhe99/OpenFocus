@@ -247,3 +247,22 @@ def test_a_spot_in_photos_that_show_nothing_else_is_left_alone():
     photo = np.full((96, 96, 3), 90, np.uint8)
     photo[46:51, 46:51] += np.rint(40 * np.outer(across, across)).astype(np.uint8)[..., None]
     assert find_fixed_marks([photo] * 5) is None
+
+
+def test_repaired_tiff_photos_are_measured_after_the_repair(tmp_path):
+    """The shortcut for TIFF files picks single pixels, where one defect counts for many."""
+    import tifffile
+    from core.exposure_proxy import fast_proxy_exposure_mean, is_fast_exposure_proxy
+    from core.source_frames import process_frame, scan_source
+    path = tmp_path / 'photo.tif'
+    photo = np.full((1024, 1024, 3), 1000, np.uint16)
+    photo[::64, ::64] = 65535
+    tifffile.imwrite(path, photo, photometric='rgb')
+    frame = scan_source(str(path))[0]
+    marks = np.flatnonzero(photo[..., 0].ravel() == 65535)
+    bad = np.zeros(photo.shape[:2], np.uint8)
+    bad.ravel()[marks] = 1
+    fixed = process_frame(frame, partial(fixed_marks._repair_and_fill, repair=None, marks=marks, bad=bad, should_cancel=None))
+    assert is_fast_exposure_proxy(frame) and fast_proxy_exposure_mean(frame, None) > 1500
+    assert not is_fast_exposure_proxy(fixed) and fast_proxy_exposure_mean(fixed, None) is None
+    assert np.asarray(fixed.full_resolution() if hasattr(fixed, 'full_resolution') else fixed).mean() == 1000
