@@ -21,6 +21,14 @@ Format based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   default.
 
 ### Fixed
+- **OpenFocus B judges large JPEG stacks from the full-size photos.** It used
+  half-size decodes, which are noisier in smooth areas, so blurry backgrounds
+  could show halos, dark lines and muddy patches. When alignment ran as its own
+  step, it also softened every half-size photo except the reference photo, which
+  then showed in soft areas where another photo was sharper. PNG, TIFF and
+  repaired stacks already used full-size photos. Depth maps exported with
+  OpenFocus C change in the same way. Rendering can take a few seconds more CPU
+  time and slightly more memory.
 - **Source Brush paints at the brightness of the merged picture** when the render
   matched the brightness of its photos. Painting the photo that the picture
   already shows left a darker or brighter area.

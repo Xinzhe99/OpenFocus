@@ -200,7 +200,6 @@ def test_repaired_photos_keep_the_thumbnail_exposure_path(tmp_path, monkeypatch)
     """The repaired spots are too small to show in the mean of a thumbnail."""
     from core import raw_proxy
     from core.exposure_proxy import is_fast_exposure_proxy, raw_proxy_exposure_mean
-    from core.raw_proxy import unwrap_jpeg_geometry_chain
     from core.registration import PerspectiveWarp
     from core.source_frames import process_frame, scan_source
     frames = []
@@ -215,7 +214,6 @@ def test_repaired_photos_keep_the_thumbnail_exposure_path(tmp_path, monkeypatch)
     warped = process_frame(fixed, PerspectiveWarp(None, tuple(matrix.flat), 'float64', (fixed.shape[1], fixed.shape[0])))
     assert is_fast_exposure_proxy(warped)
     # Anything that takes its pixels from the file itself must still refuse a repaired photo.
-    assert unwrap_jpeg_geometry_chain(warped) is None
     monkeypatch.setattr(raw_proxy, 'unwrap_raw_proxy_source', lambda frame: frame if frame is frames[0] else None)
     decoded = []
     monkeypatch.setattr(raw_proxy, 'decode_raw_rgb_proxy', lambda source, *_a, **_k: decoded.append(source))
