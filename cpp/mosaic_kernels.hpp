@@ -105,4 +105,23 @@ int32_t of_mosaic_masked_sample(
     int32_t num_threads = 0
 );
 
+/**
+ * Separable bilinear sampling of a float32 2-D source with constant-zero border.
+ * `src` is C-contiguous (src_h, src_w); `mx` is 1-D float32 (out_w); `my` is
+ * 1-D float32 (out_h); `dst` is C-contiguous float32 (out_h, out_w).
+ *
+ * Returns 0 on success, negative error code on invalid arguments.
+ */
+int32_t of_mosaic_sample_separable_bilinear(
+    const float* src,
+    int32_t src_h,
+    int32_t src_w,
+    const float* mx,
+    const float* my,
+    float* dst,
+    int32_t out_h,
+    int32_t out_w,
+    int32_t num_threads = 0
+);
+
 }  // namespace openfocus

@@ -259,6 +259,12 @@ def label_weight(labels, index, *, origin, scale, x, y, width, height, band, pix
     weight = np.clip(0.5 + (inside - outside) * (scale / (2.0 * band)), 0, 1)
     mx = (px - origin[0] + 0.5) / scale - 0.5 - lx0
     my = (py - origin[1] + 0.5) / scale - 0.5 - ly0
+    fn = _native_seam_kernel('of_mosaic_sample_separable_bilinear')
+    if fn is not None:
+        out = np.empty((height, width), np.float32)
+        if fn(np.ascontiguousarray(weight, dtype=np.float32),
+              mx.astype(np.float32), my.astype(np.float32), out) == 0:
+            return out
     return cv2.remap(weight, np.broadcast_to(mx[None, :], (height, width)).astype(np.float32),
                      np.broadcast_to(my[:, None], (height, width)).astype(np.float32),
                      cv2.INTER_LINEAR, borderMode=cv2.BORDER_CONSTANT)
