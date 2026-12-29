@@ -973,13 +973,7 @@ public:
                   QString("Wait for the active render to finish or cancel it before starting a batch."));
             return false;
         }
-        for (BatchJob& job : m_batchJobs) {
-            job.status = BatchJobState::Queued;
-            job.message.clear();
-            job.elapsedMs = 0.0;
-            job.currentFrame = 0;
-            job.totalFrames = 0;
-        }
+        reset_batch_jobs(m_batchJobs);
         refreshBatchList();
         m_batchActive = true;
         m_batchDoneCount = 0; m_batchElapsedTimer.start();
@@ -1018,56 +1012,37 @@ public:
     }
 
     QString batchEtaSuffix() const {
-        const int rem = static_cast<int>(m_batchJobs.size()) - m_batchDoneCount;
-        if (!m_batchElapsedTimer.isValid() || m_batchDoneCount <= 0 || rem <= 0) return {};
-        const double el = std::max(0.0, m_batchElapsedTimer.elapsed() / 1000.0);
-        auto fmt = [](qint64 s) { return s >= 3600 ? QString("%1:%2:%3").arg(s / 3600).arg((s % 3600) / 60, 2, 10, QChar('0')).arg(s % 60, 2, 10, QChar('0')) : QString("%1:%2").arg(s / 60, 2, 10, QChar('0')).arg(s % 60, 2, 10, QChar('0')); };
-        return QString(" · %1 / ~%2").arg(fmt(static_cast<qint64>(el)), fmt(static_cast<qint64>(std::round(el * rem / m_batchDoneCount))));
+        return format_batch_eta_suffix(m_batchDoneCount, static_cast<int>(m_batchJobs.size()),
+            m_batchElapsedTimer.isValid() ? m_batchElapsedTimer.elapsed() : -1);
     }
 
     void onBatchJobStarted(int index) {
         if (index < 0 || index >= m_batchJobs.size()) return;
         BatchJob& job = m_batchJobs[index];
-        job.status = BatchJobState::Running;
-        job.currentFrame = 0;
-        job.totalFrames = 0;
-        job.message.clear();
+        batch_apply_job_started(job);
         updateBatchItem(index);
-        if (m_statusLabel) {
-            set_localized_text(m_statusLabel, QString("Batch %1/%2 · %3%4")
-                .arg(index + 1).arg(m_batchJobs.size()).arg(job.label, batchEtaSuffix()));
-        }
+        if (m_statusLabel) set_localized_text(m_statusLabel, format_batch_started_status(index,
+            static_cast<int>(m_batchJobs.size()), job.label, batchEtaSuffix()));
     }
 
     void onBatchJobProgress(int index, int current, int total, const QString& stage) {
         if (index < 0 || index >= m_batchJobs.size()) return;
         BatchJob& job = m_batchJobs[index];
-        job.currentFrame = current;
-        job.totalFrames = total;
+        batch_apply_job_progress(job, current, total);
         updateBatchItem(index);
         if (m_progress) {
             const int span = std::max(1, total);
             m_progress->setRange(0, span);
             m_progress->setValue(std::clamp(current, 0, span));
         }
-        if (m_statusLabel) {
-            set_localized_text(m_statusLabel, QString("Batch %1/%2 · %3 · %4/%5 · %6%7")
-                .arg(index + 1).arg(m_batchJobs.size()).arg(job.label)
-                .arg(current).arg(total).arg(stage, batchEtaSuffix()));
-        }
+        if (m_statusLabel) set_localized_text(m_statusLabel, format_batch_progress_status(index,
+            static_cast<int>(m_batchJobs.size()), job.label, current, total, stage, batchEtaSuffix()));
     }
 
     void onBatchJobFinished(int index, int jobState, const QString& message, double elapsedMs) {
         if (index < 0 || index >= m_batchJobs.size()) return;
         BatchJob& job = m_batchJobs[index];
-        const int clamped = std::clamp(jobState,
-            static_cast<int>(BatchJobState::Queued), static_cast<int>(BatchJobState::Cancelled));
-        job.status = static_cast<BatchJobState>(clamped);
-        job.message = message;
-        job.elapsedMs = elapsedMs;
-        if (job.status == BatchJobState::Completed && job.totalFrames > 0) {
-            job.currentFrame = job.totalFrames;
-        }
+        batch_apply_job_finished(job, jobState, message, elapsedMs);
         ++m_batchDoneCount;
         updateBatchItem(index);
     }
@@ -1076,23 +1051,8 @@ public:
         Q_UNUSED(allCompleted);
         m_batchActive = false;
         m_batchElapsedTimer.invalidate(); m_batchDoneCount = 0;
-        double totalMs = 0.0;
-        QString details;
-        for (const BatchJob& job : m_batchJobs) {
-            totalMs += job.elapsedMs;
-            if (job.status == BatchJobState::Failed && !job.message.isEmpty()) {
-                details += QString("%1: %2\n").arg(job.label, job.message);
-            }
-        }
-        QString summary;
-        if (cancelled) {
-            summary = QString("Batch cancelled — %1 done, %2 failed").arg(completedCount).arg(failedCount);
-        } else if (failedCount > 0) {
-            summary = QString("Batch finished — %1 done, %2 failed").arg(completedCount).arg(failedCount);
-        } else {
-            summary = QString("Batch finished — %1 job(s) exported").arg(completedCount);
-        }
-        summary += QString(" · %1 ms").arg(totalMs, 0, 'f', 0);
+        const BatchFinishedReport report = batch_finished_report(m_batchJobs);
+        const QString summary = format_batch_finished_summary(completedCount, failedCount, cancelled) + QString(" · %1 ms").arg(report.totalMs, 0, 'f', 0);
         if (m_statusLabel) set_localized_text(m_statusLabel, summary);
         if (m_startButton) m_startButton->setEnabled(m_frameCount >= 2);
         if (m_cancelButton) m_cancelButton->setEnabled(false);
@@ -1110,7 +1070,7 @@ public:
         updateBatchUi();
         if (failedCount > 0 && !m_silent) {
             QMessageBox::warning(this, QString("Batch Queue"),
-                details.trimmed().isEmpty() ? summary : summary + QString("\n\n") + details.trimmed());
+                report.details.trimmed().isEmpty() ? summary : summary + QString("\n\n") + report.details.trimmed());
         }
     }
 
@@ -1883,10 +1843,8 @@ private:
         connect(m_watchController, &WatchFolderController::scanCompleted, this,
                 [this](int enqueued, int, const QString& message, bool manual) {
                     if (!m_statusLabel) return;
-                    if (!message.isEmpty()) set_localized_text(m_statusLabel, QString("Watch: ") + message);
-                    else if (enqueued > 0) set_localized_text(m_statusLabel,
-                        QString("Watch queued %1 stack(s) — press Run Batch to render").arg(enqueued));
-                    else if (manual) set_localized_text(m_statusLabel, "Watch scan: no new stacks");
+                    const QString status = format_watch_scan_status(enqueued, message, manual);
+                    if (!status.isEmpty()) set_localized_text(m_statusLabel, status);
                 });
         updateBatchUi();
     }

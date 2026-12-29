@@ -99,6 +99,24 @@ QString batch_input_summary(const QStringList& inputs);
 
 bool batch_jobs_queued(const QList<BatchJob>& jobs, int expectedCount);
 
+QString format_batch_eta_suffix(int doneCount, int totalCount, qint64 elapsedMs);
+QString format_batch_started_status(int index, int total, const QString& label, const QString& etaSuffix);
+QString format_batch_progress_status(int index, int total, const QString& label, int current, int totalFrames, const QString& stage, const QString& etaSuffix);
+QString format_batch_finished_summary(int completedCount, int failedCount, bool cancelled);
+QString format_watch_scan_status(int enqueued, const QString& message, bool manual);
+
+void reset_batch_jobs(QList<BatchJob>& jobs);
+void batch_apply_job_started(BatchJob& job);
+void batch_apply_job_progress(BatchJob& job, int currentFrame, int totalFrames);
+void batch_apply_job_finished(BatchJob& job, int jobState, const QString& message, double elapsedMs);
+
+struct BatchFinishedReport {
+    double totalMs = 0.0;
+    QString details;
+};
+
+BatchFinishedReport batch_finished_report(const QList<BatchJob>& jobs);
+
 class BatchWorker final : public QThread {
     Q_OBJECT
 public:

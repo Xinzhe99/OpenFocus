@@ -516,7 +516,8 @@ def test_native_gui_control_ui_actions_and_dialog_windows(tmp_path: Path):
         language_items = [action["text"] for action in actions
                           if action["menu"] == language_menu["menu"]]
         assert language_items == ["System", "English", "简体中文", "日本語", "한국어",
-                                  "Français", "Deutsch", "Español"]
+                                  "Français", "Deutsch", "Español", "Русский",
+                                  "Português", "Italiano", "Nederlands", "Polski"]
         japanese = next(action for action in actions if action["text"] == "日本語")
         assert call("ui.trigger", key=japanese["key"]) == {"scheduled": True}
         deadline = time.monotonic() + 5

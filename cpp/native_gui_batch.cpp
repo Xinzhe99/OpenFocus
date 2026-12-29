@@ -641,6 +641,90 @@ QString batchJobTooltip(const BatchJob& job) {
 
 }  // namespace
 
+QString format_batch_eta_suffix(int doneCount, int totalCount, qint64 elapsedMs) {
+    const int rem = totalCount - doneCount;
+    if (elapsedMs < 0 || doneCount <= 0 || rem <= 0) return {};
+    const double el = std::max(0.0, static_cast<double>(elapsedMs) / 1000.0);
+    auto fmt = [](qint64 s) {
+        return s >= 3600
+            ? QString("%1:%2:%3").arg(s / 3600).arg((s % 3600) / 60, 2, 10, QChar('0')).arg(s % 60, 2, 10, QChar('0'))
+            : QString("%1:%2").arg(s / 60, 2, 10, QChar('0')).arg(s % 60, 2, 10, QChar('0'));
+    };
+    return QString(" · %1 / ~%2").arg(fmt(static_cast<qint64>(el)),
+        fmt(static_cast<qint64>(std::round(el * rem / doneCount))));
+}
+
+QString format_batch_started_status(int index, int total, const QString& label, const QString& etaSuffix) {
+    return QString("Batch %1/%2 · %3%4").arg(index + 1).arg(total).arg(label, etaSuffix);
+}
+
+QString format_batch_progress_status(int index, int total, const QString& label, int current, int totalFrames, const QString& stage, const QString& etaSuffix) {
+    return QString("Batch %1/%2 · %3 · %4/%5 · %6%7")
+        .arg(index + 1).arg(total).arg(label)
+        .arg(current).arg(totalFrames).arg(stage, etaSuffix);
+}
+
+QString format_batch_finished_summary(int completedCount, int failedCount, bool cancelled) {
+    if (cancelled) {
+        return QString("Batch cancelled — %1 done, %2 failed").arg(completedCount).arg(failedCount);
+    }
+    if (failedCount > 0) {
+        return QString("Batch finished — %1 done, %2 failed").arg(completedCount).arg(failedCount);
+    }
+    return QString("Batch finished — %1 job(s) exported").arg(completedCount);
+}
+
+QString format_watch_scan_status(int enqueued, const QString& message, bool manual) {
+    if (!message.isEmpty()) return QString("Watch: ") + message;
+    if (enqueued > 0) return QString("Watch queued %1 stack(s) — press Run Batch to render").arg(enqueued);
+    if (manual) return QString("Watch scan: no new stacks");
+    return {};
+}
+
+void reset_batch_jobs(QList<BatchJob>& jobs) {
+    for (BatchJob& job : jobs) {
+        job.status = BatchJobState::Queued;
+        job.message.clear();
+        job.elapsedMs = 0.0;
+        job.currentFrame = 0;
+        job.totalFrames = 0;
+    }
+}
+
+void batch_apply_job_started(BatchJob& job) {
+    job.status = BatchJobState::Running;
+    job.currentFrame = 0;
+    job.totalFrames = 0;
+    job.message.clear();
+}
+
+void batch_apply_job_progress(BatchJob& job, int currentFrame, int totalFrames) {
+    job.currentFrame = currentFrame;
+    job.totalFrames = totalFrames;
+}
+
+void batch_apply_job_finished(BatchJob& job, int jobState, const QString& message, double elapsedMs) {
+    const int clamped = std::clamp(jobState,
+        static_cast<int>(BatchJobState::Queued), static_cast<int>(BatchJobState::Cancelled));
+    job.status = static_cast<BatchJobState>(clamped);
+    job.message = message;
+    job.elapsedMs = elapsedMs;
+    if (job.status == BatchJobState::Completed && job.totalFrames > 0) {
+        job.currentFrame = job.totalFrames;
+    }
+}
+
+BatchFinishedReport batch_finished_report(const QList<BatchJob>& jobs) {
+    BatchFinishedReport report;
+    for (const BatchJob& job : jobs) {
+        report.totalMs += job.elapsedMs;
+        if (job.status == BatchJobState::Failed && !job.message.isEmpty()) {
+            report.details += QString("%1: %2\n").arg(job.label, job.message);
+        }
+    }
+    return report;
+}
+
 BatchQueueDialog::BatchQueueDialog(QWidget* parent) : QDialog(parent) {
     setWindowTitle(QString("Batch / Watch Queue"));
     resize(560, 430);
