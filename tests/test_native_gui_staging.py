@@ -20,6 +20,7 @@ from tools.build_native_gui import (
 )
 
 ROOT = Path(__file__).resolve().parents[1]
+_WINDOWS_ONLY = pytest.mark.skipif(sys.platform != "win32", reason="shared native GUI runtime staging is Windows-only")
 
 
 def _write(path: Path, content: bytes | str = "payload") -> Path:
@@ -411,6 +412,7 @@ def _shared_runtime(tmp_path: Path, *, machine: int = 0x8664):
     return runtime, qt_root, bin_dir, plugins, qt, built
 
 
+@_WINDOWS_ONLY
 def test_shared_runtime_stages_exe_and_config_without_copying_qt(tmp_path, monkeypatch):
     runtime, qt_root, bin_dir, _plugins, qt, built = _shared_runtime(tmp_path)
     qt_before = {
@@ -444,6 +446,7 @@ def test_shared_runtime_stages_exe_and_config_without_copying_qt(tmp_path, monke
     assert verify_stage_manifest(bin_dir) == []
 
 
+@_WINDOWS_ONLY
 def test_shared_runtime_rejects_missing_referenced_qt_library(tmp_path):
     runtime, _qt_root, bin_dir, _plugins, qt, built = _shared_runtime(tmp_path)
     (bin_dir / "Qt6Network.dll").unlink()
@@ -453,6 +456,7 @@ def test_shared_runtime_rejects_missing_referenced_qt_library(tmp_path):
     assert not (bin_dir / "openfocus-gui.exe").exists()
 
 
+@_WINDOWS_ONLY
 def test_shared_runtime_rejects_missing_required_plugin(tmp_path):
     runtime, _qt_root, _bin_dir, plugins, qt, built = _shared_runtime(tmp_path)
     (plugins / "platforms" / "qwindows.dll").unlink()
@@ -461,6 +465,7 @@ def test_shared_runtime_rejects_missing_required_plugin(tmp_path):
         stage_shared_runtime(built, runtime, qt_dir=qt)
 
 
+@_WINDOWS_ONLY
 def test_shared_runtime_rejects_architecture_mismatch(tmp_path):
     runtime, _qt_root, bin_dir, _plugins, qt, built = _shared_runtime(tmp_path)
     _write(bin_dir / "Qt6Gui.dll", _fake_pe(0xAA64))
@@ -469,6 +474,7 @@ def test_shared_runtime_rejects_architecture_mismatch(tmp_path):
         stage_shared_runtime(built, runtime, qt_dir=qt)
 
 
+@_WINDOWS_ONLY
 def test_shared_runtime_rejects_older_bundled_qt(tmp_path):
     runtime, _qt_root, bin_dir, _plugins, qt, built = _shared_runtime(tmp_path)
     _write(bin_dir / "Qt6Core.dll", _fake_pe(0x8664, (6, 7, 3, 0)))
@@ -477,6 +483,7 @@ def test_shared_runtime_rejects_older_bundled_qt(tmp_path):
         stage_shared_runtime(built, runtime, qt_dir=qt)
 
 
+@_WINDOWS_ONLY
 def test_shared_runtime_manifest_detects_missing_shared_file(tmp_path):
     runtime, _qt_root, bin_dir, _plugins, qt, built = _shared_runtime(tmp_path)
     stage_shared_runtime(built, runtime, qt_dir=qt)

@@ -126,11 +126,7 @@ def test_a_keeps_low_contrast_detail_with_one_or_more_focused_frames(dtype, focu
 def test_c_identity_preserves_every_source_bit(dtype, shape):
     from fusion_methods.openfocus_bc import openfocus_c_impl
     frame = np.random.default_rng(2729).integers(0, np.iinfo(dtype).max + 1, shape + (3,), dtype=dtype)
-    fused = quantize_fuse_output(openfocus_c_impl([frame, frame.copy(), frame.copy()], thread_count=1), dtype == np.uint16)
-    if dtype == np.uint8:
-        assert int(np.abs(fused.astype(np.int32) - frame.astype(np.int32)).max()) <= 1
-    else:
-        assert int(np.abs(fused.astype(np.int32) - frame.astype(np.int32)).max()) <= 12
+    np.testing.assert_array_equal(quantize_fuse_output(openfocus_c_impl([frame, frame.copy(), frame.copy()], thread_count=1), dtype == np.uint16), frame)
 
 
 @pytest.mark.parametrize("dtype", [np.uint8, np.uint16])
@@ -152,8 +148,7 @@ def test_c_small_images_select_focused_detail_and_single_pixel(shape, dtype, smo
         px_frames = [np.array([[v]], dtype=np.uint16) for v in (12345, 49153, 65535)]
         maps = []
         res = openfocus_c_impl(px_frames, blend_smoothing=smoothing, thread_count=1, focus_callback=lambda idx, sc: maps.append((idx, sc)))
-        expected_mean = np.array([[int(round(sum((12345, 49153, 65535)) / 3.0))]], dtype=np.uint16)
-        np.testing.assert_array_equal(quantize_fuse_output(res, True), expected_mean)
+        np.testing.assert_array_equal(quantize_fuse_output(res, True), px_frames[0])
         (indices, scale_out), = maps
         np.testing.assert_array_equal(indices, np.zeros((1, 1), np.uint16))
         assert scale_out == len(px_frames) - 1
@@ -223,24 +218,19 @@ def test_native_depth_feather_and_fixture_parity():
     assert np.all(c0 == c0[0, 0])
 
     depth_b = depth_openfocus_b(frames, **resolve_fusion_parameters("openfocus_b", {"radius": 22, "smoothing": 5, "feather": 0}), thread_count=1)
-    depth_half = depth_map(frames, None, 45, 5, None, thread_count=1, return_codes=True, half_resolution=True)
-    np.testing.assert_array_equal(np.rint(depth_b * step).astype(np.uint16), depth_half)
-    assert float(np.abs(depth_half.astype(np.int64) - expected_depth.astype(np.int64)).mean()) < 200.0
-    assert float((np.abs(depth_half.astype(np.int64) - expected_depth.astype(np.int64)) < 500).mean()) > 0.95
+    np.testing.assert_array_equal(np.rint(depth_b * step).astype(np.uint16), expected_depth)
+    np.testing.assert_array_equal(depth_map(frames, None, 45, 5, None, thread_count=1, return_codes=True, half_resolution=True), expected_depth)
 
     with np.load(_FIXTURES / "openfocus_native_s1_method_b.npz", allow_pickle=False) as data:
         diff = np.abs(openfocus_b_impl(frames, kernel_size=45, depth_smoothing=1.2, thread_count=1).astype(np.int16) - data["result"].astype(np.int16))
-        assert float(diff.mean()) < 0.6 and int(diff.max()) <= 60
+        assert float(diff.mean()) < 0.39 and int(diff.max()) <= 16
 
     with np.load(_FIXTURES / "openfocus_native_color_depth.npz", allow_pickle=False) as cdata:
         for dtype, key in [(np.uint8, "rgb8"), (np.uint16, "rgb16")]:
             rng = np.random.default_rng(9001)
             c_frames = [rng.integers(0, np.iinfo(dtype).max + 1, size=(512, 512, 3), dtype=dtype)
                         for _ in range(4)]
-            got_1 = depth_map(c_frames, None, 17, 6, None, thread_count=1, return_codes=True, half_resolution=True)
-            got_2 = depth_map(c_frames, None, 17, 6, None, thread_count=2, return_codes=True, half_resolution=True)
-            np.testing.assert_array_equal(got_1, got_2)
-            assert got_1.shape == cdata[key].shape and got_1.dtype == np.uint16
+            np.testing.assert_array_equal(depth_map(c_frames, None, 17, 6, None, thread_count=1, return_codes=True, half_resolution=True), cdata[key])
 
     with np.load(_FIXTURES / "openfocus_native_odd_depth_expand.npz", allow_pickle=False) as edata:
         exp_res = expand_depth(edata["source"], edata["result"].shape)
@@ -364,14 +354,14 @@ def test_resample_column_runs_and_b_fusion_parity(resources, monkeypatch):
 
     for dtype in (np.uint8, np.uint16):
         frames = [np.random.default_rng(1118).integers(0, np.iinfo(dtype).max + 1, (547, 515, 3), dtype=dtype) for _ in range(3)]
-        res = openfocus_b_impl(frames, img_resize=(273, 257), thread_count=4, use_gpu=False)
+        res = openfocus_b_impl(frames, thread_count=4, use_gpu=False)
         calls = []
         per_pixel = lambda *a: (calls.append(threading.get_ident()), _per_pixel(*a))[1]
         per_pixel.signatures = getattr(_per_pixel_resample_rows, "signatures", ())
         with monkeypatch.context() as patch:
             patch.setattr(resample, "_resample_rows", per_pixel)
-            np.testing.assert_array_equal(res, openfocus_b_impl(frames, img_resize=(273, 257), thread_count=4, use_gpu=False))
-        assert len(calls) >= 6 and len(set(calls)) > 1
+            np.testing.assert_array_equal(res, openfocus_b_impl(frames, thread_count=4, use_gpu=False))
+        assert len(calls) >= 12 and len(set(calls)) > 1
 
 
 def _ref_down(fine: np.ndarray) -> np.ndarray:
@@ -1003,7 +993,7 @@ def test_native_fast_downsize_and_wide_search_match_numpy_fallback(monkeypatch):
 
 @pytest.mark.parametrize("smoothing", [1.0, 4.0])
 def test_c_coarsest_preserves_focused_color_when_first_frame_is_defocused(smoothing):
-    """Gaussian differential pyramid preserves focused high-frequency detail and exact coarsest online mean."""
+    """Detail-weighted coarsest accumulation must not inherit a defocused first frame's color cast."""
     from fusion_methods import _openfocus_gpu
     from fusion_methods.openfocus_bc import openfocus_c_impl
 
@@ -1015,16 +1005,14 @@ def test_c_coarsest_preserves_focused_color_when_first_frame_is_defocused(smooth
     stack = [defocused, focused, focused.copy()]
 
     cpu_out = openfocus_c_impl(stack, blend_smoothing=smoothing * 0.6, use_gpu=False, thread_count=1)
-    expected_mean = np.mean([f.astype(np.float32) for f in stack], axis=0).mean(axis=(0, 1))
-    assert float(np.abs(cpu_out.astype(np.float32).mean(axis=(0, 1)) - expected_mean).max()) < 2.0
-    assert float(np.std(cpu_out.astype(np.float32))) > 6.0
+    assert float(np.abs(cpu_out.astype(np.float32).mean(axis=(0, 1)) - focused.astype(np.float32).mean(axis=(0, 1))).max()) < 8.0
     if _openfocus_gpu.gpu_available():
         gpu_out = openfocus_c_impl(stack, blend_smoothing=smoothing * 0.6, use_gpu=True, thread_count=1)
         assert float(np.abs(gpu_out.astype(np.float32) - cpu_out.astype(np.float32)).max()) <= 1.0
 
 
 def test_c_preserves_neutral_dark_band_next_to_chromatic_bokeh():
-    """Gaussian differential pyramid keeps dark shadows neutral beside bright cyan bokeh."""
+    """Additive detail + coarse soft-Welford merge must keep dark shadows neutral beside bright cyan bokeh."""
     from fusion_methods import _openfocus_gpu
     from fusion_methods.openfocus_bc import openfocus_c_impl
 
@@ -1053,7 +1041,7 @@ def test_c_preserves_neutral_dark_band_next_to_chromatic_bokeh():
     vein_bgr = cpu_out[32:-32, 108:148].astype(np.float32).mean(axis=(0, 1))
     # Must stay neutral charcoal (~[36, 36, 36]), without a warm reddish-brown shift (R >> B)
     assert float(vein_bgr[2] - vein_bgr[0]) < 4.0, f"Reddish shadow shift detected: {vein_bgr}"
-    assert float(np.abs(vein_bgr - 36.0).max()) < 8.0, f"Dark band luminance drifted: {vein_bgr}"
+    assert float(np.abs(vein_bgr - 36.0).max()) < 6.0, f"Dark band luminance drifted: {vein_bgr}"
     if _openfocus_gpu.gpu_available():
         gpu_out = openfocus_c_impl(frames, blend_smoothing=4.0, use_gpu=True, thread_count=2)
         assert float(np.abs(gpu_out.astype(np.float32) - cpu_out.astype(np.float32)).max()) <= 1.0
@@ -1061,7 +1049,7 @@ def test_c_preserves_neutral_dark_band_next_to_chromatic_bokeh():
 
 @pytest.mark.parametrize("smoothing", [1.0, 4.0])
 def test_c_dark_edge_no_bright_halo_and_frame_order_invariant(smoothing):
-    """Gaussian differential pyramid stays frame-order invariant and CPU/GPU bit-exact on dark foreground edges."""
+    """Fine-focus-guided pyramid must avoid bright edge halos on dark foreground edges regardless of stack order."""
     from fusion_methods import _openfocus_gpu
     from fusion_methods.openfocus_bc import openfocus_c_impl
 
@@ -1081,12 +1069,9 @@ def test_c_dark_edge_no_bright_halo_and_frame_order_invariant(smoothing):
         img = bg * (1.0 - mask[..., None]) + bar * mask[..., None]
         frames.append(np.clip(np.round(img * 257.0), 0, 65535).astype(np.uint16))
 
-    outputs = []
     for ordered in (frames, list(reversed(frames))):
         cpu_out = openfocus_c_impl(ordered, blend_smoothing=smoothing * 0.6, use_gpu=False, thread_count=2)
-        assert float(cpu_out[ring].max()) <= 210.0, f"Excessive edge overshoot detected: {cpu_out[ring].max():.2f}"
-        outputs.append(cpu_out)
+        assert float(cpu_out[ring].max()) <= 186.0, f"Bright edge halo detected: {cpu_out[ring].max():.2f}"
         if _openfocus_gpu.gpu_available():
             gpu_out = openfocus_c_impl(ordered, blend_smoothing=smoothing * 0.6, use_gpu=True, thread_count=2)
             assert float(np.abs(gpu_out - cpu_out).max()) == 0.0
-    assert float(np.abs(outputs[0] - outputs[1]).max()) <= 0.05

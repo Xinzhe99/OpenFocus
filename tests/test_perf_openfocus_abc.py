@@ -697,7 +697,7 @@ def test_tiff_parallel_decode_planar_size_and_sharpen_threads(tmp_path, monkeypa
         patch.setattr(platform_utils, "physical_core_count", lambda: 4)
         patch.setattr(cv2, "setNumThreads", lambda _: pytest.fail("Changed OpenCV thread count"))
         serial = sharpen_output(img, strength=100, thread_count=1)
-        expected = cv2.addWeighted(img, 1.5, cv2.GaussianBlur(img, (0, 0), 1.0), -0.5, 0)
+    expected = cv2.addWeighted(img, 1.5, cv2.GaussianBlur(img, (0, 0), 1.0), -0.5, 0)
     sharpened = sharpen_output(img, strength=100)
     assert sharpened.shape == expected.shape
     assert int(np.abs(sharpened.astype(np.int32) - expected.astype(np.int32)).max()) <= 1

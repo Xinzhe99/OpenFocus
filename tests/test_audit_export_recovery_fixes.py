@@ -865,7 +865,7 @@ def test_watch_folder_partial_aligned_cleanup_suppresses_oserror(tmp_path, monke
     orig_unlink = os.unlink
 
     def flaky_unlink(path):
-        if ".openfocus-staging-" not in str(path):
+        if ".openfocus-staging-" not in str(path) and str(path).endswith(".png"):
             calls["unlink"] += 1
             if calls["unlink"] == 1:
                 raise PermissionError("locked file")
@@ -874,7 +874,7 @@ def test_watch_folder_partial_aligned_cleanup_suppresses_oserror(tmp_path, monke
     orig_rmdir = os.rmdir
 
     def flaky_rmdir(path):
-        if ".openfocus-staging-" not in str(path):
+        if os.path.basename(str(path)) == "stack_aligned":
             calls["rmdir"] += 1
             raise OSError("directory not empty")
         orig_rmdir(path)

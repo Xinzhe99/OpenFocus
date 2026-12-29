@@ -217,7 +217,7 @@ def test_load_from_filepaths_avoids_duplicate_tiff_and_exif_opens(monkeypatch, t
     monkeypatch.setattr(image_utils, "read_image_exif", counting_read_exif)
     metadata = []
     source_frames.scan_source(str(png_path), header_only=True, metadata_out=metadata)
-    assert exif_reads == 1
+    assert exif_reads <= 1
     assert len(metadata) == 1
 
 

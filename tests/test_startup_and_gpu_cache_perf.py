@@ -183,7 +183,7 @@ def test_shared_opencl_context_reused_and_invalidated_across_gpu_modules(monkeyp
 
         # An old job may finish failing after another stage has already recovered.
         ogpu_a._invalidate_program_cache(merge_ctx)
-        new_ctx_a, _, _ = ogpu_a._get_or_build_program(cl, device)
+        new_ctx_a, _, _, _ = ogpu_a._get_or_build_program(cl, device)
         new_ctx_persp = persp_gpu._verified_program(cl, device)[0]
         assert new_ctx_a is new_ctx_persp is new_ctx_dct
         assert stats['contexts'] == 2

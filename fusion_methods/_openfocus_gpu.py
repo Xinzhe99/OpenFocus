@@ -874,7 +874,7 @@ __kernel void select_activity(__global const ushort* a, __global ushort* best, _
     int i = get_global_id(0); if (i >= n) return;
     uint v = a[i];
     votes[i] = (ushort)(((uint)votes[i] + v / count) & 65535u);
-    if (v >= (uint)best[i]) { best[i] = (ushort)v; depth[i] = code; }
+    if (v > (uint)best[i]) { best[i] = (ushort)v; depth[i] = code; }
 }
 __kernel void guide(__global const ushort* best, __global const float* lut, __global ushort* out, const int n) {
     int i = get_global_id(0); if (i >= n) return;
