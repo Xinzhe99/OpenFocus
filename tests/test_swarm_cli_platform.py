@@ -356,9 +356,10 @@ def test_posix_unix_socket_handles_long_parent_and_enforces_platform_limit(monke
     ]
 
 
-def test_control_server_none_method_parameters_and_new_dialogs(qapp, tmp_path):
+def test_control_server_none_method_parameters_and_new_dialogs(qapp, tmp_path, monkeypatch):
     from main import OpenFocus
 
+    monkeypatch.setenv("OPENFOCUS_DATA_DIR", str(tmp_path))
     window = OpenFocus()
     try:
         srv = control_server.ControlServer(
