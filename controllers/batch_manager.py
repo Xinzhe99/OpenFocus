@@ -6,12 +6,13 @@ import os
 import time
 from typing import Any, Iterable, Optional
 
-from PyQt6.QtCore import QCoreApplication, QThread, Qt
+from PyQt6.QtCore import QCoreApplication, QThread, QTimer, Qt
 from PyQt6.QtWidgets import QMessageBox
 
 from locales import trans
 from ui import styles as ui_styles
 from ui.frame_pixels import _PixelProgress, is_qobject_alive, window_unavailable
+from utils.batch_eta import BatchEtaEstimator
 from utils.logging_setup import get_logger
 from utils.platform_utils import configure_native_worker_stack
 
@@ -82,6 +83,9 @@ class BatchManager:
         self._finishing_batch = False
         self._batch_options = None
         self._pending_retry = None
+        self._batch_eta: Optional[BatchEtaEstimator] = None
+        self._eta_timer: Optional[QTimer] = None
+        self._batch_progress_message = ""
         application = QCoreApplication.instance()
         if application is not None:
             try:
@@ -186,7 +190,10 @@ class BatchManager:
         self._batch_options = options
         self._thread = QThread()
         configure_native_worker_stack(self._thread)
+        self._batch_eta = BatchEtaEstimator(total_items)
+        self._batch_progress_message = ""
         self._initialise_progress_dialog(total_items)
+        self._start_eta_timer()
         self._set_controls_enabled(False)
         self._batch_started_at = time.monotonic()
         self._batch_fusion_method = processing_settings.get('fusion_method')
@@ -219,12 +226,47 @@ class BatchManager:
     def _window_unavailable(self) -> bool:
         return window_unavailable(self.window)
 
+    def _format_progress_message(self, message: str) -> str:
+        if self._batch_eta is None:
+            return message
+        eta_line = self._batch_eta.format_status_line(trans.t)
+        return f"{message}\n{eta_line}" if message else f"{trans.t('batch_title')}\n{eta_line}"
+
+    def _start_eta_timer(self) -> None:
+        self._stop_eta_timer()
+        dialog = self._progress_dialog
+        if not is_qobject_alive(dialog):
+            return
+        timer = QTimer(dialog)
+        timer.setInterval(1000)
+        timer.timeout.connect(self._refresh_eta_display)
+        timer.start()
+        self._eta_timer = timer
+
+    def _stop_eta_timer(self) -> None:
+        timer, self._eta_timer = self._eta_timer, None
+        if is_qobject_alive(timer):
+            timer.stop()
+            timer.deleteLater()
+
+    def _refresh_eta_display(self) -> None:
+        if self._window_unavailable():
+            self._close_progress_dialog()
+            return
+        dialog = self._progress_dialog
+        if not is_qobject_alive(dialog) or getattr(dialog, "_cancelling", False) or self._batch_eta is None:
+            return
+        dialog.setLabelText(self._format_progress_message(self._batch_progress_message))
+
     def _handle_progress_update(self, current: int, total: int, message: str) -> None:
         if self._window_unavailable():
             self._close_progress_dialog()
             return
+        if self._batch_eta is not None:
+            self._batch_eta.update(current, total)
+        self._batch_progress_message = message
         if self._progress_dialog:
-            self._progress_dialog.set_progress(current, total, message)
+            self._progress_dialog.set_progress(current, total, self._format_progress_message(message))
 
     def _handle_finished(self, results: dict) -> None:
         if self._window_unavailable():
@@ -391,12 +433,16 @@ class BatchManager:
         return retry_btn is not None and clicked is retry_btn
 
     def _cancel_running_batch(self) -> None:
+        self._stop_eta_timer()
         if self._worker:
             self._worker.cancel()
         if self._progress_dialog:
             self._progress_dialog.mark_cancelling()
 
     def _close_progress_dialog(self) -> None:
+        self._stop_eta_timer()
+        self._batch_eta = None
+        self._batch_progress_message = ""
         dialog, self._progress_dialog = self._progress_dialog, None
         if is_qobject_alive(dialog):
             dialog.finish()
