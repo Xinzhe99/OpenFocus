@@ -363,6 +363,15 @@ def _fill_zbuf_holes(
     if not holes.any():
         return
     max_passes = min(3 if fast_fill else 6, max(1, int(math.ceil(max(2.0, 6.0 / max(0.2, ratio)) * 0.5))))
+    from core._native import load_native
+    native = getattr(load_native(), "of_zbuf_fill_holes", None)
+    if native is not None:
+        try:
+            ok = native(zbuf_roi, inside_surface, int(max_passes)) >= 0
+        except Exception:
+            ok = False
+        if ok:
+            return
     nb_h, nb_v = np.empty_like(zbuf_roi), np.empty_like(zbuf_roi)
     for _ in range(max_passes):
         np.copyto(nb_h, zbuf_roi)
@@ -424,10 +433,24 @@ def render_heightfield(
     px, py, depth = px_all[inside_idx], py_all[inside_idx], v[inside_idx, 2]
     x0, x1, y0, y1 = int(px.min()), int(px.max()) + 1, int(py.min()), int(py.max()) + 1
     rw, rh, dmin, dmax = x1 - x0, y1 - y0, float(depth.min()), float(depth.max())
-    q = (np.rint((depth - np.float32(dmin)) * np.float32(65534.0 / (dmax - dmin))).astype(np.uint64) + np.uint64(1)
-         if dmax > dmin else np.ones(depth.size, dtype=np.uint64))
     zbuf_flat = np.zeros(rh * rw, dtype=np.uint64)
-    np.maximum.at(zbuf_flat, (py - y0) * rw + (px - x0), (q << np.uint64(32)) | inside_idx.astype(np.uint64))
+    from core._native import load_native
+    native = getattr(load_native(), "of_heightfield_scatter_zbuf", None)
+    scattered = False
+    if native is not None:
+        try:
+            scattered = native(
+                px_all, py_all, np.ascontiguousarray(v[:, 2], dtype=np.float32),
+                np.ascontiguousarray(inside, dtype=np.uint8),
+                x0, y0, rw, rh, dmin, dmax, zbuf_flat,
+            ) >= 0
+        except Exception:
+            scattered = False
+    if not scattered:
+        q = (np.rint((depth - np.float32(dmin)) * np.float32(65534.0 / (dmax - dmin))).astype(np.uint64) + np.uint64(1)
+             if dmax > dmin else np.ones(depth.size, dtype=np.uint64))
+        zbuf_flat.fill(0)
+        np.maximum.at(zbuf_flat, (py - y0) * rw + (px - x0), (q << np.uint64(32)) | inside_idx.astype(np.uint64))
     zbuf_roi = zbuf_flat.reshape(rh, rw)
     if geom.all_valid:
         _fill_zbuf_holes(zbuf_roi, px_grid, py_grid, x0, y0, geom.ratio, fast_fill=fast_fill)
