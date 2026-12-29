@@ -147,6 +147,13 @@ def validate_tiff_page_compat(path, page):
     return True
 
 
+def tiff_untagged_extra_channel(page) -> bool:
+    """True for 4-channel RGB TIFFs omitting ExtraSamples (common in RGB32/RGB64 camera SDKs)."""
+    return (_page_photometric(page) == 2
+            and int(getattr(page, 'samplesperpixel', 1) or 1) == 4
+            and not _extra_samples(page))
+
+
 def tiff_page_needs_compat(page, tif=None):
     """Whether a page needs the compatibility decoder instead of classic paths."""
     photometric = _page_photometric(page)
@@ -164,7 +171,7 @@ def tiff_page_needs_compat(page, tif=None):
     if photometric == 2:
         if planar == 2 or samples > 4:
             return True
-        if samples == 4 and extras and extras[0] not in (1, 2):
+        if samples == 4 and (not extras or extras[0] not in (1, 2)):
             return True
     elif photometric in (0, 1):
         if planar == 2 or samples > 2:
@@ -227,9 +234,14 @@ def normalize_tiff_samples(page, samples, *, path='', preserve_grayscale=False,
         maximum = np.iinfo(arr.dtype).max if arr.dtype.kind == 'u' else None
         if maximum is None:
             raise UnsupportedTransparency(f"Unsupported TIFF alpha sample type: {path}")
+        untagged_rgb4 = tiff_untagged_extra_channel(page)
         for alpha in alpha_channels:
             if alpha < arr.shape[2] and arr.shape[0] > 0 and arr.shape[1] > 0:
-                if int(np.min(arr[..., alpha])) != maximum:
+                plane = arr[..., alpha]
+                if int(np.min(plane)) != maximum:
+                    if (untagged_rgb4 and alpha == 3 and int(np.max(plane)) == 0
+                            and int(np.max(arr[..., :3])) > 0):
+                        continue
                     raise UnsupportedTransparency(
                         f"Transparent TIFF pages are unsupported: {path}" if path else
                         "Transparent TIFF pages are unsupported")

@@ -168,10 +168,35 @@ def _full_tiff_preview_page(page) -> bool:
             and _prefer_eager_opencv_lzw(page))
 
 
+_LARGE_COMPRESSED_SEGMENT_CAP = 512 * 1024 * 1024
+
+
 def _tiff_segment_budget(page, channels, itemsize, extra=0):
     seg_h = page.tilelength if page.is_tiled else min(page.imagelength, page.rowsperstrip)
     seg_w = page.tilewidth if page.is_tiled else page.imagewidth
     return seg_h, seg_w, seg_h * seg_w * channels * itemsize * 4 + max(page.databytecounts, default=0) * 2 + extra
+
+
+def _admit_large_compressed_segment(page, channels, itemsize):
+    """Admit a single oversized compressed TIFF strip/tile when machine RAM safely covers it."""
+    from core import source_frames as _sf
+    if int(getattr(page, 'compression', 1) or 1) == 1:
+        return None
+    if _sf.PREVIEW_DECODE_BUDGET != 32 * 1024 * 1024:
+        return None
+    seg_h = page.tilelength if page.is_tiled else min(page.imagelength, page.rowsperstrip)
+    seg_w = page.tilewidth if page.is_tiled else page.imagewidth
+    need = seg_h * seg_w * channels * itemsize * 2 + max(page.databytecounts, default=0)
+    if need > _LARGE_COMPRESSED_SEGMENT_CAP:
+        return None
+    try:
+        from core.resource_policy import probe_memory, ram_budget, require_memory
+        if ram_budget(probe_memory()) < need * 2:
+            return None
+        require_memory(need)
+    except (MemoryError, OSError, ValueError):
+        return None
+    return need
 
 
 def _check_opencv_lzw_alpha(page, should_cancel):
@@ -183,61 +208,108 @@ def _check_opencv_lzw_alpha(page, should_cancel):
     _sf._check_preview_cancel(should_cancel)
 
 
-def _validate_tiff_alpha(page, should_cancel=None):
+def _validate_tiff_alpha(page, should_cancel=None, *, build_preview=False):
     from core import source_frames as _sf
-    from core._tiff_compat import tiff_alpha_channels
+    from core._tiff_compat import tiff_alpha_channels, tiff_untagged_extra_channel
     alpha_channels = tiff_alpha_channels(page)
     if not alpha_channels:
-        return
+        return None
     samples, separate, dtype = int(page.samplesperpixel), page.planarconfig == 2, np.dtype(page.dtype)
     from core.image_loader import UnsupportedTransparency
     if dtype not in (np.dtype(np.uint8), np.dtype(np.uint16)):
         raise UnsupportedTransparency('Unsupported TIFF alpha sample type')
     opaque = np.iinfo(dtype).max
+    untagged_rgb4 = tiff_untagged_extra_channel(page) and not separate and alpha_channels == (3,)
     if page.is_memmappable:
         mapped = page.asarray(out='memmap')
+        all_opaque, all_zero, has_rgb = True, untagged_rgb4, False
         for alpha in alpha_channels:
             for y in range(0, page.imagelength, 128):
                 _sf._check_preview_cancel(should_cancel)
                 band = mapped[alpha, y:y + 128, :] if separate else mapped[y:y + 128, :, alpha]
-                if np.min(band) != opaque:
-                    raise UnsupportedTransparency('Transparent TIFF pages are unsupported')
-        return
+                if int(np.min(band)) != opaque:
+                    all_opaque = False
+                    if not (all_zero and int(np.max(band)) == 0):
+                        raise UnsupportedTransparency('Transparent TIFF pages are unsupported')
+                    if not has_rgb and int(np.max(mapped[y:y + 128, :, :3])) > 0:
+                        has_rgb = True
+                else:
+                    all_zero = False
+        if not all_opaque and not (all_zero and has_rgb):
+            raise UnsupportedTransparency('Transparent TIFF pages are unsupported')
+        return None
     if (int(getattr(page, 'compression', 1) or 1) == 5 and samples == 4 and not separate
-            and _prefer_eager_opencv_lzw(page)):
+            and not untagged_rgb4 and _prefer_eager_opencv_lzw(page)):
         _check_opencv_lzw_alpha(page, should_cancel)
-        return
+        return None
     segment_h, segment_w, working = _tiff_segment_budget(page, samples, dtype.itemsize)
+    large_segment = False
     if working > _sf.PREVIEW_DECODE_BUDGET:
-        raise UnsupportedTransparency('TIFF alpha cannot be safely validated within the preview budget')
-    from core.resource_policy import require_memory
-    require_memory(working)
+        large_need = _admit_large_compressed_segment(page, samples, dtype.itemsize)
+        if large_need is None:
+            raise UnsupportedTransparency('TIFF alpha cannot be safely validated within the preview budget')
+        large_segment = True
+    else:
+        from core.resource_policy import require_memory
+        require_memory(working)
+    preview = None
+    capture_preview = (
+        build_preview and large_segment and not separate
+        and int(getattr(page, 'photometric', 1) or 1) == 2
+        and int(getattr(page, 'bitspersample', dtype.itemsize * 8) or 0) == dtype.itemsize * 8
+    )
+    step = max(1, math.ceil(max(page.imagelength, page.imagewidth) / _sf.PREVIEW_EDGE)) if capture_preview else 1
+    small = (np.zeros((math.ceil(page.imagelength / step), math.ceil(page.imagewidth / step), 3), dtype=dtype)
+             if capture_preview else None)
+    all_opaque, all_zero, has_rgb = True, untagged_rgb4, False
     try:
-        for segment, position, _ in page.segments(maxworkers=1, buffersize=0):
+        for segment, position, _ in page.segments(maxworkers=_sf._tiff_workers.get() if large_segment else 1, buffersize=0):
             _sf._check_preview_cancel(should_cancel)
             plane, _, y, x, _ = position
             if separate and plane not in alpha_channels:
                 continue
             if segment is None:
                 if page.nodata == opaque:
+                    all_zero = False
                     continue
                 raise UnsupportedTransparency('TIFF alpha segment is missing')
             hh, ww = min(segment_h, page.imagelength - y), min(segment_w, page.imagewidth - x)
             if hh <= 0 or ww <= 0:
                 continue
             if separate:
-                if np.min(segment[:, :hh, :ww, 0]) != opaque:
+                if int(np.min(segment[:, :hh, :ww, 0])) != opaque:
                     raise UnsupportedTransparency('Transparent TIFF pages are unsupported')
             else:
                 for alpha in alpha_channels:
-                    if np.min(segment[:, :hh, :ww, alpha]) != opaque:
-                        raise UnsupportedTransparency('Transparent TIFF pages are unsupported')
+                    ap = segment[:, :hh, :ww, alpha]
+                    if int(np.min(ap)) != opaque:
+                        all_opaque = False
+                        if not (all_zero and int(np.max(ap)) == 0):
+                            raise UnsupportedTransparency('Transparent TIFF pages are unsupported')
+                        if not has_rgb and int(np.max(segment[:, :hh, :ww, :3])) > 0:
+                            has_rgb = True
+                    else:
+                        all_zero = False
+                if small is not None:
+                    y0, x0 = (-y) % step, (-x) % step
+                    sampled = segment[0, y0:hh:step, x0:ww:step, :3]
+                    sy, sx = (y + y0) // step, (x + x0) // step
+                    sh, sw = min(sampled.shape[0], small.shape[0] - sy), min(sampled.shape[1], small.shape[1] - sx)
+                    if sh > 0 and sw > 0:
+                        small[sy:sy + sh, sx:sx + sw] = sampled[:sh, :sw]
     except UnsupportedTransparency:
         raise
     except (ImportError, ValueError) as exc:
-        if samples != 4 or separate:
+        if samples != 4 or separate or untagged_rgb4:
             raise UnsupportedTransparency('TIFF alpha cannot be validated without a TIFF codec') from exc
         _check_opencv_lzw_alpha(page, should_cancel)
+        return None
+    if not all_opaque and not (all_zero and has_rgb):
+        raise UnsupportedTransparency('Transparent TIFF pages are unsupported')
+    if small is not None:
+        from core.image_loader import rgb_to_bgr
+        preview = _sf._orient(np.ascontiguousarray(rgb_to_bgr(np.ascontiguousarray(small))), _tiff_orientation(page))
+    return preview
 
 
 def _read_uncompressed_tiff_preview(page, step, channels, separate, should_cancel):
@@ -292,16 +364,7 @@ def _read_uncompressed_tiff_preview(page, step, channels, separate, should_cance
 
 def _large_compressed_tiff_preview(page, path, h, w, orientation, working, should_cancel):
     from core import source_frames as _sf
-    if int(getattr(page, 'compression', 1) or 1) == 1:
-        return None
-    if _sf.PREVIEW_DECODE_BUDGET != 32 * 1024 * 1024 or working > _sf.PREVIEW_DECODE_BUDGET * 4:
-        return None
-    try:
-        from core.resource_policy import probe_memory, ram_budget, require_memory
-        if ram_budget(probe_memory()) < working * 4:
-            return None
-        require_memory(working)
-    except (MemoryError, OSError, ValueError):
+    if _admit_large_compressed_segment(page, int(page.samplesperpixel), np.dtype(page.dtype).itemsize) is None:
         return None
     from core.image_loader import UnsupportedColorSpace, UnsupportedDepth, UnsupportedTransparency
     from core._tiff_compat import decode_tiff_page_compat
@@ -514,13 +577,16 @@ def _scan_tiff(tif, path, stamp, scale, header_only, page_index, should_cancel, 
     _append_tiff_px_size(tif, px_size_out)
     frames, profile_cache = [], ({} if profiles_out is not None else None)
     for index, page, following in _tiff_scan_entries(tif.pages, page_index, header_only, should_cancel):
+        validated_preview = None
         if not validate_tiff_page(path, page):
-            _sf._validate_tiff_alpha(page, should_cancel)
+            validated_preview = _sf._validate_tiff_alpha(page, should_cancel, build_preview=not header_only)
         orientation = _tiff_orientation(page)
         w, h = _sf._orient_dims(page.imagewidth, page.imagelength, orientation)
         preview, full = None, None
         if not header_only:
             preview = _tiff_embedded_preview(page, following, should_cancel)
+            if preview is None:
+                preview = validated_preview
             if preview is None:
                 preview, full = _eager_tiff_page_preview(tif, path, index, page, orientation, scale, should_cancel)
         _sf._check_preview_cancel(should_cancel)
