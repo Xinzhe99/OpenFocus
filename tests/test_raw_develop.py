@@ -638,7 +638,7 @@ def _assert_libraw_parity(rawpy, rnd, nat, kern, path, threads=(1, 3), balance=N
         cam, _ = rnd.libraw_probe(path, rawpy)
         flip, mosaic = int(raw.sizes.flip), raw.raw_image_visible
         h, w = mosaic.shape
-        scaling = {} if balance is None else {"scale": rnd._mosaic_scale(raw, color, balance)}
+        scaling = {} if balance is None else {"scale": rnd._mosaic_scale(raw, color, balance, rawpy)}
         results = []
         for scalar in (False, True):
             nat.set_force_scalar(scalar)
@@ -649,10 +649,8 @@ def _assert_libraw_parity(rawpy, rnd, nat, kern, path, threads=(1, 3), balance=N
             finally:
                 nat.set_force_scalar(False)
         ref = raw.postprocess(**lk)
-    # LibRaw builds for ARM fuse multiply and add, which now and then tips a tie between two directions.
-    ties = h * w // 200 if balance is not None and platform.machine().lower() in ("aarch64", "arm64") else 0
     for out, saw_zero in results:
-        assert not saw_zero and out.shape == ref.shape and int(np.any(out != ref, axis=-1).sum()) <= ties
+        assert not saw_zero and out.shape == ref.shape and int(np.any(out != ref, axis=-1).sum()) == 0
 
 
 def test_native_demosaic_kernel_engages_and_qualifies():
@@ -675,7 +673,56 @@ def test_native_demosaic_layout_and_orientation_matches_libraw(tmp_path, layout,
     p = _write_native_dng(tifffile, tmp_path / "frame.dng", _mosaic_scene(46, 62, 1 + orientation, black=(70, 64, 66, 80)),
                           layout=layout, black=(70, 64, 66, 80), orientation=orientation)
     _assert_libraw_parity(rawpy, rnd, nat, kern, p)
-    _assert_libraw_parity(rawpy, rnd, nat, kern, p, balance=np.array((1.0, 0.6, 0.6 / 0.7)))
+    if platform.machine().lower() not in rnd.UNBALANCED_ONLY_MACHINES:
+        _assert_libraw_parity(rawpy, rnd, nat, kern, p, balance=np.array((1.0, 0.6, 0.6 / 0.7)))
+
+
+@pytest.mark.parametrize("neutral", [(0.6, 1.0, 0.7), (0.45, 1.0, 0.55), (0.9, 1.0, 0.31)])
+def test_native_demosaic_scales_samples_like_libraw(tmp_path, neutral):
+    rawpy, tifffile, rnd, _, _ = _native_ctx()
+    if not rnd.supported_platform(rawpy):
+        pytest.skip("not a tested LibRaw")
+    plain = build_linear_rawpy_postprocess_kwargs(None, rawpy_module=rawpy)
+    balance = linear_demosaic_balance(neutral, plain, rawpy_module=rawpy)
+    # An odd width lets every colour see every sensor code.
+    mosaic = (np.arange(256 * 257) % 16319 + 65).reshape(256, 257).astype(np.uint16)
+    path = _write_native_dng(tifffile, tmp_path / "ramp.dng", mosaic)
+    with rawpy.imread(str(path)) as raw:
+        color, black = rnd._bayer_layout(raw)
+        scale = rnd._mosaic_scale(raw, color, balance, rawpy)
+        developed = raw.postprocess(**balanced_linear_kwargs(plain, balance, rawpy_module=rawpy))
+    y, x = np.indices(mosaic.shape)
+    sites = color[y % 2, x % 2]
+    expected = np.minimum((mosaic - black[y % 2, x % 2]).astype(np.float32) * scale[y % 2, x % 2], 65535).astype(np.uint16)
+    np.testing.assert_array_equal(np.take_along_axis(developed, sites[..., None].astype(np.intp), axis=2)[..., 0], expected)
+
+
+def test_native_library_without_scaling_is_asked_only_once(tmp_path, monkeypatch):
+    rawpy, tifffile, rnd, _, _ = _require_native_kernel()
+    monkeypatch.delenv("OPENFOCUS_NATIVE_AHD", raising=False)
+    monkeypatch.setattr(rnd, "UNBALANCED_ONLY_MACHINES", frozenset())
+    refused = []
+
+    def older_kernel(raw, color, black, rgb_cam, cube_root, flip, out, num_threads):
+        raise AssertionError("called without a scale")
+
+    def kernel(*args, **kwargs):
+        refused.append(1)
+        return older_kernel(*args, **kwargs)
+
+    monkeypatch.setattr(rnd, "_native_kernel", lambda: kernel)
+    plain = build_linear_rawpy_postprocess_kwargs(None, rawpy_module=rawpy)
+    balance = linear_demosaic_balance((0.6, 1.0, 0.7), plain, rawpy_module=rawpy)
+    path = _write_native_dng(tifffile, tmp_path / "a.nef", _mosaic_scene(40, 56, 1, black=(64,) * 4))
+    rnd.reset_verdicts()
+    try:
+        for _ in range(2):
+            with rawpy.imread(str(path)) as raw:
+                assert rnd.develop_linear_ahd(raw, path, plain, lambda: "libraw", camera=("Example", "Camera"), is_dng=False,
+                                              rawpy_module=rawpy, admit_check=lambda n: n, balance=balance) == "libraw"
+        assert len(refused) == 1
+    finally:
+        rnd.reset_verdicts()
 
 
 def test_native_demosaic_verifies_balanced_develops_on_their_own(tmp_path, monkeypatch):
@@ -698,10 +745,13 @@ def test_native_demosaic_verifies_balanced_develops_on_their_own(tmp_path, monke
     try:
         assert develop(None, plain)[1] == 1 and develop(None, plain)[1] == 0
         first, calls = develop(balance, balanced)
-        assert calls == 1 and len(rnd._verdicts) == 2
+        assert calls == 1
         second, calls = develop(balance, balanced)
-        assert calls == (0 if list(rnd._verdicts.values())[1] else 1)
         np.testing.assert_array_equal(first, second)
+        if platform.machine().lower() in rnd.UNBALANCED_ONLY_MACHINES:
+            assert calls == 1 and list(rnd._verdicts.values()) == [True]
+        else:
+            assert calls == 0 and list(rnd._verdicts.values()) == [True, True]
     finally:
         rnd.reset_verdicts()
 

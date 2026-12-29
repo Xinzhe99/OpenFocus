@@ -263,21 +263,27 @@ def test_odd_sized_bayer_keeps_the_full_decode_at_half_scale(tmp_path, shape):
 _NEUTRAL = np.array((0.45, 1.0, 0.55))
 
 
-def _gray_edges_dng(path, shape=(120, 144), pattern=((0, 1), (1, 2)), white=16383):
-    """A gray subject with hard edges, as a mosaic sensor that is most sensitive to green sees it."""
+def _gray_edges_dng(path, shape=(120, 144), pattern=((0, 1), (1, 2)), white=16383, mosaic=None, black=((0,),)):
+    """A gray subject with hard edges, as a mosaic sensor that is most sensitive to green sees it.
+
+    ``mosaic`` holds other sensor codes to write instead.
+    """
     y, x = np.indices(shape)
     # Edges as soft as a sharp lens leaves them.
     gray = cv2.GaussianBlur(np.where((x + y / 3) % 24 < 12, .8 * white, .08 * white), (0, 0), 1)
     pattern = np.asarray(pattern, np.uint8)
     sites = pattern[y % len(pattern), x % len(pattern)]
-    mosaic = np.rint(gray * _NEUTRAL[sites]).astype(np.uint16)
-    mosaic[60:64, 40:44] = white
+    if mosaic is None:
+        mosaic = np.rint(gray * _NEUTRAL[sites]).astype(np.uint16)
+        mosaic[60:64, 40:44] = white
+    black = np.asarray(black)
     rational = lambda values: tuple(int(part) for value in values for part in (round(value * 10000), 10000))  # noqa: E731
     tifffile.imwrite(path, mosaic, photometric=32803, compression=None, subfiletype=0, metadata=None, extratags=[
         (271, 's', 0, 'Example', False), (272, 's', 0, 'Example Camera', False),
         (33421, 'H', 2, pattern.shape, False), (33422, 'B', pattern.size, tuple(pattern.ravel().tolist()), False),
         (50706, 'B', 4, (1, 4, 0, 0), False), (50707, 'B', 4, (1, 1, 0, 0), False),
-        (50708, 's', 0, 'Example Camera', False), (50714, 'H', 1, 0, False), (50717, 'H', 1, white, False),
+        (50708, 's', 0, 'Example Camera', False), (50713, 'H', 2, black.shape, False),
+        (50714, 'H', black.size, tuple(black.ravel().tolist()), False), (50717, 'H', 1, white, False),
         (50721, '2i', 9, rational((0.8293, -0.1611, -0.1132, -0.4759, 1.2711, 0.2275, -0.1013, 0.2415, 0.5509)), False),
         (50728, '2I', 3, rational(_NEUTRAL), False), (50778, 'H', 1, 21, False),
     ])
@@ -339,16 +345,89 @@ def test_balance_is_skipped_where_colors_do_not_mix():
     np.testing.assert_allclose(balance((.01, 1.0, .5)), (1, 1 / 8, 2 / 8))
 
 
-def test_rgb_proxy_matches_the_balanced_decode(tmp_path):
+@pytest.mark.parametrize('ramp', [False, True])
+def test_rgb_proxy_matches_the_balanced_decode(tmp_path, ramp):
     from core.raw_proxy import decode_raw_rgb_proxy
     from core.source_frames import scan_source
 
     path = tmp_path / 'odd.dng'
-    _gray_edges_dng(path, (121, 144))
+    codes = (np.arange(121 * 144) % 16384).reshape(121, 144).astype(np.uint16) if ramp else None
+    _gray_edges_dng(path, (121, 144), mosaic=codes)
     frame = scan_source(path, linear=True, header_only=True)[0]
     proxy = decode_raw_rgb_proxy(frame, 144)
     assert proxy.shape == (121, 144, 3)
     np.testing.assert_array_equal(proxy, linear_dng.load_linear_raw(path)[0])
+
+
+def test_rgb_proxy_stops_undoing_the_balance_when_cancelled(tmp_path, monkeypatch):
+    from core import raw_develop, raw_proxy
+    from core.registration import RegistrationCancelled
+    from core.source_frames import scan_source
+
+    path = tmp_path / 'tall.dng'
+    _gray_edges_dng(path, (2049, 1024))
+    frame = scan_source(path, linear=True, header_only=True)[0]
+    bands, transform = [], cv2.transform
+
+    def counted(*args):
+        bands.append(1)
+        return transform(*args)
+
+    monkeypatch.setattr(raw_develop.cv2, 'transform', counted)
+    with pytest.raises(RegistrationCancelled):
+        raw_proxy.decode_raw_rgb_proxy(frame, 1024, should_cancel=lambda: bool(bands))
+    assert len(bands) == 1
+
+
+def test_frames_of_a_stack_keep_one_brightness(tmp_path):
+    """LibRaw would otherwise take the white level from a photo that nearly reaches it."""
+    frames = []
+    for name, brightest in (('dim', 13106), ('bright', 16383)):
+        codes = np.full((96, 100), 4096, np.uint16)
+        codes[40:60, 40:60] = brightest
+        _gray_edges_dng(tmp_path / f'{name}.dng', mosaic=codes, shape=codes.shape)
+        frames.append(linear_dng.load_linear_raw(tmp_path / f'{name}.dng')[0])
+    np.testing.assert_array_equal(frames[0][:24], frames[1][:24])
+
+
+def test_black_stays_black(tmp_path):
+    _gray_edges_dng(tmp_path / 'black.dng', mosaic=np.full((96, 100), 64, np.uint16), shape=(96, 100), black=((64,),))
+    assert not linear_dng.load_linear_raw(tmp_path / 'black.dng')[0].any()
+
+
+def test_wide_black_pattern_does_not_depend_on_the_frame_before(tmp_path):
+    """The native demosaic knows black levels that repeat over 2x2 sites only."""
+    from core import raw_native_demosaic
+
+    y, x = np.indices((96, 100))
+    black = 64 + 10 * np.arange(16).reshape(4, 4)
+    _gray_edges_dng(tmp_path / 'flat.dng', mosaic=np.full((96, 100), 64, np.uint16), shape=(96, 100), black=black)
+    _gray_edges_dng(tmp_path / 'lit.dng', mosaic=(black[y % 4, x % 4] + 5000).astype(np.uint16), shape=(96, 100), black=black)
+    assert raw_native_demosaic._wide_black_pattern(tmp_path / 'lit.dng')
+    try:
+        raw_native_demosaic.reset_verdicts()
+        linear_dng.load_linear_raw(tmp_path / 'flat.dng')
+        after = linear_dng.load_linear_raw(tmp_path / 'lit.dng')[0]
+        raw_native_demosaic.reset_verdicts()
+        np.testing.assert_array_equal(after, linear_dng.load_linear_raw(tmp_path / 'lit.dng')[0])
+        assert np.ptp(after) <= 2
+    finally:
+        raw_native_demosaic.reset_verdicts()
+
+
+def test_highlight_setting_is_kept_for_balanced_decodes(tmp_path):
+    from core.raw_develop import RawDevelopSettings
+
+    codes = np.full((96, 100), 4000, np.uint16)
+    codes[30:60, 30:60] = 16383
+    _gray_edges_dng(tmp_path / 'clipped.dng', mosaic=codes, shape=codes.shape)
+    decoded = {mode: linear_dng.load_linear_raw(tmp_path / 'clipped.dng', develop_settings=RawDevelopSettings(highlight_mode=mode))[0]
+               for mode in ('clip', 'ignore', 'blend', 'rebuild')}
+    np.testing.assert_array_equal(decoded['clip'], decoded['ignore'])
+    assert decoded['clip'][45, 45].min() >= 65534
+    assert np.ptp(decoded['blend'][45, 45].astype(int)) > 1000
+    for mode in ('blend', 'rebuild'):
+        np.testing.assert_array_equal(decoded[mode][:20], decoded['clip'][:20])
 
 
 def test_alignment_plans_made_before_the_balanced_decode_are_not_reused(tmp_path, monkeypatch):

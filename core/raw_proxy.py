@@ -1003,7 +1003,7 @@ def _decode_raw_proxy(
                 rgb = raw.postprocess(**post_kwargs)
             white_scale = 1.0
             if balance is not None:
-                rgb = undo_linear_balance(rgb, balance, bgr=False)
+                rgb = undo_linear_balance(rgb, balance, bgr=not is_luma, should_cancel=should_cancel)
             elif source.linear_metadata is not None:
                 black_arr = np.asarray(raw.black_level_per_channel, dtype=np.float64)
                 white_net = float(raw.white_level) - float(black_arr.min())
@@ -1029,6 +1029,8 @@ def _decode_raw_proxy(
     if (rgb.shape[0], rgb.shape[1]) != (out_h, out_w):
         rgb = cv2.resize(rgb, (out_w, out_h), interpolation=cv2.INTER_AREA)
     rgb = _convert_u8_u16(rgb, out_dtype)
+    if balance is not None:
+        return rgb                  # already BGR
     if (rgb.ndim == 3 and rgb.shape[2] == 3 and rgb.dtype in (np.uint8, np.uint16)
             and rgb.flags.c_contiguous and rgb.flags.writeable):
         _exchange_red_blue(rgb)

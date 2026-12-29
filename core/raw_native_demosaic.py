@@ -13,6 +13,7 @@ from contextlib import contextmanager
 from typing import Any, Callable, Iterator, Optional
 
 import numpy as np
+import tifffile
 
 from utils.logging_setup import get_logger
 
@@ -20,6 +21,9 @@ logger = get_logger(__name__)
 UNIDENTIFIED_CAMERAS = frozenset({("OpenFocus", "Linear RAW")})
 TESTED_LIBRAW_VERSIONS = frozenset({(0, 21), (0, 22), (0, 23)})
 TESTED_MACHINES = frozenset({"x86_64", "amd64", "arm64", "aarch64"})
+# LibRaw builds for ARM fuse multiply and add, which tips ties between directions in some frames only,
+# so one matching frame does not prove the next.
+UNBALANCED_ONLY_MACHINES = frozenset({"arm64", "aarch64"})
 _decode_threads: contextvars.ContextVar[Optional[int]] = contextvars.ContextVar(
     "openfocus_raw_decode_threads", default=None)
 _MAX_THREADS = 64
@@ -219,7 +223,8 @@ def develop_linear_ahd(raw, path, post_kwargs: dict, libraw_develop: Callable[[]
     key = (make, model, os.path.splitext(os.fspath(path))[1].lower(), height, width)
     scaling = {}
     if balance is not None:
-        if (scale := _mosaic_scale(raw, color, balance)) is None:
+        if (platform.machine().lower() in UNBALANCED_ONLY_MACHINES or (is_dng and _wide_black_pattern(path))
+                or (scale := _mosaic_scale(raw, color, balance, rawpy_module)) is None):
             return libraw_develop()
         key, scaling = (*key, 'balanced'), {'scale': scale}
     with _verdict_lock:
@@ -238,6 +243,10 @@ def develop_linear_ahd(raw, path, post_kwargs: dict, libraw_develop: Callable[[]
         saw_zero = kernel(mosaic, color, black, cam, table, flip, out, decode_threads(), **scaling)
     except (TypeError, ValueError) as exc:
         logger.warning("Native AHD demosaic refused %s: %s", os.fspath(path), exc)
+        del out
+        if isinstance(exc, TypeError):      # an older native library, which would refuse every frame
+            with _verdict_lock:
+                _verdicts[key] = False
         return libraw_develop()
     if saw_zero:
         with _verdict_lock:
@@ -258,13 +267,27 @@ def develop_linear_ahd(raw, path, post_kwargs: dict, libraw_develop: Callable[[]
                        "keeping LibRaw for this camera", key[0], key[1], width, height, differing)
     return reference
 
-def _mosaic_scale(raw, color, balance) -> Optional[np.ndarray]:
+def _wide_black_pattern(path) -> bool:
+    """Whether a DNG may repeat its black level over more than 2x2 sites, which RawPy does not report."""
+    try:
+        with tifffile.TiffFile(path) as tif:
+            pages = [page for top in tif.pages for page in (top, *(getattr(top, "pages", None) or ()))]
+            repeats = [page.tags.get(50713) for page in pages]
+            return any(tag is not None and max(np.atleast_1d(tag.value)) > 2 for tag in repeats)
+    except Exception:
+        logger.debug("Native AHD demosaic: black level pattern not readable", exc_info=True)
+        return True
+
+def _mosaic_scale(raw, color, balance, rawpy_module) -> Optional[np.ndarray]:
     """LibRaw's scale of each site of the 2x2 pattern, rounded the way ``scale_colors`` rounds it."""
     maximum = int(raw.white_level) - int(min(raw.black_level_per_channel))
     if maximum <= 0:
         return None
-    # Single precision throughout, like LibRaw: a last digit more would change samples that land on a whole code.
-    return (np.asarray(balance, np.float32) * np.float32(65535) / np.float32(maximum))[color]
+    # A different last digit would change samples that land on a whole code. LibRaw went to single precision in 0.22.
+    factors = np.asarray(balance, np.float32)
+    if tuple(rawpy_module.libraw_version[:2]) < (0, 22):
+        return (factors.astype(np.float64) * 65535.0 / maximum).astype(np.float32)[color]
+    return (factors * np.float32(65535) / np.float32(maximum))[color]
 
 def _plan_native(raw, path, post_kwargs, *, is_dng, rawpy_module):
     if (os.environ.get("OPENFOCUS_NATIVE_AHD", "").strip() == "0"

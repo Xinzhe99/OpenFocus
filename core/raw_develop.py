@@ -284,10 +284,12 @@ def balanced_linear_kwargs(post_kwargs: Mapping[str, Any], balance, *, rawpy_mod
     """Postprocess kwargs that scale the mosaic by ``balance`` and its sensor range to 65535."""
     kwargs = dict(post_kwargs)
     red, green, blue = (float(value) for value in balance)
-    # Any mode but clipping scales the strongest colour by 1, so nothing saturates before the sensor does.
     # A maximum taken from the photo itself would give each photo of a stack its own brightness.
-    kwargs.update(user_wb=[red, green, blue, green], no_auto_scale=False, adjust_maximum_thr=0.0,
-                  highlight_mode=_resolve_rawpy(rawpy_module).HighlightMode.Ignore)
+    kwargs.update(user_wb=[red, green, blue, green], no_auto_scale=False, adjust_maximum_thr=0.0)
+    # Any mode but clipping scales the strongest colour by 1, so nothing saturates before the sensor does.
+    modes = _resolve_rawpy(rawpy_module).HighlightMode
+    if kwargs.get("highlight_mode", modes.Clip) == modes.Clip:
+        kwargs["highlight_mode"] = modes.Ignore
     return kwargs
 
 def undo_linear_balance(rgb: np.ndarray, balance, *, bgr: bool, should_cancel=None) -> np.ndarray:
@@ -302,7 +304,11 @@ def undo_linear_balance(rgb: np.ndarray, balance, *, bgr: bool, should_cancel=No
     rows = max(1, (4 << 20) // max(1, rgb.shape[1] * 6))
     for start in range(0, rgb.shape[0], rows):
         _check_develop_cancel(should_cancel)
-        out[start:start + rows] = cv2.transform(rgb[start:start + rows], matrix)
+        band = rgb[start:start + rows]
+        restored = cv2.transform(band, matrix)
+        if band.min() == 0:         # black stays black
+            restored[(band == 0)[..., ::-1] if bgr else band == 0] = 0
+        out[start:start + rows] = restored
     return out
 
 def _candidate_dng_converter_paths() -> list[str]:
