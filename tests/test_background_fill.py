@@ -1091,3 +1091,29 @@ def test_retouch_auto_background_borrows_published_aligned_pixels(scene, tmp_pat
     for (_, a, _c), (_, b, _d) in zip(fill.missing.layers(), borrowed_fill.missing.layers()):
         np.testing.assert_array_equal(a, b)
     del keep_alive
+
+
+@pytest.mark.parametrize(("shape", "r", "eps"), [
+    ((17, 23), 1, 2e-4),
+    ((37, 51), 7, 1e-5),
+    ((64, 96), 29, 2e-4),
+    ((23, 31), 40, 1e-4),
+    ((1, 5), 3, 2e-4),
+    ((5, 1), 4, 2e-4),
+])
+def test_guided_filter_color_native_matches_python_fallback(monkeypatch, shape, r, eps):
+    from core import _native
+    from core import background_fill as bf
+
+    if _native.misc_kernel("guided_filter_color") is None:
+        pytest.skip("requires the native guided_filter_color kernel")
+    rng = np.random.default_rng(shape[0] * 131 + shape[1] * 17 + r)
+    guide = rng.random(shape + (3,), dtype=np.float32)
+    p = (rng.random(shape, dtype=np.float32) > 0.5).astype(np.float32)
+    with monkeypatch.context() as patch:
+        patch.setattr(bf._native, "misc_kernel", lambda name: None)
+        expected = bf.guided_filter_color(guide, p, r, eps)
+    actual = bf.guided_filter_color(guide, p, r, eps)
+    assert actual.dtype == np.float32
+    assert actual.shape == shape
+    assert float(np.max(np.abs(actual.astype(np.float64) - expected.astype(np.float64)))) < 1e-4

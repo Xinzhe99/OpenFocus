@@ -3,6 +3,8 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstring>
+#include <limits>
 #include <stdexcept>
 #include <vector>
 
@@ -15,6 +17,88 @@ struct AxisMap {
     std::vector<int64_t> i1;
     std::vector<float> w;
 };
+
+// OpenCV BORDER_REFLECT donor index: fold with `-p - 1` below zero and
+// `2 * len - 1 - p` above the last index, repeating until in range.
+inline int reflect_index(int i, int len) {
+    if (len <= 1) {
+        return 0;
+    }
+    while (i < 0 || i >= len) {
+        if (i < 0) {
+            i = -1 - i;
+        }
+        if (i >= len) {
+            i = 2 * len - 1 - i;
+        }
+    }
+    return i;
+}
+
+// Separable sliding-window box mean with BORDER_REFLECT. `tmp` holds the
+// horizontal pass and must have room for height * width floats.
+void box_filter_reflect_f32(const float* src, float* dst, float* tmp,
+                             int32_t height, int32_t width, int32_t r,
+                             int32_t num_threads) {
+    if (height <= 0 || width <= 0) {
+        return;
+    }
+    const int radius = std::max(r, 0);
+    if (radius == 0) {
+        std::memcpy(dst, src, static_cast<size_t>(height) * static_cast<size_t>(width) * sizeof(float));
+        return;
+    }
+    const int64_t kernel = 2 * static_cast<int64_t>(radius) + 1;
+    if (kernel > std::numeric_limits<int>::max()) {
+        throw std::invalid_argument("guided filter radius is too large");
+    }
+    const double inv_kernel = 1.0 / static_cast<double>(kernel);
+
+    parallel_bands(height, 32, num_threads, [&](int64_t y_start, int64_t y_stop) {
+        for (int64_t y = y_start; y < y_stop; ++y) {
+            const float* row = src + y * width;
+            float* out_row = tmp + y * width;
+            double sum = 0.0;
+            for (int dx = -radius; dx <= radius; ++dx) {
+                sum += static_cast<double>(row[reflect_index(dx, width)]);
+            }
+            out_row[0] = static_cast<float>(sum * inv_kernel);
+            for (int x = 1; x < width; ++x) {
+                sum += static_cast<double>(row[reflect_index(x + radius, width)]);
+                sum -= static_cast<double>(row[reflect_index(x - radius - 1, width)]);
+                out_row[x] = static_cast<float>(sum * inv_kernel);
+            }
+        }
+    });
+
+    parallel_bands(width, 64, num_threads, [&](int64_t x_start, int64_t x_stop) {
+        const int64_t span = x_stop - x_start;
+        std::vector<double> sums(static_cast<size_t>(span), 0.0);
+        for (int dy = -radius; dy <= radius; ++dy) {
+            const int sy = reflect_index(dy, height);
+            const float* row = tmp + static_cast<int64_t>(sy) * width;
+            for (int64_t x = x_start; x < x_stop; ++x) {
+                sums[static_cast<size_t>(x - x_start)] += static_cast<double>(row[x]);
+            }
+        }
+        for (int y = 0; y < height; ++y) {
+            float* out_row = dst + static_cast<int64_t>(y) * width;
+            for (int64_t x = x_start; x < x_stop; ++x) {
+                out_row[x] = static_cast<float>(sums[static_cast<size_t>(x - x_start)] * inv_kernel);
+            }
+            if (y + 1 < height) {
+                const int add_row = reflect_index(y + 1 + radius, height);
+                const int sub_row = reflect_index(y - radius, height);
+                const float* add_ptr = tmp + static_cast<int64_t>(add_row) * width;
+                const float* sub_ptr = tmp + static_cast<int64_t>(sub_row) * width;
+                for (int64_t x = x_start; x < x_stop; ++x) {
+                    sums[static_cast<size_t>(x - x_start)] +=
+                        static_cast<double>(add_ptr[x]) - static_cast<double>(sub_ptr[x]);
+                }
+            }
+        }
+    });
+}
 
 AxisMap build_axis_map(int64_t src, int64_t dst) {
     AxisMap map;
@@ -102,6 +186,144 @@ void background_peel(const uint8_t* mask, const uint8_t* known, uint8_t* out,
     }
 
     for (int64_t p = 0; p < n; ++p) out[p] = outside[static_cast<size_t>(p)] ? 0 : 1;
+}
+
+void guided_filter_color_cpp(const float* I_rgb, const float* p, float* out,
+                             int32_t height, int32_t width, int32_t r, float eps,
+                             int32_t num_threads) {
+    if (height <= 0 || width <= 0) {
+        return;
+    }
+    if (r < 0 || (static_cast<int64_t>(r) * 2 + 1) > std::numeric_limits<int>::max()) {
+        throw std::invalid_argument("guided filter radius is out of range");
+    }
+    const int64_t count = static_cast<int64_t>(height) * width;
+    const size_t n = static_cast<size_t>(count);
+    std::vector<float> m0(n), m1(n), m2(n), mp(n);
+    std::vector<float> a0(n), a1(n), a2(n);
+    std::vector<float> v00(n), v01(n), v02(n), v11(n), v12(n), v22(n);
+    std::vector<float> work(n), tmp(n);
+
+    auto box = [&](const float* src, float* dst) {
+        box_filter_reflect_f32(src, dst, tmp.data(), height, width, r, num_threads);
+    };
+    auto load_channel = [&](int c) {
+        for (int64_t i = 0; i < count; ++i) {
+            work[static_cast<size_t>(i)] = I_rgb[3 * i + c];
+        }
+    };
+
+    load_channel(0);
+    box(work.data(), m0.data());
+    load_channel(1);
+    box(work.data(), m1.data());
+    load_channel(2);
+    box(work.data(), m2.data());
+    box(p, mp.data());
+
+    // Covariances in float32 buffers: cov(I_c, p) for the three channels and
+    // the symmetric covariance matrix of the guide.
+    auto covariance = [&](int ci, int cj, const float* mi, const float* mj,
+                          float* dst, float diag_eps) {
+        if (cj < 0) {
+            for (int64_t i = 0; i < count; ++i) {
+                work[static_cast<size_t>(i)] = I_rgb[3 * i + ci] * p[i];
+            }
+        } else {
+            for (int64_t i = 0; i < count; ++i) {
+                work[static_cast<size_t>(i)] = I_rgb[3 * i + ci] * I_rgb[3 * i + cj];
+            }
+        }
+        box(work.data(), dst);
+        if (diag_eps != 0.0f) {
+            for (int64_t i = 0; i < count; ++i) {
+                const size_t idx = static_cast<size_t>(i);
+                dst[idx] = (dst[idx] - mi[idx] * mj[idx]) + diag_eps;
+            }
+        } else {
+            for (int64_t i = 0; i < count; ++i) {
+                const size_t idx = static_cast<size_t>(i);
+                dst[idx] = dst[idx] - mi[idx] * mj[idx];
+            }
+        }
+    };
+
+    covariance(0, -1, m0.data(), mp.data(), a0.data(), 0.0f);
+    covariance(1, -1, m1.data(), mp.data(), a1.data(), 0.0f);
+    covariance(2, -1, m2.data(), mp.data(), a2.data(), 0.0f);
+    covariance(0, 0, m0.data(), m0.data(), v00.data(), eps);
+    covariance(0, 1, m0.data(), m1.data(), v01.data(), 0.0f);
+    covariance(0, 2, m0.data(), m2.data(), v02.data(), 0.0f);
+    covariance(1, 1, m1.data(), m1.data(), v11.data(), eps);
+    covariance(1, 2, m1.data(), m2.data(), v12.data(), 0.0f);
+    covariance(2, 2, m2.data(), m2.data(), v22.data(), eps);
+
+    // Solve the 3x3 symmetric system in double precision, overwriting the
+    // cov(I_c, p) buffers with a0, a1, a2 and the p mean with b.
+    parallel_bands(height, 64, num_threads, [&](int64_t y_start, int64_t y_stop) {
+        for (int64_t y = y_start; y < y_stop; ++y) {
+            for (int64_t x = 0; x < width; ++x) {
+                const size_t idx = static_cast<size_t>(y * width + x);
+                const double u00 = static_cast<double>(v00[idx]);
+                const double u01 = static_cast<double>(v01[idx]);
+                const double u02 = static_cast<double>(v02[idx]);
+                const double u11 = static_cast<double>(v11[idx]);
+                const double u12 = static_cast<double>(v12[idx]);
+                const double u22 = static_cast<double>(v22[idx]);
+                const double r0 = static_cast<double>(a0[idx]);
+                const double r1 = static_cast<double>(a1[idx]);
+                const double r2 = static_cast<double>(a2[idx]);
+                const double k00 = u11 * u22 - u12 * u12;
+                const double k01 = u02 * u12 - u01 * u22;
+                const double k02 = u01 * u12 - u02 * u11;
+                const double k11 = u00 * u22 - u02 * u02;
+                const double k12 = u01 * u02 - u00 * u12;
+                const double k22 = u00 * u11 - u01 * u01;
+                const double det = u00 * k00 + u01 * k01 + u02 * k02;
+                const double inv_det = det != 0.0 ? 1.0 / det : 0.0;
+                const float x0 = static_cast<float>((k00 * r0 + k01 * r1 + k02 * r2) * inv_det);
+                const float x1 = static_cast<float>((k01 * r0 + k11 * r1 + k12 * r2) * inv_det);
+                const float x2 = static_cast<float>((k02 * r0 + k12 * r1 + k22 * r2) * inv_det);
+                a0[idx] = x0;
+                a1[idx] = x1;
+                a2[idx] = x2;
+                float b = mp[idx] - x0 * m0[idx];
+                b -= x1 * m1[idx];
+                b -= x2 * m2[idx];
+                mp[idx] = b;
+            }
+        }
+    });
+
+    // Final pass: reuse `work` as the single box-mean scratch buffer and
+    // accumulate out = box(a0)*I0 + box(a1)*I1 + box(a2)*I2 + box(b).
+    auto accumulate = [&](int channel, bool first) {
+        parallel_bands(height, 64, num_threads, [&](int64_t y_start, int64_t y_stop) {
+            for (int64_t y = y_start; y < y_stop; ++y) {
+                const int64_t base = y * width;
+                for (int64_t x = 0; x < width; ++x) {
+                    const int64_t idx = base + x;
+                    const float value = work[static_cast<size_t>(idx)] * I_rgb[3 * idx + channel];
+                    out[idx] = first ? value : out[idx] + value;
+                }
+            }
+        });
+    };
+    box(a0.data(), work.data());
+    accumulate(0, true);
+    box(a1.data(), work.data());
+    accumulate(1, false);
+    box(a2.data(), work.data());
+    accumulate(2, false);
+    box(mp.data(), work.data());
+    parallel_bands(height, 64, num_threads, [&](int64_t y_start, int64_t y_stop) {
+        for (int64_t y = y_start; y < y_stop; ++y) {
+            const int64_t base = y * width;
+            for (int64_t x = 0; x < width; ++x) {
+                out[base + x] += work[static_cast<size_t>(base + x)];
+            }
+        }
+    });
 }
 
 void background_area4(const uint16_t* image, const bool* mask, const float* gains,
