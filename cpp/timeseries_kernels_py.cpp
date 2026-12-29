@@ -230,6 +230,60 @@ double of_adaptive_pair_similarity_py(
     return static_cast<double>(score);
 }
 
+int32_t of_timeseries_temporal_anomaly_py(
+    ConstCpuArray cube,
+    ConstCpuArray valid_mask,
+    AnyCpuArray out_scores,
+    int inner_gap,
+    int outer_radius,
+    int num_threads
+) {
+    if (cube.ndim() != 4 || cube.dtype() != nb::dtype<uint8_t>() || cube.shape(3) != 3) {
+        throw std::invalid_argument("cube must be uint8 with shape (T, H, W, 3)");
+    }
+    if (!is_c_contiguous(cube)) {
+        throw std::invalid_argument("cube must be C-contiguous");
+    }
+    if (valid_mask.ndim() != 1 || valid_mask.dtype() != nb::dtype<uint8_t>()) {
+        throw std::invalid_argument("valid_mask must be 1-D uint8");
+    }
+    if (!is_c_contiguous(valid_mask)) {
+        throw std::invalid_argument("valid_mask must be C-contiguous");
+    }
+    if (out_scores.ndim() != 1 || out_scores.dtype() != nb::dtype<float>()) {
+        throw std::invalid_argument("out_scores must be 1-D float32");
+    }
+    if (!is_c_contiguous(out_scores)) {
+        throw std::invalid_argument("out_scores must be C-contiguous");
+    }
+    const int64_t total64 = static_cast<int64_t>(cube.shape(0));
+    const int64_t height64 = static_cast<int64_t>(cube.shape(1));
+    const int64_t width64 = static_cast<int64_t>(cube.shape(2));
+    if (total64 > std::numeric_limits<int32_t>::max()
+        || height64 > std::numeric_limits<int32_t>::max()
+        || width64 > std::numeric_limits<int32_t>::max()) {
+        throw std::invalid_argument("cube dimensions exceed int32 range");
+    }
+    if (valid_mask.shape(0) != total64 || out_scores.shape(0) != total64) {
+        throw std::invalid_argument("valid_mask and out_scores must match cube frame count");
+    }
+    const auto* cube_ptr = static_cast<const uint8_t*>(cube.data());
+    const auto* mask_ptr = static_cast<const uint8_t*>(valid_mask.data());
+    auto* out_ptr = static_cast<float*>(out_scores.data());
+    nb::gil_scoped_release release;
+    return of_timeseries_temporal_anomaly(
+        cube_ptr,
+        mask_ptr,
+        static_cast<int32_t>(total64),
+        static_cast<int32_t>(height64),
+        static_cast<int32_t>(width64),
+        static_cast<int32_t>(inner_gap),
+        static_cast<int32_t>(outer_radius),
+        out_ptr,
+        num_threads > 0 ? num_threads : 0
+    );
+}
+
 }  // namespace
 
 void register_timeseries_kernels(nb::module_& m) {
@@ -261,6 +315,16 @@ void register_timeseries_kernels(nb::module_& m) {
         nb::arg("hist2"),
         nb::arg("aspect1"),
         nb::arg("aspect2")
+    );
+    m.def(
+        "of_timeseries_temporal_anomaly",
+        &of_timeseries_temporal_anomaly_py,
+        nb::arg("cube"),
+        nb::arg("valid_mask"),
+        nb::arg("out_scores"),
+        nb::arg("inner_gap") = 2,
+        nb::arg("outer_radius") = 8,
+        nb::arg("num_threads") = 0
     );
 }
 
