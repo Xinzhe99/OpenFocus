@@ -27,7 +27,7 @@ from typing import Callable, Optional
 
 import numpy as np
 
-from core.algorithms import classical_opencl_fusion_ids
+from core.algorithms import classical_opencl_fusion_ids, resolve_fusion_parameters
 from core.registration import RegistrationCancelled
 
 _MIN_STREAM_PIXELS = 1_000_000  # below this the streaming overhead is not worth it
@@ -75,7 +75,7 @@ def check_streaming_eligibility(steps, algorithm, use_gpu, frames, *,
                                 manual_cleanup=False, reverse_registration=False,
                                 alignment_report=None, allow_uint16=True,
                                 allow_exposure_match_rgb=True, allow_alignment_roi=True,
-                                ) -> StreamingEligibility:
+                                fusion_parameters=None) -> StreamingEligibility:
     """Classify a stack for the single-pass streaming path.
 
     Guards run in a deterministic order and the first failure becomes the
@@ -108,6 +108,8 @@ def check_streaming_eligibility(steps, algorithm, use_gpu, frames, *,
         return StreamingEligibility(False, 'exposure_reference_non_zero')
     if mask_regions:
         return StreamingEligibility(False, 'mask_regions')
+    if algorithm in _STREAM_ALGORITHMS and resolve_fusion_parameters(algorithm, fusion_parameters).get('edge_detail'):
+        return StreamingEligibility(False, 'edge_detail')       # it reads the photos a second time
     if img_resize is not None:
         return StreamingEligibility(False, 'img_resize')
     if save_aligned:
@@ -148,7 +150,7 @@ def check_streaming_eligibility(steps, algorithm, use_gpu, frames, *,
 
 def can_stream_align_and_fuse(*, steps, algorithm, use_gpu, tiling, mask_regions, img_resize,
                               reg_params, sort_mode, base_frame, save_aligned, frames,
-                              alignment_roi=None, exposure_match=True) -> bool:
+                              alignment_roi=None, exposure_match=True, fusion_parameters=None) -> bool:
     """Whether this stack may take the single-pass streaming path.
 
     ``alignment_roi`` passes through to the planner; ``exposure_match`` only
@@ -157,7 +159,7 @@ def can_stream_align_and_fuse(*, steps, algorithm, use_gpu, tiling, mask_regions
     """
     return bool(check_streaming_eligibility(
         steps=steps, algorithm=algorithm, use_gpu=use_gpu, frames=frames,
-        reg_params=reg_params, sort_mode=sort_mode, base_frame=base_frame, tiling=tiling,
+        reg_params=reg_params, sort_mode=sort_mode, base_frame=base_frame, tiling=tiling, fusion_parameters=fusion_parameters,
         mask_regions=mask_regions, img_resize=img_resize, save_aligned=save_aligned,
         alignment_roi=alignment_roi, exposure_match=exposure_match))
 

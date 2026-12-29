@@ -61,7 +61,7 @@ _METHOD_FIELDS = frozenset('method algorithm registration align alignment'.split
 _BOOL_FIELDS = frozenset('''preview use_gpu gpu_requested cancelled tile_enabled roi_only reverse_order
 fallback fallback_cpu exposure_match exposure_match_rgb sharpen_output reverse_registration
 source_order_reversed sensor_denoise defect_mask auto_defect_repair flat_field grouped need_fusion
-full_frame_roi alignment_reused alignment_computed auto_crop'''.split())
+full_frame_roi alignment_reused alignment_computed auto_crop edge_detail'''.split())
 _CONTROLS = frozenset('''fusion_method alignment_method render compare_all quick_preview exposure_match
 base_correct reverse_order sharpen_output wipe source_frame result_frame roi'''.split())
 _CONTROL_ID = re.compile(r'^[A-Za-z_][A-Za-z_0-9]*(?:\.[A-Za-z_][A-Za-z_0-9]*){0,20}$')

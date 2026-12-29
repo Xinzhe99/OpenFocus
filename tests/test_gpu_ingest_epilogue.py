@@ -165,6 +165,11 @@ def test_unsupported_paths_keep_the_cpu_path():
                                        should_cancel=None) is None
 
 
+def _single_pass(algorithm):
+    """Parameters without the step for which OpenFocus B merges the photos a second time."""
+    return {"edge_detail": False} if algorithm == "openfocus_b" else None
+
+
 @pytest.mark.parametrize("algorithm", ["openfocus_a", "openfocus_b", "openfocus_c"])
 def test_fast_render_ingests_each_frame_once_and_reads_back_once(algorithm):
     """ECC-prepared A/B/C render with exposure, base correction and sharpen."""
@@ -176,7 +181,8 @@ def test_fast_render_ingests_each_frame_once_and_reads_back_once(algorithm):
     frames = [np.roll((rng.random((height, width, 3)) * 255).astype(np.uint8), i * 3, axis=1)
               for i in range(3)]
     fusion = MultiFocusFusion(algorithm=algorithm, base_frame="first", exposure_match=True,
-                              sort_mode="off", tile_enabled=False, use_gpu=True)
+                              sort_mode="off", tile_enabled=False, use_gpu=True,
+                              fusion_parameters=_single_pass(algorithm))
     try:
         output = fusion.fuse(frames, thread_count=1, sharpen_output=True)
     except (ResourceLimitError, MemoryError) as exc:
@@ -200,7 +206,8 @@ def test_base_frame_none_device_epilogue_matches_cpu(algorithm):
     height, width = 256, 320
     frames = [np.roll((rng.random((height, width, 3)) * 255).astype(np.uint8), i * 3, axis=1)
               for i in range(3)]
-    options = dict(algorithm=algorithm, base_frame="none", sort_mode="off", tile_enabled=False)
+    options = dict(algorithm=algorithm, base_frame="none", sort_mode="off", tile_enabled=False,
+                   fusion_parameters=_single_pass(algorithm))
     cpu = MultiFocusFusion(use_gpu=False, **options)
     gpu = MultiFocusFusion(use_gpu=True, **options)
     try:
@@ -433,7 +440,7 @@ def test_gpu_lanczos_zero_copy_passthrough_b(algorithm, monkeypatch):
     lanczos = _count_lanczos_ingest(monkeypatch)
     frames, _matrices, _sources, _resolve = _alignment_stack()
     options = dict(algorithm=algorithm, base_frame="none", sort_mode="off", tile_enabled=False,
-                   exposure_match=False, use_gpu=True)
+                   exposure_match=False, use_gpu=True, fusion_parameters=_single_pass(algorithm))
     gpu = MultiFocusFusion(**options)
     try:
         actual = gpu.fuse(frames, thread_count=1)
@@ -491,10 +498,11 @@ def test_gpu_lanczos_zero_copy_auto_crop_b(algorithm, monkeypatch):
     lanczos = _count_lanczos_ingest(monkeypatch)
     frames, _matrices, _sources, resolve_frame = _auto_crop_stack()
     options = dict(algorithm=algorithm, base_frame="none", sort_mode="off", tile_enabled=False,
-                   exposure_match=False, use_gpu=True)
+                   exposure_match=False, use_gpu=True, fusion_parameters=_single_pass(algorithm))
     gpu = MultiFocusFusion(**options)
     baked = MultiFocusFusion(algorithm=algorithm, base_frame="none", sort_mode="off",
-                             tile_enabled=False, exposure_match=False, use_gpu=False)
+                             tile_enabled=False, exposure_match=False, use_gpu=False,
+                             fusion_parameters=_single_pass(algorithm))
     try:
         actual = gpu.fuse(frames, thread_count=1)
         expected = baked.fuse([resolve_frame(f) for f in frames], thread_count=1)

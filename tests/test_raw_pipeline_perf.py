@@ -618,7 +618,7 @@ def test_openfocus_b_half_proxy_depth_skips_snapshot_and_pp(tmp_path: Path, monk
             exposure_match=True,
             tile_enabled=False,
             base_frame="none",
-        ).fuse(frames, smoothing=3, thread_count=2)
+        ).fuse(frames, smoothing=3, edge_detail=False, thread_count=2)
         assert fused.shape == frames[0].shape
         assert snap_stages == []
         full_pp = [call for call in pp_calls if not call.get("half_size")]

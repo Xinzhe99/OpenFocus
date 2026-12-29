@@ -1141,10 +1141,12 @@ Each neural tile uses every frame. Source frames and alignment scratch can be di
 - **OpenFocus A**: uses a multiscale focus response and blends low-detail backgrounds; ties keep the first frame, and 16-bit precision is preserved.
 - **OpenFocus B**: blends neighboring frames guided by a smoothed depth map.
 - **OpenFocus C**: combines source detail across a multilevel weighted pyramid.
-- **Parameters**: A and B expose Radius and Smoothing; B also exposes Feather.
+- **Parameters**: A and B expose Radius and Smoothing; B also exposes Feather
+  and Keep detail at edges.
   The defaults are R8/S4 for A, R8/S4/F3 for B and S4 for C. A currently ignores
   Smoothing. B smooths its depth map and C smooths its multilevel fusion weights.
   C has no Radius control.
+- **Keep detail at edges** (OpenFocus B, on by default): keeps fine detail right up to the edge of near objects, such as leaf tips, hairs, and the background beside a stem or cap that OpenFocus B would leave blurry. It takes that detail from an OpenFocus C merge of the same photos and leaves the color and the smooth background of B as they are. The render takes longer, because the photos are merged twice. In stacks with very bright objects on a dark background, faint streaks can appear beside them. The live preview does not show the effect. Projects, templates and queued jobs saved before the setting existed keep it off. CLI: `--param edge_detail=false` turns it off.
 - **Smoothing levels**: The desktop controls move one whole level per click. If
   a saved level is fractional, the field shows the nearest integer and its tooltip
   gives the exact value. Rendering and saving use that value until you edit Smoothing.

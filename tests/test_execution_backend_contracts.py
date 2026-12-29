@@ -174,7 +174,9 @@ def test_cli_stream_guard_accepts_clean_stack(monkeypatch):
     ({}, 0, True),
     ({'_fusion_color_plan': object()}, 0, False),
     ({}, 2, False),
-], ids=['auto_defect_repair', 'defect_mask_path', 'dust_map', 'transparent', 'fusion_color', 'reference_index'])
+    ({'method': 'openfocus_b', '_fusion_parameters': {}}, 0, False),
+], ids=['auto_defect_repair', 'defect_mask_path', 'dust_map', 'transparent', 'fusion_color', 'reference_index',
+        'edge_detail'])
 def test_cli_stream_guard_rejects(overrides, reference_index, transparent):
     result = _stream_fusion_eligible(_cli_args(**overrides), _frames(), _STEPS, 'asc',
                                      reference_index, transparent=transparent)
@@ -198,7 +200,8 @@ def test_watch_stream_guard_accepts_clean_stack(monkeypatch):
     {'auto_defect_repair': True},
     {'defect_mask_path': 'm.png'},
     {'exposure_reference_index': 2},
-], ids=['auto_defect_repair', 'defect_mask_path', 'exposure_reference_index'])
+    {'fusion_method': 'openfocus_b'},
+], ids=['auto_defect_repair', 'defect_mask_path', 'exposure_reference_index', 'edge_detail'])
 def test_watch_stream_guard_rejects(overrides):
     assert _watch_stream_eligible(_watch_config(**overrides), _frames(), _STEPS) is False
 
@@ -206,6 +209,7 @@ def test_watch_stream_guard_rejects(overrides):
 class _BatchWorker:
     def __init__(self, **overrides):
         self.exposure_match = True
+        self.exposure_match_rgb = False
         self.exposure_reference_index = None
         self.use_gpu = True
         self.thread_count = 1
@@ -252,8 +256,9 @@ def test_batch_stream_bridge_streaming_path_when_eligible(monkeypatch):
     ('openfocus_a', _STEPS, {'flat_field_path': 'f.tif'}, None, 'u8'),
     ('openfocus_a', _STEPS, None, {'exposure_reference_index': 2}, 'u8'),
     ('openfocus_a', _STEPS, None, None, 'u16'),
+    ('openfocus_b', _STEPS, None, None, 'u8'),
 ], ids=['method_none', 'no_steps', 'auto_defect_repair', 'defect_mask_path', 'flat_field_path',
-        'exposure_reference_index', 'uint16_frames'])
+        'exposure_reference_index', 'uint16_frames', 'edge_detail'])
 def test_batch_stream_bridge_rejects(method, steps, settings, worker, frames):
     result = try_stream_batch_align_fuse(
         _BatchWorker(**(worker or {})), _frames(dtype=np.uint16 if frames == 'u16' else np.uint8),
@@ -268,7 +273,7 @@ def _render_worker(**overrides):
                              base_frame='none', roi_rect=None, auto_defect_repair=False, defect_mask_path=None,
                              flat_field_path=None, fusion_masks=None, fusion_color=None, exposure_match=True,
                              exposure_match_rgb=False, exposure_reference_index=None, _reverse_registration=False,
-                             alignment_roi=None, alignment_report=None)
+                             alignment_roi=None, alignment_report=None, fusion_parameters={})
     worker._tile_kwargs = lambda algorithm: {'tile_enabled': False, 'tile_threshold': None}
     worker._load_cached_alignment = lambda: cache_calls.append(1) or {'plan': True}
     worker.cache_calls = cache_calls
@@ -285,17 +290,20 @@ def _render_worker(**overrides):
     {'defect_mask_path': 'm.png'},
     {'exposure_match_rgb': True},
     {'exposure_reference_index': 1},
+    {'algorithm': 'openfocus_b'},
 ], ids=['preview', 'need_fusion', 'algorithm_none', 'auto_defect_repair', 'defect_mask_path',
-        'exposure_match_rgb', 'exposure_reference_index'])
+        'exposure_match_rgb', 'exposure_reference_index', 'edge_detail'])
 def test_render_stream_bridge_rejects(overrides):
     worker = _render_worker(**overrides)
     assert try_stream_render_align_fuse(worker, manual_cleanup=False) is None
     assert worker.cache_calls == []  # the eligibility gate rejected before the classic-path handoff
 
 
-def test_render_stream_bridge_admits_clean_stack(monkeypatch):
+@pytest.mark.parametrize('overrides', [{}, {'algorithm': 'openfocus_b', 'fusion_parameters': {'edge_detail': False}}],
+                         ids=['openfocus_a', 'without_edge_detail'])
+def test_render_stream_bridge_admits_clean_stack(monkeypatch, overrides):
     monkeypatch.setattr('core.multi_focus_fusion.ensure_openfocus_gpu_available', lambda: True)
-    worker = _render_worker()
+    worker = _render_worker(**overrides)
     # Eligible: the bridge proceeds past the gate and stops at the cached-alignment hit.
     assert try_stream_render_align_fuse(worker, manual_cleanup=False) is None
     assert worker.cache_calls == [1]

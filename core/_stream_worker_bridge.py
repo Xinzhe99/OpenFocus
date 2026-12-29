@@ -4,7 +4,7 @@ from __future__ import annotations
 import time
 from dataclasses import replace
 
-from core.algorithms import get_fusion
+from core.algorithms import depth_parameters, get_fusion
 from core.frame_storage import is_mapped_frame, store_frame
 from core.fusion_diagnostics import log_effective_fusion
 from core.registration import RegistrationCancelled, apply_alignment_plan
@@ -42,6 +42,7 @@ def try_stream_render_align_fuse(worker, *, manual_cleanup: bool):
         exposure_match_rgb=worker.exposure_match_rgb, allow_exposure_match_rgb=False,
         exposure_reference_index=worker.exposure_reference_index,
         reverse_registration=worker._reverse_registration, alignment_roi=worker.alignment_roi,
+        fusion_parameters=worker.fusion_parameters,
         allow_alignment_roi=False, alignment_report=worker.alignment_report,
     ):
         return None
@@ -86,7 +87,7 @@ def try_stream_render_align_fuse(worker, *, manual_cleanup: bool):
                 worker.rendered_depth = {
                     'index': depth[0], 'valid_rect': depth[1], 'frame_count': len(images),
                     'reverse_order': fusion.descriptor.sort_frames and fusion.sort_mode == 'desc',
-                    'parameters': dict(worker.fusion_parameters),
+                    'parameters': depth_parameters(worker.algorithm, worker.fusion_parameters),
                 }
         fusion_kwargs['focus_callback'] = capture
 

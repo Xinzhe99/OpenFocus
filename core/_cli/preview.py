@@ -128,6 +128,10 @@ def _run_preview_command(argv: List[str]) -> int:
                     raise ValueError(f"{flag} is not available for method '{args.method}'")
                 params[key] = val
         params.update(_parameter_assignments(args.param))
+        if params.pop("edge_detail", False):
+            facade()._say("warning: edge_detail needs a full render; the preview does not show it", file=sys.stderr)
+        if "edge_detail" in declared:
+            params["edge_detail"] = False
 
         req = LivePreviewRequest(
             method=args.method,

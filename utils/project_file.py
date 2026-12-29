@@ -14,7 +14,8 @@ from constants import DEFAULT_THREAD_COUNT, TILE_BLOCK_MIN, TILE_BLOCK_SIZE, TIL
 from core.algorithms import (ALIGN_CROP_ALIGNMENT, CROP_ONLY_ALIGNMENT, STACK_CROP_ALIGNMENTS,
                              desktop_registration_parameters, fusion_algorithms,
                              get_fusion, get_registration, migrate_openfocus_parameters,
-                             registration_algorithms, resolve_fusion_parameters)
+                             registration_algorithms, resolve_fusion_parameters,
+                             stored_fusion_parameters)
 from utils.file_modes import apply_default_directory_mode, apply_destination_mode
 from utils.output_sharpen import DEFAULT_SHARPEN_STRENGTH, validate_sharpen_strength
 from utils.scalebar import _STATE_FIELDS as _SCALEBAR_FIELDS
@@ -219,8 +220,17 @@ def atomic_json_write(path, data, *, should_cancel=None, indent=2, suffix='.tmp'
         raise
 
 
+def _leave_out_unused(settings):
+    """A missing edge_detail means off, so it is written only when it is on; older versions refuse the unknown name."""
+    values = settings["method_parameters"].get("openfocus_b", {})
+    if not values.get("edge_detail"):
+        values.pop("edge_detail", None)
+    return settings
+
+
 def save_template(window, path):
-    atomic_json_write(path, {"openfocus_template": TEMPLATE_VERSION, "settings": template_from_state(_collect_state(window))})
+    settings = _leave_out_unused(template_from_state(_collect_state(window)))
+    atomic_json_write(path, {"openfocus_template": TEMPLATE_VERSION, "settings": settings})
 
 
 def load_template(path):
@@ -361,6 +371,7 @@ def _collect_state(window, *, should_cancel=None) -> Dict[str, Any]:
     settings["method_parameters"] = {
         s.id: resolve_fusion_parameters(s.id, window.fusion_parameters_for(s.id)) for s in fusion_algorithms()
     }
+    _leave_out_unused(settings)
     reg_for, reg_mem = getattr(window, "registration_parameters_for", None), getattr(window, "_registration_parameters_by_method", {})
     settings["registration_parameters"] = {
         s.id: (reg_for(s.id) if callable(reg_for) else desktop_registration_parameters(s.id, reg_mem.get(s.id)))
@@ -895,6 +906,7 @@ def _normalize_algorithm_settings(settings, *, legacy=True, old_parameters=False
     for name, values in canonical.items():
         if old_parameters:
             values = migrate_openfocus_parameters(name, values)
+        values = stored_fusion_parameters(name, values)
         resolved = resolve_fusion_parameters(name, values)
         if name == "stackmffv3":
             values.setdefault("inference_scale", resolved["inference_scale"])

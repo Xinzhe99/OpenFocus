@@ -8,7 +8,7 @@ in Advanced Settings or `--experimental` in the CLI. StackMFF V1/V2/V3 require
 | Method | Approach | Main controls |
 |---|---|---|
 | A | Uses the Burt-pyramid focus response and blends low-detail backgrounds. | Radius and smoothing |
-| B | Blends neighboring frames according to a smoothed depth map. | Radius and smoothing (`feather` defaults to 3 in CLI and recipes) |
+| B | Blends neighboring frames according to a smoothed depth map. | Radius, smoothing and detail at edges (`feather` defaults to 3 in CLI and recipes) |
 | C | Combines focus information across image pyramid levels. | Smoothing; no radius control |
 
 The defaults are R8/S4 for A, R8/S4/F3 for B and S4 for C. Set these on the
@@ -97,6 +97,27 @@ depth processing requires sufficient host and verified device memory; otherwise
 bounded GPU activity and merging can still run. A compatible GPU driver and
 compiler are required. Unavailable devices and device failures fall back to CPU.
 See [GPU support](GPU_SUPPORT.md).
+
+**Keep detail at edges** (`--param edge_detail=false` turns it off) is on by default. B
+shows one photo at each place. Beside a near object that is the near photo, so the
+background there is blurry, and tips and hairs that fall between two photos are lost. C
+chooses the photos separately for fine and coarse structure and keeps that detail, but it
+can add gray halos and lose contrast. With the setting on, B also merges the photos as C
+does and takes from that picture only the detail finer than about 6 pixels, and only where
+it is clearly stronger than B's (`fusion_methods/_openfocus_edges.py`). Two rules keep C's
+faults out: C has to show more at two neighboring scales, which a halo (coarse) and grain
+(fine) do not, and detail is weakened where C is much brighter than B. Color, brightness
+and smooth backgrounds stay as B merged them.
+
+It does not remove the soft color of a halo, and beside very bright objects on a dark
+background it can add faint streaks. It merges the photos a second time, so a render takes
+longer and cannot use the single-pass GPU pipeline that aligns and merges together. The
+two pipelines match the brightness of the photos differently, so the whole picture can be
+slightly brighter or darker than with the setting off. The
+exported depth map does not change. The live preview and the standalone C++ renderer do
+not have this step. Projects, templates and queued jobs saved before the setting existed
+keep it off.
+
 With GPU acceleration enabled, OpenFocus A, OpenFocus C, Guided Filter,
 GFG-FGF, DCT and DTCWT can run full-image fusion on a compatible OpenCL GPU.
 Insufficient memory, an unavailable device or a device failure can cause CPU

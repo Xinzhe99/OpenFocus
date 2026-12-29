@@ -258,7 +258,7 @@ def test_saved_openfocus_parameters_migrate_before_new_settings_are_written(clea
     window = _window()
     load_window_settings(window)
     b = window.fusion_parameters_for('openfocus_b')
-    assert b == {'radius': 7, 'smoothing': 10., 'feather': 0}
+    assert b == {'radius': 7, 'smoothing': 10., 'feather': 0, 'edge_detail': True}
     assert window.fusion_parameters_for('openfocus_c')['smoothing'] == pytest.approx(2.)
     save_window_settings(window)
     reset_settings_singleton()
@@ -278,7 +278,7 @@ def test_version_three_project_converts_explicit_units_and_feather(tmp_path):
     ok, error, state = project_file.validate_project(str(path))
     assert ok, error
     values = state['settings']['method_parameters']
-    assert values['openfocus_b'] == {'radius': 6, 'smoothing': 1.6 / .24, 'feather': 0}
+    assert values['openfocus_b'] == {'radius': 6, 'smoothing': 1.6 / .24, 'feather': 0, 'edge_detail': False}
     assert values['openfocus_c']['smoothing'] == 4.0 / .6
 
 
@@ -293,7 +293,7 @@ def test_version_two_project_old_smoothing_unit_is_not_new_unit(tmp_path):
     ok, error, state = project_file.validate_project(str(path))
     assert ok, error
     assert state['settings']['method_parameters']['openfocus_b'] == {
-        'radius': 8, 'smoothing': 5., 'feather': 0}
+        'radius': 8, 'smoothing': 5., 'feather': 0, 'edge_detail': False}
 
 def test_malformed_setting_does_not_discard_neighbors(clean_store, extra_methods):
     get_settings().setValue(METHOD_PARAMETERS_KEY,

@@ -257,7 +257,7 @@ def _watch_stream_eligible(config: WatchFolderConfig, frames, steps) -> bool:
         base_frame=config.base_frame, save_aligned=False,
         tile_enabled=config.tile_enabled, tile_threshold=config.tile_threshold,
         auto_defect_repair=config.auto_defect_repair,
-        defect_mask_path=config.defect_mask_path,
+        defect_mask_path=config.defect_mask_path, fusion_parameters=config.fusion_parameters,
         exposure_match=bool(config.exposure_match),
         exposure_match_rgb=bool(config.exposure_match_rgb),
         allow_exposure_match_rgb=False,
