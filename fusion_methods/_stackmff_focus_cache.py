@@ -601,6 +601,8 @@ def dispatch_stackmff_with_focus_cache(
     else:
         run_kwargs['smoothing'] = 0.0
         run_kwargs['focus_callback'] = _capture_neural_focus
+        if not tiling and smoothing > 0.0:
+            run_kwargs['_focus_only'] = True
 
     if normalized and tiling:
         result = fusion._fuse_stackmffv2(
