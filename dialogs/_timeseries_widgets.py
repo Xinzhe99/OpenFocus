@@ -742,6 +742,7 @@ class _MismatchDetailsDialog(QDialog):
             return f"{label} ({suffix})" if suffix else label
 
         sections = (
+            ("ts_mismatch_size_outliers", [_fmt_item(p.fused.name, p.fused.path, f"{p.fused.width}\u00d7{p.fused.height}") for p in report.size_outliers]),
             ("ts_mismatch_unmatched_raw", [_fmt_item(r.name, r.path) for r in report.unmatched_raw]),
             ("ts_mismatch_invalid_raw", [_fmt_item(r.name, r.path, r.error) for r in report.invalid_raw]),
             ("ts_mismatch_dup_raw", [_fmt_item(r.name, r.path) for r in report.duplicate_raw]),

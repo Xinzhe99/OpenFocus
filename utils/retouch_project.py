@@ -23,6 +23,7 @@ from utils.file_modes import apply_default_directory_mode, apply_destination_mod
 from utils.path_identity import same_path
 from utils.project_file import (FORMAT_VERSION, PROJECT_SUFFIX, _owned_sidecars, _remove_owned_files,
                                 _retire_owned_files, atomic_json_write)
+from utils._retouch_exposure import valid_saved_matching
 from utils.retouch_checkpoint import _fingerprint, _load_project_snapshot, _save_project_snapshot, pixel_blocks
 
 _ASSET = re.compile(r"generation-[a-z0-9_]{8}/(?:base\.bin|stacked\.bin|frame-\d+\.bin|history\.ofretouch)")
@@ -384,6 +385,7 @@ def save_retouch_project(doc, record, path, *, protected_paths=(), cancelled=Non
             "retouch_session": {
                 "version": 1, "label": record.label, "base": base, "stacked": stacked,
                 "checkpoint": history, "context": context, "frame_index": doc.frame_index,
+                "brightness_match": doc.photo_gains.saved_matching(),
             },
         }
         if record.display_name:
@@ -483,6 +485,8 @@ def validate_retouch_project_state(path, state):
                 register_asset(frame, f"frame-{index + 1:06d}.bin")
             else:
                 _validate_reference(frame, sources)
+        if not valid_saved_matching(session.get("brightness_match"), len(frames)):
+            raise ValueError("Invalid retouch project brightness matching")
         if len(assets) != len(owned) or assets != set(owned) or len({a.split("/", 1)[0] for a in assets}) != 1:
             raise ValueError("Invalid retouch project asset generation")
     except (KeyError, TypeError, OverflowError, RecursionError) as exc:
@@ -525,6 +529,7 @@ def load_retouch_project(path, state, *, cancelled=None):
             context = RenderContext(context_id=new_context_id(), width=base.shape[1], height=base.shape[0],
                                     dtype=base.dtype, frames=tuple(frames), **metadata)
             doc = prepare_retouch_document(base, context, cancelled=cancelled, restoring=True)
+            doc.photo_gains.restore_matching(session.get("brightness_match"))
             if session["stacked"] is not None:
                 doc.stacked_image = _read_pixels(project, session["stacked"], cancelled)
             frozen = {"base": {k: session["base"][k] for k in _SPEC_KEYS},

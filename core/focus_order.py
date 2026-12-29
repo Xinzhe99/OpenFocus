@@ -23,6 +23,8 @@ class FocusPosition:
     infinity_step: Optional[float] = None
     distance_m: Optional[float] = None
 
+_EXIFTOOL_ARGUMENTS = 24000     # characters of file names in one call; Windows takes 32767 in all
+
 class FocusProbeCancelled(InterruptedError):
     """The caller cancelled a focus metadata probe."""
 
@@ -111,6 +113,23 @@ def _norm_key(path: str) -> str:
     return os.path.normcase(os.path.abspath(path))
 
 def _read_with_exiftool(paths: Sequence[str], *, cancelled=None) -> List[FocusPosition]:
+    """Focus positions of all files, or nothing when one cannot be read."""
+    groups, room = [], 0
+    for path in paths:
+        size = len(path.encode("utf-16-le", "surrogatepass")) // 2 + 3      # as Windows counts characters
+        room -= size
+        if not groups or room < 0:
+            groups.append([])
+            room = _EXIFTOOL_ARGUMENTS - size
+        groups[-1].append(path)
+    positions = []
+    for group in groups:
+        if not (part := _exiftool_positions(group, cancelled=cancelled)):
+            return []
+        positions += part
+    return positions
+
+def _exiftool_positions(paths: Sequence[str], *, cancelled=None) -> List[FocusPosition]:
     _check_cancelled(cancelled)
     if not (executable := shutil.which("exiftool") or shutil.which("exiftool.exe")):
         return []
@@ -192,12 +211,23 @@ def _positions(paths, *, cancelled=None):
     for path in paths:
         _check_cancelled(cancelled)
         native.append(read_om_system_focus(path))
+        if native[-1] is None:      # rules out the native order, so ask exiftool before reading the rest
+            break
     _check_cancelled(cancelled)
-    if all(p is not None and p.step is not None for p in native) and _steps_descend_toward_far(native) is not None:
+    if (len(native) == len(paths) and all(p is not None and p.step is not None for p in native)
+            and _steps_descend_toward_far(native) is not None):
         return native, "OM SYSTEM focus steps"
     exif = _read_with_exiftool(paths, cancelled=cancelled)
     if len(exif) != len(paths):
         return [], None
+    for index, (path, p) in enumerate(zip(paths, exif)):
+        _check_cancelled(cancelled)
+        if index >= len(native):
+            complete = None not in (p.step, p.near_step, p.infinity_step)
+            native.append(None if complete else read_om_system_focus(path))
+        if p.step is None and native[index] is None:    # no reader knows this one, so there is no order to find
+            break
+    native += [None] * (len(paths) - len(native))
     return [FocusPosition(
         path=p.path, step=om.step if om is not None and om.step is not None else p.step,
         near_step=om.near_step if om is not None and om.near_step is not None else p.near_step,
@@ -233,11 +263,34 @@ def focus_near_end(paths: Sequence[str], *, cancelled=None) -> Optional[int]:
     near, far = (0, count - 1) if trend < 0 else (count - 1, 0)
     return near if nearness[near] == nearness[order[-1]] and nearness[far] == nearness[order[0]] else None
 
-def order_by_focus(paths: Sequence[str]) -> Tuple[List[str], Optional[str]]:
+def order_by_focus(paths: Sequence[str], *, cancelled=None) -> Tuple[List[str], Optional[str]]:
     """Return `paths` near-to-far when EXIF focus steps allow it."""
     if len(paths := list(paths)) < 2:
         return paths, None
-    positions, how = _positions(paths)
+    positions, how = _positions(paths, cancelled=cancelled)
     if positions and (ordered := _order(positions)[0]) is not None:
         return ordered, how
     return paths, None
+
+def order_items_by_focus(items, path_of, *, cancelled=None) -> list:
+    """Return `items` near-to-far by the focus steps of their files, else as given."""
+    items = list(items)
+    paths = list(dict.fromkeys(path_of(item) for item in items))
+    if len(paths) < 2 or not all(paths):
+        return items
+    ordered, how = order_by_focus(paths, cancelled=cancelled)
+    if how is None:
+        return items
+    rank = {path: index for index, path in enumerate(ordered)}
+    return sorted(items, key=lambda item: rank[path_of(item)])
+
+def misplaced_focus_order(paths: Sequence[str]) -> Optional[List[str]]:
+    """Return the near-to-far order of `paths` that run neither near-to-far nor far-to-near, else None."""
+    if len(paths := list(paths)) < 3:
+        return None
+    positions, _how = _positions(paths)
+    if not positions or (ordered := _order(positions)[0]) is None:
+        return None
+    steps = [p.step for p in positions]
+    pairs = list(zip(steps, steps[1:]))
+    return None if all(a <= b for a, b in pairs) or all(a >= b for a, b in pairs) else ordered

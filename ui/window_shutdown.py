@@ -30,10 +30,15 @@ def _delete_closed_windows_before_exit() -> None:
         return
     try:
         from ui.account_job import _ACTIVE_JOBS
-        for job in list(_ACTIVE_JOBS):
+        jobs = list(_ACTIVE_JOBS)
+        windows = [w for w in list(_CLOSED_WINDOWS) if not sip.isdeleted(w)]
+        _CLOSED_WINDOWS.clear()
+        if not jobs and not windows:
+            return
+        for job in jobs:
             if hasattr(job, "stop"):
                 job.stop(timeout=2.0)
-        for window in list(_CLOSED_WINDOWS):
+        for window in windows:
             if not sip.isdeleted(window):
                 window.deleteLater()
         QApplication.sendPostedEvents(None, QEvent.Type.DeferredDelete)
@@ -236,7 +241,7 @@ class WindowShutdownMixin:
                 if (op := getattr(dialog, name, None)) is not None:
                     op.reject()
                     dialog_busy = True
-            for name in ("_sharpness_worker", "_depth_map_worker", "_source_worker"):
+            for name in ("_sharpness_worker", "_depth_map_worker", "_source_worker", "_gain_worker"):
                 if (w := getattr(dialog, name, None)) is not None and w.isRunning():
                     w.requestInterruption()
                     dialog_busy = True

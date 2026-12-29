@@ -233,6 +233,11 @@ class _TimeseriesTabsMixin:
         self.align_combo = self._make_combo(_ALIGN_KEYS, tip="ts_align_hint")
         form.addRow(trans.t("ts_align_label"), self.align_combo)
 
+        self.exclude_outliers_chk = QCheckBox(trans.t("ts_exclude_outliers_label"), self)
+        self.exclude_outliers_chk.setChecked(True)
+        self.exclude_outliers_chk.setToolTip(trans.t("ts_exclude_outliers_hint"))
+        form.addRow(self.exclude_outliers_chk)
+
         self.wipe_motion_combo = self._make_combo(_WIPE_MOTION_KEYS, tip="ts_wipe_motion_hint")
         form.addRow(trans.t("ts_wipe_motion_label"), self.wipe_motion_combo)
 
@@ -403,6 +408,7 @@ class _TimeseriesTabsMixin:
         except (TypeError, ValueError):
             logger.debug("Using default numeric preferences for time-series dialog")
         self.swap_sides_chk.setChecked(str(st.value(_SETTINGS_PREFIX + "swap_sides", False)).lower() in ("true", "1"))
+        self.exclude_outliers_chk.setChecked(str(st.value(_SETTINGS_PREFIX + "exclude_size_outliers", True)).lower() not in ("false", "0"))
         self.label_chk.setChecked(str(st.value(_SETTINGS_PREFIX + "label_enabled", True)).lower() not in ("false", "0"))
         self.badges_chk.setChecked(str(st.value(_SETTINGS_PREFIX + "badges_enabled", True)).lower() not in ("false", "0"))
         if txt := str(st.value(_SETTINGS_PREFIX + "label_text", "") or ""):
@@ -424,6 +430,7 @@ class _TimeseriesTabsMixin:
             ("badges_enabled", self.badges_chk.isChecked()),
             ("badge_position", self.badge_pos_combo.currentData()),
             ("swap_sides", self.swap_sides_chk.isChecked()),
+            ("exclude_size_outliers", self.exclude_outliers_chk.isChecked()),
             ("container", self.format_combo.currentData()),
             ("quality", self.quality_combo.currentData()),
             ("resolution", self.resolution_combo.currentData()),
@@ -456,6 +463,8 @@ class _TimeseriesTabsMixin:
         self.layer_slider.valueChanged.connect(self._on_layer_slider_changed)
         self.layer_index_spin.valueChanged.connect(self._on_layer_index_changed)
         self.layer_percent_spin.valueChanged.connect(self._on_layer_percent_changed)
+
+        self.exclude_outliers_chk.toggled.connect(self._on_exclude_outliers_toggled)
 
         for sig in (
             self.layout_combo.currentIndexChanged, self.swap_sides_chk.toggled, self.align_combo.currentIndexChanged,

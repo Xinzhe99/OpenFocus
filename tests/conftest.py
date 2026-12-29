@@ -164,9 +164,21 @@ def _session_qapplication(tmp_path_factory):
     from utils.settings_store import get_settings
     get_settings().setValue("usage/enabled", False)
     yield app
+    from PyQt6 import sip
+    from PyQt6.QtCore import QEvent
+    import gc as _gc
+    for widget in list(app.topLevelWidgets()):
+        if not sip.isdeleted(widget):
+            widget.close()
+            if not sip.isdeleted(widget):
+                widget.deleteLater()
     window_shutdown = sys.modules.get("ui.window_shutdown")
     if window_shutdown is not None and hasattr(window_shutdown, "_delete_closed_windows_before_exit"):
         window_shutdown._delete_closed_windows_before_exit()
+    QApplication.sendPostedEvents(None, QEvent.Type.DeferredDelete)
+    app.processEvents()
+    _gc.collect()
+    QApplication.sendPostedEvents(None, QEvent.Type.DeferredDelete)
     reset_settings_singleton()
     if previous_data_dir is None:
         os.environ.pop("OPENFOCUS_DATA_DIR", None)

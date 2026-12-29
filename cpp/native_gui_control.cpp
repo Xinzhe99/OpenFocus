@@ -53,6 +53,9 @@
 #endif
 
 #ifdef Q_OS_WIN
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
 #include <windows.h>
 #include <sddl.h>
 #include <vector>
