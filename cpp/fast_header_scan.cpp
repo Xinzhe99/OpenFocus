@@ -940,6 +940,21 @@ ScanStatus scan_tiff(const FdReader& reader, uint64_t file_size, bool want_metad
     const bool predictor_is_one = !predictor_opt.present
         || (predictor_opt.valid && predictor_opt.value == 1);
 
+    const auto checked_add_u64 = [](uint64_t a, uint64_t b, uint64_t& out) -> bool {
+        if (a > std::numeric_limits<uint64_t>::max() - b) {
+            return false;
+        }
+        out = a + b;
+        return true;
+    };
+    const auto checked_mul_u64 = [](uint64_t a, uint64_t b, uint64_t& out) -> bool {
+        if (a != 0u && b > std::numeric_limits<uint64_t>::max() / a) {
+            return false;
+        }
+        out = a * b;
+        return true;
+    };
+
     uint64_t strip_bytes = 0u;
     const bool compressed = compression == 5 || compression == 8
         || compression == 32946 || compression == 32773;
@@ -952,21 +967,25 @@ ScanStatus scan_tiff(const FdReader& reader, uint64_t file_size, bool want_metad
         if (pixels >= kParallelStripMinPixels && limits && strips >= 4u
                 && offsets.size() == strips) {
             bool valid_strips = true;
-            unsigned __int128 total = 0u;
+            bool overflow = false;
+            uint64_t total = 0u;
             for (size_t i = 0u; i < offsets.size(); ++i) {
                 const uint64_t o = offsets[i];
                 const uint64_t c = counts[i];
-                if (o == 0u || c == 0u || o + c > file_size) {
+                if (o == 0u || c == 0u || o > file_size || c > file_size - o) {
                     valid_strips = false;
                     break;
                 }
-                total += c;
+                if (!checked_add_u64(total, c, total)) {
+                    overflow = true;
+                    break;
+                }
             }
             if (valid_strips) {
-                if (total > std::numeric_limits<uint64_t>::max()) {
+                if (overflow) {
                     return ScanStatus::Unsupported;
                 }
-                strip_bytes = static_cast<uint64_t>(total);
+                strip_bytes = total;
             }
         }
     }
@@ -977,21 +996,29 @@ ScanStatus scan_tiff(const FdReader& reader, uint64_t file_size, bool want_metad
     if (orientation == 1 && compression == 1 && predictor_is_one
             && photometric == 2 && samples == 3 && (bps == 8u || native_endian)) {
         const uint64_t itemsize = bps == 8u ? 1u : 2u;
-        const unsigned __int128 expected = static_cast<unsigned __int128>(raw_h)
-            * static_cast<unsigned __int128>(raw_w) * 3u * itemsize;
+        uint64_t expected = 0u;
+        const bool expected_ok =
+            checked_mul_u64(static_cast<uint64_t>(raw_h), static_cast<uint64_t>(raw_w), expected)
+            && checked_mul_u64(expected, 3u * itemsize, expected);
         const uint64_t first_off = offsets[0];
-        unsigned __int128 total = 0u;
+        uint64_t total = 0u;
+        bool total_ok = true;
         for (uint64_t c : counts) {
-            total += c;
+            if (!checked_add_u64(total, c, total)) {
+                total_ok = false;
+                break;
+            }
         }
         bool contiguous = true;
         for (size_t i = 0u; i + 1u < offsets.size(); ++i) {
-            if (offsets[i] + counts[i] != offsets[i + 1u]) {
+            uint64_t next_off = 0u;
+            if (!checked_add_u64(offsets[i], counts[i], next_off) || next_off != offsets[i + 1u]) {
                 contiguous = false;
                 break;
             }
         }
-        if (first_off > 0u && static_cast<unsigned __int128>(first_off) + expected <= file_size
+        if (expected_ok && total_ok && first_off > 0u
+                && first_off <= file_size && expected <= file_size - first_off
                 && total == expected && contiguous) {
             has_direct_hint = true;
             direct_offset = first_off;
