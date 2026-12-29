@@ -421,8 +421,15 @@ bool run_psd_smoke_or_exit(
             && static_cast<uint8_t>(bytes.at(24)) == 0 && static_cast<uint8_t>(bytes.at(25)) == 3;
     };
 
-    QFile::remove(basePath + QStringLiteral(".psd"));
+    struct ArtifactCleanup {
+        std::vector<QString> paths;
+        ~ArtifactCleanup() {
+            for (const QString& path : paths) QFile::remove(path);
+        }
+    } cleanup;
     const QString directPath = basePath + QStringLiteral(".psd");
+    QFile::remove(directPath);
+    cleanup.paths.push_back(directPath);
     if (!exportFn(directPath)) {
         qCritical("PSD smoke failed: output-controller PSD export failed.");
         formatCombo->setCurrentIndex(oldFormat);
@@ -448,6 +455,7 @@ bool run_psd_smoke_or_exit(
         return false;
     }
     const QString pngPath = basePath + QStringLiteral("-reference.png");
+    cleanup.paths.push_back(pngPath);
     if (!exportFn(pngPath)) {
         qCritical("PSD smoke failed: reference PNG export failed.");
         formatCombo->setCurrentIndex(oldFormat);
@@ -478,6 +486,7 @@ bool run_psd_smoke_or_exit(
     // Format-code-only path (no suffix, active PSD selection) must produce PSD.
     const QString noSuffix = QDir(QFileInfo(basePath).absolutePath()).filePath(QStringLiteral("psd-format-smoke"));
     QFile::remove(noSuffix);
+    cleanup.paths.push_back(noSuffix);
     if (!exportFn(noSuffix)) {
         qCritical("PSD smoke failed: format-selected export failed.");
         formatCombo->setCurrentIndex(oldFormat);
@@ -504,6 +513,7 @@ bool run_psd_smoke_or_exit(
     set_annotation_settings(parent, overlay);
     const QString overlayPath = basePath + QStringLiteral("-overlay.psd");
     QFile::remove(overlayPath);
+    cleanup.paths.push_back(overlayPath);
     const bool overlayExported = exportFn(overlayPath);
     set_annotation_settings(parent, previous);
     if (!overlayExported) {

@@ -1034,8 +1034,10 @@ QJsonObject widget_tree_node(QWidget* widget, const QString& path, int depth, in
 }
 
 struct WidgetFilter {
-    QString identifier;
-    bool hasIdentifier = false;
+    QString controlId;
+    bool hasControlId = false;
+    QString objectName;
+    bool hasObjectName = false;
     QString className;
     bool hasClass = false;
     QString text;
@@ -1043,12 +1045,8 @@ struct WidgetFilter {
 };
 
 bool widget_matches_filter(QWidget* widget, const WidgetFilter& filter) {
-    if (filter.hasIdentifier) {
-        if (widget->objectName() != filter.identifier
-            && widget_control_id(widget) != filter.identifier) {
-            return false;
-        }
-    }
+    if (filter.hasControlId && widget_control_id(widget) != filter.controlId) return false;
+    if (filter.hasObjectName && widget->objectName() != filter.objectName) return false;
     if (filter.hasClass && top_level_class_name(widget) != filter.className) return false;
     if (filter.hasText && !widget_text(widget).contains(filter.text, Qt::CaseInsensitive)) {
         return false;
@@ -1850,10 +1848,10 @@ struct ControlServer::Impl {
                 return error_response(id, QStringLiteral("invalid_argument"), parseError);
             }
             WidgetFilter filter;
-            if (controlIdPresent || objectNamePresent) {
-                filter.hasIdentifier = true;
-                filter.identifier = controlIdPresent ? controlId : objectName;
-            }
+            filter.hasControlId = controlIdPresent;
+            filter.controlId = controlId;
+            filter.hasObjectName = objectNamePresent;
+            filter.objectName = objectName;
             filter.hasClass = classPresent;
             filter.className = className;
             filter.hasText = textPresent;
@@ -1914,9 +1912,13 @@ struct ControlServer::Impl {
             }
             const bool force = forceValue.toBool(false);
             QPointer<QObject> target(window);
-            QTimer::singleShot(100, window, [target]() {
-                if (target) QMetaObject::invokeMethod(target, "close", Qt::QueuedConnection);
-            });
+            if (force) {
+                QTimer::singleShot(100, qApp, []() { QCoreApplication::quit(); });
+            } else {
+                QTimer::singleShot(100, window, [target]() {
+                    if (target) QMetaObject::invokeMethod(target, "close", Qt::QueuedConnection);
+                });
+            }
             result = QJsonObject{{QStringLiteral("quitting"), true}, {QStringLiteral("force"), force}};
         }
         const double elapsedMs = static_cast<double>(timer.nsecsElapsed()) / 1000000.0;

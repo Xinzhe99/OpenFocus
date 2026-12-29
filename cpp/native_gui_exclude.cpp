@@ -21,7 +21,6 @@
 #include <QJsonObject>
 #include <QJsonParseError>
 #include <QJsonValue>
-#include <QLabel>
 #include <QListWidget>
 #include <QListWidgetItem>
 #include <QMenu>
@@ -355,14 +354,10 @@ public:
         setMinimumWidth(480);
         setMinimumHeight(320);
         auto* layout = new QVBoxLayout(this);
-        auto* hint = new QLabel(this);
-        hint->setObjectName(QStringLiteral("mutedLabel"));
-        hint->setWordWrap(true);
-        set_localized_text(hint, QStringLiteral(
-            "Check the source frames to exclude from fusion, rendering, previews, batch jobs, and exports. At least one frame must remain included."));
-        layout->addWidget(hint);
         m_list = new QListWidget(this);
         m_list->setObjectName(QStringLiteral("excludedFrameList"));
+        m_list->setToolTip(QStringLiteral(
+            "Check the source frames to exclude from fusion, rendering, previews, batch jobs, and exports. At least one frame must remain included."));
         layout->addWidget(m_list, 1);
         auto* buttons = new QHBoxLayout();
         m_reset = new QPushButton(QStringLiteral("Reset"), this);

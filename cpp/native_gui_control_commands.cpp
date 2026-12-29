@@ -400,8 +400,12 @@ bool control_apply_option(QComboBox* exposure, QSpinBox* threads,
             if (error) *error = QStringLiteral("sharpen_strength must be an integer between 0 and 200");
             return false;
         }
+        if (!settings || !settings->sharpenStrength) {
+            if (error) *error = QStringLiteral("Option is not available: sharpen_strength");
+            return false;
+        }
         const int strength = static_cast<int>(value.toDouble());
-        if (settings && settings->sharpenStrength) settings->sharpenStrength->setValue(strength);
+        settings->sharpenStrength->setValue(strength);
         if (normalized) *normalized = strength;
         return true;
     }
@@ -410,8 +414,12 @@ bool control_apply_option(QComboBox* exposure, QSpinBox* threads,
             if (error) *error = QStringLiteral("thread_count must be an integer between 0 and 64");
             return false;
         }
+        if (!threads) {
+            if (error) *error = QStringLiteral("Option is not available: thread_count");
+            return false;
+        }
         const int count = static_cast<int>(value.toDouble());
-        if (threads) threads->setValue(count);
+        threads->setValue(count);
         if (normalized) *normalized = count;
         return true;
     }
