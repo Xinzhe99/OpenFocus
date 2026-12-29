@@ -1390,12 +1390,12 @@ class SourceManager(QObject):
             if replay:
                 add_recent_frame_set(self.window, paths, linear_raw=linear_raw)
             else:
-                loaded = set(self.window.image_source_paths)
-                add_recent_frame_set(self.window, (p for p in paths if p in loaded), linear_raw=linear_raw)
+                # In the order they were loaded, which a replay keeps.
+                add_recent_frame_set(self.window, (p for p, _ in groupby(self.window.image_source_paths)), linear_raw=linear_raw)
 
         self._start_load_worker(
             filepaths=paths, scale=scale, append=False, linear_raw=linear_raw,
-            on_success=remember_frames, required_frame_paths=paths if replay else (), focus_order=True,
+            on_success=remember_frames, required_frame_paths=paths if replay else (), focus_order=not replay,
         )
 
     def prompt_and_load_video(self) -> None:

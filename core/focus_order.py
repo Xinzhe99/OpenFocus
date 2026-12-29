@@ -210,16 +210,23 @@ def _positions(paths, *, cancelled=None):
     for path in paths:
         _check_cancelled(cancelled)
         native.append(read_om_system_focus(path))
-        if native[-1] is None:
-            # One file without native steps rules out the native order, so leave the rest to exiftool.
-            native += [None] * (len(paths) - len(native))
+        if native[-1] is None:      # rules out the native order, so ask exiftool before reading the rest
             break
     _check_cancelled(cancelled)
-    if all(p is not None and p.step is not None for p in native) and _steps_descend_toward_far(native) is not None:
+    if (len(native) == len(paths) and all(p is not None and p.step is not None for p in native)
+            and _steps_descend_toward_far(native) is not None):
         return native, "OM SYSTEM focus steps"
     exif = _read_with_exiftool(paths, cancelled=cancelled)
     if len(exif) != len(paths):
         return [], None
+    for index, (path, p) in enumerate(zip(paths, exif)):
+        _check_cancelled(cancelled)
+        if index >= len(native):
+            complete = None not in (p.step, p.near_step, p.infinity_step)
+            native.append(None if complete else read_om_system_focus(path))
+        if p.step is None and native[index] is None:    # no reader knows this one, so there is no order to find
+            break
+    native += [None] * (len(paths) - len(native))
     return [FocusPosition(
         path=p.path, step=om.step if om is not None and om.step is not None else p.step,
         near_step=om.near_step if om is not None and om.near_step is not None else p.near_step,

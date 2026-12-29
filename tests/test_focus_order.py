@@ -203,3 +203,44 @@ def test_many_long_names_are_read_in_several_calls(monkeypatch):
     assert len(calls) > 1 and all(sum(len(path) + 3 for path in call) <= 24000 for call in calls)
     monkeypatch.setattr(focus_order, "_exiftool_positions", lambda paths, *, cancelled=None: [] if paths[0] != "a" else read(paths))
     assert focus_order._read_with_exiftool(["a", "b" * 24000]) == [] == focus_order._read_with_exiftool([])
+
+
+@pytest.mark.parametrize("exif_steps, probed, found", [
+    ([5, None, None], ["a", "b", "c"], [5, 3, 4]),        # exiftool does not know the steps of b and c
+    ([None, 3, 4], ["a"], [None, 3, 4]),                    # nobody knows a, so nothing more is read
+    ([5, None, 4], ["a", "b", "c"], [5, 3, 4]),
+])
+def test_files_that_exiftool_cannot_read_still_give_their_own_steps(monkeypatch, exif_steps, probed, found):
+    from core import focus_order
+    native, read = {"b": 3, "c": 4}, []
+
+    def own_reader(path):
+        read.append(path)
+        return FocusPosition(path, native[path], near_step=9, infinity_step=0) if path in native else None
+
+    monkeypatch.setattr(focus_order, "read_om_system_focus", own_reader)
+    monkeypatch.setattr(focus_order, "_read_with_exiftool", lambda paths, *, cancelled=None: [
+        FocusPosition(path, step) for path, step in zip(paths, exif_steps)])
+    positions, _how = focus_order._positions(["a", "b", "c"])
+    assert [position.step for position in positions] == found and read == probed
+    if None not in found:
+        assert order_by_focus(["a", "b", "c"])[0] == ["a", "c", "b"]
+
+
+def test_recent_file_selections_are_saved_sorted_and_reopen_as_saved(tmp_path, monkeypatch):
+    from controllers.source_manager import SourceManager
+    from utils import settings_store
+    paths = [str(tmp_path / name) for name in CAPTURED]
+    for path in paths:
+        open(path, "wb").close()
+    ordered, started, saved = [str(tmp_path / name) for name in SORTED], [], []
+    monkeypatch.setattr(settings_store, "add_recent_frame_set", lambda _window, files, *, linear_raw: saved.append(list(files)))
+    manager = SimpleNamespace(window=SimpleNamespace(image_source_paths=ordered), _offer_ome_import=lambda _paths: False,
+                              _choose_raw_import_mode=lambda _paths, append: False, _ask_load_scale=lambda **_kwargs: 1.0,
+                              _start_load_worker=lambda **options: started.append(options))
+    SourceManager.load_frame_files(manager, paths)
+    SourceManager.load_frame_files(manager, paths, linear_raw=False)
+    assert [options["focus_order"] for options in started] == [True, False]
+    for options in started:
+        options["on_success"]()
+    assert saved == [ordered, paths]
