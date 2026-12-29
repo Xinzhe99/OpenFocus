@@ -301,6 +301,41 @@ if(OPENFOCUS_BUILD_NATIVE_GUI)
   )
   target_link_libraries(openfocus-gui-filename-template-test PRIVATE Qt6::Core)
   add_executable(
+    openfocus-gui-batch-test
+    cpp/native_gui_batch_test.cpp
+    cpp/native_gui_batch.cpp
+    cpp/native_gui_batch.hpp
+    cpp/native_gui_filename_template.cpp
+    cpp/native_gui_filename_template.hpp
+    cpp/native_gui_rasters.cpp
+    cpp/native_gui_rasters.hpp
+    cpp/native_gui_scalebar.cpp
+    cpp/native_gui_scalebar.hpp
+    cpp/native_gui_annotation.cpp
+    cpp/native_gui_annotation.hpp
+    cpp/native_gui_annotation_metadata.cpp
+    cpp/native_gui_exclude.cpp
+    cpp/native_gui_exclude.hpp
+    cpp/native_gui_psd.cpp
+    cpp/native_gui_psd.hpp
+    cpp/native_gui_canvas.cpp
+    cpp/native_gui_canvas.hpp
+    cpp/native_gui_brush.cpp
+    cpp/native_gui_brush.hpp
+    cpp/native_gui_theme.cpp
+    cpp/native_gui_theme.hpp
+    cpp/native_gui_labels.cpp
+    cpp/native_gui_labels.hpp
+    cpp/native_gui_i18n.cpp
+    cpp/native_gui_i18n.hpp
+  )
+  target_link_libraries(openfocus-gui-batch-test PRIVATE Qt6::Core Qt6::Gui Qt6::Widgets openfocus_core)
+  target_compile_definitions(
+    openfocus-gui-batch-test
+    PRIVATE
+    "OPENFOCUS_NATIVE_VERSION=\"${OPENFOCUS_NATIVE_VERSION}\""
+  )
+  add_executable(
     openfocus-gui-shell-server-test
     cpp/native_gui_shell_server_test.cpp
     cpp/native_gui_shell_server.cpp
@@ -330,6 +365,8 @@ if(MSVC)
     target_compile_definitions(openfocus-gui PRIVATE NOMINMAX)
     target_compile_options(openfocus-gui-project-guard-test PRIVATE /O2 /fp:precise /EHsc /utf-8)
     target_compile_options(openfocus-gui-filename-template-test PRIVATE /O2 /fp:precise /EHsc /utf-8)
+    target_compile_options(openfocus-gui-batch-test PRIVATE /O2 /fp:precise /EHsc /utf-8)
+    target_compile_definitions(openfocus-gui-batch-test PRIVATE NOMINMAX)
     target_compile_options(openfocus-gui-shell-server-test PRIVATE /O2 /fp:precise /EHsc /utf-8)
     target_compile_definitions(openfocus-gui-shell-server-test PRIVATE NOMINMAX)
   endif()
