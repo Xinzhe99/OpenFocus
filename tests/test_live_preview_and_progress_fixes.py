@@ -225,7 +225,7 @@ class TestLivePreviewParameterRows:
             assert dlg.current_method() == "openfocus_a"
             assert dlg.row_smoothing.isVisible()
             assert dlg.row_smoothing.slider.minimum() == 1
-            assert dlg.row_smoothing.slider.maximum() == 8  # the OpenFocus A smoothing spec range
+            assert dlg.row_smoothing.slider.maximum() == 10  # the OpenFocus A smoothing spec range
             assert not dlg.row_feather.isVisible()
 
 

@@ -188,7 +188,7 @@ from ui._main_hooks import (
 )
 from ui._qt_builders import make_hbox, make_vbox
 from ui.account_bridge import AccountBridgeMixin
-from ui.algorithm_combo import desktop_alignment_lock_reason, desktop_fusion_lock_reason, fill_alignment_combo, retranslate_fusion_combo
+from ui.algorithm_combo import desktop_alignment_lock_reason, desktop_fusion_lock_reason, fill_alignment_combo, refresh_idle_render_gate, retranslate_fusion_combo
 from ui.project_session import ProjectSessionMixin
 from ui.queue_batch_bridge import QueueBatchBridgeMixin
 from ui.roi_alignment import RoiAlignmentMixin
@@ -1262,6 +1262,8 @@ class OpenFocus(
         manager = _peek_lazy_attr(self, 'render_manager', '_render_manager_instance')
         if manager is not None and getattr(self, 'btn_render', None) is not None:
             manager.refresh_action_labels()
+        else:
+            refresh_idle_render_gate(self)
 
     def apply_experimental_features(self, *, fallback_to_stable: bool = False) -> None:
         """Refresh desktop gates; optionally fall back to Stable defaults when disabled."""
@@ -1639,6 +1641,8 @@ class OpenFocus(
         manager = _peek_lazy_attr(self, 'render_manager', '_render_manager_instance')
         if manager is not None and getattr(self, 'btn_render', None) is not None:
             manager.refresh_action_labels()
+        else:
+            refresh_idle_render_gate(self)
 
     def refresh_registration_parameters(self, *_args) -> None:
         method = self.current_alignment_method()

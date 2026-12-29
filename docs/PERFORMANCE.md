@@ -1530,7 +1530,7 @@ Local Windows x64 measurements from the current tree:
 | Artifact | Bytes | Size |
 | --- | ---: | ---: |
 | Python wheel (cp313 win_amd64) | 10,935,232 | 10.4 MiB |
-| Source distribution (tar.gz) | 11,975,936 | 11.4 MiB |
+| Source distribution (tar.gz) | 11,976,054 | 11.4 MiB |
 | Standalone pruned native GUI stage | 36,807,359 | 35.1 MiB |
 | Native GUI executable (staged) | 4,836,864 | 4.6 MiB |
 
