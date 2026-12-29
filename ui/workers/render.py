@@ -31,13 +31,14 @@ class StackLoadWorker(_BaseWorker):
 
     def __init__(self, loader, folder=None, video=None, filepaths=None, scale=1.0,
                  thread_count: int = 0, resource_preference: str = RESOURCE_PREFERENCE_DEFAULT, exclude_paths=(),
-                 linear_raw=False, expected_metadata=None, filter_append_paths=None, *, demo=False):
+                 linear_raw=False, expected_metadata=None, filter_append_paths=None, *, demo=False, focus_order=False):
         super().__init__()
         self.loader, self.folder, self.video, self.filepaths = loader, folder, video, filepaths
         self.scale, self.thread_count, self.resource_preference = scale, thread_count, resource_preference
         self.exclude_paths = tuple(p for p in exclude_paths if p)
         self.linear_raw, self.expected_metadata, self.filter_append_paths = linear_raw, expected_metadata, filter_append_paths
         self.demo, self.duplicate_sources, self.duplicates_only = demo, 0, False
+        self.focus_order, self.focus_sorted = bool(folder) or focus_order, False
         self.linear_dng_metadata = self.prepare_result = self.prepared_options = None
         self.source_icc_profiles = ()
         self._previous_should_cancel = getattr(self.loader, 'should_cancel', None)
@@ -58,6 +59,21 @@ class StackLoadWorker(_BaseWorker):
         self.duplicates_only = bool(self.duplicate_sources and not paths)
         return paths
 
+    def _focus_ordered(self, paths):
+        if not self.focus_order:
+            return paths
+        from core.focus_order import order_by_focus
+        try:
+            ordered, _how = order_by_focus(paths, cancelled=lambda: self.is_cancelled)
+        except InterruptedError as exc:
+            raise RegistrationCancelled from exc
+        self.focus_sorted = ordered != list(paths)
+        return ordered
+
+    def _select_folder_paths(self, paths):
+        paths = self._focus_ordered(paths)
+        return paths if self.filter_append_paths is None else self._filter_folder_append_paths(paths)
+
     def _load_linear_raw_paths(self, options):
         if self.folder:
             paths = sorted((os.path.join(self.folder, n) for n in os.listdir(self.folder)
@@ -65,7 +81,7 @@ class StackLoadWorker(_BaseWorker):
                            key=lambda p: natural_sort_key(os.path.basename(p)))
         else:
             paths = list(self.filepaths or ([self.video] if self.video else []))
-        paths = _filter_excluded(paths, self.exclude_paths)
+        paths = self._focus_ordered(_filter_excluded(paths, self.exclude_paths))
         if self.filter_append_paths is not None:
             paths = self._filter_folder_append_paths(paths)
         if self.duplicates_only:
@@ -114,15 +130,14 @@ class StackLoadWorker(_BaseWorker):
                     if self.linear_raw:
                         ok, msg, imgs, names = self._load_linear_raw_paths(opts)
                     elif self.folder:
-                        if self.filter_append_paths is not None:
-                            opts['filter_paths'] = self._filter_folder_append_paths
-                        ok, msg, imgs, names = self.loader.load_from_folder(self.folder, scale_factor=self.scale, exclude_paths=self.exclude_paths, **opts)
+                        ok, msg, imgs, names = self.loader.load_from_folder(
+                            self.folder, scale_factor=self.scale, exclude_paths=self.exclude_paths, filter_paths=self._select_folder_paths, **opts)
                     elif self.video:
                         from core.video_import import load_video
                         ok, msg, imgs = load_video(self.video, self.scale, self.loader.should_cancel, progress_callback=_emit_progress)
                         names = self.loader._set_video_frames(self.video, imgs) if ok else []
                     else:
-                        ok, msg, imgs, names = self.loader.load_from_filepaths(_filter_excluded(self.filepaths, self.exclude_paths), scale_factor=self.scale, **opts)
+                        ok, msg, imgs, names = self.loader.load_from_filepaths(self._focus_ordered(_filter_excluded(self.filepaths, self.exclude_paths)), scale_factor=self.scale, **opts)
                     if ok:
                         self.source_icc_profiles = tuple(getattr(self.loader, 'source_icc_profiles', ()))
                     log_action("stack_load.decoded", **frame_details(imgs))

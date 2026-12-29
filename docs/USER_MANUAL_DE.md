@@ -969,7 +969,7 @@ Für ein einzelnes Rendering lässt sich beispielsweise `--align openfocus --ali
 | `--exposure-match` | Gleicht die Belichtung an das erste verarbeitete Bild an. Standardmäßig an, mit `--no-exposure-match` abschaltbar. |
 | `--base-frame` | Optionaler Schritt nach der Fusion: die niedrigen Frequenzen der Ausgabe an das `last`/`first`-Bild angleichen (Standard `none`) |
 | `--sort` | Bildreihenfolge für `openfocus_a/b/c`: `asc` (Standard, Dateireihenfolge), `desc` (kehrt einen Fern-nach-Nah-Durchlauf um), `off` |
-| `--frame-order` | Ordner als Eingabe: `auto` (Standard) sortiert die Bilder von nah nach fern nach den EXIF-Fokusschritten, wenn alle Bilder sie haben (OM-SYSTEM-Fokus-Bracketing beginnt in der Mitte), sonst nach Namen; `name` immer nach Dateiname. Einzeln angegebene Dateien behalten ihre Reihenfolge |
+| `--frame-order` | Ordner als Eingabe: `auto` (Standard) sortiert die Bilder von nah nach fern nach den EXIF-Fokusschritten, wenn alle Bilder sie haben (OM-SYSTEM-Fokus-Bracketing beginnt in der Mitte), sonst nach Namen; `name` immer nach Dateiname. Einzeln angegebene Dateien behalten ihre Reihenfolge. Die Desktop-App, die Stapelverarbeitung und der überwachte Ordner sortieren neu geöffnete Stapel wie `auto`; bei einer Dateiliste, die den Fokusschritten nicht folgt, erscheint eine Warnung. |
 | `--defect-mask-path MASK` | Sensordefektmaske; Werte ungleich null werden vor der Registrierung repariert |
 | `--sensor-denoise` | Behutsame Sensorentrauschung auf dem fusionierten Ausgabebild |
 | `--kernel, -k` | Nur für Methoden mit deklariertem `kernel_size` |

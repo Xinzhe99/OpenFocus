@@ -1856,6 +1856,7 @@
   "render_memory_gpu_guidance": "To try GPU acceleration, close other GPU-intensive applications and reduce the tile size.",
   "batch_loading_thumbnails": "Loading previews… ({done}/{total})",
   "msg_load_frames_failed": "Loaded {loaded} frame(s); {failed} unreadable file(s) were skipped.",
+  "msg_load_frames_focus_sorted": "Sorted frames from near to far by their recorded focus position.",
   "msg_load_frames_skipped_derived": "Loaded {loaded} frame(s); {skipped} aligned copy file(s) were skipped.",
   "msg_load_frames_partial": "Loaded {loaded} frame(s); {failed} unreadable and {skipped} aligned copy file(s) were skipped.",
   "action_save_video": "Save as Video...",

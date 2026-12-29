@@ -1842,6 +1842,7 @@
   "image_write_tiff_too_large": "TIFF가 4GiB를 초과합니다. BigTIFF를 사용하세요.",
   "batch_loading_thumbnails": "미리보기 불러오는 중… ({done}/{total})",
   "msg_load_frames_failed": "{loaded}개 프레임을 불러왔습니다. 읽을 수 없는 파일 {failed}개를 건너뛰었습니다.",
+  "msg_load_frames_focus_sorted": "기록된 초점 위치에 따라 가까운 곳에서 먼 곳 순으로 프레임을 정렬했습니다.",
   "msg_load_frames_skipped_derived": "{loaded}개 프레임을 불러왔습니다. 정렬된 복사본 파일 {skipped}개를 건너뛰었습니다.",
   "msg_load_frames_partial": "{loaded}개 프레임을 불러왔습니다. 읽을 수 없는 파일 {failed}개와 정렬된 복사본 {skipped}개를 건너뛰었습니다.",
   "advanced_tile_experimental_only_note": "외부 타일링을 지원하는 실험적 방법에만 적용됩니다. OpenFocus A/B/C는 항상 전체 이미지를 처리합니다.",

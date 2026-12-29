@@ -1842,6 +1842,7 @@
   "image_write_tiff_too_large": "El TIFF supera 4 GiB; usa BigTIFF.",
   "batch_loading_thumbnails": "Cargando vistas previas… ({done}/{total})",
   "msg_load_frames_failed": "Se cargaron {loaded} fotograma(s); se omitieron {failed} archivo(s) ilegible(s).",
+  "msg_load_frames_focus_sorted": "Fotogramas ordenados de cerca a lejos según la posición de enfoque registrada.",
   "msg_load_frames_skipped_derived": "Se cargaron {loaded} fotograma(s); se omitieron {skipped} copia(s) alineada(s).",
   "msg_load_frames_partial": "Se cargaron {loaded} fotograma(s); se omitieron {failed} archivo(s) ilegible(s) y {skipped} copia(s) alineada(s).",
   "advanced_tile_experimental_only_note": "Se aplica solo a los métodos experimentales que admiten mosaicos externos. OpenFocus A/B/C siempre procesan la imagen completa.",

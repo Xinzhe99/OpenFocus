@@ -1842,6 +1842,7 @@
   "image_write_tiff_too_large": "Le TIFF dépasse 4 Gio ; utilisez BigTIFF.",
   "batch_loading_thumbnails": "Chargement des aperçus… ({done}/{total})",
   "msg_load_frames_failed": "{loaded} image(s) chargée(s) ; {failed} fichier(s) illisible(s) ignoré(s).",
+  "msg_load_frames_focus_sorted": "Images triées de la plus proche à la plus lointaine selon la position de mise au point enregistrée.",
   "msg_load_frames_skipped_derived": "{loaded} image(s) chargée(s) ; {skipped} copie(s) alignée(s) ignorée(s).",
   "msg_load_frames_partial": "{loaded} image(s) chargée(s) ; {failed} fichier(s) illisible(s) et {skipped} copie(s) alignée(s) ignorée(s).",
   "advanced_tile_experimental_only_note": "S’applique uniquement aux méthodes expérimentales prenant en charge le tuilage externe. OpenFocus A/B/C traitent toujours l’image entière.",

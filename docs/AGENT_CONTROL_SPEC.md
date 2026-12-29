@@ -314,7 +314,7 @@ is `null` until a background device probe or OS hardware query has completed.
 
 | Command | Args | Result |
 |---|---|---|
-| `stack.load` | `folder` \| `files` \| `video`, `scale`, `append`, `linear_raw?` | `{loading:true, source, load_id}` |
+| `stack.load` | `folder` (sorted near to far when every file records its focus position) \| `files` (kept in the given order) \| `video`, `scale`, `append`, `linear_raw?` | `{loading:true, source, load_id}` |
 | `stack.frames` | — | `{count, names, included, folder, scale, shape, dtype, load:{id,active,finished,error}}` |
 | `stack.clear` | — | `{cleared:true}` |
 | `stack.include` | `indices`, `include` | current stack info |

@@ -6,7 +6,10 @@ from types import SimpleNamespace
 import cv2
 import numpy as np
 
-from core.focus_order import FocusPosition, _order, order_by_focus, read_om_system_focus
+import pytest
+
+from core.focus_order import (
+    FocusPosition, _order, misplaced_focus_order, order_by_focus, order_items_by_focus, read_om_system_focus)
 
 
 def test_focus_order_follows_focus_steps_only_when_direction_is_known():
@@ -40,30 +43,31 @@ def _focus_note(step):
     return note + struct.pack('<I', 0)
 
 
+def _focus_jpeg(path, step):
+    # Standard Exif IFD -> MakerNote -> OM FocusInfo IFD. All offsets
+    # in the maker note are relative to its own header.
+    note = _focus_note(step)
+    tiff = (b'II*\0' + struct.pack('<I', 8) + struct.pack('<H', 1)
+            + struct.pack('<HHII', 0x8769, 4, 1, 26)
+            + struct.pack('<I', 0) + struct.pack('<H', 1)
+            + struct.pack('<HHII', 0x927C, 7, len(note), 44)
+            + struct.pack('<I', 0) + note)
+    exif = b'Exif\0\0' + tiff
+    ok, encoded = cv2.imencode('.jpg', np.full((32, 32, 3), 96, np.uint8))
+    assert ok
+    raw = encoded.tobytes()
+    app1 = b'\xff\xe1' + struct.pack('>H', len(exif) + 2) + exif
+    path.write_bytes(raw[:2] + app1 + raw[2:])
+
+
 def test_folder_frame_order_skips_calibration_references(tmp_path):
     """Read real maker notes while leaving calibration files out of ordering."""
     import core.cli as cli
     from core.image_loader import ImageStackLoader
     from utils.image_utils import imwrite_auto
 
-    def focus_jpeg(name, step):
-        # Standard Exif IFD -> MakerNote -> OM FocusInfo IFD. All offsets
-        # in the maker note are relative to its own header.
-        note = _focus_note(step)
-        tiff = (b'II*\0' + struct.pack('<I', 8) + struct.pack('<H', 1)
-                + struct.pack('<HHII', 0x8769, 4, 1, 26)
-                + struct.pack('<I', 0) + struct.pack('<H', 1)
-                + struct.pack('<HHII', 0x927C, 7, len(note), 44)
-                + struct.pack('<I', 0) + note)
-        exif = b'Exif\0\0' + tiff
-        ok, encoded = cv2.imencode('.jpg', np.full((8, 8, 3), 96, np.uint8))
-        assert ok
-        raw = encoded.tobytes()
-        app1 = b'\xff\xe1' + struct.pack('>H', len(exif) + 2) + exif
-        (tmp_path / name).write_bytes(raw[:2] + app1 + raw[2:])
-
-    focus_jpeg('frame_1.jpg', 17121)
-    focus_jpeg('frame_2.jpg', 18216)
+    _focus_jpeg(tmp_path / 'frame_1.jpg', 17121)
+    _focus_jpeg(tmp_path / 'frame_2.jpg', 18216)
     for name in ('flat.jpg', 'mask.png'):
         assert imwrite_auto(str(tmp_path / name), np.zeros((8, 8, 3), np.uint8))
     args = SimpleNamespace(frame_order='auto', dust_map=str(tmp_path / 'flat.jpg'),
@@ -84,3 +88,118 @@ def test_read_om_system_focus_spans_windows(tmp_path):
             str(path), 17121, near_step=20000, infinity_step=0)
     path.write_bytes(b'\0' * (1024 * 1024 - 16) + note)
     assert read_om_system_focus(str(path)) is None
+
+
+@pytest.fixture
+def bracket(tmp_path):
+    """Four frames named in capture order; the first was taken mid-sweep."""
+    folder = tmp_path / 'stack'
+    folder.mkdir()
+    for number, step in enumerate((17121, 18216, 17997, 16902), 1):
+        _focus_jpeg(folder / f'f{number}.jpg', step)
+    return folder
+
+
+CAPTURED, SORTED = ['f1.jpg', 'f2.jpg', 'f3.jpg', 'f4.jpg'], ['f2.jpg', 'f3.jpg', 'f1.jpg', 'f4.jpg']
+
+
+def _names(paths):
+    return [os.path.basename(str(path)) for path in paths]
+
+
+@pytest.mark.parametrize('frame_range,expected', [(None, SORTED), ({'mode': 'range', 'start': 1, 'end': 3}, SORTED[:3])])
+def test_batch_sorts_one_stack_but_not_a_folder_that_will_be_split(bracket, tmp_path, monkeypatch, frame_range, expected):
+    from core.image_loader import ImageStackLoader
+    from ui.workers._batch_workers import BatchWorker
+
+    assert ImageStackLoader().load_images_with_timestamps(str(bracket))[3] == CAPTURED
+    worker = BatchWorker([str(bracket)], 'custom', str(tmp_path / 'out'), {'frame_range': frame_range}, use_gpu=False)
+    rendered = []
+    monkeypatch.setattr(worker, '_process_single_stack', lambda entries, *_args: rendered.extend(item[3] for item in entries))
+    worker.process_single_folder(str(bracket))
+    assert rendered == expected
+
+
+def test_desktop_load_sorts_new_files_and_keeps_replayed_order(bracket):
+    from core.image_loader import ImageStackLoader
+    from ui.workers import StackLoadWorker
+
+    paths = [str(bracket / name) for name in CAPTURED]
+    for options, expected in (({'folder': str(bracket)}, SORTED), ({'filepaths': paths, 'focus_order': True}, SORTED),
+                              ({'filepaths': paths}, CAPTURED)):
+        loader, results = ImageStackLoader(), []
+        worker = StackLoadWorker(loader, **options)
+        worker.finished_load.connect(lambda *result: results.append(result))
+        worker.run()
+        assert results[0][0] and results[0][3] == expected
+        assert worker.focus_sorted == (expected == SORTED)
+
+
+def test_batch_range_preview_and_worker_agree_on_focus_order(bracket):
+    from core.batch_frame_range import PreviewStackDescriptor, list_preview_frames
+    from core.image_loader import ImageStackLoader
+    from ui.workers._batch_workers import BatchWorker
+
+    entries = [(str(bracket / name), None, None, name) for name in CAPTURED]
+    worker = SimpleNamespace(image_loader=ImageStackLoader(), _excluded_frame_paths=(), is_cancelled=False)
+    worker._focus_ordered = lambda items, path_of: BatchWorker._focus_ordered(worker, items, path_of)
+    assert _names(BatchWorker._collect_folder_image_paths(worker, str(bracket))) == SORTED
+    assert [item[3] for item in worker._focus_ordered(entries, lambda item: item[0])] == SORTED
+    for descriptor in (PreviewStackDescriptor('folder', 'stack', str(bracket)),
+                       PreviewStackDescriptor('split_stack', 'stack', entries)):
+        assert [name for name, _handle in list_preview_frames(descriptor)] == SORTED
+
+
+def test_watch_folder_renders_in_focus_order(bracket, tmp_path, monkeypatch):
+    from core import watch_folder
+    from core.image_loader import ImageStackLoader
+
+    loaded = []
+
+    def load(self, paths, *args, **kwargs):
+        loaded.extend(_names(paths))
+        return False, 'stop here', [], []
+
+    monkeypatch.setattr(ImageStackLoader, 'load_from_filepaths', load)
+    candidate = SimpleNamespace(name='stack', file_paths=tuple(str(bracket / name) for name in CAPTURED))
+    config = SimpleNamespace(output_dir=str(tmp_path / 'out'), output_format='png', defect_mask_path='',
+                             thread_count=1, resource_preference='balanced')
+    with pytest.raises(ValueError, match='stop here'):
+        watch_folder._render_stack_body(candidate, config, lambda: False)
+    assert loaded == SORTED
+
+
+def test_items_from_one_file_or_without_steps_keep_their_order(bracket):
+    page = str(bracket / 'f1.jpg')
+    assert order_items_by_focus([(page, 2), (page, 1)], lambda item: item[0]) == [(page, 2), (page, 1)]
+    assert order_items_by_focus([('', 1), (page, 2)], lambda item: item[0]) == [('', 1), (page, 2)]
+
+
+def test_listed_files_out_of_focus_order_warn_and_keep_their_order(bracket, tmp_path, capsys):
+    import core.cli as cli
+
+    def resolve(names, frame_order='auto'):
+        args = SimpleNamespace(input=[str(bracket / name) for name in names], frame_order=frame_order,
+                               dust_map=None, output='out.png')
+        assert _names(cli._resolve_stack(args, str(tmp_path))[1]) == list(names)
+        return capsys.readouterr().err
+
+    assert 'f2.jpg, f3.jpg, f1.jpg, f4.jpg' in resolve(CAPTURED)
+    assert resolve(SORTED) == resolve(SORTED[::-1]) == resolve(CAPTURED, 'name') == ''
+    assert misplaced_focus_order([str(bracket / name) for name in CAPTURED[:2]]) is None
+
+
+def test_many_long_names_are_read_in_several_calls(monkeypatch):
+    from core import focus_order
+    calls = []
+
+    def read(paths, *, cancelled=None):
+        calls.append(list(paths))
+        return [FocusPosition(path, len(path)) for path in paths]
+
+    monkeypatch.setattr(focus_order, "_exiftool_positions", read)
+    paths = [f"{'folder' * 20}/{index:04d}.jpg" for index in range(600)]
+    assert [position.path for position in focus_order._read_with_exiftool(paths)] == paths
+    assert len(calls) > 1 and all(sum(len(path) + 3 for path in call) <= 24000 for call in calls)
+    monkeypatch.setattr(focus_order, "_exiftool_positions", lambda paths, *, cancelled=None: [] if paths[0] != "a" else read(paths))
+    assert focus_order._read_with_exiftool(["a", "b" * 24000]) == [] == focus_order._read_with_exiftool([])

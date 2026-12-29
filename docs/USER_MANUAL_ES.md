@@ -933,7 +933,7 @@ Por ejemplo, añade `--align openfocus --alignment-report alignment.json` a un r
 | `--exposure-match` | Iguala la exposición al primer fotograma procesado. Activada por defecto. `--no-exposure-match` la desactiva. |
 | `--base-frame` | Paso opcional posterior a la fusión: iguala las frecuencias bajas de la salida al fotograma `last`/`first` (`none` por defecto) |
 | `--sort` | Orden de fotogramas para `openfocus_a/b/c`: `asc` (predeterminado, orden de archivo), `desc` (invierte un barrido de lejos a cerca), `off` |
-| `--frame-order` | Carpeta de entrada: `auto` (predeterminado) ordena los fotogramas de cerca a lejos según los pasos de enfoque EXIF cuando todos los tienen (el bracketing de enfoque de OM SYSTEM empieza a media profundidad); si no, por nombre; `name` siempre por nombre de archivo. Los archivos indicados explícitamente conservan su orden |
+| `--frame-order` | Carpeta de entrada: `auto` (predeterminado) ordena los fotogramas de cerca a lejos según los pasos de enfoque EXIF cuando todos los tienen (el bracketing de enfoque de OM SYSTEM empieza a media profundidad); si no, por nombre; `name` siempre por nombre de archivo. Los archivos indicados explícitamente conservan su orden. La aplicación de escritorio, el procesamiento por lotes y la carpeta vigilada ordenan las pilas recién abiertas igual que `auto`; una lista de archivos que no sigue los pasos de enfoque muestra una advertencia. |
 | `--sharpen-output` | Aplica una máscara de enfoque suave a la salida fusionada (desactivado por defecto) |
 | `--defect-mask-path MASK` | Máscara de defectos en coordenadas del sensor que se repara antes del registro |
 | `--sensor-denoise` | Reducción de ruido conservadora del sensor sobre el fotograma fusionado |

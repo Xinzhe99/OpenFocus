@@ -6,6 +6,11 @@ Format based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 ## [Unreleased]
 
 ### Added
+- **Focus-ordered stacks everywhere**: the desktop app, batch processing and the
+  watch folder now sort newly opened stacks from near to far when every file
+  records its focus position, as folder input on the command line already did.
+  Saved projects and restored stacks keep their order. The command line warns
+  when explicitly listed files do not follow the focus steps.
 - **Native Qt6 GUI progress toward PyQt retirement**: in-memory raster
   stacks and raster project/watch-folder support, output history with
   select/rename/remove/export and stored-output compare, processing templates
