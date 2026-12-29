@@ -359,6 +359,20 @@ def test_repair_does_not_change_the_alignment(kind, tmp_path, monkeypatch):
         assert first.shape == third.shape and np.count_nonzero((first != third).any(axis=2)) < 200
 
 
+def test_repair_does_not_change_homography_alignment(tmp_path, monkeypatch):
+    from core import registration
+    from core.source_frames import ProcessedFrame, resolve_frame
+    frames = _shifted_files(tmp_path, 'jpg')
+    fixed, stages = _repair_all(frames), []
+    usual = registration._align_homography_impl(frames, defer_warps=True, plan_callback=stages.append)
+    with monkeypatch.context() as patch:
+        patch.setattr(ProcessedFrame, 'full_resolution', lambda *_a, **_k: pytest.fail('decoded a whole photo'))
+        lazy = registration._align_homography_impl(fixed, defer_warps=True, plan_callback=stages.append)
+    assert stages[0].matrices == stages[1].matrices and len(set(stages[0].matrices)) == len(frames)
+    for first, second in zip(usual, lazy):
+        assert np.count_nonzero((resolve_frame(first) != resolve_frame(second)).any(axis=2)) < 200
+
+
 def test_alignment_of_repaired_photos_notices_a_changed_file(tmp_path):
     from core import openfocus_alignment as alignment
     from core.registration import apply_alignment_plan

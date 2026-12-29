@@ -43,11 +43,14 @@ def _align_homography_impl(
     H_global, H_matrices = np.eye(3, dtype=np.float32), [np.eye(3, dtype=np.float32)]
 
     logger.info("Aligning %d images using Sequential Homography (Parallel Optimized)...", num_images)
+    from core._alignment_fingerprint import _build_descriptor_source_fingerprint, _unrepaired
     from core.frame_resolution_cache import within_retention_limit
     large_stack = not within_retention_limit(images)
 
-    def get_features_task(source):
+    def get_features_task(photo):
         from core.raw_proxy import decode_raw_rgb_proxy
+        # A repaired photo is measured on the same reduced copy as the photo itself.
+        source = _unrepaired(photo)
         proxy_gray = jpeg_identity = None
         if roi is None or roi[2] > downscale_width:
             proxy_target_w = downscale_width if roi is None else max(1, int(round(w_orig * downscale_width / float(roi[2]))))
@@ -57,9 +60,12 @@ def _align_homography_impl(
                     proxy_gray = _reg._registration_gray(proxy_rgb)
                     del proxy_rgb
                 elif (jpeg := _reg._plan_jpeg_ecc(source, proxy_target_w)) is not None:
-                    proxy_gray, jpeg_identity = _reg._decode_jpeg_ecc(source, jpeg, should_cancel)
+                    proxy_gray, jpeg_identity = _reg._decode_jpeg_ecc(
+                        source, jpeg, should_cancel, want_identity=source is photo)
         if proxy_gray is not None:
-            if jpeg_identity is None:
+            if source is not photo:
+                jpeg_identity = _build_descriptor_source_fingerprint(photo)
+            elif jpeg_identity is None:
                 _, jpeg_identity = _reg._resolve_with_identity(source, should_cancel, large_stack=large_stack, clamp_threads=True, need_pixels=False)
             if roi is not None:
                 gray = _reg._crop_proxy_roi(proxy_gray, roi, w_orig, h_orig)
@@ -70,7 +76,7 @@ def _align_homography_impl(
             kps, des = _create_sift().detectAndCompute(gray, None)
             return kps, des, scale, jpeg_identity
 
-        img, identity = _reg._resolve_with_identity(source, should_cancel, large_stack=large_stack, clamp_threads=True)
+        img, identity = _reg._resolve_with_identity(photo, should_cancel, large_stack=large_stack, clamp_threads=True)
         if roi is not None:
             rx, ry, rw, rh = roi
             img = img[ry:ry + rh, rx:rx + rw]
@@ -178,7 +184,8 @@ def _align_homography_impl(
                                transform=H_global, **extra)
         H_matrices.append(H_global.copy())
 
-    feature_workers = _reg._cap_raw_workers(images, max_workers, downscale_width, roi, is_luma=False)
+    feature_workers = _reg._cap_raw_workers(
+        [_unrepaired(image) for image in images], max_workers, downscale_width, roi, is_luma=False)
     with _clamped_opencv_threads(), _reg._bounded_registration_map(
             get_features_task, images, feature_workers, should_cancel, stage='registration.features') as features:
         try:
