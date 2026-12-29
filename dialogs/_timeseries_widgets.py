@@ -569,6 +569,9 @@ class _ScanWorker(QThread):
                 self.completed.emit(self.generation, None, str(exc))
 
 
+_PREVIEW_CANCELLED = object()
+
+
 class _PreviewSignals(QObject):
     finished = pyqtSignal(int, object, str)
 
@@ -584,9 +587,10 @@ class _PreviewTask(QRunnable):
         self.signals = _PreviewSignals()
 
     def run(self) -> None:
-        if self.is_stale():
-            return
+        emitted = False
         try:
+            if self.is_stale():
+                return
             s = self.settings
             preview_layout = "side_by_side" if s.layout == "dual_streams" else s.layout
             render_s = tc.RenderSettings(**{**s.__dict__, "layout": preview_layout})
@@ -599,12 +603,17 @@ class _PreviewTask(QRunnable):
             frame = tc.compose(preview_layout, rendered.raw, rendered.fused, split=self.split, swap_sides=s.swap_sides)
             if not sip.isdeleted(self.signals) and not self.is_stale():
                 self.signals.finished.emit(self.generation, (frame, rendered.info, rendered.panel_size, self.max_edge is None), "")
+                emitted = True
         except tc.TimeseriesCompareCancelled:
             return
         except Exception as exc:
             logger.debug("Time-series preview render failed: %s", exc)
             if not sip.isdeleted(self.signals) and not self.is_stale():
                 self.signals.finished.emit(self.generation, None, str(exc))
+                emitted = True
+        finally:
+            if not emitted and not sip.isdeleted(self.signals):
+                self.signals.finished.emit(self.generation, _PREVIEW_CANCELLED, "")
 
 
 class _ExportWorker(QThread):

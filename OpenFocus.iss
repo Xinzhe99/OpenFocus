@@ -53,8 +53,6 @@ UninstallDisplayIcon={app}\{#MyAppExeName}
 [Tasks]
 Name: "desktopicon"; Description: "{cm:CreateDesktopIcon}"; GroupDescription: "{cm:AdditionalIcons}"; Flags: unchecked
 Name: "explorercontext"; Description: "Add OpenFocus to the Windows Explorer context menu"
-; A new task name prevents the 2.0.0 unchecked default from carrying forward.
-Name: "reviewnvidiaacceleration"; Description: "Review NVIDIA acceleration for AI models when OpenFocus starts"; Check: FileExists(ExpandConstant('{sys}\nvcuda.dll'))
 
 [InstallDelete]
 ; These directories belong to the installed application; keep user data intact.
@@ -99,13 +97,4 @@ Root: HKA; Subkey: "Software\Classes\*\shell\OpenFocus.Import"; ValueType: strin
 Root: HKA; Subkey: "Software\Classes\*\shell\OpenFocus.Import\DropTarget"; ValueType: string; ValueName: "Clsid"; ValueData: "{{08A1D5C2-DB59-4A62-AC2B-ED9E960A986E}"; Tasks: explorercontext
 
 [Run]
-Filename: "{app}\{#MyAppExeName}"; Parameters: "{code:LaunchParameters}"; Description: "{cm:LaunchProgram,{#MyAppName}}"; Flags: nowait postinstall skipifsilent runasoriginaluser
-
-[Code]
-function LaunchParameters(Param: String): String;
-begin
-  if WizardIsTaskSelected('reviewnvidiaacceleration') then
-    Result := '--ai-runtime'
-  else
-    Result := '';
-end;
+Filename: "{app}\{#MyAppExeName}"; Description: "{cm:LaunchProgram,{#MyAppName}}"; Flags: nowait postinstall skipifsilent runasoriginaluser

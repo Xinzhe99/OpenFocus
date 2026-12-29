@@ -372,7 +372,7 @@ struct SingleInstance::Impl {
                 return;
             }
             const QString path = value.toString();
-            if (path.trimmed().isEmpty() || path.size() > 32767) {
+            if (path.trimmed().isEmpty() || path.size() > 32767 || path.contains(QChar('\0'))) {
                 replyAndClose(state, false, "{\"ok\":false,\"error\":\"invalid path\"}\n");
                 return;
             }

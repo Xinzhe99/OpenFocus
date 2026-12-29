@@ -6,6 +6,7 @@
 #include <nanobind/stl/optional.h>
 
 #include <cstdint>
+#include <limits>
 #include <optional>
 #include <stdexcept>
 #include <string>
@@ -78,6 +79,11 @@ int64_t check_row_packed_src(
     const int64_t row_stride = (h > 1) ? static_cast<int64_t>(arr.stride(0)) : (w * c);
     if (row_stride < w * c) {
         throw std::invalid_argument("src has unsupported negative or overlapping row stride");
+    }
+    if (h < 0 || w < 0
+        || h > std::numeric_limits<int32_t>::max()
+        || w > std::numeric_limits<int32_t>::max()) {
+        throw std::invalid_argument("src dimensions exceed int32 range");
     }
     *out_h = static_cast<int32_t>(h);
     *out_w = static_cast<int32_t>(w);

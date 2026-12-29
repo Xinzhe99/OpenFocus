@@ -740,8 +740,12 @@ AnnotationSettings resolved_annotation_settings(
     if (!annotation_text_has_supported_macro(settings.text)) return settings;
     if (!annotation_macro_text_supported(settings.text, settings.mode)) return settings;
     const QString expanded = annotation_expand_macro_text(settings.text, context).trimmed();
-    if (expanded.isEmpty()) return settings;
     AnnotationSettings resolved = settings;
+    if (expanded.isEmpty()) {
+        resolved.text.clear();
+        resolved.enabled = false;
+        return resolved;
+    }
     resolved.text = expanded.left(kMaxAnnotationText);
     return resolved;
 }

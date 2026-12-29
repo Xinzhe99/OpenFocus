@@ -192,3 +192,24 @@ def test_v4_cpu_273_frame_preview_and_dense_admission_on_4gb_ceiling(monkeypatch
         273, 768, 512, 3, 512, 'CPU', neural_runtime.estimate_linear_inference_bytes,
         streamed_crops=True, snapshot=snapshot)
     assert block == 512 and dense_plan.required_ram <= ceiling
+
+
+@pytest.mark.parametrize('onnx_name,expected_arch', [
+    ('stackmff_v4_flash.onnx', 'v4'),
+    ('stackmff_v3_final.onnx', 'v123'),
+])
+def test_native_stackmff_loads_checkpoints_from_unicode_paths(tmp_path, onnx_name, expected_arch):
+    import shutil
+    from core import _openfocus_native as native
+
+    unicode_dir = tmp_path / '中文路径_微距'
+    unicode_dir.mkdir()
+    dst = unicode_dir / onnx_name
+    shutil.copy2(weights_path(onnx_name), dst)
+
+    assert native.stackmff_detect_arch(str(dst)) == expected_arch
+    planes = np.linspace(0.0, 1.0, 2 * 64 * 64, dtype=np.float32).reshape(2, 64, 64)
+    logits, backend = native.stackmff_native_logits(planes, str(dst), use_gpu=False, num_threads=2)
+    assert backend == 'CPU'
+    assert logits.shape == (2, 64, 64)
+    assert np.isfinite(logits).all()

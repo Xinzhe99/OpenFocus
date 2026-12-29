@@ -10,21 +10,13 @@ from typing import Any
 from PyQt6.QtCore import QEvent, QItemSelection, QItemSelectionModel, QObject, QPoint, QThread, QTimer, Qt
 from PyQt6.QtGui import QAction, QDragEnterEvent, QDropEvent, QFont, QIcon, QKeySequence
 from PyQt6.QtWidgets import (
-    QAbstractSpinBox, QApplication,
-    QDialog,
-    QLabel,
-    QLineEdit,
-    QListWidgetItem,
-    QMenu,
-    QMessageBox,
-    QPlainTextEdit,
-    QProgressBar,
-    QPushButton,
-    QTextEdit,
+    QAbstractSpinBox, QApplication, QDialog, QLabel, QLineEdit, QListWidgetItem,
+    QMenu, QMessageBox, QPlainTextEdit, QProgressBar, QPushButton, QTextEdit,
 )
 
 from core.algorithms import get_fusion, get_fusion_or_none
 from locales import trans
+from ui._main_hooks import peek_lazy_attr
 from ui.ui_utils import show_message_box, show_warning_box
 from ui.file_dialogs import FileDialog
 from utils.logging_setup import get_logger
@@ -319,7 +311,7 @@ class SourceManager(QObject):
         )
 
     def _render_blocks_load(self):
-        render = getattr(self.window, "render_manager", None)
+        render = peek_lazy_attr(self.window, "render_manager", "_render_manager_instance")
         return (
             getattr(render, "worker", None) is not None
             or getattr(render, "_pending_storage", None) is not None
@@ -978,7 +970,7 @@ class SourceManager(QObject):
         if (_resolve_lazy("window_unavailable")(window) or os.environ.get("QT_QPA_PLATFORM") == "offscreen"
                 or os.environ.get("OPENFOCUS_DISABLE_PERSISTENT_RENDER_WORKER")):
             return
-        render = getattr(window, "render_manager", None)
+        render = peek_lazy_attr(window, "render_manager", "_render_manager_instance")
         if render is None or getattr(render, "_closing", False) or self._reset_busy() or getattr(render, "_pending_storage", None) is not None:
             return
         if stack != (getattr(self, "_load_generation", 0), id(window.raw_images), getattr(window, "source_revision", 0)):
@@ -993,14 +985,14 @@ class SourceManager(QObject):
                 if (widget := getattr(self, name, None)) is not None:
                     widget.hide()
             self._start_queued_render(worker)
-            _call_if(getattr(self.window, "render_manager", None), "_notify_queue_idle", defer=False)
+            _call_if(peek_lazy_attr(self.window, "render_manager", "_render_manager_instance"), "_notify_queue_idle", defer=False)
             if getattr(worker, "_load_applied", False):
                 self._schedule_render_prewarm(worker._load_stack, worker._load_revision)
         worker.deleteLater()
 
     def _start_queued_render(self, worker) -> None:
         """Start the render the user asked for while this load was running."""
-        render = getattr(self.window, "render_manager", None)
+        render = peek_lazy_attr(self.window, "render_manager", "_render_manager_instance")
         request = getattr(render, "_render_after_load", None) if render is not None else None
         if request is None:
             return
@@ -1139,7 +1131,7 @@ class SourceManager(QObject):
         window = self.window
 
         def busy():
-            render, queue = getattr(window, "render_manager", None), getattr(window, "render_queue", None)
+            render, queue = peek_lazy_attr(window, "render_manager", "_render_manager_instance"), peek_lazy_attr(window, "render_queue", "_render_queue_instance")
             return (
                 self._reset_busy() or self._render_blocks_load()
                 or getattr(render, "_render_pending", False) or (queue is not None and queue.is_running())
@@ -1621,7 +1613,7 @@ class SourceManager(QObject):
         window = self.window
         self._cancel_render_prewarm()
         _call_if(getattr(self, "_load_worker", None), "request_cancel")
-        render = getattr(window, "render_manager", None)
+        render = peek_lazy_attr(window, "render_manager", "_render_manager_instance")
         if render is not None and render._render_after_load is not None:
             _abort_queued_render(render, compare=True)
         from core.image_loader import ImageStackLoader

@@ -4,7 +4,7 @@ Authoritative index mapping user-facing OpenFocus capabilities to source entrypo
 
 > Every backticked repository file or directory path in this document (outside fenced code blocks) is checked automatically by `OF-DOCS-001` in `tools/check_arch.py`. Update this map in the same PR when adding, moving, or retiring modules.
 
-> Layer boundaries, import rules, and the pipeline data flow: [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md); execution backend families, streaming gates, and fast-path routing: [docs/EXECUTION_BACKENDS.md](docs/EXECUTION_BACKENDS.md). `widgets/` holds reusable Qt display widgets (overlays, showcases, magnifiers) consumed by controllers and dialogs; each maps under the feature section that owns it.
+> Layer boundaries, import rules, and the pipeline data flow: [docs/ARCHITECTURE.md](ARCHITECTURE.md); execution backend families, streaming gates, and fast-path routing: [docs/EXECUTION_BACKENDS.md](EXECUTION_BACKENDS.md). `widgets/` holds reusable Qt display widgets (overlays, showcases, magnifiers) consumed by controllers and dialogs; each maps under the feature section that owns it.
 
 ## 1. Main Workspace, Source Loading & Stack Management
 

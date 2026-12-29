@@ -13,6 +13,7 @@
 #include <stdexcept>
 #include <string>
 #include <unordered_map>
+#include <unordered_set>
 #include <vector>
 
 #if defined(_WIN32)
@@ -386,10 +387,14 @@ TiffImageInfo inspect_tiff_page(const std::string& path, uint32_t page_index) {
     const uint64_t entry_bytes = info.is_bigtiff ? 20u : 12u;
     const uint64_t next_bytes = info.is_bigtiff ? 8u : 4u;
     const uint64_t first_ifd = info.is_bigtiff ? 16u : 8u;
+    std::unordered_set<uint64_t> visited;
     for (uint32_t step = 0u; step < page_index; ++step) {
         if (ifd_offset < first_ifd || ifd_offset > file_size
                 || count_bytes > file_size - ifd_offset) {
             throw std::runtime_error("TIFF IFD offset out of bounds: '" + path + "'");
+        }
+        if (!visited.insert(ifd_offset).second) {
+            throw std::runtime_error("Cyclic TIFF IFD chain: '" + path + "'");
         }
         uint8_t walk_cnt[8]{};
         read_exact(in, ifd_offset, walk_cnt, static_cast<size_t>(count_bytes), path);
@@ -417,6 +422,9 @@ TiffImageInfo inspect_tiff_page(const std::string& path, uint32_t page_index) {
             || count_bytes > file_size - ifd_offset) {
         throw std::runtime_error("TIFF IFD offset out of bounds: '" + path + "'");
     }
+    if (!visited.insert(ifd_offset).second) {
+        throw std::runtime_error("Cyclic TIFF IFD chain: '" + path + "'");
+    }
 
     uint8_t cnt_buf[8]{};
     read_exact(in, ifd_offset, cnt_buf, static_cast<size_t>(count_bytes), path);
@@ -438,6 +446,9 @@ TiffImageInfo inspect_tiff_page(const std::string& path, uint32_t page_index) {
         ? read_u64(table.data() + static_cast<size_t>(n_entries * entry_bytes), info.big_endian)
         : static_cast<uint64_t>(
               read_u32(table.data() + static_cast<size_t>(n_entries * entry_bytes), info.big_endian));
+    if (next_ifd != 0u && visited.count(next_ifd) != 0u) {
+        throw std::runtime_error("Cyclic TIFF IFD chain: '" + path + "'");
+    }
     info.multi_page = (next_ifd != 0u);
 
     std::unordered_map<uint16_t, RawTag> tags;

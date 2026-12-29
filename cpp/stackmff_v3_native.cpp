@@ -36,11 +36,65 @@ FileKey make_file_key(const std::string& path) {
     FileKey k;
     k.path = path;
     std::error_code ec;
-    auto st_size = std::filesystem::file_size(path, ec);
+    const auto fs_path = std::filesystem::u8path(path);
+    auto st_size = std::filesystem::file_size(fs_path, ec);
     if (!ec) k.size = static_cast<uint64_t>(st_size);
-    auto st_time = std::filesystem::last_write_time(path, ec);
+    auto st_time = std::filesystem::last_write_time(fs_path, ec);
     if (!ec) k.mtime = static_cast<int64_t>(st_time.time_since_epoch().count());
     return k;
+}
+
+void require_elems(const TensorF32& t, size_t expected, const char* what) {
+    if (t.data.size() < expected) {
+        throw std::runtime_error(
+            std::string("Invalid StackMFFLoop V1-V3 initializer '") + what
+            + "': expected at least " + std::to_string(expected)
+            + " floats, got " + std::to_string(t.data.size()));
+    }
+}
+
+void validate_v3_initializers(const std::vector<TensorF32>& inits) {
+    if (inits.size() != 108) throw std::runtime_error("Expected 108 initializers for StackMFFLoop V1-V3");
+    require_elems(inits[0], 48u * 16u, "stem_w");
+    require_elems(inits[1], 48u, "stem_b");
+    require_elems(inits[2], 48u, "stem_ln_w");
+    require_elems(inits[3], 48u, "stem_ln_b");
+
+    auto check_block_biases = [&](int b_base, const char* label) {
+        require_elems(inits[b_base + 0], 48u, label);
+        require_elems(inits[b_base + 1], 48u, label);
+        require_elems(inits[b_base + 2], 144u, label);
+        require_elems(inits[b_base + 3], 48u, label);
+        require_elems(inits[b_base + 4], 48u, label);
+        require_elems(inits[b_base + 5], 48u, label);
+        require_elems(inits[b_base + 6], 96u, label);
+        require_elems(inits[b_base + 7], 48u, label);
+    };
+    auto check_intra = [&](int b_base, int w_base, const char* label) {
+        check_block_biases(b_base, label);
+        require_elems(inits[w_base + 0], 48u * 144u, label);
+        require_elems(inits[w_base + 1], 3u * 64u * 64u, label);
+        require_elems(inits[w_base + 2], 48u * 48u, label);
+        require_elems(inits[w_base + 3], 48u * 96u, label);
+        require_elems(inits[w_base + 4], 96u * 48u, label);
+    };
+    auto check_inter = [&](int b_base, int w_base, const char* label) {
+        check_block_biases(b_base, label);
+        require_elems(inits[w_base + 0], 48u * 144u, label);
+        require_elems(inits[w_base + 1], 48u * 48u, label);
+        require_elems(inits[w_base + 2], 48u * 96u, label);
+        require_elems(inits[w_base + 3], 96u * 48u, label);
+    };
+
+    check_intra(4, 71, "u4a.intra_a");   check_inter(20, 76, "u4a.inter_a");
+    check_intra(12, 80, "u4a.intra_b");  check_inter(28, 85, "u4a.inter_b");
+    check_intra(36, 89, "u4b.intra_a");  check_inter(52, 94, "u4b.inter_a");
+    check_intra(44, 98, "u4b.intra_b");  check_inter(60, 103, "u4b.inter_b");
+
+    require_elems(inits[68], 48u, "head_ln_w");
+    require_elems(inits[69], 48u, "head_ln_b");
+    require_elems(inits[70], 16u, "head_b");
+    require_elems(inits[107], 48u * 16u, "head_w");
 }
 
 // ============================================================================
@@ -630,7 +684,7 @@ struct V3OpenClEngine {
         FileKey key = make_file_key(onnx_path);
         if (key == loaded_key && stem_w.mem != nullptr) return;
         auto inits = openfocus::onnx_mini::load_onnx_f32_initializers_seq(onnx_path);
-        if (inits.size() != 108) throw std::runtime_error("Expected 108 initializers for StackMFFLoop V1-V3");
+        validate_v3_initializers(inits);
 
         std::vector<float> sw(16 * 48);
         for (int co = 0; co < 48; ++co)
@@ -909,7 +963,7 @@ struct V3CpuWeights {
 
 V3CpuWeights load_v3_cpu_weights(const std::string& onnx_path) {
     auto inits = openfocus::onnx_mini::load_onnx_f32_initializers_seq(onnx_path);
-    if (inits.size() != 108) throw std::runtime_error("Expected 108 initializers for StackMFFLoop V1-V3");
+    validate_v3_initializers(inits);
     V3CpuWeights w;
     w.key = make_file_key(onnx_path);
     w.stem_w.resize(16 * 48);

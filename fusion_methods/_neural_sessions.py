@@ -212,6 +212,8 @@ def resolve_device(use_gpu):
         return engines[0]
     native_cl = _probe_native_opencl()
     if native_cl and native_cl[0]:
+        with _LOCK:
+            _STATE.device = 'OPENCL'
         return 'OPENCL'
     if _native_stackmff_logits_fn() is not None:
         with _LOCK:

@@ -11,7 +11,7 @@ bundle on macOS -- the walk is recursive, so the exact location of a package
 inside the bundle does not matter.
 
 Every rule below was verified empirically against the OpenFocus runtime
-surface (native C++17 kernels, NumPy, OpenCV, imageio, onnxruntime,
+surface (native C++17 kernels, NumPy, OpenCV, imageio,
 pyopencl, tifffile, rawpy, pillow-heif, and the PyQt6 widget code paths)
 before being added, so pruning never breaks
 ``tools/verify_frozen_resources.py`` or ``tools/frozen_cli_smoke.py``:

@@ -16,8 +16,8 @@ from core import stack_video_export as sve
 from core import timeseries_compare as tc
 from dialogs._timeseries_tabs import _TimeseriesTabsMixin
 from dialogs._timeseries_widgets import (
-    _ExportWorker, _MismatchDetailsDialog, _PreviewSignals, _PreviewTask,
-    _ScaleBarHost, _ScanWorker, _WatermarkHost, _dedupe_folders,
+    _PREVIEW_CANCELLED, _ExportWorker, _MismatchDetailsDialog, _PreviewSignals,
+    _PreviewTask, _ScaleBarHost, _ScanWorker, _WatermarkHost, _dedupe_folders,
     _format_folder_text, _parse_folder_text, _theme_of,
 )
 from locales import trans
@@ -495,7 +495,7 @@ class TimeseriesCompareDialog(_TimeseriesTabsMixin, QDialog):
     def _on_preview_finished(self, generation: int, payload: object, error: str) -> None:
         if isinstance(sender := self.sender(), _PreviewSignals):
             self._preview_signals.discard(sender)
-        if self._closing or generation != self._preview_gen:
+        if self._closing or generation != self._preview_gen or payload is _PREVIEW_CANCELLED:
             return
         self._preview_busy = False
         if error or payload is None:

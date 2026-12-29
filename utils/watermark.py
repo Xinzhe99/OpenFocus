@@ -521,8 +521,7 @@ def _blend_patch(base: np.ndarray, ring: np.ndarray, fill: np.ndarray, config: W
         from core._native import load_native
         native = load_native()
         fn = getattr(native, "of_watermark_blend_patch", None) if native is not None else None
-        if fn is not None:
-            fn(base, ring, fill, float(alpha), float(maximum), ink)
+        if fn is not None and fn(base, ring, fill, float(alpha), float(maximum), ink) == 0:
             return
     except (ImportError, OSError, RuntimeError, AttributeError, ValueError, TypeError):
         pass

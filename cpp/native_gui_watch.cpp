@@ -213,19 +213,22 @@ void WatchFolderController::setFolder(const QString& folder) {
 
 void WatchFolderController::setEnabled(bool enabled) {
     if (enabled == m_enabled) return;
-    m_enabled = enabled;
     if (enabled) {
         if (m_folder.isEmpty()) {
+            m_enabled = false;
             m_lastError = QString("Choose a watch folder first.");
             stopTimers();
             refreshWatchers(QStringList());
         } else if (seedBaseline()) {
+            m_enabled = true;
             startTimers();
         } else {
+            m_enabled = false;
             stopTimers();
             refreshWatchers(QStringList());
         }
     } else {
+        m_enabled = false;
         stopTimers();
         refreshWatchers(QStringList());
         m_lastError.clear();

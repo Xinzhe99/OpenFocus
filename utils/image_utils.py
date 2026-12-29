@@ -91,9 +91,10 @@ def composite_transparent_for_display(image: np.ndarray, *, origin=(0, 0), scale
         native = load_native()
         fn = getattr(native, "of_composite_checkerboard_alpha", None) if native is not None else None
         if fn is not None:
-            fn(image, out, alpha if image.shape[2] == 3 else None,
-               float(origin[0]), float(origin[1]), float(scale[0]), float(scale[1]))
-            return out
+            rc = fn(image, out, alpha if image.shape[2] == 3 else None,
+                    float(origin[0]), float(origin[1]), float(scale[0]), float(scale[1]))
+            if rc == 0:
+                return out
     except (ImportError, OSError, RuntimeError, AttributeError, ValueError, TypeError):
         pass
     rows = (np.floor((origin[1] + np.arange(h) * scale[1]) / 12).astype(np.int64) & 1).astype(np.uint16)

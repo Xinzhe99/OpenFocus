@@ -56,6 +56,11 @@
 #include <windows.h>
 #include <sddl.h>
 #include <vector>
+#else
+#include <cerrno>
+#include <cstring>
+#include <fcntl.h>
+#include <unistd.h>
 #endif
 
 namespace openfocus::native_gui {
@@ -193,15 +198,25 @@ bool write_private_file(const QString& path, const QByteArray& data, QString* er
     }
     return true;
 #else
-    QFile file(path);
-    if (!file.open(QIODevice::WriteOnly | QIODevice::NewOnly)) {
-        if (error) *error = file.errorString();
+    const QByteArray encoded = QFile::encodeName(path);
+    const int fd = ::open(encoded.constData(), O_CREAT | O_EXCL | O_WRONLY, 0600);
+    if (fd < 0) {
+        if (error) *error = QString::fromLocal8Bit(std::strerror(errno));
         return false;
     }
-    file.setPermissions(QFileDevice::ReadOwner | QFileDevice::WriteOwner);
-    const qint64 written = file.write(data);
-    file.close();
-    if (written != data.size()) {
+    const char* ptr = data.constData();
+    ssize_t remaining = static_cast<ssize_t>(data.size());
+    while (remaining > 0) {
+        const ssize_t n = ::write(fd, ptr, static_cast<size_t>(remaining));
+        if (n < 0) {
+            if (errno == EINTR) continue;
+            break;
+        }
+        ptr += n;
+        remaining -= n;
+    }
+    const int closeRc = ::close(fd);
+    if (remaining != 0 || closeRc != 0) {
         if (error) *error = QStringLiteral("Could not write discovery file");
         return false;
     }
@@ -531,7 +546,10 @@ QString request_id(const QJsonValue& value) {
     if (value.isString()) return value.toString();
     if (value.isDouble()) {
         const double number = value.toDouble();
-        if (std::isfinite(number) && std::floor(number) == number) return QString::number(static_cast<qint64>(number));
+        if (std::isfinite(number) && std::floor(number) == number
+                && number >= -9223372036854775808.0 && number < 9223372036854775808.0) {
+            return QString::number(static_cast<qint64>(number));
+        }
         return QString::number(number, 'g', 15);
     }
     return QStringLiteral("0");
@@ -1575,7 +1593,7 @@ struct ControlServer::Impl {
         DWORD localSize = 256;
         SetLastError(0);
         if (!GetNamedPipeClientComputerNameW(reinterpret_cast<HANDLE>(connection->socketDescriptor()),
-                                             clientName, 256)) {
+                                             clientName, sizeof(clientName))) {
             return GetLastError() == ERROR_PIPE_LOCAL;
         }
         if (!GetComputerNameW(localName, &localSize)) return false;
@@ -1623,40 +1641,48 @@ struct ControlServer::Impl {
     }
 
     void read(QLocalSocket* connection) {
+        QPointer<QLocalSocket> guard(connection);
         auto it = buffers.find(connection);
         if (it == buffers.end()) return;
-        QByteArray& buffer = it.value();
-        while (buffer.contains('\n') || connection->bytesAvailable() > 0) {
-            if (!buffer.contains('\n')) {
-                const qint64 remaining = kMaxLine + 1 - buffer.size();
-                if (remaining <= 0) {
+        QList<QByteArray> lines;
+        {
+            QByteArray& buffer = it.value();
+            while (buffer.contains('\n') || connection->bytesAvailable() > 0) {
+                if (!buffer.contains('\n')) {
+                    const qint64 remaining = kMaxLine + 1 - buffer.size();
+                    if (remaining <= 0) {
+                        reject_too_large(connection);
+                        return;
+                    }
+                    const QByteArray chunk = connection->read(std::min<qint64>(65536, remaining));
+                    if (chunk.isEmpty()) break;
+                    buffer += chunk;
+                }
+                while (true) {
+                    const int newline = buffer.indexOf('\n');
+                    if (newline < 0) break;
+                    const QByteArray line = buffer.left(newline);
+                    buffer.remove(0, newline + 1);
+                    if (line.size() > kMaxLine) {
+                        reject_too_large(connection);
+                        return;
+                    }
+                    if (!line.trimmed().isEmpty()) lines.append(line);
+                }
+                if (buffer.size() > kMaxLine) {
                     reject_too_large(connection);
                     return;
                 }
-                const QByteArray chunk = connection->read(std::min<qint64>(65536, remaining));
-                if (chunk.isEmpty()) break;
-                buffer += chunk;
             }
-            while (true) {
-                const int newline = buffer.indexOf('\n');
-                if (newline < 0) break;
-                const QByteArray line = buffer.left(newline);
-                buffer.remove(0, newline + 1);
-                if (line.size() > kMaxLine) {
-                    reject_too_large(connection);
-                    return;
-                }
-                if (line.trimmed().isEmpty()) continue;
-                const QJsonObject response = handle_line(line);
-                const QByteArray data = QJsonDocument(response).toJson(QJsonDocument::Compact) + '\n';
-                if (connection->state() == QLocalSocket::ConnectedState) {
-                    connection->write(data);
-                    connection->flush();
-                }
-            }
-            if (buffer.size() > kMaxLine) {
-                reject_too_large(connection);
-                return;
+        }
+        for (const QByteArray& line : lines) {
+            if (!guard) return;
+            const QJsonObject response = handle_line(line);
+            if (!guard) return;
+            const QByteArray data = QJsonDocument(response).toJson(QJsonDocument::Compact) + '\n';
+            if (guard->state() == QLocalSocket::ConnectedState) {
+                guard->write(data);
+                guard->flush();
             }
         }
     }

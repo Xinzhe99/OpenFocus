@@ -43,6 +43,7 @@
 #endif
 #include <windows.h>
 #include <psapi.h>
+#include <shellapi.h>
 #else
 #include <sys/resource.h>
 #endif
@@ -1075,7 +1076,9 @@ int run_inspect(const std::vector<std::string>& args) {
             if (i == 0u) {
                 first = info;
             }
-            sizes.emplace_back(info.height, info.width);
+            sizes.emplace_back(
+                openfocus::native_cli::tiff_oriented_height(info),
+                openfocus::native_cli::tiff_oriented_width(info));
             dtypes.push_back(tiff_dtype_name(info));
             channels.push_back(info.samples_per_pixel);
             if (info.multi_page) {
@@ -1123,8 +1126,8 @@ int run_inspect(const std::vector<std::string>& args) {
                       << "\"file_count\":" << files.size() << ","
                       << "\"frame_count\":" << files.size() << ","
                       << "\"frame_order\":\"" << frame_order << "\","
-                      << "\"width\":" << first.width << ","
-                      << "\"height\":" << first.height << ","
+                      << "\"width\":" << openfocus::native_cli::tiff_oriented_width(first) << ","
+                      << "\"height\":" << openfocus::native_cli::tiff_oriented_height(first) << ","
                       << "\"uniform_size\":" << (uniform_size ? "true" : "false") << ","
                       << "\"unique_sizes\":[";
             for (size_t i = 0u; i < sizes.size(); ++i) {
@@ -1169,7 +1172,8 @@ int run_inspect(const std::vector<std::string>& args) {
         } else {
             std::cout << "Stack:       " << input_kind << " (" << files.size() << " frames, "
                       << files.size() << " files)\n"
-                      << "Geometry:    " << first.width << "x" << first.height
+                      << "Geometry:    " << openfocus::native_cli::tiff_oriented_width(first)
+                      << "x" << openfocus::native_cli::tiff_oriented_height(first)
                       << " (" << (uniform_size ? "uniform" : "mixed") << "), "
                       << first.bits_per_sample << "-bit (" << dtype << "), channels=[";
             for (size_t i = 0u; i < channels.size(); ++i) {
@@ -1804,11 +1808,42 @@ int run_devices(const std::vector<std::string>& args) {
 
 int main(int argc, char** argv) {
     try {
-        if (argc <= 1) {
+        std::vector<std::string> args;
+#if defined(_WIN32)
+        int wargc = 0;
+        LPWSTR* wargv = CommandLineToArgvW(GetCommandLineW(), &wargc);
+        if (wargv != nullptr) {
+            args.reserve(static_cast<size_t>(wargc > 0 ? wargc : 0));
+            for (int i = 0; i < wargc; ++i) {
+                const int needed = WideCharToMultiByte(
+                    CP_UTF8, 0, wargv[i], -1, nullptr, 0, nullptr, nullptr);
+                if (needed > 1) {
+                    std::string utf8(static_cast<size_t>(needed - 1), '\0');
+                    WideCharToMultiByte(
+                        CP_UTF8, 0, wargv[i], -1, utf8.data(), needed, nullptr, nullptr);
+                    args.push_back(std::move(utf8));
+                } else {
+                    args.emplace_back();
+                }
+            }
+            LocalFree(wargv);
+        } else {
+            args.reserve(static_cast<size_t>(argc > 0 ? argc : 0));
+            for (int i = 0; i < argc; ++i) {
+                args.emplace_back(argv[i]);
+            }
+        }
+#else
+        args.reserve(static_cast<size_t>(argc > 0 ? argc : 0));
+        for (int i = 0; i < argc; ++i) {
+            args.emplace_back(argv[i]);
+        }
+#endif
+        if (args.size() <= 1u) {
             print_help();
             return kExitUsage;
         }
-        const std::string cmd = argv[1];
+        const std::string& cmd = args[1];
         if (cmd == "--version" || cmd == "-V" || cmd == "version") {
             std::cout << "openfocus-native " << OPENFOCUS_NATIVE_VERSION << "\n";
             return kExitOk;
@@ -1818,9 +1853,9 @@ int main(int argc, char** argv) {
             return kExitOk;
         }
         std::vector<std::string> rest;
-        rest.reserve(static_cast<size_t>(argc - 2));
-        for (int i = 2; i < argc; ++i) {
-            rest.emplace_back(argv[i]);
+        rest.reserve(args.size() - 2u);
+        for (size_t i = 2u; i < args.size(); ++i) {
+            rest.push_back(args[i]);
         }
         if (cmd == "devices") {
             return run_devices(rest);

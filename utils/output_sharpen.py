@@ -39,13 +39,14 @@ def sharpen_output(image, should_cancel=None, *, strength=DEFAULT_SHARPEN_STRENG
             try:
                 import numpy as np
                 result = np.empty(image.shape if color is not image else color.shape, dtype=image.dtype)
-                native_fn(image if color is not image else color, result, strength / 200.0,
-                          int(thread_count or 0))
+                rc = native_fn(image if color is not image else color, result, strength / 200.0,
+                               int(thread_count or 0))
             except (ImportError, OSError, RuntimeError, AttributeError, ValueError, TypeError):
                 native_fn = None
             else:
                 _check_cancel(should_cancel)
-                return result
+                if rc == 0:
+                    return result
         blurred = cv2.GaussianBlur(color, (0, 0), 1.0)
         _check_cancel(should_cancel)
         amount = strength / 200

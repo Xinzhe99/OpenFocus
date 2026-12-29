@@ -1,8 +1,6 @@
 cmake_minimum_required(VERSION 3.18)
 project(openfocus_native LANGUAGES CXX)
 
-set(CMAKE_AUTOMOC ON)
-
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_EXTENSIONS OFF)
@@ -161,6 +159,9 @@ if(OPENFOCUS_BUILD_NATIVE_CLI)
     cpp/native_cli_main.cpp
   )
   target_link_libraries(openfocus-native PRIVATE openfocus_core Threads::Threads)
+  if(WIN32)
+    target_link_libraries(openfocus-native PRIVATE shell32)
+  endif()
   target_compile_definitions(
     openfocus-native
     PRIVATE
@@ -201,6 +202,7 @@ endif()
 if(OPENFOCUS_BUILD_NATIVE_GUI)
   find_package(Threads REQUIRED)
   find_package(Qt6 COMPONENTS Core Gui Widgets Network REQUIRED)
+  set(CMAKE_AUTOMOC ON)
   add_executable(
     openfocus-gui
     WIN32

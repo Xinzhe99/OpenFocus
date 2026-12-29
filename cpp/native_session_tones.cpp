@@ -142,11 +142,17 @@ std::shared_ptr<const OutputBuffer> NativeSession::present_toned_output_locked(
 void NativeSession::set_tone_settings(const ToneSettings& settings) {
     validate_tone_settings(settings);
     std::lock_guard<std::mutex> lock(mutex_);
+    const auto prev = tone_settings_;
     tone_settings_ = settings;
     if (!original_output_ || !original_output_->data) {
         return;
     }
-    output_buffer_ = present_toned_output_locked(original_output_);
+    try {
+        output_buffer_ = present_toned_output_locked(original_output_);
+    } catch (...) {
+        tone_settings_ = prev;
+        throw;
+    }
     ++output_generation_;
     const uint64_t gen = output_generation_;
     std::lock_guard<std::mutex> plock(pyramid_mutex_);

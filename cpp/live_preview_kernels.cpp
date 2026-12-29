@@ -541,18 +541,27 @@ void raw_preview_gamma_bgr(const LpView& src_rgb, const LpView& dst_bgr,
                     const float value = values[c];
                     float encoded;
                     if (toe) {
-                        const bool low = value <= threshold;
-                        const float linear = toe_slope * value;
-                        encoded = std::pow(value, inv_gamma);
-                        encoded *= static_cast<float>(1.055);
-                        encoded -= static_cast<float>(0.055);
-                        if (low) {
-                            encoded = linear;
+                        if (!(value > 0.0f)) {
+                            encoded = 0.0f;
+                        } else if (value <= threshold) {
+                            encoded = toe_slope * value;
+                        } else if (value >= 1.0f) {
+                            encoded = 1.0f;
+                        } else {
+                            encoded = std::pow(value, inv_gamma);
+                            encoded *= static_cast<float>(1.055);
+                            encoded -= static_cast<float>(0.055);
                         }
                     } else {
-                        encoded = std::pow(value, inv_gamma);
+                        if (!(value > 0.0f)) {
+                            encoded = 0.0f;
+                        } else if (value >= 1.0f) {
+                            encoded = 1.0f;
+                        } else {
+                            encoded = std::pow(value, inv_gamma);
+                        }
                     }
-                    if (encoded < 0.0f) {
+                    if (!(encoded > 0.0f)) {
                         encoded = 0.0f;
                     } else if (encoded > 1.0f) {
                         encoded = 1.0f;

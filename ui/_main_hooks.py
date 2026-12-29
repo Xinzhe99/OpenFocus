@@ -133,10 +133,11 @@ def resolve_lazy(name: str):
 
 
 def peek_lazy_attr(window, attr: str, private_attr: str):
-    peeker = _main_attr("_peek_lazy_attr", None)
-    if peeker is not None:
-        return peeker(window, attr, private_attr)
-    return window.__dict__.get(private_attr)
+    if isinstance(getattr(type(window), attr, None), property):
+        return window.__dict__.get(private_attr)
+    if private_attr in getattr(window, "__dict__", ()):
+        return window.__dict__.get(private_attr)
+    return getattr(window, attr, None)
 
 
 def update_manager_for(window):
