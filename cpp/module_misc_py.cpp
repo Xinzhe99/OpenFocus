@@ -1,11 +1,14 @@
 #include "module_bindings.hpp"
 
 #include <nanobind/stl/list.h>
+#include <nanobind/stl/optional.h>
 #include <nanobind/stl/tuple.h>
 #include <nanobind/stl/vector.h>
 
+#include <cmath>
 #include <cstdint>
 #include <cstring>
+#include <optional>
 #include <stdexcept>
 #include <vector>
 
@@ -235,7 +238,8 @@ bool bayer_ahd_linear_u16_py(
     nb::ndarray<const float, nb::shape<65536>, nb::c_contig, nb::device::cpu> cube_root,
     int flip,
     nb::ndarray<uint16_t, nb::ndim<3>, nb::c_contig, nb::device::cpu> out,
-    int num_threads
+    int num_threads,
+    std::optional<nb::ndarray<const float, nb::shape<2, 2>, nb::c_contig, nb::device::cpu>> scale
 ) {
     const int64_t height = static_cast<int64_t>(raw.shape(0));
     const int64_t width = static_cast<int64_t>(raw.shape(1));
@@ -261,8 +265,16 @@ bool bayer_ahd_linear_u16_py(
             greens += c == 1;
             layout.color[i][j] = c;
             layout.black[i][j] = black.data()[i * 2 + j];
+            if (scale) {
+                const float s = scale->data()[i * 2 + j];
+                if (!(s > 0.0f) || !std::isfinite(s)) {
+                    throw std::invalid_argument("Bayer AHD scale must be positive and finite");
+                }
+                layout.scale[i][j] = s;
+            }
         }
     }
+    layout.scaled = scale.has_value();
     const auto& lc = layout.color;
     const bool greens_on_main = lc[0][0] == 1 && lc[1][1] == 1 && lc[0][1] + lc[1][0] == 2
                                 && lc[0][1] != 1;
@@ -780,7 +792,8 @@ void register_misc_bindings(nb::module_& m) {
           nb::arg("src"), nb::arg("dst"), nb::arg("num_threads") = 8);
     m.def("bayer_ahd_linear_u16", &bayer_ahd_linear_u16_py,
           nb::arg("raw"), nb::arg("color"), nb::arg("black"), nb::arg("rgb_cam"),
-          nb::arg("cube_root"), nb::arg("flip"), nb::arg("out").noconvert(), nb::arg("num_threads") = 1);
+          nb::arg("cube_root"), nb::arg("flip"), nb::arg("out").noconvert(), nb::arg("num_threads") = 1,
+          nb::arg("scale") = nb::none());
     m.def("of_develop_linear_u16", &of_develop_linear_u16_py,
           nb::arg("src"), nb::arg("dst"), nb::arg("scale"), nb::arg("matrix"),
           nb::arg("y_start") = 0, nb::arg("y_stop") = -1,

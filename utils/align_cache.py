@@ -487,6 +487,8 @@ def _plan_signature(folder, filenames, sources, identity):
                  'page': int(getattr(source, 'page', 0))}
         if _reduced_raw_decode(source):
             entry['decode'] = 'raw-half-size'
+        elif getattr(source, 'linear_metadata', None) is not None:
+            entry['decode'] = 'linear-balanced'
         descriptions.append(entry)
     request = {'version': PLAN_CACHE_VERSION, 'backend': _plan_backend(identity),
                'sources': descriptions, 'identity': identity or {}}
