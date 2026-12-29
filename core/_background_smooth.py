@@ -208,6 +208,15 @@ def _peel(mask, known, depth):
     Focus is measured over a window, so what looks steady and sharp reaches past an outline. Left there, it would keep
     the halo around an outline that was already right.
     """
+    native = _native.misc_kernel("background_peel")
+    if native is not None:
+        mask_u8 = (mask.view(np.uint8) if mask.dtype == np.bool_ and mask.flags.c_contiguous
+                   else np.ascontiguousarray(mask, np.uint8))
+        known_u8 = (known.view(np.uint8) if known.dtype == np.bool_ and known.flags.c_contiguous
+                    else np.ascontiguousarray(known, np.uint8))
+        out = np.empty(mask_u8.shape, np.uint8)
+        native(mask_u8, known_u8, out, int(depth))
+        return out.view(bool)
     outside, open_area, kernel = (~mask).astype(np.uint8), (~known).astype(np.uint8), np.ones((3, 3), np.uint8)
     cross = cv2.getStructuringElement(cv2.MORPH_CROSS, (3, 3))
     for step in range(depth):
