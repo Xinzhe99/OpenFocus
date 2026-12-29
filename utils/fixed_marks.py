@@ -7,6 +7,7 @@ does not. Alignment would drag it across the result as a row of dots.
 """
 from contextlib import ExitStack, contextmanager
 from functools import partial
+import sys
 from threading import Lock
 
 import cv2
@@ -174,6 +175,7 @@ def _covered_sites(centres, cover, width):
 
 def find_fixed_marks(frames, should_cancel=None):
     """Sorted pixel indices of small marks that stay in place through the stack, or ``None``."""
+    _check_cancel(should_cancel)
     if len(frames) < _FEWEST:
         return None
     height, width = frames[0].shape[:2]
@@ -182,11 +184,15 @@ def find_fixed_marks(frames, should_cancel=None):
     from core.resource_policy import frame_ram_budget, probe_memory, require_memory
     count = min(len(frames), _SAMPLES)
     samples = [frames[i * (len(frames) - 1) // (count - 1)] for i in range(count)]
+    if any(frame.shape[:2] != (height, width) for frame in samples):
+        return None
     channels = min(_sensor_channels(frame) for frame in samples)
     need = -(-3 * count // 4)
-    require_memory(height * width * (2 * channels + 1) + 4 * 16 * channels * _BAND * width)
+    survey_bytes = height * width * (2 * channels + 1)
+    require_memory(survey_bytes + 4 * 16 * channels * _BAND * width)
     survey = _Survey(height, width, channels)
-    held, hold = {}, sum(frame.nbytes for frame in samples) <= frame_ram_budget(probe_memory())
+    held, held_lock = {}, Lock()
+    hold = survey_bytes + sum(frame.nbytes for frame in samples) <= frame_ram_budget(probe_memory())
 
     @contextmanager
     def photo(index):
@@ -195,9 +201,27 @@ def find_fixed_marks(frames, should_cancel=None):
             with _open_frame_3d(samples[index], should_cancel) as image:
                 yield image
             return
-        if index not in held:
-            held[index] = opened.enter_context(_open_frame_3d(samples[index], should_cancel))
-        yield held[index]
+        with held_lock:
+            image = held.get(index)
+        if image is None:
+            cm = _open_frame_3d(samples[index], should_cancel)
+            image = cm.__enter__()
+            duplicate = False
+            try:
+                with held_lock:
+                    existing = held.get(index)
+                    if existing is None:
+                        opened.callback(cm.__exit__, None, None, None)
+                        held[index] = image
+                    else:
+                        image = existing
+                        duplicate = True
+            except BaseException:
+                cm.__exit__(*sys.exc_info())
+                raise
+            if duplicate:
+                cm.__exit__(None, None, None)
+        yield image
 
     def measure(index):
         with photo(index) as image:
