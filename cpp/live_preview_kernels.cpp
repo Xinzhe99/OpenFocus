@@ -196,6 +196,69 @@ void detail_energy_half(const LpView& gray, const LpView& out) {
     detail_energy_half_typed<std::uint8_t, float>(gray, out);
 }
 
+// --------------------------------------------------------------------------
+// of_lp_detail_top2_u16: strict top-two scan over a (M, H, W) uint16 stack.
+// Rows partition independently, so there is no chunk merge or scratch buffer.
+// --------------------------------------------------------------------------
+
+void detail_top2_u16(const LpView& d_sub, const LpView& det_best, const LpView& det_second,
+                     const LpView& det_winner, int num_threads) {
+    require_ndim(d_sub, 3, "d_sub");
+    require_ndim(det_best, 2, "det_best");
+    require_ndim(det_second, 2, "det_second");
+    require_ndim(det_winner, 2, "det_winner");
+    require_kind<kU16>(d_sub, "d_sub");
+    require_kind<kU16>(det_best, "det_best");
+    require_kind<kU16>(det_second, "det_second");
+    require_kind<kI16>(det_winner, "det_winner");
+    const int64_t frames = d_sub.shape[0];
+    const int64_t height = d_sub.shape[1];
+    const int64_t width = d_sub.shape[2];
+    if (det_best.shape[0] != height || det_best.shape[1] != width
+            || det_second.shape[0] != height || det_second.shape[1] != width
+            || det_winner.shape[0] != height || det_winner.shape[1] != width) {
+        throw std::invalid_argument("detail_top2_u16 outputs must match the (H, W) plane");
+    }
+    if (height <= 0 || width <= 0) {
+        return;
+    }
+    const std::uint16_t* dbase = static_cast<const std::uint16_t*>(d_sub.data);
+    std::uint16_t* bbase = static_cast<std::uint16_t*>(det_best.data);
+    std::uint16_t* sbase = static_cast<std::uint16_t*>(det_second.data);
+    std::int16_t* wbase = static_cast<std::int16_t*>(det_winner.data);
+    const int64_t ds0 = d_sub.stride[0], ds1 = d_sub.stride[1], ds2 = d_sub.stride[2];
+    const int64_t bs0 = det_best.stride[0], bs1 = det_best.stride[1];
+    const int64_t ss0 = det_second.stride[0], ss1 = det_second.stride[1];
+    const int64_t ws0 = det_winner.stride[0], ws1 = det_winner.stride[1];
+    auto run_rows = [&](int64_t y0, int64_t y1) {
+        for (int64_t y = y0; y < y1; ++y) {
+            const std::uint16_t* drow = dbase + y * ds1;
+            std::uint16_t* brow = bbase + y * bs0;
+            std::uint16_t* srow = sbase + y * ss0;
+            std::int16_t* wrow = wbase + y * ws0;
+            for (int64_t x = 0; x < width; ++x) {
+                const std::uint16_t* plane = drow + x * ds2;
+                std::uint16_t best = 0, second = 0;
+                std::int16_t winner = 0;
+                for (int64_t i = 0; i < frames; ++i) {
+                    const std::uint16_t det = plane[i * ds0];
+                    if (det > best) {
+                        second = best;
+                        best = det;
+                        winner = static_cast<std::int16_t>(i);
+                    } else if (det > second) {
+                        second = det;
+                    }
+                }
+                brow[x * bs1] = best;
+                srow[x * ss1] = second;
+                wrow[x * ws1] = winner;
+            }
+        }
+    };
+    openfocus::parallel_bands(height, 64, num_threads, run_rows);
+}
+
 void weber_response(const LpView& gray, const LpView& expected, const LpView& out) {
     require_ndim(gray, 2, "gray");
     require_ndim(expected, 2, "expected");

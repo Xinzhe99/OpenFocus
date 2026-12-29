@@ -101,6 +101,14 @@ void of_lp_detail_energy_half_py(ConstAnyCpuArray gray, AnyCpuArray out) {
     lp::detail_energy_half(gv, ov);
 }
 
+void of_lp_detail_top2_u16_py(ConstAnyCpuArray d_sub, AnyCpuArray det_best, AnyCpuArray det_second,
+                              AnyCpuArray det_winner, int num_threads) {
+    const lp::LpView dv = make_lp_view(d_sub), bv = make_lp_view(det_best),
+                    sv = make_lp_view(det_second), wv = make_lp_view(det_winner);
+    nb::gil_scoped_release release;
+    lp::detail_top2_u16(dv, bv, sv, wv, num_threads);
+}
+
 void of_lp_gather_normalized_detail_band_py(ConstAnyCpuArray fine_stack, ConstAnyCpuArray coarse_stack,
                                             ConstAnyCpuArray winner, ConstAnyCpuArray x0_arr,
                                             ConstAnyCpuArray x1_arr, ConstAnyCpuArray fx_arr,
@@ -134,6 +142,9 @@ void register_live_preview_kernels(nb::module_& m) {
     m.def("of_lp_gather_normalized_detail_band", &of_lp_gather_normalized_detail_band_py);
     m.def("of_lp_weber_response", &of_lp_weber_response_py);
     m.def("of_lp_detail_energy_half", &of_lp_detail_energy_half_py);
+    m.def("of_lp_detail_top2_u16", &of_lp_detail_top2_u16_py,
+          nb::arg("d_sub"), nb::arg("det_best"), nb::arg("det_second"), nb::arg("det_winner"),
+          nb::arg("num_threads") = 0);
     m.def("of_lp_raw_preview_gamma_bgr", &of_lp_raw_preview_gamma_bgr_py,
           nb::arg("src_rgb"), nb::arg("dst_bgr"), nb::arg("inv_gamma"), nb::arg("toe_slope"),
           nb::arg("num_threads") = 0);

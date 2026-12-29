@@ -44,6 +44,12 @@ void weber_response(const LpView& gray, const LpView& expected, const LpView& ou
 // both float32 in the reference reduction order. The 5x5 blur stays in Python.
 void detail_energy_half(const LpView& gray, const LpView& out);
 
+// Per-pixel strict top-two detail scan over a (M, H, W) uint16 stack, matching
+// core/live_preview.py::_b_detail_top2 bit for bit. Ties keep the earlier
+// index for best/winner while still allowing second to equal best.
+void detail_top2_u16(const LpView& d_sub, const LpView& det_best, const LpView& det_second,
+                     const LpView& det_winner, int num_threads = 0);
+
 // Raw-develop preview gamma/toe conversion: float32 RGB [0, 1] (H, W, 3) to
 // uint8 BGR (H, W, 3), matching core/raw_develop.py::_render_from_linear_entry.
 void raw_preview_gamma_bgr(const LpView& src_rgb, const LpView& dst_bgr,
