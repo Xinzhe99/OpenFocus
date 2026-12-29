@@ -789,3 +789,48 @@ def test_clean_panel_sample_avoids_duplicate_scalebar_and_double_width(qapp, tmp
         dlg.close()
         dlg.deleteLater()
         qapp.processEvents()
+
+
+def test_timepoint_slider_keeps_generous_width_and_scrubs_preview(qapp, tmp_path):
+    from PyQt6.QtCore import QSettings
+    from dialogs.timeseries_compare import TimeseriesCompareDialog
+
+    st = QSettings(str(tmp_path / "tp_slider.ini"), QSettings.Format.IniFormat)
+    dlg = TimeseriesCompareDialog(settings=st)
+    dlg.resize(980, 680)
+    dlg.show()
+    qapp.processEvents()
+    try:
+        pairs = tuple(
+            tc.MatchedPair(
+                raw=tc.RawStack(f"20261228_0000{i:02d}_000011_exp3p7ms_gain5dB_long_microscopy_name", f"/raw/{i}", tc.KIND_FOLDER, (), 26, 1608, 1104),
+                fused=tc.FusedImage(f"20261228_0000{i:02d}_000011_exp3p7ms_gain5dB_long_microscopy_name", f"/fused/{i}.tif", 1580, 1084),
+            )
+            for i in range(1, 201)
+        )
+        dlg._raw_report = tc.MatchReport(pairs)
+        dlg._apply_report_filter(preserve_selection=False)
+        qapp.processEvents()
+
+        # Timepoint slider must keep generous draggable track width even at minimum dialog size
+        # with long microscopy filenames (previously crushed to ~14px on one shared row).
+        assert dlg.tp_slider.isVisible()
+        assert dlg.tp_slider.width() >= 250
+        assert dlg.tp_slider.maximum() == 200
+
+        # Scrubbing slider pauses active playback, syncs spinbox & readout, and schedules preview.
+        scheduled = []
+        dlg._schedule_preview = lambda: scheduled.append(dlg.tp_spin.value())
+        dlg._playing = True
+        dlg.tp_slider.sliderPressed.emit()
+        assert not dlg._playing
+
+        dlg.tp_slider.setValue(123)
+        assert dlg.tp_spin.value() == 123
+        assert "(123/200)" in dlg.tp_info_label.text()
+        assert dlg.tp_info_label.toolTip() == dlg.tp_info_label.text()
+        assert scheduled == [123]
+    finally:
+        dlg.close()
+        dlg.deleteLater()
+        qapp.processEvents()
