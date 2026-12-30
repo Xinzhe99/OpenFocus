@@ -539,6 +539,8 @@ class BatchFrameRangeControls(QWidget):
             else batch_dialog._ome_ready()
         )
         self.sync_sources_available(has_sources)
+        from dialogs.batch_motion import sync_dialog_motion_sources
+        sync_dialog_motion_sources(batch_dialog)
 
     def sync_sources_available(self, has_sources: bool) -> None:
         self._has_sources = bool(has_sources)

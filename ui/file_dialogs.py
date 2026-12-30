@@ -301,10 +301,11 @@ def _portal_folder_paths(parent, caption, directory, multiple):
     parent_window = parent.window() if parent is not None else None
     was_enabled = parent_window.isEnabled() if parent_window is not None else False
     try:
-        options = {"handle_token": QDBusVariant(token), "directory": QDBusVariant(True),
-                   "multiple": QDBusVariant(multiple), "modal": QDBusVariant(True)}
+        # Qt wraps each map value in a D-Bus variant itself. Wrapping them here too
+        # nests the variants, which strict portals refuse.
+        options = {"handle_token": token, "directory": True, "multiple": bool(multiple), "modal": True}
         if directory and os.path.isdir(directory):
-            options["current_folder"] = QDBusVariant(QByteArray(os.fsencode(os.path.abspath(directory)) + b"\0"))
+            options["current_folder"] = QByteArray(os.fsencode(os.path.abspath(directory)) + b"\0")
         window_id = (f"x11:{int(parent_window.winId()):x}"
                      if parent_window is not None and QApplication.platformName().lower() == "xcb" else "")
         message = QDBusMessage.createMethodCall(service, portal_path, chooser, "OpenFile")
@@ -315,7 +316,7 @@ def _portal_folder_paths(parent, caption, directory, multiple):
         if reply.type() == QDBusMessage.MessageType.ErrorMessage:
             raise OSError("The desktop folder picker failed: " + reply.errorMessage())
         handles = reply.arguments()
-        if not handles or handles[0].path() != request_path:
+        if not handles or handles[0] != request_path:  # PyQt returns an object path as str
             raise OSError("The desktop folder picker returned an unexpected request handle")
         if response.value is None:
             loop.exec()

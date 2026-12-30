@@ -316,7 +316,9 @@ def _inspect_pil_alpha(path, image, dtype, *, target=None, orientation=1, should
     from core.resource_policy import ResourceLimitError, require_memory
     _sf._check_preview_cancel(should_cancel)
     info, (width, height) = getattr(image, 'info', {}), image.size
-    is_png = getattr(image, 'format', None) == 'PNG'
+    image_format = getattr(image, 'format', None)
+    is_png = image_format == 'PNG'
+    is_bmp = image_format == 'BMP'
     is_apng = getattr(image, 'custom_mimetype', None) == 'image/apng'
     try:
         if is_png and 'transparency' not in info and not is_apng:
@@ -359,6 +361,11 @@ def _inspect_pil_alpha(path, image, dtype, *, target=None, orientation=1, should
             else:
                 arr = np.asarray(image)
             return bool(np.any((arr[..., 0] == key[0]) & (arr[..., 1] == key[1]) & (arr[..., 2] == key[2]))), None
+        if is_bmp and image.mode in ('RGBA', 'RGBa'):
+            pixels = np.asarray(image)
+            if (pixels.ndim == 3 and pixels.shape[2] == 4 and pixels.dtype in (np.uint8, np.uint16)
+                    and pixels.size > 0 and int(np.max(pixels[..., 3])) == 0 and int(np.max(pixels[..., :3])) > 0):
+                return False, None
         alpha_band = (image if image.mode in ('RGBA', 'LA', 'RGBa', 'La') else image.convert('RGBA')).getchannel('A')
         return bool(alpha_band.getextrema()[0] < 255), None
     except InterruptedError:
@@ -449,10 +456,11 @@ def _pil_preview(image, *, itemsize=1, alpha=False, jpeg_single_scan=None, orien
     return cv2.cvtColor(np.asarray(image.convert('RGBA' if alpha else 'RGB')), cv2.COLOR_RGBA2BGRA if alpha else cv2.COLOR_RGB2BGR)
 
 
-def _normalize_preview_bgr(image, context_label):
+def _normalize_preview_bgr(image, context_label, *, allow_zero_padding=False):
     from core import source_frames as _sf
     from core.image_loader import UnsupportedTransparency, _has_transparency, _normalize_bgr
-    if _has_transparency(image):
+    allow_zero_padding = allow_zero_padding or 'BMP' in context_label.upper()
+    if _has_transparency(image, allow_zero_padding=allow_zero_padding):
         raise UnsupportedTransparency(f'Transparent {context_label} are unsupported')
     return _sf._small(_normalize_bgr(image))
 

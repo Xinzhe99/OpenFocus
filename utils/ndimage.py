@@ -61,16 +61,26 @@ def maximum_filter_3x3_reflect(arr: np.ndarray, *, num_threads: int = 0) -> np.n
     return np.ascontiguousarray(np.maximum(np.maximum(hmax[:-2], hmax[1:-1]), hmax[2:]), dtype=src.dtype)
 
 
-def convolve_2d(arr: np.ndarray, weights: np.ndarray, mode: str = "nearest") -> np.ndarray:
+def convolve_2d(arr: np.ndarray, weights: np.ndarray, mode: str = "nearest", *,
+                num_threads: int = 0) -> np.ndarray:
     """2-D convolution matching ``scipy.ndimage.convolve`` for common border modes."""
     src = np.asarray(arr)
+    border = {"nearest": 0, "reflect": 1, "mirror": 2, "constant": 3}.get(mode)
+    if border is None:
+        raise ValueError(f"unsupported convolve border mode: {mode}")
+    native = load_native()
+    fn = getattr(native, "of_convolve_2d", None) if native is not None else None
+    if fn is not None and src.ndim == 2 and src.dtype in (np.uint8, np.uint16, np.float32, np.float64):
+        kernel = np.ascontiguousarray(np.asarray(weights, dtype=np.float64))
+        src_c = np.ascontiguousarray(src)
+        out = np.empty_like(src_c, order="C")
+        fn(src_c, kernel, out, border, int(num_threads))
+        return out
     kernel = np.asarray(weights, dtype=np.float64)[::-1, ::-1]
     kh, kw = kernel.shape
     py0, px0 = kh >> 1, kw >> 1
     py1, px1 = kh - 1 - py0, kw - 1 - px0
-    pad_mode = {"nearest": "edge", "reflect": "symmetric", "mirror": "reflect", "constant": "constant"}.get(mode)
-    if pad_mode is None:
-        raise ValueError(f"unsupported convolve border mode: {mode}")
+    pad_mode = {0: "edge", 1: "symmetric", 2: "reflect", 3: "constant"}[border]
     padded = np.pad(src.astype(np.float64, copy=False), ((py0, py1), (px0, px1)), mode=pad_mode)
     win = np.lib.stride_tricks.sliding_window_view(padded, (kh, kw))
     return np.einsum("ijkl,kl->ij", win, kernel).astype(src.dtype, copy=False)

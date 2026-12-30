@@ -242,6 +242,37 @@ def _up(value, shape):
     return cv2.pyrUp(value, dstsize=(shape[1], shape[0]), borderType=cv2.BORDER_DEFAULT)
 
 
+def _hdr_exposure_weight_native():
+    try:
+        from . import _native as native
+    except ImportError:
+        try:
+            from core import _native as native
+        except ImportError:
+            return None
+    mod = native.load_native()
+    return None if mod is None else getattr(mod, "of_mosaic_hdr_exposure_weight", None)
+
+
+def _hdr_exposure_weight_numpy(image, cov, spec: HDRSpec):
+    shape = image.shape[:2]
+    cross = np.array([[0, 1, 0], [1, 0, 1], [0, 1, 0]], dtype=np.float32)
+    gray = image @ _LUMA.astype(np.float32)
+    n_sum = cv2.filter2D(gray * cov, -1, cross, borderType=cv2.BORDER_REFLECT_101)
+    n_cov = cv2.filter2D(cov, -1, cross, borderType=cv2.BORDER_REFLECT_101)
+    contrast = np.abs(np.divide(n_sum, n_cov, out=gray.copy(), where=n_cov > 0) - gray)
+    saturation, log_q = np.std(image, axis=2, dtype=np.float64), np.zeros(shape, dtype=np.float64)
+    with np.errstate(over="ignore", divide="ignore"):
+        if spec.contrast_weight:
+            log_q += spec.contrast_weight * np.log(np.maximum(contrast, 1e-30))
+        if spec.saturation_weight:
+            log_q += spec.saturation_weight * np.log(np.maximum(saturation, 1e-30))
+        if spec.exposure_weight:
+            dist = (image.astype(np.float64) - spec.exposure_target) / spec.exposure_sigma
+            log_q -= spec.exposure_weight * np.sum(dist * dist, axis=2) / 2.0
+    return np.exp(np.logaddexp(log_q, np.log(1e-12))) * cov
+
+
 def _fusion(images, alpha, spec: HDRSpec, should_cancel: Cancel):
     shape = images[0].shape[:2]
     shapes = [shape]
@@ -249,26 +280,25 @@ def _fusion(images, alpha, spec: HDRSpec, should_cancel: Cancel):
         shapes.append(tuple((size + 1) // 2 for size in shapes[-1]))
     sums = [np.zeros((*size, 3), dtype=np.float32) for size in shapes]
     totals = [np.zeros(size, dtype=np.float32) for size in shapes]
-    cross = np.array([[0, 1, 0], [1, 0, 1], [0, 1, 0]], dtype=np.float32)
     base_weights, base_total = [], np.zeros(shape, dtype=np.float64)
+    native_weight = _hdr_exposure_weight_native()
     for image, cov in zip(images, alpha):
         _cancel(should_cancel)
-        gray = image @ _LUMA.astype(np.float32)
-        n_sum = cv2.filter2D(gray * cov, -1, cross, borderType=cv2.BORDER_REFLECT_101)
-        n_cov = cv2.filter2D(cov, -1, cross, borderType=cv2.BORDER_REFLECT_101)
-        contrast = np.abs(np.divide(n_sum, n_cov, out=gray.copy(), where=n_cov > 0) - gray)
-        saturation, log_q = np.std(image, axis=2, dtype=np.float64), np.zeros(shape, dtype=np.float64)
-        with np.errstate(over="ignore", divide="ignore"):
-            if spec.contrast_weight:
-                log_q += spec.contrast_weight * np.log(np.maximum(contrast, 1e-30))
-            if spec.saturation_weight:
-                log_q += spec.saturation_weight * np.log(np.maximum(saturation, 1e-30))
-            if spec.exposure_weight:
-                dist = (image.astype(np.float64) - spec.exposure_target) / spec.exposure_sigma
-                log_q -= spec.exposure_weight * np.sum(dist * dist, axis=2) / 2.0
-        w = np.exp(np.logaddexp(log_q, np.log(1e-12))) * cov
+        if native_weight is not None:
+            image_bgr = np.ascontiguousarray(image, dtype=np.float32)
+            cov32 = np.ascontiguousarray(cov, dtype=np.float32)
+            w = np.empty(shape, dtype=np.float64)
+            rc = native_weight(image_bgr, cov32, w, base_total,
+                               spec.contrast_weight, spec.saturation_weight,
+                               spec.exposure_weight, spec.exposure_sigma,
+                               spec.exposure_target)
+            if rc != 0:
+                w = _hdr_exposure_weight_numpy(image, cov, spec)
+                base_total += w
+        else:
+            w = _hdr_exposure_weight_numpy(image, cov, spec)
+            base_total += w
         base_weights.append(w)
-        base_total += w
     for image, cov, raw_w in zip(images, alpha, base_weights):
         _cancel(should_cancel)
         colors, masks = [image], [cov]

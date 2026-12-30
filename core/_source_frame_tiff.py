@@ -210,19 +210,22 @@ def _check_opencv_lzw_alpha(page, should_cancel):
 
 def _validate_tiff_alpha(page, should_cancel=None, *, build_preview=False):
     from core import source_frames as _sf
-    from core._tiff_compat import tiff_alpha_channels, tiff_untagged_extra_channel
+    from core._tiff_compat import (tiff_alpha_channels, tiff_untagged_extra_channel,
+                                   tiff_untagged_mono_extra)
     alpha_channels = tiff_alpha_channels(page)
     if not alpha_channels:
         return None
     samples, separate, dtype = int(page.samplesperpixel), page.planarconfig == 2, np.dtype(page.dtype)
     from core.image_loader import UnsupportedTransparency
-    if dtype not in (np.dtype(np.uint8), np.dtype(np.uint16)):
+    if dtype.kind != 'u' or dtype.itemsize not in (1, 2):
         raise UnsupportedTransparency('Unsupported TIFF alpha sample type')
     opaque = np.iinfo(dtype).max
     untagged_rgb4 = tiff_untagged_extra_channel(page) and not separate and alpha_channels == (3,)
+    untagged_mono2 = tiff_untagged_mono_extra(page) and not separate and alpha_channels == (1,)
+    untagged_padding = untagged_rgb4 or untagged_mono2
     if page.is_memmappable:
         mapped = page.asarray(out='memmap')
-        all_opaque, all_zero, has_rgb = True, untagged_rgb4, False
+        all_opaque, all_zero, has_rgb = True, untagged_padding, False
         for alpha in alpha_channels:
             for y in range(0, page.imagelength, 128):
                 _sf._check_preview_cancel(should_cancel)
@@ -231,7 +234,8 @@ def _validate_tiff_alpha(page, should_cancel=None, *, build_preview=False):
                     all_opaque = False
                     if not (all_zero and int(np.max(band)) == 0):
                         raise UnsupportedTransparency('Transparent TIFF pages are unsupported')
-                    if not has_rgb and int(np.max(mapped[y:y + 128, :, :3])) > 0:
+                    signal = mapped[y:y + 128, :, :3] if untagged_rgb4 else mapped[y:y + 128, :, 0]
+                    if not has_rgb and int(np.max(signal)) > 0:
                         has_rgb = True
                 else:
                     all_zero = False
@@ -261,7 +265,7 @@ def _validate_tiff_alpha(page, should_cancel=None, *, build_preview=False):
     step = max(1, math.ceil(max(page.imagelength, page.imagewidth) / _sf.PREVIEW_EDGE)) if capture_preview else 1
     small = (np.zeros((math.ceil(page.imagelength / step), math.ceil(page.imagewidth / step), 3), dtype=dtype)
              if capture_preview else None)
-    all_opaque, all_zero, has_rgb = True, untagged_rgb4, False
+    all_opaque, all_zero, has_rgb = True, untagged_padding, False
     try:
         for segment, position, _ in page.segments(maxworkers=_sf._tiff_workers.get() if large_segment else 1, buffersize=0):
             _sf._check_preview_cancel(should_cancel)
@@ -286,7 +290,9 @@ def _validate_tiff_alpha(page, should_cancel=None, *, build_preview=False):
                         all_opaque = False
                         if not (all_zero and int(np.max(ap)) == 0):
                             raise UnsupportedTransparency('Transparent TIFF pages are unsupported')
-                        if not has_rgb and int(np.max(segment[:, :hh, :ww, :3])) > 0:
+                        signal = (segment[:, :hh, :ww, :3] if untagged_rgb4
+                                  else segment[:, :hh, :ww, 0])
+                        if not has_rgb and int(np.max(signal)) > 0:
                             has_rgb = True
                     else:
                         all_zero = False

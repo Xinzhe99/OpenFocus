@@ -23,7 +23,7 @@ of_status_t translate_current_exception(bool runtime_is_io) noexcept;
 void fill_c_tiff_info(
     const openfocus::native_cli::TiffImageInfo& info,
     of_tiff_info_t* out_info
-) noexcept;
+);
 
 // Parses an optional C fuse options struct (handling v1.0/v1.1/v1.2+ struct_size)
 // into a validated openfocus::session::FuseOptions. Throws std::invalid_argument
