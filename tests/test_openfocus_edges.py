@@ -105,6 +105,21 @@ def test_other_pictures(pictures, kind):
         assert (result[..., 3] == 200).all()
 
 
+@pytest.mark.filterwarnings('error::RuntimeWarning')
+@pytest.mark.parametrize('level', [0, 255])
+def test_a_background_without_any_grain_stays_as_it_is(pictures, level):
+    """Clipped black or white has no detail and no noise at all, so there is nothing to divide by."""
+    sharp, blurry, other = pictures
+    inside = np.zeros((HEIGHT, WIDTH), bool)
+    inside[250:450, 300:560] = True
+    wanted, before, detailed = (np.where(inside[..., None], picture, np.uint8(level)) for picture in (sharp, blurry, other))
+    result = edges.add_edge_detail(before.copy(), detailed)
+    band = np.s_[270:430, 470:500]
+    assert _match(before, wanted, band) < .5 and _match(result, wanted, band) > .9
+    away = cv2.dilate(inside.view(np.uint8), np.ones((81, 81), np.uint8)) == 0
+    np.testing.assert_array_equal(result[away], level)
+
+
 def test_small_pictures_are_left_alone(pictures):
     _, blurry, other = pictures
     small = blurry[:60, 420:520].copy()

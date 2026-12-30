@@ -102,7 +102,7 @@ def _added(merged, sharp, limits):
         detail, sharp_detail = merged - smooth, sharp - sharp_smooth
         noise = np.interp(_gray(sharp_smooth), middle, limits[scale]).astype(np.float32)
         clear = np.sqrt(np.maximum(_strength(sharp_detail, sigma) ** 2 - noise * noise, 0))
-        shares.append(_ramp(clear / (_strength(detail, sigma) + noise / 2), _MORE))
+        shares.append(_ramp(clear / np.maximum(_strength(detail, sigma) + noise / 2, np.float32(1e-6)), _MORE))    # clipped areas have neither
         differences.append(sharp_detail - detail)
         merged, sharp = smooth, sharp_smooth
         if scale == 2:
