@@ -237,7 +237,42 @@ def _stroke_pixels(segment, x, y):
             x, y = x - fraction * dx, y - fraction * dy
         return np.hypot(x / rx, y / ry) <= 1.
 
+def _native_mask_rasterize():
+    try:
+        from core._native import load_native
+        module = load_native()
+    except (ImportError, OSError, RuntimeError, AttributeError):
+        return None
+    return getattr(module, 'of_mask_rasterize_tile_u8', None) if module is not None else None
+
 def _frame_mask(segments, projection, box, should_cancel):
+    segments = list(segments)
+    if segments:
+        kernel = _native_mask_rasterize()
+        if kernel is not None:
+            left, top, right, bottom = box
+            height, width = bottom - top, right - left
+            source = np.ascontiguousarray(projection.source, dtype=np.float64).reshape(9)
+            clip_mats = np.empty((len(projection.clips), 9), dtype=np.float64)
+            clip_dims = np.empty((len(projection.clips), 2), dtype=np.int32)
+            for index, (matrix, clip_width, clip_height) in enumerate(projection.clips):
+                clip_mats[index] = np.asarray(matrix, dtype=np.float64).reshape(9)
+                clip_dims[index] = (clip_width, clip_height)
+            seg_geom = np.empty((len(segments), 6), dtype=np.float64)
+            seg_boxes = np.empty((len(segments), 4), dtype=np.int32)
+            seg_erase = np.empty(len(segments), dtype=np.uint8)
+            for index, segment in enumerate(segments):
+                px, py = segment.point
+                ex, ey = segment.end
+                seg_geom[index] = (px, py, ex, ey, segment.radius_x, segment.radius_y)
+                seg_boxes[index] = _intersect(segment.bounds, box)
+                seg_erase[index] = 1 if segment.erase else 0
+            painted = np.zeros((height, width), dtype=np.uint8)
+            _check_cancel(should_cancel)
+            if kernel(left, top, right, bottom, source, clip_mats, clip_dims,
+                      seg_geom, seg_boxes, seg_erase, painted) != 0:
+                raise RuntimeError('Native mask rasterization kernel failed')
+            return painted.view(bool)
     u, v, valid = _sample_grid(projection.source, projection.clips, box)
     painted = np.zeros(valid.shape, dtype=bool)
     for segment in segments:
