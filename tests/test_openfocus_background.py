@@ -57,10 +57,14 @@ def test_backdrop_moves_to_its_clearest_photo_and_focused_detail_stays(stack):
 def test_result_does_not_depend_on_threads_or_the_native_module(stack, monkeypatch):
     expected = _codes(stack, _background=True)
     np.testing.assert_array_equal(_codes(stack, _background=True, thread_count=1), expected)
+    kernel = background._native_kernel
+    monkeypatch.setattr(background, '_native_kernel', lambda name: kernel(name) if name == 'of_b_bg_measure_plane' else None)
+    np.testing.assert_array_equal(_codes(stack, _background=True), expected)
+    # OpenCV rounds the blurs of the measuring step differently. That can move a contrast by one
+    # step of its 16-bit storage, and so the pick by a small part of the way between two photos.
     from core import _native
     monkeypatch.setattr(_native, 'load_native', lambda: None)
-    # Streaming C++17 float32 Gaussian blur vs OpenCV IPP can round by at most 1/65535 code.
-    np.testing.assert_allclose(_codes(stack, _background=True), expected, rtol=0, atol=1)
+    np.testing.assert_allclose(_codes(stack, _background=True), expected, rtol=0, atol=STEP / 100)
 
 
 @pytest.mark.parametrize('half', [True, False])
