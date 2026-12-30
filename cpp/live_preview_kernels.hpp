@@ -55,4 +55,13 @@ void detail_top2_u16(const LpView& d_sub, const LpView& det_best, const LpView& 
 void raw_preview_gamma_bgr(const LpView& src_rgb, const LpView& dst_bgr,
                            float inv_gamma, float toe_slope, int num_threads = 0);
 
+// Weber contrast between two float32 planes: |g - f| / (max(g, f) + 25.5).
+void weber_contrast_f32(const LpView& gray, const LpView& fine, const LpView& out_diff,
+                        int num_threads = 0);
+
+// Activity accumulation: sum_act += act and strict-greater max tracking into
+// best_act/best_idx (int16 frame index).
+void accumulate_max_f32(const LpView& act, const LpView& sum_act, const LpView& best_act,
+                        const LpView& best_idx, int16_t frame_idx, int num_threads = 0);
+
 }  // namespace openfocus::lp

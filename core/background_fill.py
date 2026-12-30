@@ -235,13 +235,22 @@ _CPU_FOCUS_STRIPE_BYTES = 32 << 20
 def _reduce_energy_bands(energy, peak, median, indices, check_cancel, progress_cb=None):
     frames, height, width = energy.shape
     rows = max(1, (2 << 20) // max(1, frames * width * energy.dtype.itemsize))
+    kernel = _native.misc_kernel("background_reduce_energy_f32")
+    if (kernel is not None and energy.dtype == peak.dtype == median.dtype == np.float32
+            and indices.dtype in (np.uint8, np.uint16)
+            and all(a.flags.c_contiguous for a in (energy, peak, median, indices))):
+        for y in range(0, height, rows):
+            check_cancel()
+            y_stop = min(height, y + rows)
+            kernel(energy, peak, median, indices, y, y_stop)
+            _notify(progress_cb, y_stop / height)
+        return
     for y in range(0, height, rows):
         check_cancel()
         band = slice(y, y + rows)
         values = np.ascontiguousarray(energy[:, band].transpose(1, 2, 0))
         winner = values.argmax(axis=-1)
-        indices[band] = winner
-        peak[band] = np.take_along_axis(values, winner[..., None], axis=-1)[..., 0]
+        indices[band], peak[band] = winner, np.take_along_axis(values, winner[..., None], axis=-1)[..., 0]
         median[band] = np.median(values, axis=-1, overwrite_input=True)
         _notify(progress_cb, min(height, y + rows) / height)
 

@@ -642,4 +642,111 @@ void raw_preview_gamma_bgr(const LpView& src_rgb, const LpView& dst_bgr,
     }
 }
 
+// --------------------------------------------------------------------------
+// of_lp_weber_contrast_f32: |g - f| / (max(g, f) + 25.5) in float32.
+// --------------------------------------------------------------------------
+
+void weber_contrast_f32(const LpView& gray, const LpView& fine, const LpView& out_diff,
+                        int num_threads) {
+    require_ndim(gray, 2, "gray");
+    require_ndim(fine, 2, "fine");
+    require_ndim(out_diff, 2, "out_diff");
+    require_kind<kF32>(gray, "gray");
+    require_kind<kF32>(fine, "fine");
+    require_kind<kF32>(out_diff, "out_diff");
+    const int64_t h = gray.shape[0];
+    const int64_t w = gray.shape[1];
+    if (fine.shape[0] != h || fine.shape[1] != w ||
+        out_diff.shape[0] != h || out_diff.shape[1] != w) {
+        throw std::invalid_argument("weber_contrast_f32 shape mismatch");
+    }
+    const int64_t total = h * w;
+    if (total == 0) {
+        return;
+    }
+    const auto* gbase = static_cast<const float*>(gray.data);
+    const auto* fbase = static_cast<const float*>(fine.data);
+    auto* obase = static_cast<float*>(out_diff.data);
+    const int64_t gs0 = gray.stride[0], gs1 = gray.stride[1];
+    const int64_t fs0 = fine.stride[0], fs1 = fine.stride[1];
+    const int64_t os0 = out_diff.stride[0], os1 = out_diff.stride[1];
+    auto run_rows = [&](int64_t y0, int64_t y1) {
+        for (int64_t y = y0; y < y1; ++y) {
+            const float* grow = gbase + y * gs0;
+            const float* frow = fbase + y * fs0;
+            float* orow = obase + y * os0;
+            for (int64_t x = 0; x < w; ++x) {
+                const float g = grow[x * gs1];
+                const float f = frow[x * fs1];
+                const float diff = std::fabs(g - f);
+                const float denom = std::max(g, f) + 25.5f;
+                orow[x * os1] = diff / denom;
+            }
+        }
+    };
+    if (num_threads != 1 && total >= 65536) {
+        openfocus::parallel_bands(h, 64, num_threads, run_rows);
+    } else {
+        run_rows(0, h);
+    }
+}
+
+// --------------------------------------------------------------------------
+// of_lp_accumulate_max_f32: sum_act += act; strict-greater best tracker.
+// --------------------------------------------------------------------------
+
+void accumulate_max_f32(const LpView& act, const LpView& sum_act, const LpView& best_act,
+                        const LpView& best_idx, int16_t frame_idx, int num_threads) {
+    require_ndim(act, 2, "act");
+    require_ndim(sum_act, 2, "sum_act");
+    require_ndim(best_act, 2, "best_act");
+    require_ndim(best_idx, 2, "best_idx");
+    require_kind<kF32>(act, "act");
+    require_kind<kF32>(sum_act, "sum_act");
+    require_kind<kF32>(best_act, "best_act");
+    require_kind<kI16>(best_idx, "best_idx");
+    const int64_t h = act.shape[0];
+    const int64_t w = act.shape[1];
+    if (sum_act.shape[0] != h || sum_act.shape[1] != w ||
+        best_act.shape[0] != h || best_act.shape[1] != w ||
+        best_idx.shape[0] != h || best_idx.shape[1] != w) {
+        throw std::invalid_argument("accumulate_max_f32 shape mismatch");
+    }
+    const int64_t total = h * w;
+    if (total == 0) {
+        return;
+    }
+    const auto* abase = static_cast<const float*>(act.data);
+    auto* sbase = static_cast<float*>(sum_act.data);
+    auto* bbase = static_cast<float*>(best_act.data);
+    auto* ibase = static_cast<std::int16_t*>(best_idx.data);
+    const int64_t as0 = act.stride[0], as1 = act.stride[1];
+    const int64_t ss0 = sum_act.stride[0], ss1 = sum_act.stride[1];
+    const int64_t bs0 = best_act.stride[0], bs1 = best_act.stride[1];
+    const int64_t is0 = best_idx.stride[0], is1 = best_idx.stride[1];
+    auto run_rows = [&](int64_t y0, int64_t y1) {
+        for (int64_t y = y0; y < y1; ++y) {
+            const float* arow = abase + y * as0;
+            float* srow = sbase + y * ss0;
+            float* brow = bbase + y * bs0;
+            std::int16_t* irow = ibase + y * is0;
+            for (int64_t x = 0; x < w; ++x) {
+                const float a = arow[x * as1];
+                const int64_t xi = x * ss1;
+                srow[xi] += a;
+                const int64_t bi = x * bs1;
+                if (a > brow[bi]) {
+                    brow[bi] = a;
+                    irow[x * is1] = frame_idx;
+                }
+            }
+        }
+    };
+    if (num_threads != 1 && total >= 65536) {
+        openfocus::parallel_bands(h, 64, num_threads, run_rows);
+    } else {
+        run_rows(0, h);
+    }
+}
+
 }  // namespace openfocus::lp
