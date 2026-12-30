@@ -19,4 +19,13 @@ int32_t of_retouch_apply_dab_gain(
     const float* blend, int64_t blend_stride, int32_t height, int32_t width,
     int32_t dst_ch, int32_t src_ch, int32_t dst_kind, int32_t src_kind,
     float src_scale, float gain, int32_t num_threads = 0);
+int32_t of_b_settle_switches_f32(
+    const uint16_t* gray_u16, int32_t count, int32_t grid_h, int32_t grid_w,
+    const float* picks, float scale, float low, float high,
+    float* out_f32, int32_t num_threads = 0);
+int32_t of_b_settle_shared_photo_f16(
+    const uint16_t* med_f16_bits, int32_t count, int32_t box_h, int32_t box_w,
+    int32_t full_h, int32_t full_w, int32_t y0, int32_t x0,
+    const float* present, const uint8_t* active, const float* best,
+    float faint, float near_f, float stay, float* out_costs, int32_t num_threads = 0);
 }

@@ -175,6 +175,82 @@ int32_t retouch_apply_dab_gain_py(
         num_threads > 0 ? num_threads : 0);
 }
 
+int32_t settle_switches_py(
+    ConstArray gray, ConstArray picks, float scale, float low, float high,
+    Array out, int num_threads) {
+    if (gray.ndim() != 3 || picks.ndim() != 2 || out.ndim() != 2
+            || gray.dtype() != nb::dtype<uint16_t>() || picks.dtype() != nb::dtype<float>()
+            || out.dtype() != nb::dtype<float>()) {
+        throw std::invalid_argument("settle switches expects 3D uint16 gray and 2D float32 picks/out");
+    }
+    const int32_t count = dim32(gray.shape(0));
+    const int32_t h = dim32(gray.shape(1));
+    const int32_t w = dim32(gray.shape(2));
+    if (picks.shape(0) != h || picks.shape(1) != w || out.shape(0) != h || out.shape(1) != w) {
+        throw std::invalid_argument("settle switches shapes must match");
+    }
+    if (!is_c_contiguous(gray) || !is_c_contiguous(picks) || !is_c_contiguous(out)) {
+        throw std::invalid_argument("settle switches arrays must be C-contiguous");
+    }
+    const auto* gp = static_cast<const uint16_t*>(gray.data());
+    const auto* pp = static_cast<const float*>(picks.data());
+    auto* op = static_cast<float*>(out.data());
+    int32_t status = 0;
+    {
+        nb::gil_scoped_release release;
+        status = of_b_settle_switches_f32(
+            gp, count, h, w, pp, scale, low, high, op,
+            num_threads > 0 ? num_threads : 0);
+    }
+    if (status < 0) throw std::invalid_argument("invalid arguments to of_b_settle_switches_f32");
+    return status;
+}
+
+int32_t settle_shared_photo_py(
+    ConstArray med, ConstArray present, ConstArray active, ConstArray best,
+    int32_t y0, int32_t x0, float faint, float near_f, float stay,
+    Array out_costs, int num_threads) {
+    if (med.ndim() != 3 || present.ndim() != 2 || active.ndim() != 2
+            || best.ndim() != 2 || out_costs.ndim() != 1
+            || med.dtype() != nb::dtype<uint16_t>() || present.dtype() != nb::dtype<float>()
+            || active.dtype() != nb::dtype<uint8_t>() || best.dtype() != nb::dtype<float>()
+            || out_costs.dtype() != nb::dtype<float>()) {
+        throw std::invalid_argument("shared photo expects uint16 med and float32/uint8 masks");
+    }
+    const int32_t count = dim32(med.shape(0));
+    const int32_t full_h = dim32(med.shape(1));
+    const int32_t full_w = dim32(med.shape(2));
+    const int32_t box_h = dim32(present.shape(0));
+    const int32_t box_w = dim32(present.shape(1));
+    if (active.shape(0) != box_h || active.shape(1) != box_w
+            || best.shape(0) != box_h || best.shape(1) != box_w
+            || out_costs.shape(0) != count) {
+        throw std::invalid_argument("shared photo shapes must match");
+    }
+    if (y0 < 0 || x0 < 0 || y0 > full_h - box_h || x0 > full_w - box_w) {
+        throw std::invalid_argument("shared photo box must be within the medium grid");
+    }
+    if (!is_c_contiguous(med) || !is_c_contiguous(present) || !is_c_contiguous(active)
+            || !is_c_contiguous(best) || !is_c_contiguous(out_costs)) {
+        throw std::invalid_argument("shared photo arrays must be C-contiguous");
+    }
+    const auto* mp = static_cast<const uint16_t*>(med.data());
+    const auto* prp = static_cast<const float*>(present.data());
+    const auto* ap = static_cast<const uint8_t*>(active.data());
+    const auto* bp = static_cast<const float*>(best.data());
+    auto* op = static_cast<float*>(out_costs.data());
+    int32_t status = 0;
+    {
+        nb::gil_scoped_release release;
+        status = of_b_settle_shared_photo_f16(
+            mp, count, box_h, box_w, full_h, full_w, y0, x0,
+            prp, ap, bp, faint, near_f, stay, op,
+            num_threads > 0 ? num_threads : 0);
+    }
+    if (status < 0) throw std::invalid_argument("invalid arguments to of_b_settle_shared_photo_f16");
+    return status;
+}
+
 }  // namespace
 
 void register_stack_ops_kernels(nb::module_& m) {
@@ -193,6 +269,13 @@ void register_stack_ops_kernels(nb::module_& m) {
           nb::arg("dst"), nb::arg("src"), nb::arg("blend"),
           nb::arg("dst_ch"), nb::arg("src_ch"),
           nb::arg("gain") = 1.0f, nb::arg("num_threads") = 0, nb::arg("src_scale") = 1.0f);
+    m.def("of_b_settle_switches_f32", &settle_switches_py,
+          nb::arg("gray_u16"), nb::arg("picks"), nb::arg("scale"),
+          nb::arg("low"), nb::arg("high"), nb::arg("out_f32"), nb::arg("num_threads") = 0);
+    m.def("of_b_settle_shared_photo_f16", &settle_shared_photo_py,
+          nb::arg("med_f16_bits"), nb::arg("present"), nb::arg("active"), nb::arg("best"),
+          nb::arg("y0"), nb::arg("x0"), nb::arg("faint"), nb::arg("near_f"),
+          nb::arg("stay"), nb::arg("out_costs"), nb::arg("num_threads") = 0);
 }
 
 }  // namespace openfocus

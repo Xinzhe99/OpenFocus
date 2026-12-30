@@ -21,6 +21,12 @@ import numpy as np
 
 from fusion_methods._openfocus_background import _FINE_FLOOR, _GRID, _LEVEL, _blur, _ramp
 
+try:
+    from core._native import load_native
+    _native = load_native()
+except (ImportError, OSError, RuntimeError, AttributeError):
+    _native = None
+
 _AREA = 0.02                # share of the picture from which a blurry area counts as large
 _SHOWS = (0.8, 2.0)         # brightness step per cell, in 8-bit levels, that starts and completes a visible switch
 _CROWDED = (0.04, 0.12)     # share of visible switches around a cell that starts and completes settling
@@ -67,6 +73,14 @@ def _shown(gray, picks, start, stop):
 
 def _switches(grids, picks, start, stop):
     """0 where a change of photo between neighbouring cells cannot be seen, 1 where it is plain."""
+    if _native is not None and hasattr(_native, 'of_b_settle_switches_f32'):
+        gray = np.ascontiguousarray(grids._gray[start:stop], dtype=np.uint16)
+        smooth = np.ascontiguousarray(picks, dtype=np.float32)
+        out = np.empty(smooth.shape, np.float32)
+        _native.of_b_settle_switches_f32(
+            gray, smooth, float(np.float32(grids._sigma(_GRID) / _LEVEL)),
+            float(_SHOWS[0]), float(_SHOWS[1]), out)
+        return out
     around, gray = np.pad(picks, ((0, 1), (0, 1)), 'edge'), grids._gray
     here = _shown(gray, picks, start, stop)
     step = np.hypot(_shown(gray, around[1:, :-1], start, stop) - here, _shown(gray, around[:-1, 1:], start, stop) - here)
@@ -112,6 +126,19 @@ def _only_noise(grids, area, place, start, stop, cancel):
 
 def _shared_photo(area, present, active, best, cancel):
     """The photo that loses the least contrast over the active cells and is near most of their picks."""
+    if _native is not None and hasattr(_native, 'of_b_settle_shared_photo_f16'):
+        cancel()
+        rows, columns = area._box
+        med = area._grids._medium[area._start:area._start + area.count]
+        bits = np.ascontiguousarray(med, dtype=np.float16).view(np.uint16)
+        present_c = np.ascontiguousarray(present, dtype=np.float32)
+        active_c = np.ascontiguousarray(active, dtype=np.uint8)
+        best_c = np.ascontiguousarray(best, dtype=np.float32)
+        costs = np.empty(area.count, np.float32)
+        _native.of_b_settle_shared_photo_f16(
+            bits, present_c, active_c, best_c, int(rows.start), int(columns.start),
+            float(np.float32(_FAINT)), float(np.float32(_NEAR)), float(np.float32(_STAY)), costs)
+        return int(np.argmin(costs))
     best, present = best[active], present[active]
     costs = []
     for index in range(area.count):
