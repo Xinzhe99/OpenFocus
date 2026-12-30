@@ -7,8 +7,10 @@ does not. Alignment would drag it across the result as a row of dots.
 """
 from contextlib import ExitStack, contextmanager
 from functools import partial
+import hashlib
 import sys
 from threading import Lock
+import weakref
 
 import cv2
 import numpy as np
@@ -32,7 +34,8 @@ _WIDEST = 16                # most pixels above half its contrast
 _STRONG = 12                # contrast of detail that shows whether the picture moves
 _STILL, _STILL_NEAR = .1, .002      # share of it that may stay put, in the picture and near a mark
 _CELL, _NEAR = 16, 13       # size of a cell of that comparison, and cells across
-_BATCH = 1024
+_BATCH, _FEW = 1024, 128     # most marks worked on at a time, and as many where memory is short
+_PART = 8192                # marks worth reading the photos once more for
 _FILL = 6                   # half the side of the window that fills a site
 
 _GRID = np.mgrid[-_REACH:_REACH + 1, -_REACH:_REACH + 1].reshape(2, -1)
@@ -103,38 +106,40 @@ class _Survey:
         for start in range(0, len(found), _BATCH):
             _check_cancel(should_cancel)
             part = found[start:start + _BATCH]
-            values = np.abs(_patches(self.total, part, self.total.shape[2]))
+            values = np.abs(_level(_cut(self.total, part, self.total.shape[2])))
             clear = values[..., _APART <= 1].max(axis=2) >= _HINT * np.percentile(values[..., _RING], 95, axis=2)
             kept.append(part[clear.any(axis=1)])
         return np.concatenate(kept)
 
     def still(self, centres, sites, need):
         """Which centres lie where other strong detail keeps its place too, so that a mark may be real."""
-        votes = self.votes.astype(np.float32)
+        votes = self.votes      # needed no more after this
         votes.ravel()[sites] = 0
-        kept = np.where(votes >= need, votes, 0)
+        kept = np.where(votes >= need, votes, 0).astype(np.uint8)
         # Without other detail that moves, nothing tells a mark on the sensor from a small spot in the scene.
         if votes.sum() < need * len(sites) or kept.sum() > _STILL * votes.sum():
             return np.ones(len(centres), bool)
         rows, cols = (centres // _CELL).T
         grid = [cv2.boxFilter(np.add.reduceat(np.add.reduceat(
-            part, np.arange(0, part.shape[0], _CELL), axis=0), np.arange(0, part.shape[1], _CELL), axis=1),
+            part, np.arange(0, part.shape[0], _CELL), axis=0, dtype=np.float32), np.arange(0, part.shape[1], _CELL), axis=1),
             -1, (_NEAR, _NEAR), normalize=False, borderType=cv2.BORDER_CONSTANT)[rows, cols] for part in (votes, kept)]
         return (grid[1] >= 2 * need) & (grid[1] > _STILL_NEAR * grid[0])
 
 
-def _patches(image, centres, channels):
-    """Patches around the centres, less the slope of their surroundings, as (mark, channel, pixel)."""
-    values = image[centres[:, :1] + _GRID[0], centres[:, 1:] + _GRID[1], :channels]
-    if values.dtype == np.uint16:
-        values = values >> 8
-    values = values.astype(np.float32).transpose(0, 2, 1)
+def _cut(image, centres, channels):
+    """Patches around the centres as (mark, pixel, channel)."""
+    return image[centres[:, :1] + _GRID[0], centres[:, 1:] + _GRID[1], :channels]
+
+
+def _level(patches):
+    """Patches less the slope of their surroundings, as (..., mark, channel, pixel)."""
+    values = np.swapaxes(patches, -1, -2).astype(np.float32)
     return values - values[..., _RING] @ _LEVEL.T
 
 
 def _judge(patches, need):
-    """Which marks are sensor defects, and the pixels each covers. ``patches``: (photo, mark, channel, pixel)."""
-    near = _APART <= 2
+    """Which marks are sensor defects, and the pixels each covers. ``patches``: (photo, mark, pixel, channel)."""
+    patches, near = _level(patches), _APART <= 2
     sign = np.where(np.median(patches[..., near].max(axis=3), axis=0)
                     >= -np.median(patches[..., near].min(axis=3), axis=0), 1, -1)
     contrast = (patches[..., near] * sign[None, ..., None]).max(axis=3)
@@ -229,8 +234,12 @@ def find_fixed_marks(frames, should_cancel=None):
 
     def look(index):
         with photo(index) as image:
-            return _patches(image, centres, channels)
+            for start in range(0, len(part), _BATCH):
+                _check_cancel(should_cancel)
+                some = slice(start, start + _BATCH)
+                patches[index, some] = _high_bytes(_cut(image, part[some], channels))
 
+    kept, covers = [], []
     with ExitStack() as opened:
         for _done in _map_sample_indices(range(count), samples, measure, should_cancel, 'openfocus-marks'):
             pass
@@ -238,15 +247,27 @@ def find_fixed_marks(frames, should_cancel=None):
         survey.total = None
         if not len(centres) or len(centres) > height * width // 200:
             return None
-        require_memory(4 * len(centres) * count * channels * _GRID.shape[1])
-        patches = list(_map_sample_indices(range(count), samples, look, should_cancel, 'openfocus-marks'))
-    held.clear()
-    kept, covers = [], []
-    for start in range(0, len(centres), _BATCH):
-        _check_cancel(should_cancel)
-        good, cover = _judge(np.stack([part[start:start + _BATCH] for part in patches]), need)
-        kept.append(centres[start:start + _BATCH][good])
-        covers.append(cover[good])
+        # Rich detail that keeps still gives very many candidates. Reading the photos more often is better than failing.
+        size = count * channels * _GRID.shape[1]
+        judging = count * _GRID.shape[1] * (27 + 4 * channels)      # measured bytes for each mark in ``_judge``
+        budget = frame_ram_budget(probe_memory())
+        batch = min(_BATCH, max(_FEW, budget // (4 * judging)))
+        step = max(_PART, (budget - batch * judging) // size)
+        for first in range(0, len(centres), step):
+            part = centres[first:first + step]
+            require_memory(len(part) * size + min(len(part), batch) * judging)
+            patches = np.empty((count, len(part), _GRID.shape[1], channels), np.uint8)
+            for _done in _map_sample_indices(range(count), samples, look, should_cancel, 'openfocus-marks'):
+                pass
+            if first + step >= len(centres):        # the photos are needed no more
+                held.clear()
+                opened.close()
+            for start in range(0, len(part), batch):
+                _check_cancel(should_cancel)
+                good, cover = _judge(patches[:, start:start + batch], need)
+                kept.append(part[start:start + batch][good])
+                covers.append(cover[good])
+            patches = None
     kept, covers = np.concatenate(kept), np.concatenate(covers)
     if not len(kept):
         return None
@@ -320,3 +341,32 @@ def is_sensor_repair(processor):
     """True for the per-photo step of the automatic defect repair, which changes values but moves nothing."""
     from utils.sensor_cleanup import _repair_persistent_sites
     return isinstance(processor, partial) and processor.func in (_repair_persistent_sites, _repair_and_fill)
+
+
+_IDENTITIES = weakref.WeakKeyDictionary()      # one repair serves the whole stack, and its mask is large
+
+
+def repair_identity(processor):
+    """A digest of what an automatic defect repair does, or ``None`` for any other step."""
+    if not is_sensor_repair(processor):
+        return None
+    if (known := _IDENTITIES.get(processor)) is None:
+        digest = hashlib.sha256()
+
+        def add(value):
+            value = getattr(value, '_pixels', value)
+            if isinstance(value, partial):
+                digest.update(value.func.__name__.encode())
+                for name, item in sorted(value.keywords.items()):
+                    if name != 'should_cancel':
+                        digest.update(name.encode())
+                        add(item)
+            elif isinstance(value, np.ndarray):
+                digest.update(f'{value.dtype.str}{value.shape}'.encode())
+                digest.update(np.ascontiguousarray(value).data)
+            else:
+                digest.update(repr(value).encode())
+
+        add(processor)
+        known = _IDENTITIES[processor] = digest.hexdigest()
+    return known

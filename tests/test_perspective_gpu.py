@@ -74,9 +74,9 @@ class _Recorder(gpu.ExactPerspectiveGpu):
 
 @pytest.fixture
 def warp_gpu(monkeypatch):
-    """Admit a real OpenCL device with FP64 on the audited OpenCV build."""
-    if not gpu._cpu_contract() or cv2.ipp.useIPP_NotExact():
-        pytest.skip('requires the audited OpenCV Windows warp path')
+    """Admit a real OpenCL device with FP64 on the audited OpenCV build or an ARM one."""
+    if gpu._host_options() is None or cv2.ipp.useIPP_NotExact():
+        pytest.skip('requires the audited OpenCV Windows warp path or an ARM host')
     cl = pytest.importorskip('pyopencl')
     from fusion_methods import _openfocus_gpu
 
@@ -84,7 +84,8 @@ def warp_gpu(monkeypatch):
     if (device is None or not device.endian_little
             or 'cl_khr_fp64' not in device.extensions.split()
             or not device.double_fp_config & cl.device_fp_config.ROUND_TO_NEAREST
-            or not _openfocus_gpu._free_vram(device)):
+            or (gpu._host_options() and not gpu._has_fast_fma(cl, device))
+            or not (device.host_unified_memory or _openfocus_gpu._free_vram(device))):
         pytest.skip('requires an admitted OpenCL GPU with FP64')
     # Exactness must not depend on the memory other processes leave free.
     from core import resource_policy
@@ -152,11 +153,46 @@ def test_ineligible_warps_never_probe_the_device(monkeypatch, image, matrix, dsi
 def test_unaudited_host_declines_without_probing_the_device_again(monkeypatch):
     monkeypatch.setattr(gpu, '_MIN_PIXELS', 0)
     probes = []
-    monkeypatch.setattr(gpu, '_cpu_contract', lambda: probes.append(1) or False)
+    monkeypatch.setattr(gpu, '_host_options', lambda: probes.append(1))
     backend = gpu.ExactPerspectiveGpu()
     for _ in range(2):
         assert backend.warp(_textured_rgb(64, 80), _MATRICES[0], (80, 64), None) is None
     assert probes == [1]
+
+
+@pytest.mark.parametrize('audited,machine,fma,admitted', [
+    (True, 'AMD64', False, True), (False, 'x86_64', True, False), (False, 'aarch64', True, True), (False, 'arm64', False, False)])
+def test_arm_hosts_need_a_device_that_fuses_like_their_opencv(monkeypatch, audited, machine, fma, admitted):
+    cl = pytest.importorskip('pyopencl')
+    config = cl.device_fp_config
+    fused = config.FMA if fma else 0
+    monkeypatch.delenv('PYOPENCL_BUILD_OPTIONS', raising=False)
+    monkeypatch.setattr(gpu, '_cpu_contract', lambda: audited)
+    monkeypatch.setattr(gpu.platform, 'machine', lambda: machine)
+    monkeypatch.setattr(gpu, '_device', lambda _cl: SimpleNamespace(
+        endian_little=True, extensions='cl_khr_fp64', single_fp_config=fused, double_fp_config=config.ROUND_TO_NEAREST | fused))
+    assert gpu.ExactPerspectiveGpu()._initialize() is admitted
+    assert gpu._host_options() == ([] if audited else gpu._FUSED_OPTIONS if machine in ('aarch64', 'arm64') else None)
+
+
+@pytest.mark.parametrize('options', [[], gpu._FUSED_OPTIONS])
+def test_the_program_is_built_and_checked_for_the_rounding_of_the_host(monkeypatch, options):
+    pytest.importorskip('pyopencl')
+    from fusion_methods import _openfocus_gpu
+    seen = {}
+
+    def build(_cl, _device, _context, source, options):
+        seen['options'] = options
+        raise RuntimeError('seen')
+
+    monkeypatch.setattr(gpu, '_program', None)
+    monkeypatch.setattr(gpu, '_host_options', lambda: options)
+    monkeypatch.setattr(_openfocus_gpu, '_get_shared_context', lambda *_: object())
+    monkeypatch.setattr(gpu, '_device_cache_key', lambda _device: 'key')
+    monkeypatch.setattr(_openfocus_gpu, '_build_cached_program', build)
+    with pytest.raises(RuntimeError, match='seen'):
+        gpu._verified_program(SimpleNamespace(CommandQueue=lambda *_, **__: None), None)
+    assert seen['options'] == [f'-DREPAIR_LIMIT={gpu._REPAIR_LIMIT}', *options]
 
 
 @pytest.mark.parametrize('build_options', ['', '-cl-fast-relaxed-math'])
@@ -336,6 +372,30 @@ def test_bands_fit_the_vram_budget_and_stage_narrow_windows():
     shifted = np.array(((1., 0., 4000.), (0., 1., 0.), (0., 0., 1.)))
     outside = gpu._band_plan(shifted, (0, 0, 100, 100), whole, 3, 2, 64 * 1024 ** 2, 2 ** 31, 0)
     assert outside[1] == 0 and outside[0][0][2] == outside[0][0][4]
+
+
+# Blocks start on ties here that fused and separate rounding decide differently.
+_BLOCK_TIES = [(gpu._FUSED_CHECK_MATRIX, (417, 293), (320, 125)),
+               (np.array([[1.005, -.0040392578125, 0], [0, 1, 0], [0, 0, 1.]]), (1024, 1024), (320, 400))]
+
+
+@pytest.mark.parametrize('matrix,dsize,place', _BLOCK_TIES)
+def test_repair_rounds_block_starts_like_a_fused_opencv(matrix, dsize, place):
+    if not gpu._host_options():
+        pytest.skip('requires an OpenCV that fuses multiply-add')
+    image = np.random.default_rng(6).integers(0, 65536, (dsize[1], dsize[0] + 16, 3), np.uint16)
+    inverse, _ = gpu._warp_geometry(matrix, 0, 0, *dsize)
+    x, y = place
+    result = np.zeros((dsize[1], dsize[0], 3), np.uint16)
+    gpu._repair_rounding_edges(image, inverse, result, [y * dsize[0] + x], (0, 0, *dsize), dsize, None)
+    np.testing.assert_array_equal(result[y, x], _reference(image, matrix, dsize)[y, x])
+
+
+@pytest.mark.parametrize('dtype', [np.uint8, np.uint16])
+@pytest.mark.parametrize('matrix,dsize,place', _BLOCK_TIES)
+def test_block_starts_on_ties_stay_exact_on_the_gpu(warp_gpu, matrix, dsize, place, dtype):
+    image = np.random.default_rng(6).integers(0, np.iinfo(dtype).max + 1, (dsize[1], dsize[0] + 16, 3), dtype)
+    np.testing.assert_array_equal(gpu.ExactPerspectiveGpu().warp(image, matrix, dsize, None), _reference(image, matrix, dsize))
 
 
 @pytest.mark.parametrize('reverse', [False, True])
@@ -577,8 +637,9 @@ def test_ecc_estimation_accelerates_the_frames_an_earlier_stage_warped_lazily(tm
 @pytest.mark.parametrize('method', ['ecc', 'homography'])
 def test_gpu_eager_registration_keeps_warped_frames_bit_exact(tmp_path, warp_gpu, method):
     stack = _stack(tmp_path)
-    plain = ImageRegistration(method=method, downscale_width=320)
+    plain = ImageRegistration(method=method, downscale_width=320, accelerate_ecc=False)
     expected = plain.process(stack, output_path=None, thread_count=2)
+    assert plain.dispatch[-1].warp == 'CPU'
     accelerated = ImageRegistration(method=method, downscale_width=320, accelerate_ecc=True)
     actual = accelerated.process(stack, output_path=None, thread_count=2)
     assert accelerated.dispatch[-1].warp.startswith('OpenCL: ')

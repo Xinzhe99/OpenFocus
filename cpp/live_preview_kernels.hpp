@@ -55,4 +55,19 @@ void detail_top2_u16(const LpView& d_sub, const LpView& det_best, const LpView& 
 void raw_preview_gamma_bgr(const LpView& src_rgb, const LpView& dst_bgr,
                            float inv_gamma, float toe_slope, int num_threads = 0);
 
+// Weber contrast between two float32 planes: |g - f| / (max(g, f) + 25.5).
+void weber_contrast_f32(const LpView& gray, const LpView& fine, const LpView& out_diff,
+                        int num_threads = 0);
+
+// Activity accumulation: sum_act += act and strict-greater max tracking into
+// best_act/best_idx (int16 frame index).
+void accumulate_max_f32(const LpView& act, const LpView& sum_act, const LpView& best_act,
+                        const LpView& best_idx, int16_t frame_idx, int num_threads = 0);
+
+// Fused pyramid detail weight from contiguous uint8 BGR fine/up planes:
+// clamp(sqrt(|fine-up|_1 / ((up.b+up.g+up.r)/3 + 25.5)) * 255/sqrt(3), 0, 255)
+// truncated to uint8, then zeroing the first/last rows and columns when > 2.
+void pyramid_weight_u8(const LpView& fine_u8, const LpView& up_u8, const LpView& out_w_u8,
+                       int num_threads = 0);
+
 }  // namespace openfocus::lp

@@ -1177,9 +1177,11 @@ for isolated bright or dark pixels that recur at fixed coordinates and replaces
 them with each input frame's neighborhood median before alignment. In stacks of
 five or more frames it also finds the small soft marks that a camera's JPEG
 processing makes of such pixels, which otherwise show as rows of dots. Faint
-marks, marks within 8 pixels of the frame edge, and marks where nothing around
-them moves stay as they are. It uses the loaded frames and needs no calibration
-image. Inspect the result if the stack contains fixed, isolated image detail.
+marks, marks within 8 pixels of the frame edge, and most marks beside other
+detail that keeps its place stay as they are. It uses the loaded frames and
+needs no calibration image. A small real spot that keeps its place on a smooth area, such
+as a highlight on a still subject, can be taken for a mark while other parts of
+the picture move, so inspect the result.
 
 **Render settings → Output → Sharpen fused output** applies an unsharp mask
 after fusion and before conversion to the output bit depth. Sharpening is off

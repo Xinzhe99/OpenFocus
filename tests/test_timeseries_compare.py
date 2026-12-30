@@ -1225,3 +1225,35 @@ def test_dialog_dual_quality_filter_timeline_strip_and_manual_override(qapp, tmp
         dlg.close()
         dlg.deleteLater()
         qapp.processEvents()
+
+
+@pytest.mark.parametrize("is_premul_u8", [True, False])
+def test_native_blend_patch_u8_bit_exact_on_strided_roi(is_premul_u8):
+    import core._native as native_mod
+
+    mod = native_mod.load_native()
+    fn = None if mod is None else getattr(mod, "of_timeseries_blend_patch_u8", None)
+    if fn is None:
+        pytest.skip("native extension unavailable")
+
+    rng = np.random.default_rng(17 if is_premul_u8 else 23)
+    full = rng.integers(0, 256, size=(17, 23, 3), dtype=np.uint8)
+    before = full.copy()
+    roi = full[3:14, 5:20]
+    h, w = roi.shape[:2]
+    expected = roi.copy()
+    if is_premul_u8:
+        fg = rng.integers(0, 256, size=(h, w, 3), dtype=np.uint8)
+        inv = rng.integers(0, 256, size=(h, w, 3), dtype=np.uint16)
+        expected[:] = fg + ((expected.astype(np.uint16) * inv + 127) // 255).astype(np.uint8)
+        assert fn(roi, fg, inv, True) == 0
+    else:
+        alpha = rng.integers(0, 256, size=(h, w, 1), dtype=np.uint16)
+        fg = rng.integers(0, 256, size=(h, w, 3), dtype=np.uint16) * alpha
+        inv = 255 - alpha
+        expected[:] = ((fg + expected.astype(np.uint16) * inv + 127) // 255).astype(np.uint8)
+        assert fn(roi, fg, inv, False) == 0
+    assert np.array_equal(roi, expected)
+    outside = np.ones(full.shape[:2], dtype=bool)
+    outside[3:14, 5:20] = False
+    assert np.array_equal(full[outside], before[outside])
