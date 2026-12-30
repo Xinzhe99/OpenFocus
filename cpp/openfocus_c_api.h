@@ -140,7 +140,8 @@ typedef struct of_tiff_info_t {
  * Populates *out_info (including out_info->struct_size = sizeof(of_tiff_info_t)).
  * is_streamable is set for strip-based chunky RGB (photometric=2, samples=3) or
  * grayscale (photometric=0 or 1, samples=1) 8/16-bit unsigned TIFFs using
- * uncompressed or PackBits strips without a predictor, and Orientation 1..8.
+ * uncompressed or PackBits strips without a predictor or reversed bit order,
+ * and Orientation 1..8.
  * Without a PhotometricInterpretation tag, photometric is 0 (white is zero).
  * RGB with samples=4 is accepted, and its fourth channel dropped, when that
  * channel is not alpha: ExtraSamples=0, or no ExtraSamples tag and either every
