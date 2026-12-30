@@ -1471,4 +1471,66 @@ void of_align_warp_translation_region_int_rows_cpp(
     }
 }
 
+int32_t of_source_coverage_mask_u8_cpp(
+    int32_t y_start, int32_t y_stop, int32_t width,
+    double sx, double ox, double sy, double oy,
+    const int32_t* step_kinds, const int32_t* step_dims,
+    const double* step_params, int32_t n_steps,
+    uint8_t* out_mask, int32_t num_threads
+) {
+    if (y_stop <= y_start || width <= 0) {
+        return 0;
+    }
+    const int64_t n_rows = static_cast<int64_t>(y_stop - y_start);
+    int threads = 1;
+    if (n_rows * width >= 65536) {
+        threads = num_threads > 0 ? num_threads : static_cast<int>(std::thread::hardware_concurrency());
+        threads = std::max(1, threads);
+    }
+    parallel_bands(n_rows, 16, threads,
+        [&](int64_t b_start, int64_t b_stop) {
+            for (int64_t yy = y_start + b_start; yy < y_start + b_stop; ++yy) {
+                uint8_t* row = out_mask + (yy - y_start) * width;
+                const double y = static_cast<double>(yy);
+                for (int32_t x = 0; x < width; ++x) {
+                    double cx = static_cast<double>(x) * sx + ox;
+                    double cy = y * sy + oy;
+                    bool valid = true;
+                    for (int32_t s = 0; s < n_steps; ++s) {
+                        const double* p = step_params + static_cast<size_t>(s) * 9;
+                        const int32_t w_s = step_dims[2 * s];
+                        const int32_t h_s = step_dims[2 * s + 1];
+                        const int32_t kind = step_kinds[s];
+                        if (kind == 0) {
+                            cx += p[0];
+                            cy += p[1];
+                        } else if (kind == 1) {
+                            const double d = p[6] * cx + p[7] * cy + p[8];
+                            const double nx = (p[0] * cx + p[1] * cy + p[2]) / d;
+                            const double ny = (p[3] * cx + p[4] * cy + p[5]) / d;
+                            cx = nx;
+                            cy = ny;
+                            valid = (cx >= -0.5 && cx < static_cast<double>(w_s) - 0.5
+                                     && cy >= -0.5 && cy < static_cast<double>(h_s) - 0.5);
+                        } else if (kind == 2) {
+                            const float fx = static_cast<float>(cx) - static_cast<float>(p[0]);
+                            const float fy = static_cast<float>(cy) - static_cast<float>(p[1]);
+                            cx = fx;
+                            cy = fy;
+                            valid = (fx >= 0.0f && fx < static_cast<float>(w_s)
+                                     && fy >= 0.0f && fy < static_cast<float>(h_s));
+                        } else {
+                            valid = false;
+                        }
+                        if (!valid) {
+                            break;
+                        }
+                    }
+                    row[x] = valid ? 1u : 0u;
+                }
+            }
+        });
+    return 0;
+}
+
 }

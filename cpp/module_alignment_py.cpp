@@ -578,6 +578,31 @@ void register_alignment_bindings(nb::module_& m) {
     m.def("of_align_warp_alignment_region_int_rows", &of_align_warp_alignment_region_int_rows_py);
     m.def("of_align_warp_alignment_region_float_rows", &of_align_warp_alignment_region_float_rows_py);
     m.def("of_align_warp_translation_region_int_rows", &of_align_warp_translation_region_int_rows_py);
+    m.def(
+        "of_source_coverage_mask_u8",
+        [](int32_t y_start, int32_t y_stop, int32_t width,
+           double sx, double ox, double sy, double oy,
+           nb::ndarray<const int32_t, nb::ndim<1>> step_kinds,
+           nb::ndarray<const int32_t, nb::ndim<1>> step_dims,
+           nb::ndarray<const double, nb::ndim<1>> step_params,
+           nb::ndarray<uint8_t, nb::ndim<1>> out_mask,
+           int32_t num_threads) {
+            int32_t rc = 0;
+            {
+                nb::gil_scoped_release release;
+                rc = of_source_coverage_mask_u8_cpp(
+                    y_start, y_stop, width, sx, ox, sy, oy,
+                    step_kinds.data(), step_dims.data(), step_params.data(),
+                    static_cast<int32_t>(step_kinds.shape(0)),
+                    out_mask.data(), num_threads);
+            }
+            return rc;
+        },
+        nb::arg("y_start"), nb::arg("y_stop"), nb::arg("width"),
+        nb::arg("sx"), nb::arg("ox"), nb::arg("sy"), nb::arg("oy"),
+        nb::arg("step_kinds"), nb::arg("step_dims"), nb::arg("step_params"),
+        nb::arg("out_mask"), nb::arg("num_threads") = 0
+    );
 }
 
 }  // namespace openfocus

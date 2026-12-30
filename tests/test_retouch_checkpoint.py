@@ -306,6 +306,30 @@ def test_low_memory_preserves_checkpoint_and_current_edits(tmp_path, monkeypatch
     assert doc.can_undo
 
 
+def test_source_coverage_mask_native_matches_fallback(monkeypatch):
+    from core import _native, source_coverage
+
+    steps = (
+        ('crop', 48, 32, (1.25, -0.75)),
+        ('projective', 48, 32, (1.0, 0.01, 0.5, -0.01, 1.0, 0.25, 0.0001, 0.0002, 1.0)),
+        ('translation', 48, 32, (0.4, -0.3)),
+    )
+    coverage = source_coverage.SourceCoverage(steps)
+    frame_shape = (40, 60, 3)
+    display_shape = (120, 160, 3)
+    native_mod = _native.load_native()
+    kernel = getattr(native_mod, 'of_source_coverage_mask_u8', None) if native_mod is not None else None
+    if _native.native_available():
+        assert kernel is not None
+    monkeypatch.setattr(source_coverage, '_native_coverage_mask', lambda: None)
+    expected = coverage.mask(frame_shape, display_shape)
+    assert expected is not None
+    if kernel is not None:
+        monkeypatch.setattr(source_coverage, '_native_coverage_mask', lambda: kernel)
+        actual = coverage.mask(frame_shape, display_shape)
+        np.testing.assert_array_equal(actual, expected)
+
+
 def _legacy_record(doc, operation):
     from utils.retouch_checkpoint import provenance
 

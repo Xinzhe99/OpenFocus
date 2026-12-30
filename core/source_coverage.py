@@ -131,6 +131,32 @@ class SourceCoverage:
             y = np.array([oy, (height - 1) * sy + oy])[:, None]
             if np.all(self._valid(x, y, corners=True)):
                 return None
+        kinds_code = {'crop': 0, 'projective': 1, 'translation': 2}
+        native = (_native_coverage_mask()
+                  if all(step[0] in kinds_code for step in self.steps) else None)
+        if native is not None:
+            step_kinds = np.array([kinds_code[step[0]] for step in self.steps], np.int32)
+            step_dims = np.array([d for step in self.steps for d in step[1:3]], np.int32)
+            packed = []
+            for _kind, _w, _h, parameters in self.steps:
+                params = list(parameters) + [0.0] * (9 - len(parameters))
+                packed.extend(params)
+            step_params = np.asarray(packed, np.float64)
+            out = np.empty((height, width), dtype=np.uint8)
+            flat = out.ravel()
+            for start in range(0, height, 256):
+                _check_cancel(should_cancel)
+                stop = min(start + 256, height)
+                rc = native(start, stop, width, sx, ox, sy, oy,
+                            step_kinds, step_dims, step_params,
+                            flat[start * width:], 0)
+                if rc != 0:
+                    native = None
+                    break
+            if native is not None:
+                mask = out.view(np.bool_)
+                _check_cancel(should_cancel)
+                return None if mask.all() else mask
         mask = np.empty((height, width), dtype=np.bool_)
         x = np.arange(width, dtype=np.float64) * sx + ox
         for start in range(0, height, 64):
@@ -140,3 +166,15 @@ class SourceCoverage:
             mask[start:stop] = self._valid(x, y)
         _check_cancel(should_cancel)
         return None if mask.all() else mask
+
+
+def _native_coverage_mask():
+    """Return the native mask kernel when the extension is available."""
+    try:
+        from core._native import load_native
+        native = load_native()
+    except (ImportError, OSError, RuntimeError, AttributeError):
+        return None
+    if native is None:
+        return None
+    return getattr(native, 'of_source_coverage_mask_u8', None)
