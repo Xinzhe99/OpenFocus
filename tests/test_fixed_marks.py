@@ -467,3 +467,38 @@ def test_small_repaired_photos_are_aligned_after_the_repair(tmp_path, monkeypatc
     monkeypatch.setattr(alignment, 'resolve_frame', lambda frame, **k: seen.append(frame) or resolve(frame, **k))
     alignment.estimate_alignment_plan(fixed)
     assert {id(frame) for frame in seen} == {id(frame) for frame in fixed}
+
+
+@pytest.mark.parametrize('count', [7, 8])
+@pytest.mark.parametrize('channels', [1, 3])
+def test_native_judge_matches_numpy_on_synthetic_marks(count, channels, monkeypatch):
+    """The fused C++ judge agrees exactly with the NumPy fallback for marks of both polarities."""
+    import core._native
+    if getattr(core._native.load_native(), 'of_fixed_marks_judge_u8', None) is None:
+        pytest.skip('native fixed marks judge is unavailable')
+    marks = 5
+    pixels = fixed_marks._GRID.shape[1]
+    need = -(-3 * count // 4)
+    grid = fixed_marks._GRID.astype(np.float32)
+    bump = np.exp(-(grid[0] ** 2 + grid[1] ** 2) / 3.0) * 60.0
+    base = np.full((count, marks, pixels, channels), 80.0, np.float32)
+
+    def stamp(mark, photos, height, channel):
+        base[photos, mark, :, channel] += height * bump
+
+    everything = np.arange(count)
+    stamp(0, everything, 1.0, 0)
+    stamp(1, everything, 0.7, channels - 1)
+    stamp(2, everything[:2], 1.0, min(1, channels - 1))
+    stamp(3, everything, -0.8, 0)
+    patches = np.clip(np.rint(base), 0, 255).astype(np.uint8)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(core._native, 'load_native', lambda: None)
+        good_numpy, cover_numpy = fixed_marks._judge(patches, need)
+    good_native, cover_native = fixed_marks._judge(patches, need)
+    assert good_numpy.any()
+    assert cover_numpy.any()
+    assert good_native.dtype == np.bool_ and cover_native.dtype == np.bool_
+    assert np.array_equal(good_native, good_numpy)
+    assert np.array_equal(cover_native[good_native], cover_numpy[good_numpy])

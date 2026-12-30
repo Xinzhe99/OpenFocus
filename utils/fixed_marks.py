@@ -43,6 +43,8 @@ _APART = np.abs(_GRID).max(axis=0)
 _RING = _APART > _HALO
 _PLANE = np.column_stack((_GRID.T, np.ones(_GRID.shape[1]))).astype(np.float32)
 _LEVEL = (_PLANE @ np.linalg.pinv(_PLANE[_RING])).astype(np.float32)
+_RING_MASK = _RING.astype(np.uint8)
+_NEAR_MASK = (_APART <= 2).astype(np.uint8)
 
 
 def _high_bytes(pixels):
@@ -139,6 +141,19 @@ def _level(patches):
 
 def _judge(patches, need):
     """Which marks are sensor defects, and the pixels each covers. ``patches``: (photo, mark, pixel, channel)."""
+    if (patches.dtype == np.uint8 and patches.ndim == 4
+            and patches.shape[2] == _LEVEL.shape[0]):
+        import core._native
+        native = getattr(core._native.load_native(), 'of_fixed_marks_judge_u8', None)
+        if native is not None:
+            contiguous = np.ascontiguousarray(patches)
+            count, marks, pixels, _channels = contiguous.shape
+            good = np.empty(marks, np.uint8)
+            cover = np.empty((marks, pixels), np.uint8)
+            native(contiguous, _LEVEL, _RING_MASK, _NEAR_MASK, int(need),
+                   _CLEAR, _STEADY, _ALIKE, _ALONE, _FAR_ALONE, _WIDEST,
+                   good, cover, 0)
+            return good.view(np.bool_), cover.view(np.bool_)
     patches, near = _level(patches), _APART <= 2
     sign = np.where(np.median(patches[..., near].max(axis=3), axis=0)
                     >= -np.median(patches[..., near].min(axis=3), axis=0), 1, -1)

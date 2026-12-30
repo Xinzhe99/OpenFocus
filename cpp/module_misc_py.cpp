@@ -963,6 +963,56 @@ float of_stack_motion_score_py(
     return openfocus::misc::stack_motion_score(frames.data(), count, height, width);
 }
 
+void of_fixed_marks_judge_u8_py(
+    nb::ndarray<const uint8_t, nb::ndim<4>, nb::c_contig, nb::device::cpu> patches,
+    nb::ndarray<const float, nb::ndim<2>, nb::c_contig, nb::device::cpu> level_mat,
+    nb::ndarray<const uint8_t, nb::ndim<1>, nb::c_contig, nb::device::cpu> ring_mask,
+    nb::ndarray<const uint8_t, nb::ndim<1>, nb::c_contig, nb::device::cpu> near_mask,
+    int32_t need, double clear_t, double steady_t, double alike_t,
+    double alone_t, double far_alone_t, int32_t widest_t,
+    nb::ndarray<uint8_t, nb::ndim<1>, nb::c_contig, nb::device::cpu> out_good,
+    nb::ndarray<uint8_t, nb::ndim<2>, nb::c_contig, nb::device::cpu> out_cover,
+    int32_t num_threads) {
+    const int64_t count = static_cast<int64_t>(patches.shape(0));
+    const int64_t num_marks = static_cast<int64_t>(patches.shape(1));
+    const int64_t num_pixels = static_cast<int64_t>(patches.shape(2));
+    const int64_t channels = static_cast<int64_t>(patches.shape(3));
+    if (count < 0 || num_marks < 0 || num_pixels <= 0 || channels <= 0) {
+        throw std::invalid_argument("of_fixed_marks_judge_u8 has invalid patch shape");
+    }
+    if (static_cast<int64_t>(level_mat.shape(0)) != num_pixels
+            || static_cast<int64_t>(level_mat.shape(1)) <= 0) {
+        throw std::invalid_argument("of_fixed_marks_judge_u8 level matrix rows must match pixels");
+    }
+    if (static_cast<int64_t>(ring_mask.shape(0)) != num_pixels
+            || static_cast<int64_t>(near_mask.shape(0)) != num_pixels) {
+        throw std::invalid_argument("of_fixed_marks_judge_u8 masks must match pixels");
+    }
+    if (static_cast<int64_t>(out_good.shape(0)) != num_marks) {
+        throw std::invalid_argument("of_fixed_marks_judge_u8 good mask must match marks");
+    }
+    if (static_cast<int64_t>(out_cover.shape(0)) != num_marks
+            || static_cast<int64_t>(out_cover.shape(1)) != num_pixels) {
+        throw std::invalid_argument("of_fixed_marks_judge_u8 cover mask must match marks and pixels");
+    }
+    const int64_t max_i32 = std::numeric_limits<int32_t>::max();
+    if (count > max_i32 || num_marks > max_i32
+            || num_pixels > max_i32 || channels > max_i32) {
+        throw std::invalid_argument("of_fixed_marks_judge_u8 dimensions exceed int32");
+    }
+    {
+        nb::gil_scoped_release release;
+        openfocus::fixed_marks_judge_u8(
+            patches.data(), static_cast<int32_t>(count), static_cast<int32_t>(num_marks),
+            static_cast<int32_t>(num_pixels), static_cast<int32_t>(channels),
+            level_mat.data(), ring_mask.data(), near_mask.data(), need,
+            static_cast<float>(clear_t), static_cast<float>(steady_t),
+            static_cast<float>(alike_t), static_cast<float>(alone_t),
+            static_cast<float>(far_alone_t), widest_t,
+            out_good.data(), out_cover.data(), num_threads);
+    }
+}
+
 void register_misc_bindings(nb::module_& m) {
     m.def("background_area4", &background_area4_py, nb::arg("image").noconvert(),
           nb::arg("mask").none().noconvert(), nb::arg("gains").noconvert(),
@@ -1076,6 +1126,12 @@ void register_misc_bindings(nb::module_& m) {
     m.def("of_exposure_matched_rows", &of_exposure_matched_rows_py);
     m.def("of_u16_bgr_rev_to_display_u8", &of_u16_bgr_rev_to_display_u8_py);
     m.def("of_stack_motion_score", &of_stack_motion_score_py, nb::arg("frames").noconvert());
+    m.def("of_fixed_marks_judge_u8", &of_fixed_marks_judge_u8_py,
+          nb::arg("patches"), nb::arg("level_mat"), nb::arg("ring_mask"),
+          nb::arg("near_mask"), nb::arg("need"), nb::arg("clear_t"),
+          nb::arg("steady_t"), nb::arg("alike_t"), nb::arg("alone_t"),
+          nb::arg("far_alone_t"), nb::arg("widest_t"),
+          nb::arg("out_good"), nb::arg("out_cover"), nb::arg("num_threads") = 0);
 }
 
 }  // namespace openfocus

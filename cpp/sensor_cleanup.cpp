@@ -1022,4 +1022,272 @@ void sensor_fill_marks(const void* src, void* dst, int64_t height, int64_t width
     }
 }
 
+void fixed_marks_judge_u8(
+    const uint8_t* patches, int32_t count, int32_t num_marks, int32_t num_pixels,
+    int32_t channels, const float* level_mat, const uint8_t* ring_mask,
+    const uint8_t* near_mask, int32_t need, float clear_t, float steady_t,
+    float alike_t, float alone_t, float far_alone_t, int32_t widest_t,
+    uint8_t* out_good, uint8_t* out_cover, int32_t num_threads) {
+    if (num_marks <= 0) {
+        return;
+    }
+    const int K = static_cast<int>(num_pixels);
+    const int C = static_cast<int>(channels);
+    const int P = static_cast<int>(count);
+    if (P <= 0 || C <= 0 || K <= 0) {
+        std::fill(out_good, out_good + num_marks, static_cast<uint8_t>(0));
+        std::fill(out_cover, out_cover + static_cast<size_t>(num_marks) * K,
+                  static_cast<uint8_t>(0));
+        return;
+    }
+
+    std::vector<int> ring_idx;
+    std::vector<int> near_idx;
+    std::vector<uint8_t> is_ring(static_cast<size_t>(K), 0);
+    for (int k = 0; k < K; ++k) {
+        if (ring_mask[k] != 0) {
+            ring_idx.push_back(k);
+            is_ring[static_cast<size_t>(k)] = 1;
+        }
+        if (near_mask[k] != 0) {
+            near_idx.push_back(k);
+        }
+    }
+    const int ring_n = static_cast<int>(ring_idx.size());
+    const int near_n = static_cast<int>(near_idx.size());
+    if (ring_n <= 0 || near_n <= 0) {
+        std::fill(out_good, out_good + num_marks, static_cast<uint8_t>(0));
+        std::fill(out_cover, out_cover + static_cast<size_t>(num_marks) * K,
+                  static_cast<uint8_t>(0));
+        return;
+    }
+
+    std::vector<float> level_t(static_cast<size_t>(ring_n) * K);
+    for (int k = 0; k < K; ++k) {
+        const float* row = level_mat + static_cast<size_t>(k) * ring_n;
+        for (int r = 0; r < ring_n; ++r) {
+            level_t[static_cast<size_t>(r) * K + k] = row[r];
+        }
+    }
+
+    auto median_of = [](std::vector<float>& values, int n) -> float {
+        std::sort(values.begin(), values.begin() + n);
+        if (n % 2 == 1) {
+            return values[static_cast<size_t>(n / 2)];
+        }
+        return 0.5f * (values[static_cast<size_t>(n / 2 - 1)]
+                       + values[static_cast<size_t>(n / 2)]);
+    };
+
+    const size_t photo_stride = static_cast<size_t>(num_marks) * K * C;
+    const size_t mark_stride = static_cast<size_t>(K) * C;
+    const int scratch_n = std::max(P, ring_n);
+
+    parallel_bands(num_marks, 8, num_threads, [&](int64_t m0, int64_t m1) {
+        std::vector<float> lev(static_cast<size_t>(P) * C * K);
+        std::vector<float> dot(static_cast<size_t>(K));
+        std::vector<float> ring_vals(static_cast<size_t>(ring_n));
+        std::vector<float> scratch(static_cast<size_t>(scratch_n));
+        std::vector<float> max_near(static_cast<size_t>(P) * C);
+        std::vector<float> min_near(static_cast<size_t>(P) * C);
+        std::vector<float> contrast(static_cast<size_t>(P) * C);
+        std::vector<float> usual(static_cast<size_t>(C));
+        std::vector<float> sign(static_cast<size_t>(C));
+        std::vector<float> around(static_cast<size_t>(P));
+        std::vector<float> alone(static_cast<size_t>(P));
+        std::vector<float> alike(static_cast<size_t>(P));
+        std::vector<float> cover_t(static_cast<size_t>(P));
+        std::vector<float> med_main(static_cast<size_t>(K));
+
+        for (int64_t mi = m0; mi < m1; ++mi) {
+            const int m = static_cast<int>(mi);
+            for (int p = 0; p < P; ++p) {
+                const uint8_t* photo_patch =
+                    patches + static_cast<size_t>(p) * photo_stride
+                    + static_cast<size_t>(m) * mark_stride;
+                for (int c = 0; c < C; ++c) {
+                    for (int r = 0; r < ring_n; ++r) {
+                        ring_vals[static_cast<size_t>(r)] =
+                            static_cast<float>(photo_patch[
+                                static_cast<size_t>(ring_idx[static_cast<size_t>(r)]) * C + c]);
+                    }
+                    std::fill(dot.begin(), dot.end(), 0.0f);
+                    for (int r = 0; r < ring_n; ++r) {
+                        const float coef = ring_vals[static_cast<size_t>(r)];
+                        const float* row = level_t.data() + static_cast<size_t>(r) * K;
+                        for (int k = 0; k < K; ++k) {
+                            dot[static_cast<size_t>(k)] += coef * row[k];
+                        }
+                    }
+                    float* lev_pc = lev.data()
+                        + (static_cast<size_t>(p) * C + c) * K;
+                    for (int k = 0; k < K; ++k) {
+                        lev_pc[k] = static_cast<float>(
+                            photo_patch[static_cast<size_t>(k) * C + c])
+                            - dot[static_cast<size_t>(k)];
+                    }
+                    float mx = -std::numeric_limits<float>::infinity();
+                    float mn = std::numeric_limits<float>::infinity();
+                    for (int r = 0; r < near_n; ++r) {
+                        const float v = lev_pc[near_idx[static_cast<size_t>(r)]];
+                        if (v > mx) {
+                            mx = v;
+                        }
+                        if (v < mn) {
+                            mn = v;
+                        }
+                    }
+                    max_near[static_cast<size_t>(p) * C + c] = mx;
+                    min_near[static_cast<size_t>(p) * C + c] = mn;
+                }
+            }
+
+            for (int c = 0; c < C; ++c) {
+                for (int p = 0; p < P; ++p) {
+                    scratch[static_cast<size_t>(p)] =
+                        max_near[static_cast<size_t>(p) * C + c];
+                }
+                const float med_max = median_of(scratch, P);
+                for (int p = 0; p < P; ++p) {
+                    scratch[static_cast<size_t>(p)] =
+                        min_near[static_cast<size_t>(p) * C + c];
+                }
+                const float med_min = median_of(scratch, P);
+                sign[static_cast<size_t>(c)] = (med_max >= -med_min) ? 1.0f : -1.0f;
+                const float sgn = sign[static_cast<size_t>(c)];
+                for (int p = 0; p < P; ++p) {
+                    contrast[static_cast<size_t>(p) * C + c] =
+                        sgn > 0.0f
+                        ? max_near[static_cast<size_t>(p) * C + c]
+                        : -min_near[static_cast<size_t>(p) * C + c];
+                }
+                for (int p = 0; p < P; ++p) {
+                    scratch[static_cast<size_t>(p)] =
+                        contrast[static_cast<size_t>(p) * C + c];
+                }
+                usual[static_cast<size_t>(c)] = median_of(scratch, P);
+            }
+
+            int best_c = 0;
+            for (int c = 1; c < C; ++c) {
+                if (usual[static_cast<size_t>(c)] > usual[static_cast<size_t>(best_c)]) {
+                    best_c = c;
+                }
+            }
+            const float usual_best = usual[static_cast<size_t>(best_c)];
+            const float sgn_best = sign[static_cast<size_t>(best_c)];
+
+            for (int p = 0; p < P; ++p) {
+                const float* lp = lev.data()
+                    + (static_cast<size_t>(p) * C + best_c) * K;
+                for (int r = 0; r < ring_n; ++r) {
+                    scratch[static_cast<size_t>(r)] =
+                        std::fabs(lp[ring_idx[static_cast<size_t>(r)]]);
+                }
+                std::sort(scratch.begin(), scratch.begin() + ring_n);
+                const double pos = 0.95 * static_cast<double>(ring_n - 1);
+                const int lo = static_cast<int>(std::floor(pos));
+                const int hi = std::min(lo + 1, ring_n - 1);
+                const double value = static_cast<double>(scratch[static_cast<size_t>(lo)])
+                    + (pos - static_cast<double>(lo))
+                    * (static_cast<double>(scratch[static_cast<size_t>(hi)])
+                       - static_cast<double>(scratch[static_cast<size_t>(lo)]));
+                around[static_cast<size_t>(p)] = static_cast<float>(value);
+                alone[static_cast<size_t>(p)] =
+                    contrast[static_cast<size_t>(p) * C + best_c]
+                    / std::max(around[static_cast<size_t>(p)], 1.0f);
+            }
+
+            for (int k = 0; k < K; ++k) {
+                for (int p = 0; p < P; ++p) {
+                    const float* lp = lev.data()
+                        + (static_cast<size_t>(p) * C + best_c) * K;
+                    scratch[static_cast<size_t>(p)] = lp[k] * sgn_best;
+                }
+                med_main[static_cast<size_t>(k)] = median_of(scratch, P);
+            }
+
+            int wide_cnt = 0;
+            for (int k = 0; k < K; ++k) {
+                if (is_ring[static_cast<size_t>(k)] == 0
+                        && med_main[static_cast<size_t>(k)] >= 0.5f * usual_best) {
+                    ++wide_cnt;
+                }
+            }
+
+            double med_norm_sq = 0.0;
+            for (int r = 0; r < near_n; ++r) {
+                const double v = med_main[static_cast<size_t>(near_idx[static_cast<size_t>(r)])];
+                med_norm_sq += v * v;
+            }
+            const double med_norm = std::sqrt(med_norm_sq);
+            int same_cnt = 0;
+            for (int p = 0; p < P; ++p) {
+                const float* lp = lev.data()
+                    + (static_cast<size_t>(p) * C + best_c) * K;
+                double dot_near = 0.0;
+                double main_norm_sq = 0.0;
+                for (int r = 0; r < near_n; ++r) {
+                    const int k = near_idx[static_cast<size_t>(r)];
+                    const double a = static_cast<double>(lp[k] * sgn_best);
+                    const double b = static_cast<double>(med_main[static_cast<size_t>(k)]);
+                    dot_near += a * b;
+                    main_norm_sq += a * a;
+                }
+                const double main_norm = std::sqrt(main_norm_sq);
+                const double denom = std::max(main_norm * med_norm, 1e-3);
+                alike[static_cast<size_t>(p)] = static_cast<float>(dot_near / denom);
+
+                const float steady = steady_t * usual_best;
+                if (contrast[static_cast<size_t>(p) * C + best_c] >= steady
+                        && (alike[static_cast<size_t>(p)] >= alike_t
+                            || alone[static_cast<size_t>(p)] >= far_alone_t)) {
+                    ++same_cnt;
+                }
+            }
+
+            for (int p = 0; p < P; ++p) {
+                scratch[static_cast<size_t>(p)] = alone[static_cast<size_t>(p)];
+            }
+            const float median_alone = median_of(scratch, P);
+            const bool good = usual_best >= clear_t
+                && same_cnt >= need
+                && median_alone >= alone_t
+                && wide_cnt <= widest_t;
+            out_good[static_cast<size_t>(m)] = good ? static_cast<uint8_t>(1)
+                                                     : static_cast<uint8_t>(0);
+
+            const float lim = std::max(3.0f, 0.08f * usual_best);
+            for (int p = 0; p < P; ++p) {
+                cover_t[static_cast<size_t>(p)] =
+                    std::max(lim, 1.5f * around[static_cast<size_t>(p)]);
+            }
+            uint8_t* cover_row = out_cover + static_cast<size_t>(m) * K;
+            for (int k = 0; k < K; ++k) {
+                if (is_ring[static_cast<size_t>(k)] != 0) {
+                    cover_row[k] = 0;
+                    continue;
+                }
+                int hits = 0;
+                for (int p = 0; p < P; ++p) {
+                    float peak = 0.0f;
+                    for (int c = 0; c < C; ++c) {
+                        const float* lp = lev.data()
+                            + (static_cast<size_t>(p) * C + c) * K;
+                        const float v = std::fabs(lp[k]);
+                        if (v > peak) {
+                            peak = v;
+                        }
+                    }
+                    if (peak >= cover_t[static_cast<size_t>(p)]) {
+                        ++hits;
+                    }
+                }
+                cover_row[k] = hits >= 2 ? static_cast<uint8_t>(1)
+                                         : static_cast<uint8_t>(0);
+            }
+        }
+    });
+}
+
 }
