@@ -1378,3 +1378,88 @@ def test_heightfield_native_shading_and_canvas_resolve_parity(monkeypatch):
         assert cpp.shape == ref.shape
         max_diff = int(np.abs(cpp.astype(np.int16) - ref.astype(np.int16)).max()) if cpp.size else 0
         assert max_diff <= 1, f"{mode}: native vs fallback max_diff={max_diff}"
+
+
+def _ref_pack_heightfield_bgra(z01: np.ndarray, valid: np.ndarray, invert_depth: bool) -> np.ndarray:
+    z = np.clip(np.asarray(z01, dtype=np.float32), 0.0, 1.0)
+    if invert_depth:
+        z = 1.0 - z
+    quant = np.where(valid, np.rint(z * 65534.0) + 1.0, 0.0).astype(np.uint16)
+    bgra = np.empty(z.shape + (4,), dtype=np.uint8)
+    bgra[:, :, 0] = np.where(valid, 255, 0)
+    bgra[:, :, 1] = (quant & np.uint16(0xFF)).astype(np.uint8)
+    bgra[:, :, 2] = (quant >> np.uint16(8)).astype(np.uint8)
+    bgra[:, :, 3] = 255
+    return bgra
+
+
+def test_html3d_pack_heightfield_bgra_native_parity():
+    """Native BGRA quantization must match the pure-NumPy packing for both orientations."""
+    from core import _native
+
+    native = _native.load_native()
+    if native is None or getattr(native, "of_html3d_pack_heightfield_bgra", None) is None:
+        pytest.skip("native html3d pack kernel unavailable")
+    rng = np.random.default_rng(20261109)
+    h, w = 48, 64
+    z01 = rng.random((h, w), dtype=np.float32)
+    valid = np.isfinite(z01)
+    z01[::7, ::5] = np.nan
+    valid[3:6, 4:9] = False
+    z01[~valid] = 0.0
+    valid_u8 = np.ascontiguousarray(valid, dtype=np.uint8)
+    for invert in (False, True):
+        out = np.empty((h, w, 4), dtype=np.uint8)
+        rc = native.of_html3d_pack_heightfield_bgra(z01, valid_u8, out, invert)
+        assert rc == 0
+        np.testing.assert_array_equal(out, _ref_pack_heightfield_bgra(z01, valid, invert))
+
+
+def test_html3d_despike_mad_native_parity():
+    """Native MAD despike + p1..p99 clamp must match NumPy with NaN masks and spikes."""
+    from core import _native
+
+    native = _native.load_native()
+    if native is None or getattr(native, "of_html3d_despike_mad_f32", None) is None:
+        pytest.skip("native html3d despike kernel unavailable")
+    rng = np.random.default_rng(20261110)
+    h, w = 56, 72
+    arr = (0.15 + 0.7 * rng.random((h, w))).astype(np.float32)
+    arr[::9, ::7] = np.nan
+    arr[12, 30] = 0.02
+    arr[30, 14] = 0.98
+    arr[40, 50] = 0.95
+    valid = np.isfinite(arr)
+    med_fill = float(np.median(arr[valid]))
+    filled = np.where(valid, arr, np.float32(med_fill)).astype(np.float32)
+    med5 = cv2.medianBlur(filled, 5)
+    out = np.empty_like(filled)
+    rc = native.of_html3d_despike_mad_f32(
+        filled, med5, np.ascontiguousarray(valid, dtype=np.uint8), out,
+    )
+    assert rc == 0
+    diff = np.abs(filled - med5)
+    mad = float(np.median(diff[valid]))
+    thresh = max(0.06, 3.5 * 1.4826 * mad)
+    ref = np.where(diff > thresh, med5, filled).astype(np.float32)
+    p1, p99 = np.percentile(ref[valid], (1.0, 99.0))
+    if p99 > p1 + 1e-5:
+        ref = np.clip(ref, float(p1), float(p99)).astype(np.float32)
+    np.testing.assert_allclose(out, ref, rtol=0, atol=1e-6)
+    assert np.isfinite(out).all()
+
+
+def test_html3d_despike_heightfield_native_vs_fallback(monkeypatch):
+    """despike_heightfield must agree between native kernels and the NumPy fallback."""
+    from core import _native, html_3d_export as h3d
+
+    rng = np.random.default_rng(20261111)
+    arr = (0.1 + 0.8 * rng.random((48, 64))).astype(np.float32)
+    arr[::8, ::6] = np.nan
+    arr[20, 30] = 0.99
+    arr[10, 12] = 0.0
+    cpp = h3d.despike_heightfield(arr, smoothing=0.0)
+    with monkeypatch.context() as mp:
+        mp.setattr(_native, "load_native", lambda: None)
+        ref = h3d.despike_heightfield(arr, smoothing=0.0)
+    np.testing.assert_allclose(cpp, ref, rtol=0, atol=1e-6, equal_nan=True)

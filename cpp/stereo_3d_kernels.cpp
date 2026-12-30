@@ -474,4 +474,124 @@ int32_t of_zbuf_fill_holes(uint64_t* zbuf_roi, const uint8_t* inside_surface,
     return 0;
 }
 
+int32_t of_html3d_pack_heightfield_bgra(const float* z01, const uint8_t* valid,
+                                        uint8_t* out_bgra, int32_t height,
+                                        int32_t width, bool invert_depth,
+                                        int32_t num_threads) {
+    if (height <= 0 || width <= 0 || z01 == nullptr || valid == nullptr ||
+        out_bgra == nullptr) {
+        return -1;
+    }
+    parallel_bands(height, 32, num_threads, [&](int64_t r0, int64_t r1) {
+        for (int64_t y = r0; y < r1; ++y) {
+            const float* zrow = z01 + y * width;
+            const uint8_t* vrow = valid + y * width;
+            uint8_t* orow = out_bgra + y * static_cast<int64_t>(width) * 4;
+            for (int32_t x = 0; x < width; ++x) {
+                uint8_t* dst = orow + static_cast<size_t>(x) * 4;
+                if (vrow[x] != 0) {
+                    float zc = zrow[x];
+                    if (zc < 0.0f) {
+                        zc = 0.0f;
+                    } else if (zc > 1.0f) {
+                        zc = 1.0f;
+                    }
+                    const float v = invert_depth ? (1.0f - zc) : zc;
+                    const uint16_t q = static_cast<uint16_t>(std::nearbyintf(v * 65534.0f) + 1.0f);
+                    dst[0] = 255;
+                    dst[1] = static_cast<uint8_t>(q & 0xFFu);
+                    dst[2] = static_cast<uint8_t>(q >> 8);
+                    dst[3] = 255;
+                } else {
+                    dst[0] = 0;
+                    dst[1] = 0;
+                    dst[2] = 0;
+                    dst[3] = 255;
+                }
+            }
+        }
+    });
+    return 0;
+}
+
+int32_t of_html3d_despike_mad_f32(const float* filled, const float* med5,
+                                  const uint8_t* valid, float* out,
+                                  int32_t height, int32_t width,
+                                  int32_t num_threads) {
+    if (height <= 0 || width <= 0 || filled == nullptr || med5 == nullptr ||
+        valid == nullptr || out == nullptr) {
+        return -1;
+    }
+    const size_t n = static_cast<size_t>(height) * static_cast<size_t>(width);
+    std::vector<float> buf;
+    buf.reserve(n);
+    for (size_t p = 0; p < n; ++p) {
+        if (valid[p] != 0) {
+            buf.push_back(std::fabs(filled[p] - med5[p]));
+        }
+    }
+    if (buf.empty()) {
+        std::copy(filled, filled + n, out);
+        return 0;
+    }
+    const size_t m = buf.size();
+    const size_t mid = m / 2;
+    std::nth_element(buf.begin(), buf.begin() + static_cast<ptrdiff_t>(mid), buf.end());
+    float mad = buf[mid];
+    if ((m & 1u) == 0u) {
+        const float lower = *std::max_element(buf.begin(), buf.begin() + static_cast<ptrdiff_t>(mid));
+        mad = (lower + mad) * 0.5f;
+    }
+    const float thresh = std::max(0.06f, static_cast<float>(3.5 * 1.4826 * static_cast<double>(mad)));
+
+    buf.clear();
+    for (size_t p = 0; p < n; ++p) {
+        const float f = filled[p];
+        const float md = med5[p];
+        const float v = (std::fabs(f - md) > thresh) ? md : f;
+        out[p] = v;
+        if (valid[p] != 0) {
+            buf.push_back(v);
+        }
+    }
+
+    auto nth_percentile = [&](double q) -> double {
+        if (m == 1) {
+            return static_cast<double>(buf[0]);
+        }
+        const double pos = (q / 100.0) * static_cast<double>(m - 1);
+        const size_t lo = static_cast<size_t>(std::floor(pos));
+        const size_t hi = (lo + 1 < m) ? (lo + 1) : (m - 1);
+        const double frac = pos - static_cast<double>(lo);
+        std::nth_element(buf.begin(), buf.begin() + static_cast<ptrdiff_t>(lo), buf.end());
+        const double a = static_cast<double>(buf[lo]);
+        if (hi == lo) {
+            return a;
+        }
+        const double b = static_cast<double>(*std::min_element(
+            buf.begin() + static_cast<ptrdiff_t>(lo + 1), buf.end()));
+        return a + (b - a) * frac;
+    };
+    const double p1 = nth_percentile(1.0);
+    const double p99 = nth_percentile(99.0);
+    if (p99 > p1 + 1e-5) {
+        const float lo_bound = static_cast<float>(p1);
+        const float hi_bound = static_cast<float>(p99);
+        parallel_bands(height, 64, num_threads, [&](int64_t r0, int64_t r1) {
+            for (int64_t i = r0; i < r1; ++i) {
+                float* row = out + static_cast<size_t>(i) * static_cast<size_t>(width);
+                for (int32_t x = 0; x < width; ++x) {
+                    float v = row[x];
+                    if (v < lo_bound) {
+                        row[x] = lo_bound;
+                    } else if (v > hi_bound) {
+                        row[x] = hi_bound;
+                    }
+                }
+            }
+        });
+    }
+    return 0;
+}
+
 }  // namespace openfocus
