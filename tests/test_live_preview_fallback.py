@@ -3,6 +3,7 @@ from __future__ import annotations
 
 from collections import OrderedDict
 from concurrent.futures import ThreadPoolExecutor
+import math
 import threading
 
 import numpy as np
@@ -291,3 +292,33 @@ def test_b_compute_activity_native_matches_fallback(monkeypatch, case_name):
     for got, ref in zip(native, fallback):
         assert got.dtype == ref.dtype
         np.testing.assert_array_equal(got, ref)
+
+
+@pytest.mark.parametrize("shape", [(17, 19), (256, 256)])
+def test_pyramid_weight_u8_native_matches_reference(monkeypatch, shape):
+    _native_mode(monkeypatch, True)
+    rng = _rng(73)
+    h, w = shape
+    fine = rng.integers(0, 256, (h, w, 3), dtype=np.uint8)
+    up = rng.integers(0, 256, (h, w, 3), dtype=np.uint8)
+    out = np.empty((h, w), dtype=np.uint8)
+    lp._LP_KERNELS["pyramid_weight_u8"](fine, up, out, num_threads=2)
+
+    diff = np.abs(fine.astype(np.int16) - up.astype(np.int16)).astype(np.uint8)
+    d = diff[:, :, 0].astype(np.float32) + diff[:, :, 1].astype(np.float32)
+    d += diff[:, :, 2]
+    den = up[:, :, 0].astype(np.float32) + up[:, :, 1].astype(np.float32)
+    den += up[:, :, 2]
+    den *= np.float32(1.0 / 3.0)
+    den += np.float32(25.5)
+    val = np.sqrt(d / den) * np.float32(255.0 / math.sqrt(3.0))
+    ref = np.clip(val, 0.0, 255.0).astype(np.uint8)
+    if h > 2:
+        ref[0, :] = ref[-1, :] = 0
+    if w > 2:
+        ref[:, 0] = ref[:, -1] = 0
+
+    assert int(np.max(np.abs(out.astype(np.int16) - ref.astype(np.int16)))) <= 1
+    if h > 2 and w > 2:
+        assert not out[0, :].any() and not out[-1, :].any()
+        assert not out[:, 0].any() and not out[:, -1].any()
