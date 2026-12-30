@@ -1163,3 +1163,40 @@ def test_reduce_energy_bands_native_matches_fallback(monkeypatch, frames, index_
     if frames >= 3:
         assert actual[2][6, 8] == 2
     assert actual[3] == expected[3]
+
+
+@pytest.mark.parametrize("width_2d", [False, True])
+def test_background_halo_blend_native_matches_fallback(monkeypatch, width_2d):
+    from core import _native
+    from core import background_fill as bf
+
+    if _native.misc_kernel("of_background_halo_blend") is None:
+        pytest.skip("requires the native of_background_halo_blend kernel")
+    real = bf._native.misc_kernel
+    rng = np.random.default_rng(91 + width_2d)
+    height, width = 32, 40
+    bg = rng.random((height, width, 3), dtype=np.float32) + 0.05
+    yy, xx = np.mgrid[:height, :width]
+    sub = (xx - 20) ** 2 + (yy - 16) ** 2 < 6 ** 2
+    dist = cv2.distanceTransform((~sub).astype(np.uint8), cv2.DIST_L2, 5)
+    width_arg = (rng.random((height, width), dtype=np.float32) * 4 + 2
+                 if width_2d else np.float32(5.0))
+    calls = []
+
+    def run(use_native):
+        def lookup(name):
+            if name == "of_background_halo_blend":
+                calls.append(use_native)
+                return real(name) if use_native else None
+            return real(name)
+
+        with monkeypatch.context() as patch:
+            patch.setattr(bf._native, "misc_kernel", lookup)
+            return bf.fill_halo_zone(bg.copy(), dist.copy(), sub.copy(),
+                                     width_arg.copy() if width_2d else width_arg)[0]
+
+    expected = run(False)
+    actual = run(True)
+    assert calls == [False, True]
+    diff = float(np.max(np.abs(actual.astype(np.float64) - expected.astype(np.float64))))
+    assert diff < 1e-5
