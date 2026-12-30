@@ -32,7 +32,7 @@ def readers_for(frames, output, free, threads=None):
         return frame_resolution_bytes(frame, metadata_only=True) + (2 * frame.nbytes if plain else 8 * (frame.size + output.size))
 
     threads, processors = threads or getattr(_current.get(), 'thread_count', None) or AHEAD, os.cpu_count() or 1
-    return max(1, min(AHEAD, threads, processors // 2, max(3, processors // 4), free // (4 * max(map(needed, frames)))))
+    return max(1, min(AHEAD, threads, max(2, processors // 2), max(3, processors // 4), free // (4 * max(map(needed, frames)))))
 
 
 def reading_scope(readers):

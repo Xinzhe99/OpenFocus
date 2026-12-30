@@ -439,7 +439,7 @@ def test_a_render_reads_no_more_photos_at_once_than_its_limits_allow(scene, code
     finally:
         _openfocus_execution._current.reset(token)
     assert photos.readers_for(frames, frames[0], 1 << 40, 2) == 2
-    for processors, readers, at_first in ((None, 1, 1), (1, 1, 1), (2, 1, 1), (4, 2, 2), (8, 3, 3), (20, 5, 3), (64, photos.AHEAD, 3)):
+    for processors, readers, at_first in ((None, 2, 2), (1, 2, 2), (2, 2, 2), (4, 2, 2), (8, 3, 3), (20, 5, 3), (64, photos.AHEAD, 3)):
         monkeypatch.setattr(photos.os, 'cpu_count', lambda count=processors: count)
         assert photos.readers_for(frames, frames[0], 1 << 40) == readers
         assert recovery.DetailRecovery(codes, STEP, len(frames)).readers == at_first

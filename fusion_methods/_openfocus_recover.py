@@ -130,7 +130,7 @@ class DetailRecovery:
         # The last cells also stand for the few pixels left over at the edge of the picture.
         self.grid_shape = tuple(-(-side // self.cell) for side in self.shape)
         self._workers = max(1, min(8, (os.cpu_count() or 1) // 2))
-        self.readers = min(3, self._workers)        # photos read at the same time
+        self.readers = min(3, max(2, self._workers))        # photos read at the same time
 
     @classmethod
     def for_stack(cls, codes, step, count, near_last=False):
