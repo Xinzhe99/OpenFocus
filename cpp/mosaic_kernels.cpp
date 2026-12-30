@@ -7,6 +7,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <limits>
+#include <type_traits>
 #include <vector>
 
 namespace openfocus {
@@ -719,6 +720,212 @@ void of_mosaic_undistort_radial_f64_cpp(
         parallel_bands(count, 4096, num_threads, run);
     } else {
         run(0, count);
+    }
+}
+
+namespace {
+
+inline float srgb_to_linear_f(float v) {
+    constexpr float kThreshold = 0.04045f;
+    constexpr float kLinearScale = 12.92f;
+    constexpr float kOffset = 0.055f;
+    constexpr float kScale = 1.055f;
+    constexpr float kGamma = 2.4f;
+    return v <= kThreshold
+        ? v / kLinearScale
+        : std::pow((v + kOffset) / kScale, kGamma);
+}
+
+inline float linear_to_srgb_f(float v) {
+    constexpr float kThreshold = 0.0031308f;
+    constexpr float kLinearScale = 12.92f;
+    constexpr float kScale = 1.055f;
+    constexpr float kOffset = 0.055f;
+    constexpr float kInvGamma = static_cast<float>(1.0 / 2.4);
+    return v <= kThreshold
+        ? v * kLinearScale
+        : kScale * std::pow(v, kInvGamma) - kOffset;
+}
+
+inline double srgb_to_linear_d(double v) {
+    constexpr double kThreshold = 0.04045;
+    constexpr double kLinearScale = 12.92;
+    constexpr double kOffset = 0.055;
+    constexpr double kScale = 1.055;
+    constexpr double kGamma = 2.4;
+    return v <= kThreshold
+        ? v / kLinearScale
+        : std::pow((v + kOffset) / kScale, kGamma);
+}
+
+inline double linear_to_srgb_d(double v) {
+    constexpr double kThreshold = 0.0031308;
+    constexpr double kLinearScale = 12.92;
+    constexpr double kScale = 1.055;
+    constexpr double kOffset = 0.055;
+    constexpr double kInvGamma = 1.0 / 2.4;
+    return v <= kThreshold
+        ? v * kLinearScale
+        : kScale * std::pow(v, kInvGamma) - kOffset;
+}
+
+template <typename T>
+inline T srgb_to_linear_value(T v) {
+    if constexpr (std::is_same_v<T, float>) {
+        return srgb_to_linear_f(v);
+    } else {
+        return srgb_to_linear_d(v);
+    }
+}
+
+template <typename T>
+void srgb_transfer_impl(
+        const T* src,
+        T* dst,
+        int64_t n_pixels,
+        int32_t channels,
+        bool preserve_alpha,
+        bool inverse,
+        int32_t num_threads) {
+    const int32_t color_ch = (preserve_alpha && channels == 4) ? 3 : channels;
+    auto run = [&](int64_t i0, int64_t i1) {
+        for (int64_t i = i0; i < i1; ++i) {
+            const int64_t base = i * static_cast<int64_t>(channels);
+            for (int32_t c = 0; c < color_ch; ++c) {
+                const T v = src[base + c];
+                if constexpr (std::is_same_v<T, float>) {
+                    dst[base + c] = inverse ? linear_to_srgb_f(v) : srgb_to_linear_f(v);
+                } else {
+                    dst[base + c] = inverse ? linear_to_srgb_d(v) : srgb_to_linear_d(v);
+                }
+            }
+            if (preserve_alpha && channels == 4) {
+                dst[base + 3] = src[base + 3];
+            }
+        }
+    };
+    if (n_pixels >= kParallelMinPixels) {
+        parallel_bands(n_pixels, 4096, num_threads, run);
+    } else {
+        run(0, n_pixels);
+    }
+}
+
+template <typename T>
+void apply_photometric_tile_impl(
+        const T* src,
+        T* dst,
+        int64_t n_pixels,
+        int32_t channels,
+        const double* uv_x,
+        const double* uv_y,
+        const double* coeffs_3x6,
+        double k1,
+        double k2,
+        double k3,
+        bool has_vignette,
+        bool linear,
+        int32_t num_threads) {
+    const double log_min = std::log(0.5);
+    const double log_max = std::log(2.0);
+    auto run = [&](int64_t i0, int64_t i1) {
+        for (int64_t i = i0; i < i1; ++i) {
+            const double x = uv_x[i];
+            const double y = uv_y[i];
+            double vig = 0.0;
+            if (has_vignette) {
+                const double r2 = x * x + y * y;
+                vig = std::log(1.0 / (1.0 + r2 * (k1 + r2 * (k2 + r2 * k3))));
+            }
+            double gains[3];
+            for (int32_t ch = 0; ch < 3; ++ch) {
+                const double* cptr = coeffs_3x6 + ch * 6;
+                double lg = cptr[0] + x * cptr[1] + y * cptr[2] +
+                            (x * x) * cptr[3] + (x * y) * cptr[4] +
+                            (y * y) * cptr[5] + vig;
+                lg = std::min(log_max, std::max(log_min, lg));
+                gains[ch] = std::exp(lg);
+            }
+            const int64_t base = i * static_cast<int64_t>(channels);
+            for (int32_t ch = 0; ch < 3; ++ch) {
+                T v = src[base + ch];
+                if (linear) {
+                    v = srgb_to_linear_value<T>(v);
+                }
+                if constexpr (std::is_same_v<T, float>) {
+                    dst[base + ch] =
+                        static_cast<float>(static_cast<double>(v) * gains[ch]);
+                } else {
+                    dst[base + ch] = v * gains[ch];
+                }
+            }
+            if (channels == 4) {
+                dst[base + 3] = src[base + 3];
+            }
+        }
+    };
+    if (n_pixels >= kParallelMinPixels) {
+        parallel_bands(n_pixels, 4096, num_threads, run);
+    } else {
+        run(0, n_pixels);
+    }
+}
+
+}  // namespace
+
+void of_mosaic_srgb_transfer_cpp(
+        const void* src,
+        void* dst,
+        int64_t n_pixels,
+        int32_t channels,
+        bool preserve_alpha,
+        bool inverse,
+        bool is_f64,
+        int32_t num_threads) {
+    if (n_pixels <= 0 || channels <= 0 || src == nullptr || dst == nullptr) {
+        return;
+    }
+    if (is_f64) {
+        srgb_transfer_impl<double>(
+            static_cast<const double*>(src), static_cast<double*>(dst),
+            n_pixels, channels, preserve_alpha, inverse, num_threads);
+    } else {
+        srgb_transfer_impl<float>(
+            static_cast<const float*>(src), static_cast<float*>(dst),
+            n_pixels, channels, preserve_alpha, inverse, num_threads);
+    }
+}
+
+void of_mosaic_apply_photometric_tile_cpp(
+        const void* src,
+        void* dst,
+        int64_t n_pixels,
+        int32_t channels,
+        bool is_f64,
+        const double* uv_x,
+        const double* uv_y,
+        const double* coeffs_3x6,
+        double k1,
+        double k2,
+        double k3,
+        bool has_vignette,
+        bool linear,
+        int32_t num_threads) {
+    if (n_pixels <= 0 || (channels != 3 && channels != 4) ||
+        src == nullptr || dst == nullptr || uv_x == nullptr || uv_y == nullptr ||
+        coeffs_3x6 == nullptr) {
+        return;
+    }
+    if (is_f64) {
+        apply_photometric_tile_impl<double>(
+            static_cast<const double*>(src), static_cast<double*>(dst),
+            n_pixels, channels, uv_x, uv_y, coeffs_3x6,
+            k1, k2, k3, has_vignette, linear, num_threads);
+    } else {
+        apply_photometric_tile_impl<float>(
+            static_cast<const float*>(src), static_cast<float*>(dst),
+            n_pixels, channels, uv_x, uv_y, coeffs_3x6,
+            k1, k2, k3, has_vignette, linear, num_threads);
     }
 }
 

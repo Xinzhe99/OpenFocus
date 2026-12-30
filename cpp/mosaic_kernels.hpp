@@ -170,4 +170,45 @@ void of_mosaic_undistort_radial_f64_cpp(
     int32_t num_threads
 );
 
+/**
+ * sRGB transfer matching core/mosaic_photo.py::_transfer.
+ *
+ * Handles contiguous (n_pixels, channels) or flattened scalars when channels == 1.
+ * With preserve_alpha and four channels, channel 3 is copied unchanged.
+ */
+void of_mosaic_srgb_transfer_cpp(
+    const void* src,
+    void* dst,
+    int64_t n_pixels,
+    int32_t channels,
+    bool preserve_alpha,
+    bool inverse,
+    bool is_f64,
+    int32_t num_threads = 0
+);
+
+/**
+ * Per-pixel photometric gain/vignette correction matching
+ * core/mosaic_photo.py::apply_photometric_tile.
+ *
+ * src/dst are contiguous float32 or float64 (n_pixels, 3 or 4). uv_x/uv_y are
+ * contiguous float64 (n_pixels,), and coeffs_3x6 is contiguous float64 (3, 6).
+ */
+void of_mosaic_apply_photometric_tile_cpp(
+    const void* src,
+    void* dst,
+    int64_t n_pixels,
+    int32_t channels,
+    bool is_f64,
+    const double* uv_x,
+    const double* uv_y,
+    const double* coeffs_3x6,
+    double k1,
+    double k2,
+    double k3,
+    bool has_vignette,
+    bool linear,
+    int32_t num_threads = 0
+);
+
 }  // namespace openfocus

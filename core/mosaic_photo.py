@@ -104,14 +104,40 @@ class PhotoObservation:
                 raise ValueError("weights must be a finite nonnegative N-vector")
             object.__setattr__(self, "weights", _immutable(weights))
 
+def _native_mosaic_kernel(name: str):
+    try:
+        from . import _native
+    except (ImportError, OSError, RuntimeError, AttributeError):
+        try:
+            from core import _native
+        except (ImportError, OSError, RuntimeError, AttributeError):
+            return None
+    try:
+        module = _native.load_native()
+    except (ImportError, OSError, RuntimeError, AttributeError):
+        return None
+    if module is None:
+        return None
+    return getattr(module, name, None)
+
 def _transfer(values, inverse: bool, preserve_alpha: bool) -> np.ndarray:
     source = np.asarray(values)
     if not np.issubdtype(source.dtype, np.number) or np.iscomplexobj(source):
         raise ValueError("Transfer input must be real numeric values")
     result = np.array(source, dtype=np.float64 if source.dtype == np.float64 else np.float32, copy=True)
-    color = result[..., :3] if preserve_alpha and result.ndim and result.shape[-1] == 4 else result
+    preserve_bgra = bool(preserve_alpha and result.ndim and result.shape[-1] == 4)
+    color = result[..., :3] if preserve_bgra else result
     if not np.all(np.isfinite(color)):
         raise ValueError("Transfer colors must be finite")
+    kernel = _native_mosaic_kernel("of_mosaic_srgb_transfer")
+    if kernel is not None:
+        channels = 4 if preserve_bgra else 1
+        contiguous = result if result.flags.c_contiguous else np.ascontiguousarray(result)
+        flat = contiguous.reshape(-1, channels)
+        kernel(flat, flat, channels, preserve_bgra, bool(inverse))
+        if contiguous is not result:
+            result[...] = contiguous
+        return result
     if inverse:
         mask = color <= 0.0031308
         color[mask] *= 12.92
@@ -319,6 +345,24 @@ def apply_photometric_tile(colors, index: int, uv_x, uv_y, model: PhotometricMod
     y = np.broadcast_to(np.asarray(uv_y, dtype=np.float64), source.shape[:-1])
     if not np.all(np.isfinite(x)) or not np.all(np.isfinite(y)) or np.any(np.abs(x) > 1) or np.any(np.abs(y) > 1):
         raise ValueError("Source coordinates must lie in [-1,1]")
+    kernel = _native_mosaic_kernel("of_mosaic_apply_photometric_tile")
+    if kernel is not None and (source.dtype == np.float32 or source.dtype == np.float64):
+        channels = int(source.shape[-1])
+        out_dtype = np.float64 if source.dtype == np.float64 else np.float32
+        result = np.array(source, dtype=out_dtype, copy=True)
+        if not result.flags.c_contiguous:
+            result = np.ascontiguousarray(result)
+        flat = result.reshape(-1, channels)
+        x_flat = np.ascontiguousarray(x, dtype=np.float64).reshape(-1)
+        y_flat = np.ascontiguousarray(y, dtype=np.float64).reshape(-1)
+        coeffs = np.ascontiguousarray(model.coefficients[index], dtype=np.float64)
+        has_vignette = bool(model.spec.vignette_coefficients)
+        if has_vignette:
+            k1, k2, k3 = model.spec.vignette_coefficients[index]
+        else:
+            k1 = k2 = k3 = 0.0
+        kernel(flat, flat, x_flat, y_flat, coeffs, k1, k2, k3, has_vignette, bool(model.spec.linear))
+        return result
     result = srgb_to_linear(source) if model.spec.linear else np.array(source, copy=True)
     log_gain = np.zeros(source.shape[:-1] + (3,), dtype=np.float64)
     c = model.coefficients[index]
