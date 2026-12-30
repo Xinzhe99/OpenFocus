@@ -54,6 +54,7 @@ constexpr uint16_t kTagImageLength = 257;
 constexpr uint16_t kTagBitsPerSample = 258;
 constexpr uint16_t kTagCompression = 259;
 constexpr uint16_t kTagPhotometric = 262;
+constexpr uint16_t kTagFillOrder = 266;
 constexpr uint16_t kTagNewSubfileType = 254;
 constexpr uint16_t kTagSubfileType = 255;
 constexpr uint16_t kTagStripOffsets = 273;
@@ -473,6 +474,7 @@ TiffImageInfo inspect_tiff_ifd_stream(
     info.planar_config = static_cast<uint16_t>(read_single(kTagPlanarConfig, 1u, false));
     info.predictor = static_cast<uint16_t>(read_single(kTagPredictor, 1u, false));
     info.orientation = static_cast<uint16_t>(read_single(kTagOrientation, 1u, false));
+    info.fill_order = static_cast<uint16_t>(read_single(kTagFillOrder, 1u, false));
 
     const uint64_t rps64 = read_single(kTagRowsPerStrip, static_cast<uint64_t>(info.height), false);
     info.rows_per_strip = rps64 == 0u
@@ -694,8 +696,7 @@ bool is_streamable_tiff(const TiffImageInfo& info, std::string* reason) {
     }
     const bool four_ch_rgb = info.photometric == 2u && info.samples_per_pixel == 4u
         && (info.extra_samples.empty()
-            || std::find(info.extra_samples.begin(), info.extra_samples.end(), uint64_t{0})
-                != info.extra_samples.end());
+            || (info.extra_samples.size() == 1u && info.extra_samples[0] == 0u));
     uint64_t stored_channels = 0u;
     if (info.photometric == 2u && info.samples_per_pixel == 3u) {
         stored_channels = 3u;
@@ -723,6 +724,9 @@ bool is_streamable_tiff(const TiffImageInfo& info, std::string* reason) {
     }
     if (info.predictor != 1u) {
         return fail("TIFF horizontal differencing predictor is not supported in direct stream mode");
+    }
+    if (info.fill_order != 1u) {
+        return fail("reversed bit order (FillOrder=" + std::to_string(info.fill_order) + ") is not supported");
     }
     if (info.orientation < 1u || info.orientation > 8u) {
         return fail("unsupported TIFF orientation (" + std::to_string(info.orientation) + "); expected 1..8");

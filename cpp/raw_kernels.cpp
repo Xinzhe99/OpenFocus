@@ -89,6 +89,16 @@ inline bool is_packed_row(const ArrayView& v) {
     return v.stride[2] == 1 && v.stride[1] == 3;
 }
 
+inline uint16_t clamp_u16(float v) {
+    if (!(v > 0.0f)) {
+        return 0;
+    }
+    if (v > kU16Max) {
+        return 65535;
+    }
+    return static_cast<uint16_t>(v);
+}
+
 }
 
 void of_develop_linear_u16_cpp(
@@ -508,6 +518,65 @@ void of_raw_bayer_luma_full_apply(
                             v = 65535;
                         }
                         orow[x * osx] = lut[static_cast<int64_t>(v) * lstride];
+                    }
+                }
+            }
+        }
+    );
+}
+
+void of_raw_undo_linear_balance_u16_cpp(
+    const uint16_t* src,
+    uint16_t* dst,
+    int32_t height,
+    int32_t width,
+    float inv_r,
+    float inv_g,
+    float inv_b,
+    float off_r,
+    float off_g,
+    float off_b,
+    bool swap_rb,
+    int32_t num_threads
+) {
+    if (height < 0 || width < 0) {
+        throw std::invalid_argument("Invalid dimensions for of_raw_undo_linear_balance_u16");
+    }
+    if (height == 0 || width == 0) {
+        return;
+    }
+    if (src == nullptr || dst == nullptr) {
+        throw std::invalid_argument("src and dst must not be null");
+    }
+    const int64_t cols = width;
+    const int64_t band = std::max<int64_t>(
+        1, std::min<int64_t>(64, (262144 + cols - 1) / std::max<int64_t>(1, cols)));
+    openfocus::parallel_bands(
+        height,
+        band,
+        num_threads,
+        [&](int64_t y0, int64_t y1) {
+            for (int64_t y = y0; y < y1; ++y) {
+                const uint16_t* s = src + y * cols * 3;
+                uint16_t* d = dst + y * cols * 3;
+                for (int64_t x = 0; x < cols; ++x, s += 3, d += 3) {
+                    const uint16_t r = s[0];
+                    const uint16_t g = s[1];
+                    const uint16_t b = s[2];
+                    const uint16_t nr = (r == 0) ? 0
+                        : clamp_u16(std::nearbyintf(static_cast<float>(r) * inv_r + off_r));
+                    const uint16_t ng = (g == 0) ? 0
+                        : clamp_u16(std::nearbyintf(static_cast<float>(g) * inv_g + off_g));
+                    const uint16_t nb = (b == 0) ? 0
+                        : clamp_u16(std::nearbyintf(static_cast<float>(b) * inv_b + off_b));
+                    if (swap_rb) {
+                        d[0] = nb;
+                        d[1] = ng;
+                        d[2] = nr;
+                    } else {
+                        d[0] = nr;
+                        d[1] = ng;
+                        d[2] = nb;
                     }
                 }
             }

@@ -970,6 +970,78 @@ def test_inter_stack_temporal_anomaly_detects_drifting_leaf_occlusion():
             assert scores[t] < 18.0, f"expected clean frame {t} < 18, got {scores[t]}"
 
 
+def test_inter_stack_temporal_anomaly_native_matches_python_fallback(monkeypatch):
+    import core._native as native_mod
+    from core import _timeseries_anomaly as anom
+
+    if anom._native_temporal_anomaly() is None:
+        pytest.skip("native extension unavailable")
+
+    rng = np.random.default_rng(31)
+    base = cv2.GaussianBlur(rng.integers(40, 150, (72, 96, 3), dtype=np.uint8), (5, 5), 0)
+
+    def drifted(t: int, n: int) -> np.ndarray:
+        return np.clip(base.astype(np.int16) + int(round((t - n / 2.0) * 1.5)), 0, 255).astype(np.uint8)
+
+    cases: dict[str, list] = {
+        "normal_serial": [drifted(t, 8) for t in range(8)],
+        "normal_parallel": [drifted(t, 18) for t in range(18)],
+    }
+    for total in (2, 3, 4, 5):
+        cases[f"boundary_{total}"] = [drifted(t, total) for t in range(total)]
+
+    invalid: list = []
+    for t in range(14):
+        if t == 0:
+            invalid.append(None)
+        elif t == 5:
+            invalid.append(np.zeros((0, 0, 3), dtype=np.uint8))
+        elif t == 13:
+            invalid.append(None)
+        else:
+            invalid.append(drifted(t, 14))
+    cases["invalid_frames"] = invalid
+
+    occlusion: list = []
+    for t in range(20):
+        frame = drifted(t, 20)
+        if t in (9, 10, 11):
+            cv2.ellipse(frame, (48, 36), (34, 24), 15, 0, 360, (25, 225, 40), -1)
+        occlusion.append(frame)
+    cases["multi_frame_occlusion"] = occlusion
+
+    native_results = {name: anom.score_temporal_thumbnails(thumbs) for name, thumbs in cases.items()}
+
+    monkeypatch.setattr(native_mod, "load_native", lambda: None)
+    for name, thumbs in cases.items():
+        native = native_results[name]
+        fallback = anom.score_temporal_thumbnails(thumbs)
+        assert len(native) == len(fallback) == len(thumbs), name
+        max_diff = 0.0
+        for a, b in zip(native, fallback):
+            if b is None:
+                assert a is None, (name, a)
+                continue
+            assert a is not None, (name, b)
+            max_diff = max(max_diff, abs(float(a) - float(b)))
+        assert max_diff < 0.05, f"{name}: max_diff={max_diff}"
+
+
+def test_temporal_anomaly_kernel_writes_nan_for_invalid_frames():
+    import core._native as native_mod
+
+    mod = native_mod.load_native()
+    if mod is None or not hasattr(mod, "of_timeseries_temporal_anomaly"):
+        pytest.skip("native extension unavailable")
+    rng = np.random.default_rng(47)
+    cube = rng.integers(0, 256, (4, 12, 16, 3), dtype=np.uint8)
+    valid = np.array([1, 0, 1, 1], dtype=np.uint8)
+    out = np.empty(4, dtype=np.float32)
+    assert mod.of_timeseries_temporal_anomaly(cube, valid, out, 2, 8, 0) == 0
+    assert np.isnan(out[1])
+    assert np.all(np.isfinite(out[[0, 2, 3]]))
+
+
 def test_export_comparison_video_save_frames_sibling_dir_chinese_path_and_dual_streams(tmp_path):
     raw_dir, fused_dir = _make_dataset(tmp_path, w=128, h=96)
     report = tc.scan_and_match(str(raw_dir), str(fused_dir))
@@ -1153,3 +1225,35 @@ def test_dialog_dual_quality_filter_timeline_strip_and_manual_override(qapp, tmp
         dlg.close()
         dlg.deleteLater()
         qapp.processEvents()
+
+
+@pytest.mark.parametrize("is_premul_u8", [True, False])
+def test_native_blend_patch_u8_bit_exact_on_strided_roi(is_premul_u8):
+    import core._native as native_mod
+
+    mod = native_mod.load_native()
+    fn = None if mod is None else getattr(mod, "of_timeseries_blend_patch_u8", None)
+    if fn is None:
+        pytest.skip("native extension unavailable")
+
+    rng = np.random.default_rng(17 if is_premul_u8 else 23)
+    full = rng.integers(0, 256, size=(17, 23, 3), dtype=np.uint8)
+    before = full.copy()
+    roi = full[3:14, 5:20]
+    h, w = roi.shape[:2]
+    expected = roi.copy()
+    if is_premul_u8:
+        fg = rng.integers(0, 256, size=(h, w, 3), dtype=np.uint8)
+        inv = rng.integers(0, 256, size=(h, w, 3), dtype=np.uint16)
+        expected[:] = fg + ((expected.astype(np.uint16) * inv + 127) // 255).astype(np.uint8)
+        assert fn(roi, fg, inv, True) == 0
+    else:
+        alpha = rng.integers(0, 256, size=(h, w, 1), dtype=np.uint16)
+        fg = rng.integers(0, 256, size=(h, w, 3), dtype=np.uint16) * alpha
+        inv = 255 - alpha
+        expected[:] = ((fg + expected.astype(np.uint16) * inv + 127) // 255).astype(np.uint8)
+        assert fn(roi, fg, inv, False) == 0
+    assert np.array_equal(roi, expected)
+    outside = np.ones(full.shape[:2], dtype=bool)
+    outside[3:14, 5:20] = False
+    assert np.array_equal(full[outside], before[outside])
