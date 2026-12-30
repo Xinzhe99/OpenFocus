@@ -806,7 +806,7 @@
   "chk_exposure_match_rgb": "Bilanciamento RGB tra fotogrammi",
   "chk_exposure_match_rgb_hint": "Allinea separatamente i canali rosso, verde e blu dei fotogrammi a colori al riferimento per l’esposizione. Si applica quando la corrispondenza dell’esposizione è attiva. Disattivato per impostazione predefinita.",
   "chk_auto_defect_repair": "Correzione automatica dei pixel difettosi",
-  "chk_auto_defect_repair_hint": "Individua i pixel chiari o morti isolati che ricorrono alle stesse coordinate nello stack sorgente e li corregge prima dell’allineamento. Non occorre un’immagine di calibrazione.",
+  "chk_auto_defect_repair_hint": "Individua i pixel chiari o morti isolati che ricorrono alle stesse coordinate nello stack sorgente e li corregge prima dell’allineamento. Con cinque o più immagini trova anche le piccole macchie morbide in cui li trasforma l’elaborazione JPEG della fotocamera. Un piccolo punto reale su una zona liscia può essere scambiato per una di esse. Non occorre un’immagine di calibrazione.",
   "chk_reverse_order": "Inverti l'ordine dello stack (scansione da lontano a vicino)",
   "chk_reverse_order_hint": "Per stack acquisiti da lontano a vicino: inverte i frame così il riferimento base di OpenFocus A/B/C, il prior dell'ultimo frame e le etichette della mappa di profondità si ancorano all'estremità prevista. Altrimenti viene mantenuto l'ordine dei file.",
   "radio_no_fusion": "Solo allineamento (nessuna fusione)",

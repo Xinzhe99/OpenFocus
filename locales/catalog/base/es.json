@@ -1353,7 +1353,7 @@
   "chk_exposure_match_rgb": "Equilibrado RGB entre fotogramas",
   "chk_exposure_match_rgb_hint": "Iguala por separado los canales rojo, verde y azul de los fotogramas en color a la referencia de exposición. Se aplica cuando está activada la igualación de exposición. Desactivado de forma predeterminada.",
   "chk_auto_defect_repair": "Reparación automática de píxeles defectuosos",
-  "chk_auto_defect_repair_hint": "Detecta píxeles calientes o muertos aislados que se repiten en las mismas coordenadas de la pila de origen y los repara antes de la alineación. No requiere una imagen de calibración.",
+  "chk_auto_defect_repair_hint": "Detecta píxeles calientes o muertos aislados que se repiten en las mismas coordenadas de la pila de origen y los repara antes de la alineación. En pilas de cinco o más imágenes también encuentra las pequeñas manchas suaves en que los convierte el procesamiento JPEG de la cámara. Un pequeño punto real en una zona lisa puede confundirse con una de ellas. No requiere una imagen de calibración.",
   "chk_reverse_order": "Invertir orden de la pila (barrido lejos→cerca)",
   "chk_reverse_order_hint": "Para pilas barridas de lejos a cerca: invierte los fotogramas para que la referencia de base, la prioridad del último fotograma y las etiquetas del mapa de profundidad de OpenFocus A/B/C se anclen al extremo correcto. En demás casos se mantiene el orden de archivo .",
   "radio_no_fusion": "Solo alineación (sin fusión)",
