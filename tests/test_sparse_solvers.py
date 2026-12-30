@@ -142,6 +142,20 @@ def test_lsqr_native_matches_fallback(monkeypatch, case):
     np.testing.assert_allclose(native[9], fallback[9], atol=0.0)
 
 
+@pytest.mark.parametrize("native", [True, False])
+@pytest.mark.parametrize("case", ["overdetermined", "underdetermined", "damped"])
+def test_lsqr_reports_the_residuals_of_its_solution(monkeypatch, case, native):
+    if native:
+        _require_native_lsqr()
+    else:
+        monkeypatch.setattr(_native, "misc_kernel", lambda name: None)
+    A, b, damp = _lsqr_case(case)
+    result = lsqr(A, b, damp=damp, atol=1e-12, btol=1e-12)
+    residual, size = np.linalg.norm(b - A @ result[0]), np.linalg.norm(result[0])
+    np.testing.assert_allclose((result[3], result[4], result[8]),
+                               (residual, np.hypot(residual, damp * size), size), rtol=1e-9, atol=1e-9)
+
+
 def test_sparse_lsqr_native_rejects_out_of_bounds_indices():
     kernel = _require_native_lsqr()
     rows = np.array([0, 2], dtype=np.int64)

@@ -1679,7 +1679,7 @@ LsqrResult of_sparse_lsqr_f64_cpp(const int64_t* rows, const int64_t* cols, cons
 
     double rhobar = alfa;
     double phibar = beta;
-    double anorm = 0.0, acond = 0.0, ddnorm = 0.0, xnorm = 0.0, xxnorm = 0.0, z = 0.0;
+    double anorm = 0.0, acond = 0.0, ddnorm = 0.0, xnorm = 0.0, xxnorm = 0.0, z = 0.0, res2 = 0.0;
     double cs2 = -1.0, sn2 = 0.0;
     double rnorm = alfa * beta;
     double arnorm = rnorm;
@@ -1760,7 +1760,7 @@ LsqrResult of_sparse_lsqr_f64_cpp(const int64_t* rows, const int64_t* cols, cons
 
         acond = anorm * std::sqrt(ddnorm);
         const double res1 = phibar * phibar;
-        const double res2 = psi * psi;
+        res2 += psi * psi;  // the part of the residual that damping took out, over all steps
         rnorm = std::sqrt(res1 + res2);
         arnorm = alfa * std::abs(tau);
 
