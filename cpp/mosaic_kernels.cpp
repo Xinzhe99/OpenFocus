@@ -644,4 +644,82 @@ int32_t of_mosaic_seam_cost(
     return 0;
 }
 
+void of_mosaic_undistort_radial_f64_cpp(
+        const double* x,
+        const double* y,
+        int64_t count,
+        double cx,
+        double cy,
+        double shift_x,
+        double shift_y,
+        double radius_scale,
+        double a,
+        double b,
+        double c,
+        double source_limit,
+        double upper,
+        double* out_x,
+        double* out_y,
+        uint8_t* out_valid,
+        int32_t num_threads) {
+    if (count <= 0) {
+        return;
+    }
+    if (x == nullptr || y == nullptr || out_x == nullptr || out_y == nullptr ||
+        out_valid == nullptr) {
+        return;
+    }
+    const double linear = 1.0 - a - b - c;
+    const double nan = std::numeric_limits<double>::quiet_NaN();
+    auto run = [&](int64_t i0, int64_t i1) {
+        for (int64_t i = i0; i < i1; ++i) {
+            const double dx = x[i] - cx - shift_x;
+            const double dy = y[i] - cy - shift_y;
+            const double sr = std::hypot(dx, dy) / radius_scale;
+            if (!(std::isfinite(sr) && (sr < source_limit))) {
+                out_x[i] = nan;
+                out_y[i] = nan;
+                out_valid[i] = 0;
+                continue;
+            }
+            const double target = sr;
+            double lo = 0.0;
+            double hi = upper;
+            for (int iteration = 0; iteration < 64; ++iteration) {
+                const double mid = lo + (hi - lo) * 0.5;
+                const double r_val =
+                    ((a * mid + b) * mid + c) * mid * mid + linear * mid;
+                if (r_val >= target) {
+                    hi = mid;
+                } else {
+                    lo = mid;
+                }
+            }
+            const double radius = (lo + hi) * 0.5;
+            const double scale = (target > 0.0) ? (radius / target) : 1.0;
+            const double r_chk =
+                ((a * radius + b) * radius + c) * radius * radius + linear * radius;
+            const double ux = cx + dx * scale;
+            const double uy = cy + dy * scale;
+            const bool valid =
+                (std::abs(r_chk - target) <= 1e-10 * std::max(1.0, target)) &&
+                std::isfinite(ux) && std::isfinite(uy);
+            if (valid) {
+                out_x[i] = ux;
+                out_y[i] = uy;
+                out_valid[i] = 1;
+            } else {
+                out_x[i] = nan;
+                out_y[i] = nan;
+                out_valid[i] = 0;
+            }
+        }
+    };
+    if (count >= kParallelMinPixels) {
+        parallel_bands(count, 4096, num_threads, run);
+    } else {
+        run(0, count);
+    }
+}
+
 }  // namespace openfocus
