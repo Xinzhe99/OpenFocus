@@ -1432,6 +1432,55 @@ def test_camera_rays_lens_inversion_limits_and_immutability():
     assert not bool(v3) and np.isnan(mx3) and np.isnan(my3)
 
 
+@pytest.mark.parametrize("lens", [
+    LensSpec(-0.012, -0.004, 0.008, 1.5, -2.0),
+    LensSpec(0.03, -0.01, 0.02, -1.5, 2.0),
+])
+def test_native_radial_undistort_matches_python_fallback(monkeypatch, lens):
+    from core import _native, mosaic_projection
+    mod = _native.load_native()
+    if mod is None:
+        pytest.skip('Native mosaic kernels not built')
+    assert hasattr(mod, 'of_mosaic_undistort_radial_f64')
+    assert mosaic_projection._native_undistort_radial() is not None
+    camera = CameraSpec(160, 120, lens=lens)
+    cx, cy = camera.center
+    gx, gy = np.meshgrid(np.linspace(-160, 320, 25), np.linspace(-140, 300, 21))
+    x = np.concatenate((gx.ravel(), [np.nan, np.inf, -np.inf, 1000.0, cx + lens.shift_x]))
+    y = np.concatenate((gy.ravel(), [0.0, 1.0, -1.0, 2.0, cy + lens.shift_y]))
+    native_x, native_y, native_valid = undistort_points(x, y, camera)
+    native_grid_x, native_grid_y, native_grid_valid = undistort_points(gx, gy, camera)
+    assert native_grid_x.shape == native_grid_y.shape == native_grid_valid.shape == gx.shape
+    assert native_grid_valid.dtype == np.bool_
+    empty_x, empty_y, empty_valid = undistort_points([], [], camera)
+    assert empty_x.shape == empty_y.shape == empty_valid.shape == (0,)
+    monkeypatch.setattr(mosaic_projection, '_native_undistort_radial', lambda: None)
+    fallback_x, fallback_y, fallback_valid = undistort_points(x, y, camera)
+    assert native_valid.dtype == np.bool_
+    np.testing.assert_array_equal(native_valid, fallback_valid)
+    np.testing.assert_allclose(native_x, fallback_x, rtol=0, atol=1e-9, equal_nan=True)
+    np.testing.assert_allclose(native_y, fallback_y, rtol=0, atol=1e-9, equal_nan=True)
+    assert native_valid.any() and not native_valid.all()
+    assert np.isnan(native_x[~native_valid]).all() and np.isnan(native_y[~native_valid]).all()
+    assert native_x[-1] == pytest.approx(cx, abs=1e-9)
+    assert native_y[-1] == pytest.approx(cy, abs=1e-9)
+
+
+def test_native_radial_undistort_cancels_between_chunks():
+    from core import _native
+    mod = _native.load_native()
+    if mod is None:
+        pytest.skip('Native mosaic kernels not built')
+    assert hasattr(mod, 'of_mosaic_undistort_radial_f64')
+    camera = CameraSpec(160, 120, lens=LensSpec(-0.012, -0.004, 0.008, 1.5, -2.0))
+    x = np.linspace(-120, 280, 70000)
+    y = np.linspace(140, -100, 70000)
+    polls = []
+    with pytest.raises(InterruptedError):
+        undistort_points(x, y, camera, cancel=lambda: polls.append(None) or len(polls) >= 3)
+    assert len(polls) == 3
+
+
 def test_camera_seeding_preserves_anchor_and_homographies():
     truth = [CameraSpec(640, 480, 23, -8, 11, 68), CameraSpec(800, 600, -17, 12, -6, 75), CameraSpec(600, 400, 35, 9, 4, 62)]
     seeds = [replace(c, yaw=0, pitch=0, roll=0) for c in truth]
