@@ -135,6 +135,9 @@ class _FakeCl:
                 dst[..., 3] = 1.0
             elif dst.ndim == 2 and dst.dtype == np.float32:
                 dst[...] = 1.0
+            elif dst.dtype.kind in "iu":
+                # Pixel counts and boxes: without values, the code would read uninitialized memory.
+                dst[...] = 1
         return _FakeEvent()
 
     def enqueue_fill_buffer(self, _q, _buf, _val, _offset, _size):
