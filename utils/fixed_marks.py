@@ -7,8 +7,10 @@ does not. Alignment would drag it across the result as a row of dots.
 """
 from contextlib import ExitStack, contextmanager
 from functools import partial
+import hashlib
 import sys
 from threading import Lock
+import weakref
 
 import cv2
 import numpy as np
@@ -339,3 +341,32 @@ def is_sensor_repair(processor):
     """True for the per-photo step of the automatic defect repair, which changes values but moves nothing."""
     from utils.sensor_cleanup import _repair_persistent_sites
     return isinstance(processor, partial) and processor.func in (_repair_persistent_sites, _repair_and_fill)
+
+
+_IDENTITIES = weakref.WeakKeyDictionary()      # one repair serves the whole stack, and its mask is large
+
+
+def repair_identity(processor):
+    """A digest of what an automatic defect repair does, or ``None`` for any other step."""
+    if not is_sensor_repair(processor):
+        return None
+    if (known := _IDENTITIES.get(processor)) is None:
+        digest = hashlib.sha256()
+
+        def add(value):
+            value = getattr(value, '_pixels', value)
+            if isinstance(value, partial):
+                digest.update(value.func.__name__.encode())
+                for name, item in sorted(value.keywords.items()):
+                    if name != 'should_cancel':
+                        digest.update(name.encode())
+                        add(item)
+            elif isinstance(value, np.ndarray):
+                digest.update(f'{value.dtype.str}{value.shape}'.encode())
+                digest.update(np.ascontiguousarray(value).data)
+            else:
+                digest.update(repr(value).encode())
+
+        add(processor)
+        known = _IDENTITIES[processor] = digest.hexdigest()
+    return known

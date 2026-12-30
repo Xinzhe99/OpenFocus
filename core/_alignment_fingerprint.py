@@ -118,6 +118,32 @@ def _try_prepare_direct_tiff_gray(frame, roi, compute_digest, cancelled):
     return identity, gray, uniform
 
 
+def _unrepaired(frame):
+    """The photo under an automatic defect repair, which changes a few pixels but moves nothing."""
+    from core.source_frames import ProcessedFrame
+    from utils.fixed_marks import is_sensor_repair
+    return frame.source if type(frame) is ProcessedFrame and is_sensor_repair(frame.processor) else frame
+
+
+def _decode_jpeg_dct(path, scale, orientation, should_cancel, *, digest_out=None):
+    """DCT-scaled grayscale JPEG decode plus the full-path orientation fix; the
+    alignment plan consumes one gray channel, so libjpeg skips chroma decoding."""
+    import cv2
+    import hashlib
+    from core.image_loader import _apply_orientation_value
+    from core.openfocus_alignment import _check_cancel
+    _check_cancel(should_cancel)
+    flag = {2: cv2.IMREAD_REDUCED_GRAYSCALE_2, 4: cv2.IMREAD_REDUCED_GRAYSCALE_4, 8: cv2.IMREAD_REDUCED_GRAYSCALE_8}.get(round(1.0 / scale))
+    if flag is None: return None
+    with open(path, 'rb') as stream:
+        raw = stream.read(os.fstat(stream.fileno()).st_size)
+    if digest_out is not None: digest_out.append(hashlib.sha256(raw).hexdigest())
+    img = cv2.imdecode(np.frombuffer(raw, np.uint8), flag | cv2.IMREAD_IGNORE_ORIENTATION)
+    del raw
+    _check_cancel(should_cancel)
+    return None if img is None else _apply_orientation_value(img, orientation)
+
+
 def _direct_tiff_alignment_den(sources, w: int, h: int) -> int:
     """Largest strided decimation factor for direct-RGB TIFF alignment."""
     from core.source_frames import SourceFrame
@@ -413,7 +439,8 @@ class SourceFingerprint:
             if source is not None:
                 if not self._matches_descriptor(source):
                     raise ValueError('Alignment source identity changed')
-                source.validate_source()
+                from core.source_frames import validate_frame_source
+                validate_frame_source(source)
             self.validate_file()
             return
         if self.digest_kind == 'file' and self.path:
