@@ -46,11 +46,32 @@ def _check(images: Sequence[np.ndarray], allow_grayscale=False, should_cancel=No
         raise ValueError("Empty image dimensions")
 
 
+def _native_depth_kernel(name: str):
+    try:
+        from core._native import load_native
+    except (ImportError, OSError, RuntimeError, AttributeError):
+        return None
+    try:
+        native = load_native()
+    except (ImportError, OSError, RuntimeError, AttributeError):
+        return None
+    if native is None:
+        return None
+    return getattr(native, name, None)
+
+
 def _norm_index(argmax_map: np.ndarray, n: int) -> np.ndarray:
     result = create_frame(argmax_map.shape, np.float32)
     if n <= 1:
         result[...] = 0
         return result
+    if (isinstance(result, np.ndarray) and result.dtype == np.float32
+            and result.flags.c_contiguous and argmax_map.dtype == np.int32):
+        fn = _native_depth_kernel("of_depth_norm_index_f32")
+        if fn is not None:
+            fn(np.ascontiguousarray(argmax_map, dtype=np.int32).view(np.ndarray),
+               int(n), result.view(np.ndarray))
+            return result
     for start in range(0, result.shape[0], 128):
         rows = slice(start, min(result.shape[0], start + 128))
         result[rows] = (argmax_map[rows].astype(np.float32) / (n - 1)).clip(0.0, 1.0)
@@ -238,9 +259,18 @@ def _measure_dtcwt(images, progress, should_cancel, nlevels=4, thread_count=None
         del gray
         acc = create_frame((h, w), np.float32)
         acc[...] = 0
-        lvl = np.empty((h, w), np.float32)
+        lvl = None
+        upsample_fn = _native_depth_kernel("of_dtcwt_highpass_energy_upsample_add_f32")
         for level_yh in coeffs.highpasses:
             _tick(None, idx, n, should_cancel)
+            if (upsample_fn is not None and level_yh.dtype == np.complex64
+                    and isinstance(acc, np.ndarray) and acc.dtype == np.float32
+                    and acc.flags.c_contiguous):
+                hp_view = np.ascontiguousarray(level_yh).view(np.float32).reshape(*level_yh.shape, 2)
+                upsample_fn(hp_view, acc.view(np.ndarray))
+                continue
+            if lvl is None:
+                lvl = np.empty((h, w), np.float32)
             magnitude = np.abs(level_yh)
             np.square(magnitude, out=magnitude)
             mag2 = magnitude.sum(axis=2).astype(np.float32, copy=False)

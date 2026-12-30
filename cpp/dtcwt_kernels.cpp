@@ -14,12 +14,16 @@
 #include "dtcwt_kernels.hpp"
 
 #include "openfocus_ab.hpp"
+#include "thread_pool.hpp"
 
+#include <algorithm>
 #include <cmath>
 #include <complex>
 #include <cstdint>
 #include <stdexcept>
 #include <string>
+#include <thread>
+#include <vector>
 
 namespace openfocus::dtcwt {
 namespace {
@@ -1229,6 +1233,123 @@ void levelk_select_sparse_rows(const ArrayView& lolo, const ArrayView& lo_full, 
             }
         }
     }
+}
+
+void highpass_energy_upsample_add_f32(const float* hp_re_im, int32_t lh, int32_t lw,
+                                      int32_t orientations, float* acc, int32_t dst_h,
+                                      int32_t dst_w, int32_t num_threads) {
+    if (lh <= 0 || lw <= 0 || dst_h <= 0 || dst_w <= 0) {
+        return;
+    }
+    const int32_t ori = orientations > 0 ? orientations : 0;
+    int threads = 1;
+    if (static_cast<int64_t>(dst_h) * dst_w >= 65536) {
+        threads = num_threads > 0 ? num_threads : static_cast<int>(std::thread::hardware_concurrency());
+        threads = std::max(1, threads);
+    }
+    const int64_t n_src = static_cast<int64_t>(lh) * lw;
+    std::vector<float> mag2(static_cast<size_t>(n_src), 0.0f);
+    openfocus::parallel_bands(n_src, 4096, (n_src >= 65536) ? threads : 1, [&](int64_t p0, int64_t p1) {
+        for (int64_t p = p0; p < p1; ++p) {
+            const float* base = hp_re_im + p * static_cast<int64_t>(ori) * 2;
+            float sum = 0.0f;
+            for (int32_t k = 0; k < ori; ++k) {
+                const float re = base[2 * k];
+                const float im = base[2 * k + 1];
+                sum += re * re + im * im;
+            }
+            mag2[static_cast<size_t>(p)] = sum;
+        }
+    });
+    const double scale_x = static_cast<double>(lw) / static_cast<double>(dst_w);
+    const double scale_y = static_cast<double>(lh) / static_cast<double>(dst_h);
+    const double max_x = static_cast<double>(lw - 1);
+    const double max_y = static_cast<double>(lh - 1);
+    std::vector<int32_t> lx(static_cast<size_t>(dst_w));
+    std::vector<int32_t> rx(static_cast<size_t>(dst_w));
+    std::vector<float> fx(static_cast<size_t>(dst_w));
+    for (int32_t x = 0; x < dst_w; ++x) {
+        double sx = (static_cast<double>(x) + 0.5) * scale_x - 0.5;
+        if (sx < 0.0) {
+            sx = 0.0;
+        }
+        if (sx > max_x) {
+            sx = max_x;
+        }
+        int32_t x0 = static_cast<int32_t>(std::floor(sx));
+        if (x0 > lw - 1) {
+            x0 = lw - 1;
+        }
+        int32_t x1 = x0 + 1;
+        if (x1 > lw - 1) {
+            x1 = lw - 1;
+        }
+        lx[static_cast<size_t>(x)] = x0;
+        rx[static_cast<size_t>(x)] = x1;
+        fx[static_cast<size_t>(x)] = static_cast<float>(sx - x0);
+    }
+    openfocus::parallel_bands(static_cast<int64_t>(dst_h), 16, threads, [&](int64_t y0, int64_t y1) {
+        for (int64_t y = y0; y < y1; ++y) {
+            double sy = (static_cast<double>(y) + 0.5) * scale_y - 0.5;
+            if (sy < 0.0) {
+                sy = 0.0;
+            }
+            if (sy > max_y) {
+                sy = max_y;
+            }
+            int32_t yy0 = static_cast<int32_t>(std::floor(sy));
+            if (yy0 > lh - 1) {
+                yy0 = lh - 1;
+            }
+            int32_t yy1 = yy0 + 1;
+            if (yy1 > lh - 1) {
+                yy1 = lh - 1;
+            }
+            const float fy = static_cast<float>(sy - yy0);
+            const float* row0 = mag2.data() + static_cast<int64_t>(yy0) * lw;
+            const float* row1 = mag2.data() + static_cast<int64_t>(yy1) * lw;
+            float* dst = acc + y * dst_w;
+            for (int32_t x = 0; x < dst_w; ++x) {
+                const int32_t x0 = lx[static_cast<size_t>(x)];
+                const int32_t x1 = rx[static_cast<size_t>(x)];
+                const float tx = fx[static_cast<size_t>(x)];
+                const float top = row0[x0] * (1.0f - tx) + row0[x1] * tx;
+                const float bot = row1[x0] * (1.0f - tx) + row1[x1] * tx;
+                dst[x] += top * (1.0f - fy) + bot * fy;
+            }
+        }
+    });
+}
+
+void depth_norm_index_f32(const int32_t* argmax_map, int64_t count, int32_t n_frames, float* out,
+                          int32_t num_threads) {
+    if (count <= 0) {
+        return;
+    }
+    if (n_frames <= 1) {
+        for (int64_t i = 0; i < count; ++i) {
+            out[i] = 0.0f;
+        }
+        return;
+    }
+    const float denom = static_cast<float>(n_frames - 1);
+    int threads = 1;
+    if (count >= 65536) {
+        threads = num_threads > 0 ? num_threads : static_cast<int>(std::thread::hardware_concurrency());
+        threads = std::max(1, threads);
+    }
+    openfocus::parallel_bands(count, 16384, threads, [&](int64_t i0, int64_t i1) {
+        for (int64_t i = i0; i < i1; ++i) {
+            float v = static_cast<float>(argmax_map[i]) / denom;
+            if (v < 0.0f) {
+                v = 0.0f;
+            }
+            if (v > 1.0f) {
+                v = 1.0f;
+            }
+            out[i] = v;
+        }
+    });
 }
 
 }  // namespace openfocus::dtcwt
