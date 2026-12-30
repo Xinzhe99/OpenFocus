@@ -227,8 +227,8 @@ def trans_batch_progress(done: int, total: int, name: str) -> str:
 
 
 def _count_task_states(tasks, total: int) -> dict:
-    """Success/partial/failed/cancelled/not-started counts for one batch."""
-    counts = {"success": 0, "partial": 0, "failed": 0, "cancelled": 0, "not_started": 0}
+    """Success/partial/failed/cancelled/skipped-motion/not-started counts for one batch."""
+    counts = {"success": 0, "partial": 0, "failed": 0, "cancelled": 0, "skipped_motion": 0, "not_started": 0}
     for task in tasks:
         status = task.get("status", "failed")
         if status in counts:

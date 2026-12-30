@@ -86,4 +86,13 @@ void sensor_fill_marks(const void* src, void* dst, int64_t height, int64_t width
                        const int64_t* sites, int64_t site_count,
                        const uint8_t* bad_mask, int radius, int num_threads);
 
+// Judge fixed marks from centred uint8 patches and return the good marks and
+// the pixels each covers. Mirrors utils.fixed_marks._judge exactly.
+void fixed_marks_judge_u8(
+    const uint8_t* patches, int32_t count, int32_t num_marks, int32_t num_pixels,
+    int32_t channels, const float* level_mat, const uint8_t* ring_mask,
+    const uint8_t* near_mask, int32_t need, float clear_t, float steady_t,
+    float alike_t, float alone_t, float far_alone_t, int32_t widest_t,
+    uint8_t* out_good, uint8_t* out_cover, int32_t num_threads = 0);
+
 }

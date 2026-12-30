@@ -1868,3 +1868,32 @@ def test_watch_folder_dialog_drops_workspace_exposure_reference_index(qapp, tmp_
         dialog.close()
         dialog.engine.shutdown()
         parent.deleteLater()
+
+
+def test_watch_stream_eligible_disables_fast_path_for_exposure_match_rgb(monkeypatch):
+    from core import stream_align_fuse, watch_folder
+
+    seen: list[stream_align_fuse.StreamingEligibility] = []
+    orig = stream_align_fuse.check_streaming_eligibility
+
+    def spy(*args, **kwargs):
+        res = orig(*args, **kwargs)
+        seen.append(res)
+        return res
+
+    monkeypatch.setattr(stream_align_fuse, "check_streaming_eligibility", spy)
+    frames = [np.full((64, 64, 3), 100, dtype=np.uint8) for _ in range(3)]
+    base_cfg = watch_folder.WatchFolderConfig(
+        watch_dir="/tmp/in", output_dir="/tmp/out",
+        alignment_method="openfocus", fusion_method="openfocus_a",
+        exposure_match=True, exposure_match_rgb=False,
+    )
+    rgb_cfg = watch_folder.WatchFolderConfig(
+        watch_dir="/tmp/in", output_dir="/tmp/out",
+        alignment_method="openfocus", fusion_method="openfocus_a",
+        exposure_match=True, exposure_match_rgb=True,
+    )
+    watch_folder._watch_stream_eligible(base_cfg, frames, ("openfocus",))
+    assert seen[-1].reason != "exposure_match_rgb"
+    assert watch_folder._watch_stream_eligible(rgb_cfg, frames, ("openfocus",)) is False
+    assert seen[-1].reason == "exposure_match_rgb"

@@ -217,21 +217,28 @@ def _exposure_workspace_bytes(frame):
     return max(strip, _exposure_table_entries(frame.shape, dtype) * 16) if _uses_exposure_table(frame.shape, dtype) else strip
 
 
-def match_exposure_frames(frames, should_cancel=None, *, reference_index=0, match_rgb=False):
+def match_exposure_frames(frames, should_cancel=None, *, reference_index=0, match_rgb=False, target=None, store_source=True):
     from core import source_frames as _sf
     from core.frame_resolution_cache import within_retention_limit
     from core.frame_storage import frame_region
     from utils.image_utils import _exposure_mean
     reference = frames[reference_index]
-    with frame_region(_sf.resolve_frame(reference, should_cancel=should_cancel)) as pixels:
-        target = _exposure_mean(pixels, should_cancel, normalize_uint16=True, match_rgb=match_rgb)
-    store_sources = within_retention_limit(frames)
+    if target is None:
+        with frame_region(_sf.resolve_frame(reference, should_cancel=should_cancel)) as pixels:
+            target = _exposure_mean(pixels, should_cancel, normalize_uint16=True, match_rgb=match_rgb)
+    store_sources = store_source and within_retention_limit(frames)
     return [
         _sf.process_frame(frame, _ExposureGain(1.0 if frame is reference else None, target, should_cancel),
                           store_source=store_sources, should_cancel=should_cancel,
                           scratch_bytes=frame.nbytes + _exposure_workspace_bytes(frame))
         for frame in frames
     ]
+
+
+def reported_gains(frames):
+    """The factors that ``match_exposure_frames`` wrappers measured while they were rendered, if all of them did."""
+    gains = tuple(getattr(getattr(frame, 'processor', None), 'gain', None) for frame in frames or ())
+    return gains if gains and None not in gains else None
 
 
 def match_align_only_exposure(frames, should_cancel=None, *, exposure_match=True,

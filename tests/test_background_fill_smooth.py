@@ -210,3 +210,99 @@ def test_small_background_at_the_border_is_not_a_hole():
     filled = smooth._fill_small_holes(mask, 400)
     assert filled[30:36, 30:36].all()
     assert not filled[:16, :16].any() and not filled[40:44, 60:].any()
+
+
+@pytest.mark.parametrize("empty_near, empty_far", [(100, 0), (0, 100), (100, 60)])
+@pytest.mark.parametrize("in_front", [False, True])
+def test_a_border_left_empty_in_one_photo_does_not_decide_what_lies_in_front(empty_near, empty_far, in_front):
+    rng = np.random.default_rng(3)
+    size, edge = (1000, 1100), 260
+    wide = lambda sigma: (lambda n: n / n.std())(cv2.GaussianBlur(rng.standard_normal(size).astype(np.float32), (0, 0), sigma))
+    grain = lambda: 0.002 * wide(0.7)
+    subject = np.zeros(size, bool)
+    subject[:, edge:edge + 200] = True
+    scene = 0.4 + 0.03 * wide(25) + (0.1 * wide(18) if in_front else 0)
+    near, far = scene + grain(), (cv2.GaussianBlur(scene, (0, 0), 40) if in_front else scene) + grain()
+    near[:, :empty_near] = 0
+    far[:, :empty_far] = 0
+    valid = np.zeros(size, bool)
+    valid[:, max(empty_near, empty_far) + 32:] = True
+    strip = smooth.near_areas(subject, near, far, 32.0, valid)[:, :edge]
+    assert strip.mean() == (1 if in_front else 0)
+
+
+@pytest.mark.parametrize("near_level, far_level", [(0.2, 0.6), (0.6, 0.2), (0.2, 0.2)])
+def test_black_backgrounds_are_not_scaled_by_their_rounded_level(near_level, far_level):
+    """In 8 bits the median of a black background is 0 in one photo and 1 in the next."""
+    rng = np.random.default_rng(4)
+    subject = np.zeros((1000, 1100), bool)
+    subject[:, 450:600] = True
+    glow = cv2.GaussianBlur(rng.standard_normal(subject.shape).astype(np.float32), (0, 0), 12)
+    glow = 10 * np.maximum(glow / glow.std() - 1.2, 0)      # faint, and the same in both photos
+    photo = lambda level: np.clip(np.rint(glow + level + 0.6 * rng.standard_normal(subject.shape)), 0, 255).astype(np.float32) / 255
+    G = np.stack([photo(near_level), photo(far_level)])
+    assert smooth.brightness_levels(G, 1) == pytest.approx([1, 1], abs=0.1)
+    assert not bf.near_foreground(subject, G, 0, 1).any()
+
+
+def _scene(share=0.0):
+    """A photo with a dark subject on the left ``share`` of it, and one of it out of focus."""
+    rng = np.random.default_rng(5)
+    scene = np.full((640, 900), 0.6, np.float32) + 0.2 * cv2.GaussianBlur(rng.standard_normal((640, 900)).astype(np.float32), (0, 0), 8)
+    scene[:, :int(share * 900)] -= 0.45
+    return scene, cv2.GaussianBlur(scene, (0, 0), 30)
+
+
+@pytest.mark.parametrize("share, empty", [(0, 0), (0.5, 0), (0.52, 0), (0, 200), (0.4, 200)])
+def test_levels_do_not_change_with_focus_or_empty_borders(share, empty):
+    sharp, blurred = _scene(share)
+    sharp[:, 900 - empty:] = 0
+    for brighter in (1, 1.5):
+        assert smooth.brightness_levels(np.stack([sharp * brighter, blurred]), 1)[0] == pytest.approx(brighter, rel=0.03)
+
+
+def test_dark_levels_count_in_16_bits_only():
+    linear = np.full((640, 900), 0.017, np.float32)
+    G = np.stack([linear * 1.6, linear])
+    assert smooth.brightness_levels(G, 1, smooth.DARK)[0] == pytest.approx(1.6)
+    assert smooth.brightness_levels(G, 1)[0] == 1
+    assert bf._dark_level([np.zeros(1, np.uint16)] * 2) == smooth.DARK
+    assert bf._dark_level([np.zeros(1, np.uint16), np.zeros(1, np.uint8)]) == smooth.DARK_8_BIT
+
+
+def test_an_empty_border_does_not_make_background_subject():
+    """The border moves the median of its photo from the bright side of the picture to the dark one."""
+    x = np.arange(1000)
+    row = np.where(x < 520, 160, 50) + 4 * np.sin(2 * np.pi * x / 18)
+    frames = [np.repeat(np.rint(row)[None, :, None], 700, axis=0).repeat(3, axis=2).astype(np.uint8) for _ in range(4)]
+    frames[0][:, :24] = 0
+    result = bf.replace_background(frames, frames[1], aligned=True, near_end=0, use_gpu=False)
+    assert result.subject_fraction < 0.2
+
+
+@pytest.mark.parametrize("brighter", [1.0, 1.7])
+def test_a_photo_that_is_only_brighter_shows_no_subject(brighter):
+    rng = np.random.default_rng(5)
+    scene = 0.3 + cv2.GaussianBlur(rng.standard_normal((H, W)).astype(np.float32), (0, 0), 8) * 0.3
+    G = np.stack([(scene + rng.normal(0, 0.002, (H, W))) * (brighter if k == 3 else 1) for k in range(N)]).astype(np.float32)
+    start = np.zeros((H, W), bool)
+    start[STEM] = True
+    idx = np.full((H, W), 3, np.uint8)
+    levels = smooth.brightness_levels(G, FAR)
+    assert np.array_equal(smooth.smooth_subject(start, G, idx, FAR, 6.0, 20, levels=levels), start)
+
+
+@pytest.mark.parametrize("other_color, grows", [((0.25, 0.5, 0.2), True), ((0.62, 0.6, 0.55), False)])
+def test_a_featureless_part_is_followed_as_far_as_its_color_goes(other_color, grows):
+    """The upper half of a stem shows some detail and is found; the lower half shows none."""
+    stem = np.zeros((H, W), bool)
+    stem[:, 130:290] = True
+    color = np.empty((H, W, 3), np.float32)
+    color[:], color[stem] = other_color, (0.6, 0.6, 0.6)
+    upper = stem.copy()
+    upper[160:] = False
+    found = smooth._continue_by_color(upper, upper, color, 6.0)
+    lower = stem.copy()
+    lower[:190] = False
+    assert found[upper].all() and found[~stem].mean() < 0.02
+    assert (found[lower].mean() > 0.5) == grows

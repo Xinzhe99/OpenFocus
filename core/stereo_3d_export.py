@@ -283,6 +283,35 @@ class PreparedHeightfield:
             return self._shaded
         l_key = _light_vector(lighting.key_azimuth, lighting.key_elevation)
         l_fill = _light_vector((lighting.key_azimuth + 150.0) % 360.0, max(15.0, lighting.key_elevation * 0.55))
+        from core._native import load_native
+        shade_native = getattr(load_native(), "of_heightfield_shade_colors", None)
+        if shade_native is not None:
+            spec_gain_native = np.float32(float(lighting.specular) * (1.8 if mode == "shaded_clay" else 0.65)
+                                          * lighting.key_intensity * 255.0)
+            half_vec_native = l_key + np.array([0.0, 0.0, 1.0], dtype=np.float32)
+            if (half_norm := float(np.linalg.norm(half_vec_native))) > 1e-6:
+                half_vec_native /= half_norm
+            shaded_out = np.empty(albedo.shape, dtype=np.uint8)
+            try:
+                shade_rc = shade_native(
+                    np.ascontiguousarray(albedo, dtype=np.uint8),
+                    np.ascontiguousarray(nx, dtype=np.float32),
+                    np.ascontiguousarray(ny, dtype=np.float32),
+                    np.ascontiguousarray(nz, dtype=np.float32),
+                    int(albedo.shape[0]),
+                    float(l_key[0]), float(l_key[1]), float(l_key[2]),
+                    float(l_fill[0]), float(l_fill[1]), float(l_fill[2]),
+                    float(lighting.ambient), float(lighting.key_intensity),
+                    float(lighting.fill_intensity),
+                    float(spec_gain_native) if float(spec_gain_native) > 1e-4 else 0.0,
+                    float(half_vec_native[0]), float(half_vec_native[1]), float(half_vec_native[2]),
+                    float(lighting.shininess), shaded_out, 0,
+                )
+            except Exception:
+                shade_rc = -1
+            if shade_rc == 0:
+                self._shaded_key, self._shaded = key, shaded_out
+                return shaded_out
         ndotl_key = np.clip(nx * l_key[0] + ny * l_key[1] + nz * l_key[2], np.float32(0.0), np.float32(1.0))
         ndotl_fill = np.clip(nx * l_fill[0] + ny * l_fill[1] + nz * l_fill[2], np.float32(0.0), np.float32(1.0))
         diffuse = (np.float32(lighting.ambient) + np.float32(lighting.key_intensity) * ndotl_key
@@ -363,6 +392,15 @@ def _fill_zbuf_holes(
     if not holes.any():
         return
     max_passes = min(3 if fast_fill else 6, max(1, int(math.ceil(max(2.0, 6.0 / max(0.2, ratio)) * 0.5))))
+    from core._native import load_native
+    native = getattr(load_native(), "of_zbuf_fill_holes", None)
+    if native is not None:
+        try:
+            ok = native(zbuf_roi, inside_surface, int(max_passes)) >= 0
+        except Exception:
+            ok = False
+        if ok:
+            return
     nb_h, nb_v = np.empty_like(zbuf_roi), np.empty_like(zbuf_roi)
     for _ in range(max_passes):
         np.copyto(nb_h, zbuf_roi)
@@ -424,15 +462,42 @@ def render_heightfield(
     px, py, depth = px_all[inside_idx], py_all[inside_idx], v[inside_idx, 2]
     x0, x1, y0, y1 = int(px.min()), int(px.max()) + 1, int(py.min()), int(py.max()) + 1
     rw, rh, dmin, dmax = x1 - x0, y1 - y0, float(depth.min()), float(depth.max())
-    q = (np.rint((depth - np.float32(dmin)) * np.float32(65534.0 / (dmax - dmin))).astype(np.uint64) + np.uint64(1)
-         if dmax > dmin else np.ones(depth.size, dtype=np.uint64))
     zbuf_flat = np.zeros(rh * rw, dtype=np.uint64)
-    np.maximum.at(zbuf_flat, (py - y0) * rw + (px - x0), (q << np.uint64(32)) | inside_idx.astype(np.uint64))
+    from core._native import load_native
+    native = getattr(load_native(), "of_heightfield_scatter_zbuf", None)
+    scattered = False
+    if native is not None:
+        try:
+            scattered = native(
+                px_all, py_all, np.ascontiguousarray(v[:, 2], dtype=np.float32),
+                np.ascontiguousarray(inside, dtype=np.uint8),
+                x0, y0, rw, rh, dmin, dmax, zbuf_flat,
+            ) >= 0
+        except Exception:
+            scattered = False
+    if not scattered:
+        q = (np.rint((depth - np.float32(dmin)) * np.float32(65534.0 / (dmax - dmin))).astype(np.uint64) + np.uint64(1)
+             if dmax > dmin else np.ones(depth.size, dtype=np.uint64))
+        zbuf_flat.fill(0)
+        np.maximum.at(zbuf_flat, (py - y0) * rw + (px - x0), (q << np.uint64(32)) | inside_idx.astype(np.uint64))
     zbuf_roi = zbuf_flat.reshape(rh, rw)
     if geom.all_valid:
         _fill_zbuf_holes(zbuf_roi, px_grid, py_grid, x0, y0, geom.ratio, fast_fill=fast_fill)
-    hit = zbuf_roi > 0
-    canvas[y0:y1, x0:x1][hit] = shaded_all[(zbuf_roi[hit] & np.uint64(0xFFFFFFFF)).astype(np.intp)]
+    resolve_native = getattr(load_native(), "of_heightfield_resolve_canvas", None)
+    resolved = False
+    if resolve_native is not None:
+        try:
+            resolved = resolve_native(
+                np.ascontiguousarray(zbuf_roi, dtype=np.uint64),
+                np.ascontiguousarray(shaded_all, dtype=np.uint8),
+                int(shaded_all.shape[0]),
+                canvas, int(canvas.shape[1]), int(x0), int(y0), int(rw), int(rh),
+            ) == 0
+        except Exception:
+            resolved = False
+    if not resolved:
+        hit = zbuf_roi > 0
+        canvas[y0:y1, x0:x1][hit] = shaded_all[(zbuf_roi[hit] & np.uint64(0xFFFFFFFF)).astype(np.intp)]
     if mode == "textured_wireframe":
         luma = 0.299 * background_rgb[0] + 0.587 * background_rgb[1] + 0.114 * background_rgb[2]
         wf_color = wireframe_rgb if wireframe_rgb is not None else ((24, 34, 48) if luma > 160 else (232, 240, 255))

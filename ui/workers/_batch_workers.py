@@ -50,6 +50,9 @@ class BatchWorker(_BaseWorker):
         settings = processing_settings or {}
         self.processing_settings = deepcopy({k: v for k, v in settings.items() if k != 'frozen_stacks'})
         self._frame_range = BatchFrameRange.from_dict(self.processing_settings.get('frame_range'))
+        from core.stack_motion import BatchMotionFilter
+        self._motion_filter = BatchMotionFilter.from_dict(self.processing_settings.get('motion_filter'))
+        self._motion_scores = dict(self.processing_settings.get('motion_scores') or {})
         self._frozen_stacks = [list(s) for s in (settings['frozen_stacks'] or ())] if 'frozen_stacks' in settings else None
         self._excluded_frame_paths = PathIdentitySet((
             self.processing_settings.get('flat_field_path', ''),
@@ -237,6 +240,28 @@ class BatchWorker(_BaseWorker):
                                 raise listing_errors[source_path]
                             if group is not None and (source_path, name) in missing_groups:
                                 raise missing_groups[source_path, name]
+                            if self._motion_filter.enabled:
+                                from core.stack_motion import score_batch_source, score_ome_group, source_cache_key
+                                m_key = f"ome:{source_path}:{name}" if group is not None else source_cache_key(data)
+                                if m_key not in self._motion_filter.keep_keys:
+                                    m_score = self._motion_scores.get(m_key)
+                                    if m_score is None:
+                                        if group is not None:
+                                            if source_path != ome_reader_path:
+                                                ome_readers.close()
+                                                ome_reader_path = None
+                                                ome_reader = ome_readers.enter_context(TiffFile(source_path))
+                                                ome_reader_path = source_path
+                                            m_score = score_ome_group(ome_reader, group, frame_range=self._frame_range, should_cancel=lambda: self.is_cancelled)
+                                        else:
+                                            m_score = score_batch_source(data, exclude_paths=self._excluded_frame_paths, frame_range=self._frame_range, should_cancel=lambda: self.is_cancelled)
+                                        self._raise_if_cancelled()
+                                    if m_score is not None:
+                                        task['motion_score'] = round(float(m_score), 1)
+                                    if self._motion_filter.should_skip(m_key, m_score):
+                                        task['status'] = 'skipped_motion'
+                                        folder_op.cancel()
+                                        continue
                             with heavy_job(lambda: self.is_cancelled), scratch_directory(separate=True):
                                 if split:
                                     sliced = self._apply_frame_range(self._focus_ordered(data, lambda item: item[0]))

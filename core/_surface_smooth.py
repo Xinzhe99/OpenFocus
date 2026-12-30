@@ -97,6 +97,50 @@ def _normalized_gaussian(values: np.ndarray, weights: np.ndarray, sigma: float) 
     return np.divide(num, den, out=np.full_like(values, np.nan), where=den > np.float32(1e-6))
 
 
+def _resolve_native_despike_kernel():
+    """Locate the optional native 5x5 despike kernel, or return None."""
+    import sys
+
+    try:
+        import core._native as native
+    except Exception:
+        native = None
+    if native is not None:
+        fn = getattr(native, "of_surface_despike_5x5_f32", None)
+        if callable(fn):
+            return fn
+        for attr in ("native", "NATIVE", "module", "_module", "get_native", "load_native"):
+            holder = getattr(native, attr, None)
+            if callable(holder) and attr.startswith(("get_", "load_")):
+                try:
+                    holder = holder()
+                except Exception:
+                    continue
+            fn = getattr(holder, "of_surface_despike_5x5_f32", None)
+            if callable(fn):
+                return fn
+    for module in list(sys.modules.values()):
+        namespace = getattr(module, "__dict__", None)
+        if namespace:
+            fn = namespace.get("of_surface_despike_5x5_f32")
+            if callable(fn):
+                return fn
+    return None
+
+
+_NATIVE_DESPIKE_KERNEL = _resolve_native_despike_kernel()
+
+
+def _despike_pass1_native(surface: np.ndarray, floor_scale, ceil_scale):
+    """Run native Pass 1 when available; return None to use the OpenCV fallback."""
+    fn = _NATIVE_DESPIKE_KERNEL
+    if fn is None or surface.dtype != np.float32 or not surface.flags.c_contiguous:
+        return None
+    result = np.empty_like(surface)
+    rc = fn(surface, result, float(floor_scale), float(ceil_scale), 0)
+    return result if rc == 0 else None
+
+
 def _despike_surface(z: np.ndarray, z_range: float) -> np.ndarray:
     """Remove isolated needle spikes and small outlier clusters while preserving step edges."""
     h, w = z.shape
@@ -107,14 +151,18 @@ def _despike_surface(z: np.ndarray, z_range: float) -> np.ndarray:
     # Pass 1: 5x5 median + true local MAD (median of |z - med5|) catches 1-2px needle
     # spikes even in dense noise regions while keeping clean step edges exact.
     if min(h, w) >= 5:
-        med5 = cv2.medianBlur(out, 5)
-        residual = np.abs(out - med5)
-        local_mad = cv2.medianBlur(residual, 5)
-        thresh = np.clip(np.float32(2.5 * 1.4826) * local_mad, floor_scale, ceil_scale)
-        spikes = residual > thresh
-        if spikes.any():
-            out[spikes] = med5[spikes]
-        del med5, residual, local_mad, thresh, spikes
+        native = _despike_pass1_native(out, floor_scale, ceil_scale)
+        if native is not None:
+            out = native
+        else:
+            med5 = cv2.medianBlur(out, 5)
+            residual = np.abs(out - med5)
+            local_mad = cv2.medianBlur(residual, 5)
+            thresh = np.clip(np.float32(2.5 * 1.4826) * local_mad, floor_scale, ceil_scale)
+            spikes = residual > thresh
+            if spikes.any():
+                out[spikes] = med5[spikes]
+            del med5, residual, local_mad, thresh, spikes
 
     # Pass 2: 2x nearest-downsampled 5x5 median (effective 10x10) catches 3-4px dark-gap /
     # border clusters without blurring clean step edges (INTER_NEAREST keeps steps sharp).

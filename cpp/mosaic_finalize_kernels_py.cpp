@@ -64,6 +64,25 @@ int32_t normalize_py(Array layer, ConstArray den, int num_threads) {
     nb::gil_scoped_release release;
     return of_mosaic_pyramid_normalize_level(static_cast<float*>(layer.data()), static_cast<const float*>(den.data()), dim32(h), dim32(w), num_threads > 0 ? num_threads : 0);
 }
+int32_t exposure_weight_py(ConstArray image_bgr, ConstArray cov, Array out_w,
+                           Array acc_total, double contrast_weight,
+                           double saturation_weight, double exposure_weight,
+                           double exposure_sigma, double exposure_target,
+                           int num_threads) {
+    if (image_bgr.ndim() != 3 || image_bgr.dtype() != nb::dtype<float>() ||
+        !contiguous(image_bgr) || image_bgr.shape(2) != 3)
+        throw std::invalid_argument("image_bgr must be contiguous float32 (H,W,3)");
+    const int64_t h = image_bgr.shape(0), w = image_bgr.shape(1);
+    require2(cov, h, w, nb::dtype<float>(), "cov shape/dtype");
+    require2(out_w, h, w, nb::dtype<double>(), "out_w shape/dtype");
+    require2(acc_total, h, w, nb::dtype<double>(), "acc_total shape/dtype");
+    nb::gil_scoped_release release;
+    return of_mosaic_hdr_exposure_weight(
+        static_cast<const float*>(image_bgr.data()), static_cast<const float*>(cov.data()),
+        static_cast<double*>(out_w.data()), static_cast<double*>(acc_total.data()),
+        dim32(h), dim32(w), contrast_weight, saturation_weight, exposure_weight,
+        exposure_sigma, exposure_target, num_threads > 0 ? num_threads : 0);
+}
 int32_t hist_py(ConstArray lab, Array out) {
     if (lab.ndim() != 3 || lab.dtype() != nb::dtype<float>() || !contiguous(lab) || lab.shape(2) != 3)
         throw std::invalid_argument("lab must be contiguous float32 (H,W,3)");
@@ -76,6 +95,7 @@ int32_t hist_py(ConstArray lab, Array out) {
 void register_mosaic_finalize_kernels(nb::module_& m) {
     m.def("of_mosaic_blend_finalize", &finalize_py, nb::arg("result"), nb::arg("total_or_best"), nb::arg("fallback"), nb::arg("fallback_weight"), nb::arg("contributors"), nb::arg("reference"), nb::arg("consistent"), nb::arg("coverage"), nb::arg("mode"), nb::arg("num_threads") = 0);
     m.def("of_mosaic_pyramid_normalize_level", &normalize_py, nb::arg("layer"), nb::arg("den"), nb::arg("num_threads") = 0);
+    m.def("of_mosaic_hdr_exposure_weight", &exposure_weight_py, nb::arg("image_bgr"), nb::arg("cov"), nb::arg("out_w"), nb::arg("acc_total"), nb::arg("contrast_weight"), nb::arg("saturation_weight"), nb::arg("exposure_weight"), nb::arg("exposure_sigma"), nb::arg("exposure_target"), nb::arg("num_threads") = 0);
     m.def("of_adaptive_lab_hist_3x16", &hist_py, nb::arg("lab"), nb::arg("out_hist48"));
 }
 }

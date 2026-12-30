@@ -353,7 +353,7 @@ class RetouchDialog(
         self._source_ready = True
         self._source_published = (index, request, self.doc.active_frame.frame_id, valid)
         self._update_canvases()
-        self._set_source_header(index, loading=False)
+        self._set_source_header(index, loading=self._gain_worker is not None)
         self._update_controls()
         self._update_status()
         self._update_sharp_source()
@@ -380,6 +380,7 @@ class RetouchDialog(
         self._update_canvases()
         if self._source_worker is not None:
             self._source_worker.requestInterruption()
+        self._stop_measuring()
         self._drop_sharp_source()
         self._source_request += 1
         self._update_controls()
@@ -428,8 +429,8 @@ class RetouchDialog(
         cached = self._display_proxy_cache.get(index)
         if cached is not None:
             self._display_proxy_cache.move_to_end(index)
-            self._publish_source(index, request, *cached)
             self._measure_photo_gain(index)
+            self._publish_source(index, request, *cached)
             return
 
         metadata = getattr(self.record.context, 'linear_dng_metadata', None)
@@ -535,13 +536,16 @@ class RetouchDialog(
             self.doc.source_previews[worker.index] = thumbnail_bgr(worker.display, _STRIP_EDGE)
             self._filmstrip_delegate.invalidate(worker.index)
             self.frame_list.viewport().update()
-        self._publish_source(worker.index, worker.request, worker.display, display_valid, worker.masked_display)
         self._measure_photo_gain(worker.index)
+        self._publish_source(worker.index, worker.request, worker.display, display_valid, worker.masked_display)
 
-    def _measure_photo_gain(self, index) -> None:
+    def _stop_measuring(self) -> None:
         if self._gain_worker is not None:
             self._gain_worker.requestInterruption()
             self._gain_worker = None
+
+    def _measure_photo_gain(self, index) -> None:
+        self._stop_measuring()
         if self.doc.photo_gains.known(index):
             return
         worker = self._gain_worker = _PhotoGainWorker(self.doc.photo_gains, index)
@@ -553,6 +557,12 @@ class RetouchDialog(
             dialog = dialog_ref()
             if dialog is not None and dialog._gain_worker is worker:
                 dialog._gain_worker = None
+                if dialog._has_current_source():
+                    dialog._set_source_header(index)
+                    dialog._update_canvases()
+                    dialog._update_status()
+                if worker.error is not None and not dialog._closing:
+                    dialog._set_notice(trans.t('retouch_source_failed').format(error=str(worker.error)))
             worker.photo_gains = None
             worker.deleteLater()
 
@@ -733,7 +743,7 @@ class RetouchDialog(
         self.lbl_frame_status.setText(trans.t("retouch_frame").format(
             i=self.doc.frame_index + 1, n=self.doc.frame_count, name=os.path.basename(frame.name)))
         tool = trans.t(f"retouch_tool_{self.doc.tool}")
-        if self.doc.tool == 'source' and self._source_loading:
+        if self.doc.tool == 'source' and (self._source_loading or self._gain_worker is not None):
             tool = self.lbl_source_header.text()
         elif self.doc.tool == "clone" and self.doc.clone_origin is None:
             tool = trans.t("retouch_clone_origin_unset")
@@ -942,7 +952,7 @@ class RetouchDialog(
         box.setMinimumWidth(620)
         apply_btn = box.addButton(trans.t("retouch_apply_close"), QMessageBox.ButtonRole.AcceptRole)
         discard_btn = box.addButton(trans.t("btn_discard_changes"), QMessageBox.ButtonRole.DestructiveRole)
-        continue_btn = box.addButton(trans.t("btn_continue"), QMessageBox.ButtonRole.RejectRole)
+        continue_btn = box.addButton(trans.t("btn_keep_editing"), QMessageBox.ButtonRole.RejectRole)
         for button in (apply_btn, discard_btn, continue_btn):
             button.setMinimumWidth(120)
         self._confirm_box, self._confirm_apply_button = box, apply_btn

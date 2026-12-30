@@ -32,10 +32,19 @@ def linear_metadata(photo):
     return _stack_metadata.get() if own is None else own
 
 
-def _as_seen(gain):
-    """How bright the 16-bit linear values look after ``gain``, float32 in 8-bit levels."""
+def _as_seen(gain, most=255):
+    """How bright the 16-bit linear values look after ``gain``, float32 in levels up to ``most``."""
     light = np.minimum(np.arange(65536) / 65535 * gain, 1)
-    return (255 * np.where(light <= .0031308, 12.92 * light, 1.055 * light ** (1 / 2.4) - .055)).astype(np.float32)
+    return (most * np.where(light <= .0031308, 12.92 * light, 1.055 * light ** (1 / 2.4) - .055)).astype(np.float32)
+
+
+def gray_look():
+    """How bright the linear values of a gray plane look, in 16-bit codes.
+
+    There is no white balance: a gray plane mixes the colors, and a gain for all of them
+    would push bright colored places past white, where their detail would be lost.
+    """
+    return _as_seen(1, 65535)
 
 
 class LinearTones:

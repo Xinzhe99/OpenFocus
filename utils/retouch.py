@@ -26,10 +26,10 @@ from core.render_context import RenderContext, SourceFrame
 from core.source_frames import ProcessedFrame, SourceFrame as LazySourceFrame, resolve_frame
 from utils.image_utils import _as_bgr
 from utils._retouch_detail import DEFAULT_STRENGTH, STRENGTH_RANGE, DetailSource, PhotoAreas
-from utils._retouch_exposure import PhotoGains, stroke_gain
+from utils._retouch_exposure import PhotoGains, stroke_gains
 from utils._retouch_hidden import HiddenDetail, HiddenSource
 from utils._retouch_sources import _LazyRegionSource as _LazyRegionSource
-from utils._retouch_canvas import NATIVE_FALLBACK, try_native_adjust_tones, try_native_brush_mask, try_native_color_similarity_mask, try_native_direct_dab, try_native_masked_blend
+from utils._retouch_canvas import NATIVE_FALLBACK, _native_retouch_kernel, try_native_adjust_tones, try_native_brush_mask, try_native_color_similarity_mask, try_native_direct_dab, try_native_masked_blend
 
 _FROM_SOURCES = object()
 
@@ -411,7 +411,7 @@ def apply_dab(
     offset: Tuple[int, int] = (0, 0), exposure: Optional[float] = None,
     color_tolerance: int = 0, tolerance_ref: Optional[Tuple[float, ...]] = None,
     brightness_gain: float | Tuple[float, ...] = 1.0, source_from_history: bool = False,
-    pattern_spec: Optional[dict] = None,
+    pattern_spec: Optional[dict] = None, photo_gain: float | Tuple[float, ...] = 1.0,
 ) -> Optional[Tuple[int, int, int, int]]:
     """Blend one brush dab from `source` into `target` in place; return dirty rect or None."""
     if exposure == 0:
@@ -427,7 +427,7 @@ def apply_dab(
         if (rect := _intersect_shifted_rect(tx0, ty0, tx1, ty1, ox, oy, sw, sh)) is None:
             return None
         tx0, ty0, tx1, ty1, nsx0, nsy0, nsx1, nsy1 = rect
-        if (coverage is None and color_tolerance <= 0 and exposure is None and brightness_gain == 1.0 and not source_from_history
+        if (coverage is None and color_tolerance <= 0 and exposure is None and photo_gain == brightness_gain == 1.0 and not source_from_history
                 and (native := try_native_direct_dab(target, source, rect, x0, y0, d, hardness, opacity, source_valid, history)) is not NATIVE_FALLBACK):
             return native
 
@@ -490,11 +490,11 @@ def apply_dab(
         src = _to_dtype(_as_bgr(tile[ry[:, None], rx[None, :]]), target.dtype)
     elif exposure is None:
         raw_src = _stroke_original_patch(source, history, nsx0, nsy0, nsx1, nsy1) if source_from_history else source[nsy0:nsy1, nsx0:nsx1]
-        if brightness_gain == 1.0 and try_native_masked_blend(target, raw_src, tx0, ty0, tx1, ty1, blend):
+        if photo_gain == brightness_gain == 1.0 and try_native_masked_blend(target, raw_src, tx0, ty0, tx1, ty1, blend):
             return tx0, ty0, tx1, ty1
         src = _to_dtype(_as_bgr(raw_src), target.dtype)
-        if brightness_gain != 1.0:
-            src *= np.asarray(brightness_gain, np.float32)
+        for gain in (gain for gain in (photo_gain, brightness_gain) if gain != 1.0):    # the merge clips its own step
+            src *= np.asarray(gain, np.float32)
             np.clip(src, _F32_ZERO, dmax, out=src)
     else:
         src = _stroke_original_patch(target, history, tx0, ty0, tx1, ty1).astype(np.float32)
@@ -1302,18 +1302,14 @@ class RetouchDocument:
             if sx0 >= sx1 or sy0 >= sy1:
                 continue
             sub_w, sub_h = sx1 - sx0, sy1 - sy0
-            src_small = _prep_small(pixels, sub_w, sub_h)
-            diff = cv2.GaussianBlur(np.mean(np.abs(src_small - base_small[sy0:sy1, sx0:sx1]), axis=2), (5, 5), 0)
-            sharp = cv2.GaussianBlur(np.abs(cv2.Laplacian(cv2.cvtColor(src_small, cv2.COLOR_BGR2GRAY), cv2.CV_32F, ksize=3)), (5, 5), 0)
-            score = diff - np.float32(1e-4) * sharp
-            valid_local = np.ones((sub_h, sub_w), dtype=bool)
-            if frame.aligned and (mask := self.mask_for(i)) is not None:
-                valid_local = cv2.resize(mask.astype(np.uint8), (sub_w, sub_h), interpolation=cv2.INTER_NEAREST) > 0
-            region_best = best_score[sy0:sy1, sx0:sx1]
-            take = valid_local & (score < region_best)
-            region_best[take] = score[take]
-            best_idx[sy0:sy1, sx0:sx1][take] = i
-            any_valid[sy0:sy1, sx0:sx1] |= valid_local
+            mask_u8 = (cv2.resize(mask.astype(np.uint8), (sub_w, sub_h), interpolation=cv2.INTER_NEAREST)
+                       if frame.aligned and (mask := self.mask_for(i)) is not None else None)
+            from utils._retouch_canvas import update_source_index_frame
+            update_source_index_frame(
+                _prep_small(pixels, sub_w, sub_h), base_small[sy0:sy1, sx0:sx1], mask_u8,
+                best_score[sy0:sy1, sx0:sx1], best_idx[sy0:sy1, sx0:sx1], any_valid[sy0:sy1, sx0:sx1],
+                i, _native_retouch_kernel("of_retouch_source_index_update"),
+            )
 
         valid_mask = None if np.all(any_valid) else any_valid
         self._source_index_map, self._source_index_map_origin = best_idx, (0, 0)
@@ -1445,7 +1441,7 @@ class RetouchDocument:
             return 1.0
         tx0, ty0, tx1, ty1, nsx0, nsy0, nsx1, nsy1 = rect
         tgt = self.working[ty0:ty1, tx0:tx1].astype(np.float32)
-        src = _to_dtype(_as_bgr(source[nsy0:nsy1, nsx0:nsx1]), self.working.dtype) * np.asarray(photo_gain, np.float32)
+        src = np.minimum(_to_dtype(_as_bgr(source[nsy0:nsy1, nsx0:nsx1]), self.working.dtype) * np.asarray(photo_gain, np.float32), np.float32(_dtype_max(self.working.dtype)))
         if tgt.ndim == 2 and src.ndim == 3:
             src = cv2.cvtColor(src, cv2.COLOR_BGR2GRAY)
         if tgt.ndim == 3 and tgt.shape[2] >= 3:
@@ -1466,7 +1462,7 @@ class RetouchDocument:
         return 1.0 if (src_med <= floor or tgt_med <= floor) else round(float(np.clip(tgt_med / src_med, 0.5, 2.0)), 4)
 
     def _build_stroke_cache(self, locked: dict) -> dict:
-        color_tolerance, tolerance_ref, brightness_gain = 0, None, stroke_gain(locked)
+        color_tolerance, tolerance_ref, (photo_gain, brightness_gain) = 0, None, stroke_gains(locked)
         source_from_history, pattern_spec = False, None
         if locked["tool"] == "source":
             frame = self.frames[locked["frame"]]
@@ -1501,7 +1497,7 @@ class RetouchDocument:
             source, offset, valid = self.base, (0, 0), None
         return {
             "source": source, "valid": valid, "offset": offset, "color_tolerance": color_tolerance,
-            "tolerance_ref": tolerance_ref, "brightness_gain": brightness_gain,
+            "tolerance_ref": tolerance_ref, "brightness_gain": brightness_gain, "photo_gain": photo_gain,
             "source_from_history": source_from_history, "pattern_spec": pattern_spec,
             "exposure": locked["exposure"] if locked["tool"] == "exposure" else None,
         }
@@ -1544,7 +1540,7 @@ class RetouchDocument:
             if self.source_offset_x != 0 or self.source_offset_y != 0:
                 stroke["source_offset"] = [int(self.source_offset_x), int(self.source_offset_y)]
             stroke.update(self.photo_gains.stroke_entry(self.frame_index))
-            if self.brush_auto_brightness:
+            if self.brush_auto_brightness and "auto_brightness_gain" not in stroke:     # a replay has it already
                 stroke["auto_brightness_gain"] = self._estimate_auto_brightness_gain(
                     self.frame_index, x, y, (self.active_frame.offset_x + self.source_offset_x, self.active_frame.offset_y + self.source_offset_y), self.diameter, stroke.get("photo_gain", 1.0))
         elif self.tool == "detail":
@@ -1677,7 +1673,7 @@ class RetouchDocument:
             hardness=locked["hardness"], opacity=locked["opacity"], coverage=self._coverage,
             history=self.history, source_valid=cache["valid"], offset=cache["offset"],
             exposure=cache["exposure"], color_tolerance=cache["color_tolerance"],
-            tolerance_ref=cache["tolerance_ref"], brightness_gain=cache["brightness_gain"],
+            tolerance_ref=cache["tolerance_ref"], brightness_gain=cache["brightness_gain"], photo_gain=cache["photo_gain"],
             source_from_history=cache["source_from_history"], pattern_spec=cache["pattern_spec"],
         )
 

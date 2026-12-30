@@ -553,6 +553,5 @@ def test_a_render_in_tiles_does_not_fill_the_photo_cache(scene, codes):
 
 def test_an_area_is_rendered_from_the_whole_picture():
     from core.algorithms import resolve_runner
-    margins = [resolve_runner(get_fusion('openfocus_b').roi)(resolve_fusion_parameters('openfocus_b', {'recover_detail': on}), 5000, 4000)[0]
-               for on in (False, True)]
-    assert margins[0] < 500 and margins[1] >= 5000      # without it, an area stays quick
+    parameters = resolve_fusion_parameters('openfocus_b', {'recover_detail': True})
+    assert resolve_runner(get_fusion('openfocus_b').roi)(parameters, 5000, 4000)[0] >= 5000

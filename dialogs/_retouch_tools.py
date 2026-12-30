@@ -317,6 +317,12 @@ class _RetouchToolsMixin:
     def begin_stroke(self, x: float, y: float) -> bool:
         if self._painting_blocked() or (self.doc.tool == 'source' and not self._has_current_source()):
             return False
+        if self.doc.tool == 'source' and not self.doc.photo_gains.known(self.doc.frame_index):
+            # The window would wait for the measurement, so the stroke has to. A failed one starts again here.
+            if self._gain_worker is None:
+                self._measure_photo_gain(self.doc.frame_index)
+                self._update_status()
+            return False
         return self._wait_for_detail(x, y) if self.doc.tool == "detail" else self._start_stroke(x, y)
 
     def _start_stroke(self, x: float, y: float) -> bool:
@@ -326,7 +332,7 @@ class _RetouchToolsMixin:
             return False
         try:
             started = self.doc.begin_stroke(x, y)
-        except (MemoryError, OSError) as exc:
+        except (MemoryError, OSError, RuntimeError, ValueError) as exc:     # a photo that cannot be read
             self._stroke_failed(exc)
             return False
         if not started:

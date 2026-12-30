@@ -819,4 +819,66 @@ int32_t of_background_composite(
     }
 }
 
+int32_t of_background_halo_blend(
+    const float* bg,
+    const float* est,
+    const float* grain,
+    const float* dist,
+    const float* width_map,
+    float width_scalar,
+    const float* lim3,
+    float* out,
+    int32_t height,
+    int32_t width,
+    int32_t num_threads
+) {
+    if (height < 0 || width < 0) {
+        return -1;
+    }
+    if (height == 0 || width == 0) {
+        return 0;
+    }
+    if (bg == nullptr || est == nullptr || grain == nullptr || dist == nullptr
+        || lim3 == nullptr || out == nullptr) {
+        return -1;
+    }
+
+    const int64_t row_px = static_cast<int64_t>(width);
+    const int64_t row_f = row_px * 3;
+    const float lim0 = lim3[0];
+    const float lim1 = lim3[1];
+    const float lim2 = lim3[2];
+
+    auto run_rows = [&](int64_t y0, int64_t y1) {
+        for (int64_t y = y0; y < y1; ++y) {
+            const float* brow = bg + y * row_f;
+            const float* erow = est + y * row_f;
+            const float* grow = grain + y * row_f;
+            const float* drow = dist + y * row_px;
+            const float* wrow = width_map == nullptr ? nullptr : width_map + y * row_px;
+            float* orow = out + y * row_f;
+            for (int64_t x = 0; x < row_px; ++x) {
+                const float w = wrow != nullptr ? wrow[x] : width_scalar;
+                const float t = clamp_f32((drow[x] - 0.6f * w) / (0.4f * w), 0.0f, 1.0f);
+                const float keep = t * t * (3.0f - 2.0f * t);
+                const float one_minus = 1.0f - keep;
+                const int64_t i3 = x * 3;
+                const float g0 = clamp_f32(grow[i3 + 0], -lim0, lim0);
+                const float g1 = clamp_f32(grow[i3 + 1], -lim1, lim1);
+                const float g2 = clamp_f32(grow[i3 + 2], -lim2, lim2);
+                orow[i3 + 0] = brow[i3 + 0] * keep + (erow[i3 + 0] + g0) * one_minus;
+                orow[i3 + 1] = brow[i3 + 1] * keep + (erow[i3 + 1] + g1) * one_minus;
+                orow[i3 + 2] = brow[i3 + 2] * keep + (erow[i3 + 2] + g2) * one_minus;
+            }
+        }
+    };
+
+    if (static_cast<int64_t>(height) * row_px >= kParallelPixelThreshold) {
+        parallel_bands(height, kParallelBandRows, num_threads, run_rows);
+    } else {
+        run_rows(0, height);
+    }
+    return 0;
+}
+
 }  // namespace openfocus

@@ -427,7 +427,7 @@ def _validate_and_apply_operation(doc, op, limit, points_count, *, replay=None, 
             if detail_strength is not None:
                 replay.set_detail_strength(detail_strength)
                 replay.detail_step = detail_step
-            replay.photo_gains.replayed = photo_gain
+            replay.photo_gains.replayed = {name: op[name] for name in ('photo_gain', 'auto_brightness_gain') if name in op}
             replay.set_source_offset(*source_offset) if source_offset is not None else replay.reset_source_offset()
             if clone_info is not None:
                 replay.set_clone_mode(clone_info[0])

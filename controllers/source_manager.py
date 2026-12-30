@@ -1576,7 +1576,7 @@ class SourceManager(QObject):
                     ),
                 }
         else:
-            window.base_images = options.base_images
+            window.base_images, window._stack_edited = options.base_images, False
             window.current_scale_factor = window.base_scale_factor = options.scale_factor
             window.raw_images, window.image_filenames, window.image_source_paths = options.working_images, options.filenames, paths
             window.image_source_exifs, window.image_icc_profiles = exifs, profiles

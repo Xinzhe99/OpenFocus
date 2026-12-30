@@ -188,7 +188,7 @@
     "opt_auto_defect_repair": [
       "Automatic defect repair",
       "Finds isolated hot and dead pixels that recur at the same coordinates across the input stack and repairs them before alignment.",
-      "• No calibration image is required."
+      "• In stacks of five or more frames it also finds the small soft marks that a camera's JPEG processing makes of them.|A small real spot that keeps its place on a smooth area can be taken for such a mark, so inspect the result.|No calibration image is required."
     ],
     "opt_base_correct": [
       "Base Brightness Correction",
@@ -675,7 +675,7 @@
     "opt_auto_defect_repair": [
       "自动坏点修复",
       "查找源图像栈中反复出现在相同坐标的孤立亮点或暗点，并在配准前修复。",
-      "• 无需校准图像。"
+      "• 图像栈不少于五帧时，还会查找相机 JPEG 处理把坏点扩散成的柔和小斑点。|平滑区域上位置不变的真实小点也可能被当成这类斑点，请查看结果确认。|无需校准图像。"
     ],
     "opt_base_correct": [
       "基底亮度校正",
