@@ -59,7 +59,8 @@ def test_result_does_not_depend_on_threads_or_the_native_module(stack, monkeypat
     np.testing.assert_array_equal(_codes(stack, _background=True, thread_count=1), expected)
     from core import _native
     monkeypatch.setattr(_native, 'load_native', lambda: None)
-    np.testing.assert_array_equal(_codes(stack, _background=True), expected)
+    # Streaming C++17 float32 Gaussian blur vs OpenCV IPP can round by at most 1/65535 code.
+    np.testing.assert_allclose(_codes(stack, _background=True), expected, rtol=0, atol=1)
 
 
 @pytest.mark.parametrize('half', [True, False])
@@ -402,3 +403,89 @@ def test_close_dips_fills_small_dips_to_their_rim_only():
     expected = np.full_like(depth, 9.)
     expected[20:38, 20:58] = 5.
     assert np.abs(closed - expected).max() <= 1
+
+
+def _background_native_or_skip():
+    import pytest
+    try:
+        import core._native as native_module
+        native = native_module.load_native()
+    except Exception:
+        pytest.skip('native extension unavailable')
+    if (native is None
+            or not hasattr(native, 'of_b_bg_measure_plane')
+            or not hasattr(native, 'of_b_bg_apply_codes_u16')):
+        pytest.skip('background native kernels unavailable')
+    return native_module, native
+
+
+def test_background_native_measure_matches_fallback(monkeypatch):
+    native_module, native = _background_native_or_skip()
+    rng = np.random.default_rng(17)
+    for mode in ('uint16', 'float32', 'look'):
+        native_pick = background.BackgroundPick.for_stack(20, (972, 1296))
+        fallback_pick = background.BackgroundPick.for_stack(20, (972, 1296))
+        native_pick.begin()
+        fallback_pick.begin()
+        if mode == 'look':
+            lut = rng.uniform(0, 65535, 65536).astype(np.float32)
+            native_pick.look = lut
+            fallback_pick.look = lut
+            plane = rng.integers(0, 65536, native_pick.plane_shape, dtype=np.uint32).astype(np.uint16)
+        elif mode == 'uint16':
+            plane = rng.integers(0, 65536, native_pick.plane_shape, dtype=np.uint32).astype(np.uint16)
+        else:
+            plane = rng.uniform(-500, 66000, native_pick.plane_shape).astype(np.float32)
+        monkeypatch.setattr(native_module, 'load_native', lambda: native)
+        native_pick.measure(0, plane)
+        monkeypatch.setattr(native_module, 'load_native', lambda: None)
+        fallback_pick.measure(0, plane)
+        np.testing.assert_allclose(native_pick._fine[0], fallback_pick._fine[0], rtol=1e-3, atol=0.5)
+        np.testing.assert_allclose(native_pick._medium[0], fallback_pick._medium[0], rtol=1e-3, atol=0.5)
+        delta = np.abs(native_pick._gray[0].astype(np.int32) - fallback_pick._gray[0].astype(np.int32))
+        assert delta.max() <= 1
+
+
+def test_background_native_apply_matches_fallback(monkeypatch):
+    native_module, native = _background_native_or_skip()
+    rng = np.random.default_rng(23)
+    count = 20
+    step = 1.0
+    native_pick = background.BackgroundPick.for_stack(count, (972, 1296))
+    fallback_pick = background.BackgroundPick.for_stack(count, (972, 1296))
+    native_pick.begin()
+    fallback_pick.begin()
+    weight = rng.uniform(0, 1, native_pick.grid_shape).astype(np.float32)
+    target = rng.uniform(0, count - 1, native_pick.grid_shape).astype(np.float32)
+    for pick in (native_pick, fallback_pick):
+        pick.decide = lambda current, cancel=None: (weight, target)
+    codes = rng.integers(0, count, native_pick.plane_shape, dtype=np.uint32).astype(np.uint16)
+    monkeypatch.setattr(native_module, 'load_native', lambda: native)
+    native_out = native_pick.apply(codes.copy(), step, lambda: None)
+    monkeypatch.setattr(native_module, 'load_native', lambda: None)
+    fallback_out = fallback_pick.apply(codes.copy(), step, lambda: None)
+    assert native_out.dtype == np.uint16
+    delta = np.abs(native_out.astype(np.int32) - fallback_out.astype(np.int32))
+    assert delta.max() <= 1
+
+
+def test_background_native_close_dips_and_median_match_fallback(monkeypatch):
+    native_module, native = _background_native_or_skip()
+    rng = np.random.default_rng(31)
+    depth = rng.uniform(0.0, 29.0, (120, 160)).astype(np.float32)
+    depth[20:26, 20:26] = 1.2
+    depth[50:70, 50:90] = 3.7
+    monkeypatch.setattr(native_module, 'load_native', lambda: native)
+    nat_dips = background._close_dips(depth, 30, 80)
+    monkeypatch.setattr(native_module, 'load_native', lambda: None)
+    py_dips = background._close_dips(depth, 30, 80)
+    np.testing.assert_array_equal(nat_dips, py_dips)
+
+    pick = background.BackgroundPick.for_stack(25, (240, 320))
+    pick.begin()
+    pick._fine[...] = rng.uniform(0.0, 500.0, (25, *pick.grid_shape)).astype(np.float16)
+    monkeypatch.setattr(native_module, 'load_native', lambda: native)
+    nat_med = pick._median(pick._fine, 2, 23, lambda: None)
+    monkeypatch.setattr(native_module, 'load_native', lambda: None)
+    py_med = pick._median(pick._fine, 2, 23, lambda: None)
+    np.testing.assert_array_equal(nat_med, py_med)
