@@ -241,6 +241,41 @@ def test_sampled_photos_are_decoded_once_where_memory_allows(budget, reads, monk
     assert [counts[id(photo)] for photo in photos] == [reads] * len(photos)
 
 
+@pytest.mark.parametrize('kind', ['uint8', 'uint16', 'gray'])
+def test_many_candidates_are_judged_in_parts_where_memory_is_short(kind, monkeypatch):
+    """Rich detail gives very many candidates; the photos are read more often instead of failing."""
+    from core import resource_policy
+    photos = [p.astype(np.uint16) * 257 if kind == 'uint16' else p[..., 1].copy() if kind == 'gray' else p for p in _stack()]
+    expected, asked, judged, judge = find_fixed_marks(photos), [], [], fixed_marks._judge
+    assert all(_covers(expected, spot) for spot in SPOTS)
+    monkeypatch.setattr(fixed_marks, '_BATCH', 2)
+    monkeypatch.setattr(fixed_marks, '_FEW', 2)
+    monkeypatch.setattr(fixed_marks, '_PART', 5)
+    monkeypatch.setattr(fixed_marks, '_judge', lambda patches, need: judged.append(patches.shape[1]) or judge(patches, need))
+    monkeypatch.setattr(resource_policy, 'frame_ram_budget', lambda _snapshot: 0)
+    monkeypatch.setattr(resource_policy, 'require_memory', lambda size, *_a, **_k: asked.append(size))
+    assert np.array_equal(find_fixed_marks(photos), expected)
+    channels = 1 if kind == 'gray' else 3
+    assert judged[:3] == [2, 2, 1] and len(asked) > 2
+    assert max(asked[1:]) == 9 * 17 ** 2 * (5 * channels + 2 * (27 + 4 * channels))
+
+
+def test_judging_stays_within_the_memory_it_asks_for():
+    import tracemalloc
+    for channels in (1, 3):
+        patches = np.random.default_rng(1).integers(0, 255, (9, 256, 17 ** 2, channels)).astype(np.uint8)
+        tracemalloc.start()
+        fixed_marks._judge(patches, 7)
+        peak = tracemalloc.get_traced_memory()[1]
+        tracemalloc.stop()
+        assert peak < 1.1 * 256 * 9 * 17 ** 2 * (27 + 4 * channels)
+
+
+def test_help_shows_the_warning_as_a_tip_of_its_own(qapp):
+    from ui.context_help import _topic_title_and_diagram
+    assert len(_topic_title_and_diagram('opt_auto_defect_repair', None)[3]) == 3
+
+
 def test_a_spot_in_photos_that_show_nothing_else_is_left_alone():
     """Nothing there tells a mark on the sensor from a small light spot in a scene that keeps still."""
     across = np.float32([.12, .45, 1, .45, .12])
@@ -302,3 +337,135 @@ def test_native_fill_marks_matches_numpy_fallback(monkeypatch):
         fallback_out = source.copy()
         fixed_marks.fill_marks(source, fallback_out, sites, bad)
         np.testing.assert_array_equal(native_out, fallback_out)
+
+
+def _shifted_files(tmp_path, kind, count=4, height=1920, width=2560):
+    """Photos of a scene that moves, large enough to be aligned from a reduced copy."""
+    from core.source_frames import scan_source
+    noise = np.random.default_rng(8).normal(size=(height + 96, width + 96)).astype(np.float32)
+    scene = sum(blurred / blurred.std() for blurred in (cv2.GaussianBlur(noise, (0, 0), s) for s in (2, 6, 20)))
+    scene = np.repeat(np.clip(110 + 25 * scene, 0, 255).astype(np.uint8)[..., None], 3, axis=2)
+    frames = []
+    for index in range(count):
+        top, left = 20 + 5 * index, 20 + 7 * index
+        photo = scene[top:top + height, left:left + width]
+        path = tmp_path / f'{index}.{kind}'
+        if kind == 'jpg':
+            assert cv2.imwrite(str(path), photo, [cv2.IMWRITE_JPEG_QUALITY, 92])
+        else:
+            import tifffile
+            tifffile.imwrite(path, photo, photometric='rgb')
+        frames.extend(scan_source(str(path)))
+    return frames
+
+
+def _repair_all(frames, marks=(5000,)):
+    from core.source_frames import process_frame
+    marks, bad = np.array(marks), np.zeros(frames[0].shape[:2], np.uint8)
+    bad.ravel()[marks] = 1
+    repair = partial(fixed_marks._repair_and_fill, repair=None, marks=marks, bad=bad, should_cancel=None)
+    return [process_frame(frame, repair, store_source=False) for frame in frames]
+
+
+@pytest.mark.parametrize('kind', ['jpg', 'tif'])
+def test_repair_does_not_change_the_alignment(kind, tmp_path, monkeypatch):
+    from core import openfocus_alignment as alignment
+    from core.registration import apply_alignment_plan
+    from core.source_frames import ProcessedFrame, resolve_frame
+    frames = _shifted_files(tmp_path, kind)
+    fixed = _repair_all(frames)
+    plain = alignment.estimate_alignment_plan(frames)
+    with monkeypatch.context() as patch:
+        patch.setattr(ProcessedFrame, 'full_resolution', lambda *_a, **_k: pytest.fail('decoded a whole photo'))
+        plan = alignment.estimate_alignment_plan(fixed)
+    assert [t.f8 for t in plan.transforms] == [t.f8 for t in plain.transforms]
+    assert any(not t.is_identity for t in plan.transforms)
+
+    # It is a plan for the repaired photos, and it warps their pixels.
+    plan.validate_sources(fixed)
+    with pytest.raises(ValueError):
+        plan.validate_sources(frames)
+    plan = alignment.AlignmentPlan.from_dict(plan.to_dict())
+    lazy = [resolve_frame(f) for f in apply_alignment_plan(fixed, plan, defer_warps=True)]
+    ready = [resolve_frame(f) for f in apply_alignment_plan(fixed, plan)]
+    usual = [resolve_frame(f) for f in apply_alignment_plan(frames, plain)]
+    for first, second, third in zip(lazy, ready, usual):
+        np.testing.assert_array_equal(first, second)
+        assert first.shape == third.shape and np.count_nonzero((first != third).any(axis=2)) < 200
+
+
+def test_alignment_of_repaired_photos_refuses_other_processing(tmp_path):
+    from core import openfocus_alignment as alignment
+    from core.registration import apply_alignment_plan
+    from core.source_frames import process_frame
+    frames = _shifted_files(tmp_path, 'jpg', count=2)
+    plan = alignment.estimate_alignment_plan(_repair_all(frames))
+    apply_alignment_plan(_repair_all(frames), plan)        # the same repair, made again
+    flipped = [process_frame(frame, np.flipud, store_source=False) for frame in frames]
+    for other in (flipped, _repair_all(frames, marks=(7000,)), _repair_all(flipped)):
+        with pytest.raises(ValueError):
+            apply_alignment_plan(other, plan)
+
+
+def test_cached_raw_photos_are_aligned_like_uncached_ones(tmp_path, monkeypatch):
+    """Neither the repair nor photos already in memory may change what is measured."""
+    from core import openfocus_alignment as alignment
+    from core import raw_proxy
+    from core.source_frames import SOURCE_CACHE
+    frames = _shifted_files(tmp_path, 'jpg', count=3, height=600, width=800)
+    reduced = []
+
+    def decode(frame, *_a, **_k):
+        reduced.append(frame.path)
+        return cv2.resize(cv2.imread(frame.path, cv2.IMREAD_GRAYSCALE), None, fx=.5, fy=.5,
+                          interpolation=cv2.INTER_AREA).astype(np.uint16) * 256
+
+    monkeypatch.setattr(raw_proxy, 'is_raw_proxy_candidate', lambda frame: frame in frames)
+    monkeypatch.setattr(raw_proxy, 'estimate_raw_proxy_decode_bytes', lambda *_a, **_k: 1 << 20)
+    monkeypatch.setattr(raw_proxy, 'decode_raw_luma_proxy', decode)
+    SOURCE_CACHE.clear()
+    plans = [alignment.estimate_alignment_plan(frames)]
+    for frame in frames:
+        SOURCE_CACHE.put(frame._source_cache_key(), cv2.imread(frame.path))
+    try:
+        assert all(frame.cached_pixels() is not None for frame in frames)
+        plans += [alignment.estimate_alignment_plan(frames), alignment.estimate_alignment_plan(_repair_all(frames))]
+    finally:
+        SOURCE_CACHE.clear()
+    assert len(reduced) == 9
+    assert [t.f8 for t in plans[0].transforms] == [t.f8 for t in plans[1].transforms] == [t.f8 for t in plans[2].transforms]
+
+
+def test_repair_does_not_change_homography_alignment(tmp_path, monkeypatch):
+    from core import registration
+    from core.source_frames import ProcessedFrame, resolve_frame
+    frames = _shifted_files(tmp_path, 'jpg')
+    fixed, stages = _repair_all(frames), []
+    usual = registration._align_homography_impl(frames, defer_warps=True, plan_callback=stages.append)
+    with monkeypatch.context() as patch:
+        patch.setattr(ProcessedFrame, 'full_resolution', lambda *_a, **_k: pytest.fail('decoded a whole photo'))
+        lazy = registration._align_homography_impl(fixed, defer_warps=True, plan_callback=stages.append)
+    assert stages[0].matrices == stages[1].matrices and len(set(stages[0].matrices)) == len(frames)
+    for first, second in zip(usual, lazy):
+        assert np.count_nonzero((resolve_frame(first) != resolve_frame(second)).any(axis=2)) < 200
+
+
+def test_alignment_of_repaired_photos_notices_a_changed_file(tmp_path):
+    from core import openfocus_alignment as alignment
+    from core.registration import apply_alignment_plan
+    fixed = _repair_all(_shifted_files(tmp_path, 'jpg', count=2))
+    plan = alignment.estimate_alignment_plan(fixed)
+    with open(tmp_path / '1.jpg', 'ab') as stream:
+        stream.write(b'x')
+    with pytest.raises(OSError):
+        apply_alignment_plan(fixed, plan)
+
+
+def test_small_repaired_photos_are_aligned_after_the_repair(tmp_path, monkeypatch):
+    """No reduced copy is used for them, so the marks would hold the alignment back."""
+    from core import openfocus_alignment as alignment
+    fixed = _repair_all(_shifted_files(tmp_path, 'jpg', count=2, height=600, width=800))
+    seen, resolve = [], alignment.resolve_frame
+    monkeypatch.setattr(alignment, 'resolve_frame', lambda frame, **k: seen.append(frame) or resolve(frame, **k))
+    alignment.estimate_alignment_plan(fixed)
+    assert {id(frame) for frame in seen} == {id(frame) for frame in fixed}

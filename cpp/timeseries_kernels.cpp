@@ -790,4 +790,54 @@ int32_t of_timeseries_temporal_anomaly(
     return 0;
 }
 
+int32_t of_timeseries_blend_patch_u8(
+    uint8_t* roi_bgr,
+    int64_t roi_row_stride_elems,
+    const void* fg_or_premul,
+    const uint16_t* inv_alpha,
+    int32_t inv_alpha_channels,
+    int32_t height,
+    int32_t width,
+    bool is_premul_u8
+) {
+    if (roi_bgr == nullptr || fg_or_premul == nullptr || inv_alpha == nullptr) {
+        return -1;
+    }
+    if (height <= 0 || width <= 0) {
+        return 0;
+    }
+    const int64_t row_elems = static_cast<int64_t>(width) * 3;
+    if (roi_row_stride_elems < row_elems) {
+        return -2;
+    }
+    if (inv_alpha_channels != (is_premul_u8 ? 3 : 1)) {
+        return -3;
+    }
+    const uint8_t* premul = static_cast<const uint8_t*>(fg_or_premul);
+    for (int64_t y = 0; y < height; ++y) {
+        uint8_t* roi = roi_bgr + y * roi_row_stride_elems;
+        if (is_premul_u8) {
+            const uint8_t* prow = premul + y * row_elems;
+            const uint16_t* arow = inv_alpha + y * row_elems;
+            for (int64_t i = 0; i < row_elems; ++i) {
+                const uint32_t add = (static_cast<uint32_t>(roi[i]) * static_cast<uint32_t>(arow[i]) + 127u) / 255u;
+                roi[i] = static_cast<uint8_t>(static_cast<uint32_t>(prow[i]) + add);
+            }
+        } else {
+            const uint16_t* frow = static_cast<const uint16_t*>(fg_or_premul) + y * row_elems;
+            const uint16_t* arow = inv_alpha + y * static_cast<int64_t>(width);
+            for (int64_t x = 0; x < width; ++x) {
+                const uint32_t inv = static_cast<uint32_t>(arow[x]);
+                const int64_t off = x * 3;
+                for (int c = 0; c < 3; ++c) {
+                    const uint32_t v = static_cast<uint32_t>(frow[off + c])
+                        + static_cast<uint32_t>(roi[off + c]) * inv + 127u;
+                    roi[off + c] = static_cast<uint8_t>(v / 255u);
+                }
+            }
+        }
+    }
+    return 0;
+}
+
 }  // namespace openfocus

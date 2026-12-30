@@ -190,4 +190,9 @@ void of_align_warp_translation_region_int_rows_cpp(
     bool bgr_rev
 );
 
+int32_t of_ecc_blur5_norm_f32_cpp(
+    const void* src, int64_t src_row_stride_elems, float* dst,
+    int32_t height, int32_t width, bool is_u16, int32_t num_threads = 0
+);
+
 }

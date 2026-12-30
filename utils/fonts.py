@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 from functools import lru_cache
+from itertools import chain
 import os
 import sys
 from typing import Dict, List, Optional, Tuple
@@ -17,8 +18,15 @@ _FALLBACK_CANDIDATES = (
     "/usr/share/fonts/truetype/liberation/LiberationSans-Regular.ttf",
     "/usr/share/fonts/dejavu/DejaVuSans.ttf",
 )
+# Looked up by name when no fixed path matches: Linux distributions install the
+# same fonts into different folders.
+_CJK_FAMILIES = (
+    "Noto Sans CJK SC", "Noto Sans SC", "Source Han Sans SC", "Source Han Sans CN",
+    "WenQuanYi Micro Hei", "WenQuanYi Zen Hei", "Droid Sans Fallback",
+    "Noto Sans CJK JP", "Noto Sans JP", "Noto Sans CJK KR", "Noto Sans KR",
+)
 _FONT_SUFFIXES = (".ttf", ".ttc", ".otf")
-_MAX_SCANNED_FONTS = 600
+_MAX_SCANNED_FONTS = 5000
 _font_cache: Dict[tuple, Tuple[Optional[object], str]] = {}
 _family_index: Optional[Dict[str, dict]] = None
 
@@ -66,6 +74,16 @@ def _iter_font_files():
                     yield path, name
 
 
+def _open_face(image_font, path, size, bold, index=0):
+    """Open a face; a variable font may default to its thinnest weight, so pick the style."""
+    face = image_font.truetype(path, size, index=index)
+    try:
+        face.set_variation_by_name("Bold" if bold else "Regular")
+    except (NotImplementedError, OSError, ValueError):
+        pass  # not a variable font, or one without a style of that name
+    return face
+
+
 def _scan_family_index() -> Dict[str, dict]:
     """Index installed faces recursively without following directory symlinks."""
     global _family_index
@@ -101,7 +119,7 @@ def _indexed_face(image_font, family, size, bold):
     for style in (bool(bold), not bool(bold)):
         for _rank, path, face_index in styles.get(style, ()):
             try:
-                return image_font.truetype(path, size, index=face_index)
+                return _open_face(image_font, path, size, bold, face_index)
             except Exception:
                 continue
     return None
@@ -109,7 +127,7 @@ def _indexed_face(image_font, family, size, bold):
 
 def _styled_candidate(image_font, path, size, bold):
     try:
-        face = image_font.truetype(path, size)
+        face = _open_face(image_font, path, size, bold)
         family = face.getname()[0]
     except Exception:
         _logger.debug("TrueType face load failed", exc_info=True)
@@ -130,7 +148,7 @@ def load_font(size: int, family: str = None, bold: bool = False) -> Tuple[Option
             actual = face.getname()[0]
         else:
             try:
-                face = ImageFont.truetype(wanted, size)
+                face = _open_face(ImageFont, wanted, size, bold)
                 actual = face.getname()[0]
             except Exception:
                 face = None
@@ -194,8 +212,9 @@ def load_font_for_text(size: int, family: str, text: str, bold: bool = False):
         return font, actual, ""
     ImageFont = _pil_font()
     if ImageFont is not None:
-        for path in _cjk_capable_candidates():
-            candidate, _ = _styled_candidate(ImageFont, path, size, bold)
+        by_path = (_styled_candidate(ImageFont, path, size, bold)[0] for path in _cjk_capable_candidates())
+        by_family = (_indexed_face(ImageFont, name, size, bold) for name in _CJK_FAMILIES)
+        for candidate in chain(by_path, by_family):
             if candidate is not None and covers_text(candidate, text):
                 return candidate, candidate.getname()[0], (family or "").strip()
     return font, actual, ""

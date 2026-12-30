@@ -46,7 +46,9 @@ def native_info() -> dict[str, Any]:
 _MISC_KERNEL_NAMES = frozenset((
     "background_add_offsets",
     "background_peel",
+    "background_reduce_energy_f32",
     "guided_filter_color",
+    "of_background_halo_blend",
     "of_stack_motion_score",
     "of_block_variance_u8_band",
     "of_block_variance_f32",

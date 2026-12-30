@@ -284,6 +284,66 @@ int32_t of_timeseries_temporal_anomaly_py(
     );
 }
 
+int32_t of_timeseries_blend_patch_u8_py(
+    AnyCpuArray roi_bgr,
+    ConstCpuArray fg_or_premul,
+    ConstCpuArray inv_alpha,
+    bool is_premul_u8
+) {
+    if (roi_bgr.ndim() != 3 || roi_bgr.dtype() != nb::dtype<uint8_t>() || roi_bgr.shape(2) != 3) {
+        throw std::invalid_argument("roi_bgr must be uint8 with shape (H, W, 3)");
+    }
+    const int64_t h64 = static_cast<int64_t>(roi_bgr.shape(0));
+    const int64_t w64 = static_cast<int64_t>(roi_bgr.shape(1));
+    if (h64 > std::numeric_limits<int32_t>::max() || w64 > std::numeric_limits<int32_t>::max()) {
+        throw std::invalid_argument("roi_bgr dimensions exceed int32 range");
+    }
+    const int64_t min_row = w64 * 3;
+    const int64_t row_stride = (h64 > 1) ? static_cast<int64_t>(roi_bgr.stride(0)) : min_row;
+    if (static_cast<int64_t>(roi_bgr.stride(2)) != 1
+        || (w64 > 1 && static_cast<int64_t>(roi_bgr.stride(1)) != 3)
+        || row_stride < min_row) {
+        throw std::invalid_argument("roi_bgr must have tightly packed pixels and non-negative row stride >= width * 3");
+    }
+    const auto fg_dtype = is_premul_u8 ? nb::dtype<uint8_t>() : nb::dtype<uint16_t>();
+    if (fg_or_premul.ndim() != 3 || fg_or_premul.dtype() != fg_dtype
+        || fg_or_premul.shape(0) != h64 || fg_or_premul.shape(1) != w64 || fg_or_premul.shape(2) != 3
+        || !is_c_contiguous(fg_or_premul)) {
+        throw std::invalid_argument("fg_or_premul must be contiguous with matching shape (H, W, 3) and expected dtype");
+    }
+    if (inv_alpha.dtype() != nb::dtype<uint16_t>() || !is_c_contiguous(inv_alpha)
+        || inv_alpha.shape(0) != h64 || inv_alpha.shape(1) != w64) {
+        throw std::invalid_argument("inv_alpha must be contiguous uint16 with matching H and W");
+    }
+    int32_t inv_alpha_channels = 1;
+    if (is_premul_u8) {
+        if (inv_alpha.ndim() != 3 || inv_alpha.shape(2) != 3) {
+            throw std::invalid_argument("inv_alpha must have shape (H, W, 3)");
+        }
+        inv_alpha_channels = 3;
+    } else if (inv_alpha.ndim() == 3) {
+        if (inv_alpha.shape(2) != 1) {
+            throw std::invalid_argument("inv_alpha must have shape (H, W, 1)");
+        }
+    } else if (inv_alpha.ndim() != 2) {
+        throw std::invalid_argument("inv_alpha must have shape (H, W, 1)");
+    }
+    auto* roi_ptr = static_cast<uint8_t*>(roi_bgr.data());
+    const void* fg_ptr = fg_or_premul.data();
+    const auto* alpha_ptr = static_cast<const uint16_t*>(inv_alpha.data());
+    nb::gil_scoped_release release;
+    return of_timeseries_blend_patch_u8(
+        roi_ptr,
+        row_stride,
+        fg_ptr,
+        alpha_ptr,
+        inv_alpha_channels,
+        static_cast<int32_t>(h64),
+        static_cast<int32_t>(w64),
+        is_premul_u8
+    );
+}
+
 }  // namespace
 
 void register_timeseries_kernels(nb::module_& m) {
@@ -325,6 +385,14 @@ void register_timeseries_kernels(nb::module_& m) {
         nb::arg("inner_gap") = 2,
         nb::arg("outer_radius") = 8,
         nb::arg("num_threads") = 0
+    );
+    m.def(
+        "of_timeseries_blend_patch_u8",
+        &of_timeseries_blend_patch_u8_py,
+        nb::arg("roi_bgr"),
+        nb::arg("fg_or_premul"),
+        nb::arg("inv_alpha"),
+        nb::arg("is_premul_u8")
     );
 }
 

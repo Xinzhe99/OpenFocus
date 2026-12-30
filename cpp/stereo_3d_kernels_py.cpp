@@ -199,6 +199,95 @@ int32_t of_zbuf_fill_holes_py(AnyCpuArray zbuf_roi, ConstCpuArray inside_surface
     return rc;
 }
 
+int32_t of_heightfield_shade_colors_py(ConstCpuArray albedo_rgb, ConstCpuArray nx,
+                                       ConstCpuArray ny, ConstCpuArray nz, int64_t n,
+                                       float lkx, float lky, float lkz, float lfx, float lfy,
+                                       float lfz, float ambient, float key_intensity,
+                                       float fill_intensity, float spec_gain, float hx,
+                                       float hy, float hz, float shininess, AnyCpuArray out_rgb,
+                                       int32_t num_threads) {
+    if (albedo_rgb.ndim() != 2 || out_rgb.ndim() != 2) {
+        throw std::invalid_argument("albedo_rgb and out_rgb must be 2-D");
+    }
+    if (nx.ndim() != 1 || ny.ndim() != 1 || nz.ndim() != 1) {
+        throw std::invalid_argument("nx, ny and nz must be 1-D");
+    }
+    if (albedo_rgb.dtype() != nb::dtype<uint8_t>() || out_rgb.dtype() != nb::dtype<uint8_t>()) {
+        throw std::invalid_argument("albedo_rgb and out_rgb must be uint8");
+    }
+    if (nx.dtype() != nb::dtype<float>() || ny.dtype() != nb::dtype<float>() ||
+        nz.dtype() != nb::dtype<float>()) {
+        throw std::invalid_argument("nx, ny and nz must be float32");
+    }
+    if (n < 0 || static_cast<int64_t>(albedo_rgb.shape(0)) != n ||
+        static_cast<int64_t>(out_rgb.shape(0)) != n || albedo_rgb.shape(1) != 3 ||
+        out_rgb.shape(1) != 3) {
+        throw std::invalid_argument("albedo_rgb and out_rgb must have shape (n, 3)");
+    }
+    if (static_cast<int64_t>(nx.shape(0)) != n || static_cast<int64_t>(ny.shape(0)) != n ||
+        static_cast<int64_t>(nz.shape(0)) != n) {
+        throw std::invalid_argument("nx, ny and nz must have length n");
+    }
+    require_c_contiguous(albedo_rgb, "albedo_rgb");
+    require_c_contiguous(nx, "nx");
+    require_c_contiguous(ny, "ny");
+    require_c_contiguous(nz, "nz");
+    require_c_contiguous(out_rgb, "out_rgb");
+    const auto* albedo_ptr = static_cast<const uint8_t*>(albedo_rgb.data());
+    const auto* nx_ptr = static_cast<const float*>(nx.data());
+    const auto* ny_ptr = static_cast<const float*>(ny.data());
+    const auto* nz_ptr = static_cast<const float*>(nz.data());
+    auto* out_ptr = static_cast<uint8_t*>(out_rgb.data());
+    int32_t rc;
+    {
+        nb::gil_scoped_release release;
+        rc = of_heightfield_shade_colors(albedo_ptr, nx_ptr, ny_ptr, nz_ptr, n, lkx, lky, lkz,
+                                         lfx, lfy, lfz, ambient, key_intensity, fill_intensity,
+                                         spec_gain, hx, hy, hz, shininess, out_ptr, num_threads);
+    }
+    return rc;
+}
+
+int32_t of_heightfield_resolve_canvas_py(ConstCpuArray zbuf_roi, ConstCpuArray shaded_rgb,
+                                         int64_t n_verts, AnyCpuArray canvas_rgb,
+                                         int32_t canvas_w, int32_t x0, int32_t y0, int32_t rw,
+                                         int32_t rh, int32_t num_threads) {
+    if (zbuf_roi.ndim() != 2 || shaded_rgb.ndim() != 2 || canvas_rgb.ndim() != 3) {
+        throw std::invalid_argument("zbuf_roi and shaded_rgb must be 2-D; canvas_rgb must be 3-D");
+    }
+    if (zbuf_roi.dtype() != nb::dtype<uint64_t>()) {
+        throw std::invalid_argument("zbuf_roi must be uint64");
+    }
+    if (shaded_rgb.dtype() != nb::dtype<uint8_t>() ||
+        canvas_rgb.dtype() != nb::dtype<uint8_t>()) {
+        throw std::invalid_argument("shaded_rgb and canvas_rgb must be uint8");
+    }
+    if (static_cast<int32_t>(zbuf_roi.shape(0)) != rh ||
+        static_cast<int32_t>(zbuf_roi.shape(1)) != rw) {
+        throw std::invalid_argument("zbuf_roi shape must match (rh, rw)");
+    }
+    if (n_verts < 0 || static_cast<int64_t>(shaded_rgb.shape(0)) != n_verts ||
+        shaded_rgb.shape(1) != 3) {
+        throw std::invalid_argument("shaded_rgb must have shape (n_verts, 3)");
+    }
+    if (static_cast<int32_t>(canvas_rgb.shape(1)) != canvas_w || canvas_rgb.shape(2) != 3) {
+        throw std::invalid_argument("canvas_rgb must have shape (h, canvas_w, 3)");
+    }
+    require_c_contiguous(zbuf_roi, "zbuf_roi");
+    require_c_contiguous(shaded_rgb, "shaded_rgb");
+    require_c_contiguous(canvas_rgb, "canvas_rgb");
+    const auto* zbuf_ptr = static_cast<const uint64_t*>(zbuf_roi.data());
+    const auto* shaded_ptr = static_cast<const uint8_t*>(shaded_rgb.data());
+    auto* canvas_ptr = static_cast<uint8_t*>(canvas_rgb.data());
+    int32_t rc;
+    {
+        nb::gil_scoped_release release;
+        rc = of_heightfield_resolve_canvas(zbuf_ptr, shaded_ptr, n_verts, canvas_ptr, canvas_w,
+                                           x0, y0, rw, rh, num_threads);
+    }
+    return rc;
+}
+
 }  // namespace
 
 void register_stereo_3d_kernels(nb::module_& m) {
@@ -214,6 +303,17 @@ void register_stereo_3d_kernels(nb::module_& m) {
           nb::arg("dmin"), nb::arg("dmax"), nb::arg("zbuf_roi"));
     m.def("of_zbuf_fill_holes", &of_zbuf_fill_holes_py, nb::arg("zbuf_roi"),
           nb::arg("inside_surface"), nb::arg("max_passes"));
+    m.def("of_heightfield_shade_colors", &of_heightfield_shade_colors_py,
+          nb::arg("albedo_rgb"), nb::arg("nx"), nb::arg("ny"), nb::arg("nz"), nb::arg("n"),
+          nb::arg("lkx"), nb::arg("lky"), nb::arg("lkz"), nb::arg("lfx"), nb::arg("lfy"),
+          nb::arg("lfz"), nb::arg("ambient"), nb::arg("key_intensity"),
+          nb::arg("fill_intensity"), nb::arg("spec_gain"), nb::arg("hx"), nb::arg("hy"),
+          nb::arg("hz"), nb::arg("shininess"), nb::arg("out_rgb"),
+          nb::arg("num_threads") = 0);
+    m.def("of_heightfield_resolve_canvas", &of_heightfield_resolve_canvas_py,
+          nb::arg("zbuf_roi"), nb::arg("shaded_rgb"), nb::arg("n_verts"),
+          nb::arg("canvas_rgb"), nb::arg("canvas_w"), nb::arg("x0"), nb::arg("y0"),
+          nb::arg("rw"), nb::arg("rh"), nb::arg("num_threads") = 0);
 }
 
 }  // namespace openfocus

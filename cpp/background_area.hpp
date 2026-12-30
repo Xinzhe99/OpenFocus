@@ -19,4 +19,9 @@ void guided_filter_color_cpp(const float* I_rgb, const float* p, float* out,
                              int32_t height, int32_t width, int32_t r, float eps,
                              int32_t num_threads = 0);
 
+void background_reduce_energy_f32_cpp(const float* energy, int32_t frames, int32_t height,
+                                      int32_t width, int32_t y_start, int32_t y_stop,
+                                      float* peak, float* median, void* indices,
+                                      bool indices_u16, int32_t num_threads = 0);
+
 }
