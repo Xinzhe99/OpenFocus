@@ -5,6 +5,7 @@ from functools import partial
 import numpy as np
 import pytest
 
+import core.fusion_masks as fusion_masks
 from core.fusion_masks import has_alignment_geometry, mask_regions, validate_mask_strokes
 from core.openfocus_alignment import (
     AlignmentTransform, TranslationTransform, _build_source_fingerprint,
@@ -195,3 +196,89 @@ def test_mask_strokes_deserialize_to_immutable_sequences():
 def test_invalid_mask_strokes_are_rejected(value):
     with pytest.raises(ValueError):
         validate_mask_strokes(value)
+
+
+def _native_mask_kernel_or_skip():
+    from core import _native
+    kernel = fusion_masks._native_mask_rasterize()
+    if kernel is None:
+        if _native.native_available():
+            pytest.fail('native compositing extension is built but of_mask_rasterize_tile_u8 is missing')
+        pytest.skip('native compositing extension is not built')
+    return kernel
+
+
+def _pixel_projection(shape):
+    height, width = shape[:2]
+    source = np.array(((1. / width, 0., .5 / width),
+                       (0., 1. / height, .5 / height),
+                       (0., 0., 1.)))
+    return fusion_masks._Projection(source, np.linalg.inv(source), ())
+
+
+def _frame_segments(shape, strokes, projection):
+    height, width = shape[:2]
+    return list(fusion_masks._segments(0, strokes, projection, width, height, None))
+
+
+def _assert_frame_mask_parity(monkeypatch, segments, projection, box):
+    _native_mask_kernel_or_skip()
+    native = fusion_masks._frame_mask(list(segments), projection, box, None)
+    with monkeypatch.context() as patch:
+        patch.setattr(fusion_masks, '_native_mask_rasterize', lambda: None)
+        fallback = fusion_masks._frame_mask(list(segments), projection, box, None)
+    assert np.array_equal(native, fallback)
+    return fallback
+
+
+def test_native_frame_mask_matches_fallback_for_affine_and_point_strokes(monkeypatch):
+    source = np.zeros((32, 48), np.uint8)
+    projection = _pixel_projection(source.shape)
+    strokes = (
+        _stroke(source.shape, [(16, 10), (31, 21)], (5.3, 3.7)),
+        _stroke(source.shape, [(22, 15)], (2.2, 3.1)),
+        _stroke(source.shape, [(12, 12)], (1.5, 1.5), erase=True),
+    )
+    segments = _frame_segments(source.shape, strokes, projection)
+    assert any(segment.point == segment.end for segment in segments)
+    painted = _assert_frame_mask_parity(monkeypatch, segments, projection, (4, 2, 44, 30))
+    assert painted.any()
+
+
+def test_native_frame_mask_matches_fallback_for_projective_homography(monkeypatch):
+    source = np.zeros((32, 40), np.uint8)
+    matrix = np.array([[1.05, .12, -1.5], [-.04, .98, 1.2], [.004, -.003, 1.]])
+    projection = fusion_masks._projection(_perspective(source, matrix, (40, 32)))
+    strokes = (
+        _stroke(source.shape, [(12, 12), (28, 20)], (4.4, 3.2)),
+        _stroke(source.shape, [(19, 16)], (1.7, 2.4), erase=True),
+    )
+    segments = _frame_segments(source.shape, strokes, projection)
+    painted = _assert_frame_mask_parity(monkeypatch, segments, projection, (2, 1, 36, 29))
+    assert painted.any()
+
+
+def test_native_frame_mask_matches_fallback_for_clip_bounds(monkeypatch):
+    source = np.zeros((24, 32), np.uint8)
+    base = _pixel_projection(source.shape)
+    clip = np.array([[1., .1, -3.], [0., 1., 2.], [.002, 0., 1.]])
+    projection = fusion_masks._Projection(base.source, base.forward, ((clip, 20, 18),))
+    strokes = (
+        _stroke(source.shape, [(16, 12), (20, 12)], (10.5, 10.5)),
+        _stroke(source.shape, [(16, 12)], (4., 4.), erase=True),
+    )
+    segments = _frame_segments(source.shape, strokes, projection)
+    painted = _assert_frame_mask_parity(monkeypatch, segments, projection, (0, 0, 32, 24))
+    assert painted.any()
+
+
+def test_native_frame_mask_matches_fallback_for_overlapping_erase_segments(monkeypatch):
+    source = np.zeros((36, 52), np.uint8)
+    projection = _pixel_projection(source.shape)
+    paint = _stroke(source.shape, [(8, 12), (40, 20)], (4.5, 3.5))
+    erase = _stroke(source.shape, [(20, 14), (32, 18)], (3.5, 4.5), erase=True)
+    repaint = _stroke(source.shape, [(26, 16)], (2.5, 2.5))
+    segments = _frame_segments(source.shape, (paint, erase, repaint), projection)
+    painted = _assert_frame_mask_parity(monkeypatch, segments, projection, (2, 2, 50, 34))
+    assert painted.any()
+    assert not painted.all()
