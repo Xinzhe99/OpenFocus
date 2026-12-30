@@ -36,6 +36,9 @@ Format based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - **Automatic defect repair no longer changes OpenFocus and homography alignment**:
   large repaired photos were measured at full size and the originals on a reduced
   copy, so switching the repair on could shift photos and leave repeated edges.
+- **RAW stacks are aligned the same way whether or not the photos are in memory.**
+  Photos that were already loaded were measured at full size instead of on the
+  reduced copy, which could move the corners by several pixels.
 
 ## [2.2.4] - 2026-12-29
 

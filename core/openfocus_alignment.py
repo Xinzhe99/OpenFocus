@@ -1298,6 +1298,9 @@ def _source_context(frame):
         context['raw_develop'] = load_raw_develop_settings().to_dict()
     if not isinstance(frame, np.ndarray) and hasattr(frame, 'source'):
         context['source'] = _source_context(frame.source)
+        from utils.fixed_marks import repair_identity
+        if (repair := repair_identity(getattr(frame, 'processor', None))) is not None:
+            context['repair'] = repair
     return json.dumps(context, sort_keys=True, separators=(',', ':'), allow_nan=False)
 
 
@@ -1927,19 +1930,13 @@ def estimate_alignment_plan(sources, *, max_shift_ratio=.05, reference_frame=1,
     # Repaired photos are measured on the same reduced copies as the photos themselves,
     # or switching the repair on would align the stack differently.
     given, frames = sources, [_unrepaired(frame) for frame in sources]
-    repaired = any(frame is not source for frame, source in zip(frames, sources))
     from core.raw_proxy import decode_raw_luma_proxy, estimate_raw_proxy_decode_bytes, is_raw_proxy_candidate
     use_raw_proxy = (
         len(sources) >= 2 and min(h, w) >= 256 and (roi is None or min(roi[2], roi[3]) >= 128)
         and all(is_raw_proxy_candidate(frame) and _can_use_file_digest(frame) for frame in frames)
     )
-    # The search for defects may have cached the photos; that must not change the measurement either.
-    if use_raw_proxy and not repaired:
-        from core import frame_resolution_cache as _frc
-        _sc = _frc.current()
-        if all((_sc is not None and _sc.get(frame, should_cancel=should_cancel) is not None)
-               or frame.cached_pixels() is not None for frame in sources):
-            use_raw_proxy = False
+    # Photos that are already in memory are measured on the reduced copy too, or the
+    # alignment would depend on what was cached.
 
     proxy_ref_full = None
     proxy_w, proxy_h = (w + 1) // 2, (h + 1) // 2

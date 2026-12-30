@@ -359,6 +359,48 @@ def test_repair_does_not_change_the_alignment(kind, tmp_path, monkeypatch):
         assert first.shape == third.shape and np.count_nonzero((first != third).any(axis=2)) < 200
 
 
+def test_alignment_of_repaired_photos_refuses_other_processing(tmp_path):
+    from core import openfocus_alignment as alignment
+    from core.registration import apply_alignment_plan
+    from core.source_frames import process_frame
+    frames = _shifted_files(tmp_path, 'jpg', count=2)
+    plan = alignment.estimate_alignment_plan(_repair_all(frames))
+    apply_alignment_plan(_repair_all(frames), plan)        # the same repair, made again
+    flipped = [process_frame(frame, np.flipud, store_source=False) for frame in frames]
+    for other in (flipped, _repair_all(frames, marks=(7000,)), _repair_all(flipped)):
+        with pytest.raises(ValueError):
+            apply_alignment_plan(other, plan)
+
+
+def test_cached_raw_photos_are_aligned_like_uncached_ones(tmp_path, monkeypatch):
+    """Neither the repair nor photos already in memory may change what is measured."""
+    from core import openfocus_alignment as alignment
+    from core import raw_proxy
+    from core.source_frames import SOURCE_CACHE
+    frames = _shifted_files(tmp_path, 'jpg', count=3, height=600, width=800)
+    reduced = []
+
+    def decode(frame, *_a, **_k):
+        reduced.append(frame.path)
+        return cv2.resize(cv2.imread(frame.path, cv2.IMREAD_GRAYSCALE), None, fx=.5, fy=.5,
+                          interpolation=cv2.INTER_AREA).astype(np.uint16) * 256
+
+    monkeypatch.setattr(raw_proxy, 'is_raw_proxy_candidate', lambda frame: frame in frames)
+    monkeypatch.setattr(raw_proxy, 'estimate_raw_proxy_decode_bytes', lambda *_a, **_k: 1 << 20)
+    monkeypatch.setattr(raw_proxy, 'decode_raw_luma_proxy', decode)
+    SOURCE_CACHE.clear()
+    plans = [alignment.estimate_alignment_plan(frames)]
+    for frame in frames:
+        SOURCE_CACHE.put(frame._source_cache_key(), cv2.imread(frame.path))
+    try:
+        assert all(frame.cached_pixels() is not None for frame in frames)
+        plans += [alignment.estimate_alignment_plan(frames), alignment.estimate_alignment_plan(_repair_all(frames))]
+    finally:
+        SOURCE_CACHE.clear()
+    assert len(reduced) == 9
+    assert [t.f8 for t in plans[0].transforms] == [t.f8 for t in plans[1].transforms] == [t.f8 for t in plans[2].transforms]
+
+
 def test_repair_does_not_change_homography_alignment(tmp_path, monkeypatch):
     from core import registration
     from core.source_frames import ProcessedFrame, resolve_frame
