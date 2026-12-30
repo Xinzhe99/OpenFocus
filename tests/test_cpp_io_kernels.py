@@ -589,3 +589,25 @@ def test_psd_fallback_winner_map_matches_python_scoring_and_merges(monkeypatch):
         psd_export._compute_winner_map(result, len(frames), cancelled=cancelled,
                                        frame_loader=lambda i: frames[i], offsets=offsets)
     assert len(calls) > 1
+
+
+def test_psd_build_layer_mask_bit_exact():
+    mod = _require_io_kernels()
+    assert hasattr(mod, "of_io_psd_build_layer_mask")
+    rng = np.random.default_rng(4242)
+    res_h, res_w = 23, 31
+    fh, fw = 19, 27
+    offsets = [(0, 0), (3, 0), (0, 4), (3, 4),
+               (res_w - 5, res_h - 7), (res_w + 4, res_h + 3),
+               (res_w, res_h - 2), (res_w - 6, res_h)]
+    for dtype in (np.int16, np.uint16, np.uint8, np.int32):
+        winner = rng.integers(0, 6, (res_h, res_w), dtype=dtype)
+        for ox, oy in offsets:
+            expected = np.zeros((fh, fw), dtype=np.uint8)
+            roi = winner[oy:min(res_h, oy + fh), ox:min(res_w, ox + fw)]
+            if roi.size:
+                expected[:roi.shape[0], :roi.shape[1]] = np.where(
+                    roi == 2, np.uint8(255), np.uint8(0))
+            mask = np.full((fh, fw), 77, dtype=np.uint8)
+            mod.of_io_psd_build_layer_mask(winner, 2, ox, oy, mask, 2)
+            np.testing.assert_array_equal(mask, expected)
