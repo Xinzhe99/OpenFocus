@@ -16,20 +16,23 @@ from core.source_previews import (
     _SOURCE_DISPLAY,
 )
 from utils.image_utils import to_display_uint8
-from utils.logging_setup import log_operation
+from utils.logging_setup import get_logger, log_operation
 from utils.platform_utils import configure_native_worker_stack
+
+logger = get_logger(__name__)
 
 
 class SourcePreviewWorker(QThread):
     ready = pyqtSignal(object, int, object, object)
     failed = pyqtSignal(object, str)
 
-    def __init__(self, frames, request, indices=None, *, selected_display=False):
+    def __init__(self, frames, request, indices=None, *, selected_display=False, match_paths=None):
         super().__init__()
         configure_native_worker_stack(self)
         self.frames, self.request = tuple(frames), request
         self.indices = tuple(range(len(self.frames))) if indices is None else tuple(indices)
         self.cancelled, self._cancel_event, self.selected_display = False, threading.Event(), selected_display
+        self.match_paths, self.raw_match = match_paths, None
         self.bounded_results, self._bounded_preview_order, self._bounded_preview_bytes = {}, deque(), 0
 
     def request_cancel(self):
@@ -56,6 +59,17 @@ class SourcePreviewWorker(QThread):
         elif score is not None:
             self.bounded_results[index] = (identity, None, score)
 
+    def _fit_raw_match(self, frame):
+        """Learn the stack's developed colours. This runs to the end even when another
+        frame is selected meanwhile, so quick navigation cannot keep postponing it."""
+        from core.raw_preview_match import develop_raw_preview_match, embedded_raw_source
+        if self.match_paths is None or embedded_raw_source(frame) is None:
+            return
+        try:
+            self.raw_match = develop_raw_preview_match(frame, self.match_paths)
+        except Exception:
+            logger.warning('RAW preview colours could not be matched path=%s', frame.path, exc_info=True)
+
     def _try_fast_selected(self, position, cancelled, priority, operation):
         if not self.selected_display:
             return position, False
@@ -78,6 +92,10 @@ class SourcePreviewWorker(QThread):
                         operation.cancel()
                         return position, True
                     if frame.preview_is_available:
+                        self._fit_raw_match(frame)
+                        if cancelled():
+                            operation.cancel()
+                            return position, True
                         self.ready.emit(self.request, index, id(frame), thumb)
                         return position + 1, False
         finally:

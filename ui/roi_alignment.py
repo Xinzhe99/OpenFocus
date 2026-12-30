@@ -17,6 +17,7 @@ from ui._main_hooks import (
 )
 from ui._qt_builders import add_actions
 from ui.algorithm_combo import desktop_alignment_lock_reason
+from ui.source_preview import match_raw_preview
 
 
 def reset_show_aligned_label(host) -> None:
@@ -587,7 +588,7 @@ class RoiAlignmentMixin:
                 if isinstance(frame, np.ndarray):
                     preview_img = display_image(_small(frame, PREVIEW_EDGE))
             if preview_img is not None:
-                pix = pixmaps[pkey] = cv2_to_pixmap(preview_img, **icc_kw)
+                pix = pixmaps[pkey] = cv2_to_pixmap(match_raw_preview(self, frame, preview_img), **icc_kw)
                 return pix
 
         key, cache = self._aligned_preview_key(), getattr(self, "_aligned_preview_cache", None)
@@ -597,6 +598,6 @@ class RoiAlignmentMixin:
                 pkey = ("proxy", key, index)
                 if (cached_pix := pixmaps.get(pkey)) is not None:
                     return cached_pix
-                pix = pixmaps[pkey] = cv2_to_pixmap(frames[pos], **icc_kw)
+                pix = pixmaps[pkey] = cv2_to_pixmap(match_raw_preview(self, self.raw_images[index], frames[pos]), **icc_kw)
                 return pix
         return None

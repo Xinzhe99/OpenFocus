@@ -82,6 +82,7 @@ def scan_raw_preview(frame, should_cancel=None):
     object.__setattr__(frame, 'preview', _sf.store_preview(preview))
     object.__setattr__(frame, 'preview_is_available', not isinstance(preview, _sf._UnavailablePreview))
     object.__setattr__(frame, 'preview_is_display', True)
+    object.__setattr__(frame, '_preview_is_embedded', frame.preview_is_available)
     return frame.preview.get() if isinstance(frame.preview, _sf.PreviewPixels) else frame.preview
 
 
@@ -635,4 +636,5 @@ def _scan_raw_source(tif, path, stamp, scale, linear, header_only, tiff_source, 
                 raw_exif = _read_safe_exif(path)
         _sf._record_scan_metadata(metadata_out, profiles_out, raw_exif, raw_profile)
     return _sf._make_source_frame(path, 0, height, width, 3, frame_dtype, preview, stamp, scale, orientation,
-                                  linear_metadata=metadata, preview_is_display=True, raw_sensor_shape=sensor_shape, _raw_kind=raw_kind)
+                                  linear_metadata=metadata, preview_is_display=True, raw_sensor_shape=sensor_shape, _raw_kind=raw_kind,
+                                  _preview_is_embedded=preview is not None and not isinstance(preview, _sf._UnavailablePreview))

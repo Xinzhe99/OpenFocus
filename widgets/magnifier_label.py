@@ -279,6 +279,14 @@ class MagnifierLabel(QLabel):
     def _has_pixmap(self) -> bool:
         return self._base_pixmap is not None and not self._base_pixmap.isNull()
 
+    def source_key(self):
+        """Return the key of the frame on the canvas, which may be held while the next one loads."""
+        return self._source_key
+
+    def shows_source_size(self, size) -> bool:
+        """Whether an image in this pixel domain is on the canvas."""
+        return self._has_pixmap() and self._source_size == QSizeF(*size)
+
     def _get_layout_params(self):
         """Calculate layout parameters: scale, offset_x, offset_y."""
         if not self._has_pixmap():

@@ -4,6 +4,7 @@ from PyQt6.QtGui import QPixmap
 
 from ui import wipe_outputs as _wipe_outputs
 from ui.display_profiles import display_profile_for
+from ui.source_preview import match_raw_preview
 from locales import trans
 from ui._main_hooks import (
     cv2_to_pixmap,
@@ -64,6 +65,7 @@ def wipe_fit_pixmap(host, frame, metadata, *, labels=None, target="input", index
         pixmap = QPixmap(1, 1)
         pixmap.fill(Qt.GlobalColor.transparent)
     else:
+        image = match_raw_preview(host, frame, image)
         if metadata is not None and not getattr(frame, "preview_is_display", False):
             from utils.linear_dng import develop_linear
             image = develop_linear(image, metadata)
@@ -149,7 +151,8 @@ class WipeCompareMixin:
             elif (color_record := record or getattr(self, "_wipe_preview_record", None)) is not None and color_record.image is image:
                 profile = color_record.icc_profile
         output_id = getattr(record, "output_id", None)
-        key = (target, index, baked, labeled, scale_key, label_revision, watermark_key, output_id, metadata)
+        key = (target, index, baked, labeled, scale_key, label_revision, watermark_key, output_id, metadata,
+               getattr(self, "_raw_preview_match", None))
         entry = cache.get(kind)
         if entry is not None and entry[0] is image and entry[1] == key:
             return entry[2]

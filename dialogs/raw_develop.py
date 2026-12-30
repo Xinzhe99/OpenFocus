@@ -816,7 +816,7 @@ QLabel#rawStatusBadge[state="idle"] {{ background-color: {t['surfaceSunken']}; c
         for cache_attr in ("_bounded_source_previews", "_bounded_source_scores"):
             if isinstance(cache_obj := getattr(window, cache_attr, None), dict):
                 cache_obj.clear()
-        for attr, val in (("_bounded_source_preview_bytes", 0), ("_source_display_key", None)):
+        for attr, val in (("_bounded_source_preview_bytes", 0), ("_source_display_key", None), ("_raw_preview_match", None)):
             if hasattr(window, attr):
                 setattr(window, attr, val)
         if isinstance(lru := getattr(window, "_source_pixmap_lru", None), list):

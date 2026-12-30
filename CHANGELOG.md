@@ -30,6 +30,12 @@ Format based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   default.
 
 ### Fixed
+- **The source preview no longer flickers while a stack renders.** The last image,
+  zoom and pan stay in place until the next frame is ready, instead of giving way to
+  a loading message. RAW frames keep one look: OpenFocus develops one frame per
+  stack and gives the camera's quick previews the same colors, so they no longer
+  jump in brightness and saturation when full detail arrives. The first image of a
+  RAW stack appears a fraction of a second later.
 - **OpenFocus B judges large JPEG stacks from the full-size photos.** It used
   half-size decodes, which are noisier in smooth areas, so blurry backgrounds
   could show halos, dark lines and muddy patches. When alignment ran as its own

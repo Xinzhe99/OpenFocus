@@ -10,6 +10,26 @@ from locales import trans
 from ui._main_hooks import cv2_to_pixmap, resolve_lazy, show_message_box, wire_region_worker
 
 
+def match_raw_preview(host, frame, image):
+    """Show a RAW file's embedded preview in the colours its developed pixels will have."""
+    match = getattr(host, "_raw_preview_match", None)
+    return image if match is None else match.apply(frame, image)
+
+
+def raw_match_paths(host, index):
+    """Paths to learn preview colours for, or None when this frame needs no colour match."""
+    from core.image_loader import is_raw_source
+    from core.source_frames import SourceFrame
+    frame = host.raw_images[index]
+    if (not isinstance(frame, SourceFrame) or not is_raw_source(frame.path)
+            or (frame.preview is not None and not frame._preview_is_embedded)):
+        return None
+    match = getattr(host, "_raw_preview_match", None)
+    if match is not None and match.covers(frame):
+        return None
+    return tuple(item.path for item in host.raw_images if isinstance(item, SourceFrame))
+
+
 class SourcePreviewMixin:
     """Source canvas preview caching, async thumbnail/sharpness generation, and region streaming."""
 
@@ -77,6 +97,7 @@ class SourcePreviewMixin:
                                                         max(1, round(image.shape[0] * pf))),
                                                 interpolation=_cv2.INTER_AREA) if pf < 1.0 else image)
                             self._remember_bounded_source_preview(frame, p768)
+                image = match_raw_preview(self, frame, image)
                 if self.linear_dng_metadata is not None and not getattr(frame, "preview_is_display", False):
                     from utils.linear_dng import develop_linear
                     image = develop_linear(image, self.linear_dng_metadata)
@@ -96,6 +117,20 @@ class SourcePreviewMixin:
                     if 0 <= evict < len(self.stack_images) and evict != index:
                         self.stack_images[evict] = None
         return self.stack_images[index] if 0 <= index < len(self.stack_images) else None
+
+    def _install_raw_match(self, match):
+        from core.raw_preview_match import embedded_raw_source
+        self._raw_preview_match = match
+        self._aligned_preview_pixmaps, self._wipe_source_cache = {}, None
+        for index, frame in enumerate(self.raw_images):
+            if index < len(self.stack_images) and embedded_raw_source(frame) is not None:
+                self.stack_images[index] = None
+
+    def _hold_source_view(self, frame):
+        """Keep the last image, zoom and pan while the next frame is prepared."""
+        if not self.lbl_source_img.shows_source_size((frame.shape[1], frame.shape[0])):
+            self.lbl_source_img.clear()
+            self.lbl_source_img.setText(trans.t("msg_loading_stack"))
 
     def _start_source_previews(self, selected_index=None):
         from core.source_frames import preview_ready
@@ -137,15 +172,28 @@ class SourcePreviewMixin:
             if not getattr(self, "_skip_redundant_sharpness_sync", False):
                 resolve_lazy("TransformManager")._update_sharpness_curve(self)
             return
-        worker = (SourcePreviewWorker(self.raw_images, request, indices, selected_display=True)
+        match_paths = raw_match_paths(self, selected_index) if selected_index is not None else None
+        worker = (SourcePreviewWorker(self.raw_images, request, indices, selected_display=True, match_paths=match_paths)
                   if selected_index is not None else SourcePreviewWorker(self.raw_images, request, indices))
         workers[request] = worker
+
+        def install_match(index=None):
+            if match_paths is None or request[:2] != (getattr(self, "source_revision", 0), id(self.raw_images)):
+                return
+            if (match := getattr(worker, "raw_match", None)) is None and index is not None:
+                from core.raw_preview_match import RawPreviewMatch, embedded_raw_source
+                if embedded_raw_source(self.raw_images[index]) is not None:
+                    # Developing failed; show the camera's own colours instead of trying forever.
+                    match = RawPreviewMatch(match_paths)
+            if match is not None and match is not self.__dict__.get("_raw_preview_match"):
+                self._install_raw_match(match)
 
         def accept(key, index, identity, thumb):
             if (getattr(self, "_shutting_down", False) or key[0] != getattr(self, "source_revision", 0)
                     or key[1] != id(self.raw_images) or not 0 <= index < len(self.raw_images)
                     or identity != id(self.raw_images[index])):
                 return
+            install_match(index)
             if (br := getattr(worker, "bounded_results", None)) and index in br:
                 res_id, preview_img, score = br[index]
                 if res_id == identity:
@@ -166,6 +214,10 @@ class SourcePreviewMixin:
         def failed(key, message):
             if (key[0] == getattr(self, "source_revision", 0)
                     and (selected_index is None or key[3] == getattr(self, "_source_display_key", None))):
+                if selected_index is not None and self.lbl_source_img.source_key() != key[3]:
+                    # A held image must not pass for the frame that failed.
+                    self.lbl_source_img.clear()
+                    self.lbl_source_img.setText(trans.t("msg_display_source_failed_text"))
                 self.statusBar().showMessage(message)
 
         def finished():
@@ -174,6 +226,7 @@ class SourcePreviewMixin:
             shutting_down = getattr(self, "_shutting_down", False)
             current = (getattr(self, "source_revision", 0), id(self.raw_images))
             if not shutting_down and self.raw_images and request[:2] == current:
+                install_match()
                 if (br := getattr(worker, "bounded_results", None)):
                     for idx, (identity, preview_img, score) in br.items():
                         if 0 <= idx < len(self.raw_images) and id(self.raw_images[idx]) == identity:
@@ -282,7 +335,10 @@ class SourcePreviewMixin:
     def _finish_source_slider_drag(self):
         self._flush_source_region_requests()
         index = self.current_display_index
-        if 0 <= index < len(self.raw_images) and not self.lbl_source_img._has_pixmap():
+        if 0 <= index < len(self.raw_images) and index not in self.excluded_frames and (
+                not self.lbl_source_img._has_pixmap()
+                or self.lbl_source_img.source_key() != getattr(self, "_source_display_key", None)
+                or raw_match_paths(self, index) is not None):
             self._start_source_previews(selected_index=index)
 
     def update_source_view(self, index):
@@ -313,10 +369,10 @@ class SourcePreviewMixin:
         self.sharpness_curve.set_current(index)
         from core.source_frames import preview_ready
         from core.image_loader import is_raw_source
-        if not preview_ready(frame) or (not getattr(frame, "preview_is_available", True) and is_raw_source(frame.path)):
-            self.lbl_source_img.clear()
-            self.lbl_source_img.setText(trans.t("msg_loading_stack"))
-            scrubbing = bool(self.stack_slider.isSliderDown() or getattr(getattr(self, "file_list", None), "_swipe_active", False))
+        scrubbing = bool(self.stack_slider.isSliderDown() or getattr(getattr(self, "file_list", None), "_swipe_active", False))
+        if (not preview_ready(frame) or (not getattr(frame, "preview_is_available", True) and is_raw_source(frame.path))
+                or (not scrubbing and raw_match_paths(self, index) is not None)):
+            self._hold_source_view(frame)
             self._start_source_previews(selected_index=None if scrubbing else index)
             return
         try:
