@@ -101,6 +101,14 @@ void of_lp_detail_energy_half_py(ConstAnyCpuArray gray, AnyCpuArray out) {
     lp::detail_energy_half(gv, ov);
 }
 
+void of_lp_detail_top2_u16_py(ConstAnyCpuArray d_sub, AnyCpuArray det_best, AnyCpuArray det_second,
+                              AnyCpuArray det_winner, int num_threads) {
+    const lp::LpView dv = make_lp_view(d_sub), bv = make_lp_view(det_best),
+                    sv = make_lp_view(det_second), wv = make_lp_view(det_winner);
+    nb::gil_scoped_release release;
+    lp::detail_top2_u16(dv, bv, sv, wv, num_threads);
+}
+
 void of_lp_gather_normalized_detail_band_py(ConstAnyCpuArray fine_stack, ConstAnyCpuArray coarse_stack,
                                             ConstAnyCpuArray winner, ConstAnyCpuArray x0_arr,
                                             ConstAnyCpuArray x1_arr, ConstAnyCpuArray fx_arr,
@@ -123,6 +131,21 @@ void of_lp_raw_preview_gamma_bgr_py(ConstAnyCpuArray src_rgb, AnyCpuArray dst_bg
     lp::raw_preview_gamma_bgr(sv, dv, inv_gamma, toe_slope, num_threads);
 }
 
+void of_lp_weber_contrast_f32_py(ConstAnyCpuArray gray, ConstAnyCpuArray fine,
+                                 AnyCpuArray out_diff, int num_threads) {
+    const lp::LpView gv = make_lp_view(gray), fv = make_lp_view(fine), ov = make_lp_view(out_diff);
+    nb::gil_scoped_release release;
+    lp::weber_contrast_f32(gv, fv, ov, num_threads);
+}
+
+void of_lp_accumulate_max_f32_py(ConstAnyCpuArray act, AnyCpuArray sum_act, AnyCpuArray best_act,
+                                 AnyCpuArray best_idx, int16_t frame_idx, int num_threads) {
+    const lp::LpView av = make_lp_view(act), sv = make_lp_view(sum_act),
+                    bv = make_lp_view(best_act), iv = make_lp_view(best_idx);
+    nb::gil_scoped_release release;
+    lp::accumulate_max_f32(av, sv, bv, iv, frame_idx, num_threads);
+}
+
 }  // namespace
 
 void register_live_preview_kernels(nb::module_& m) {
@@ -134,9 +157,17 @@ void register_live_preview_kernels(nb::module_& m) {
     m.def("of_lp_gather_normalized_detail_band", &of_lp_gather_normalized_detail_band_py);
     m.def("of_lp_weber_response", &of_lp_weber_response_py);
     m.def("of_lp_detail_energy_half", &of_lp_detail_energy_half_py);
+    m.def("of_lp_detail_top2_u16", &of_lp_detail_top2_u16_py,
+          nb::arg("d_sub"), nb::arg("det_best"), nb::arg("det_second"), nb::arg("det_winner"),
+          nb::arg("num_threads") = 0);
     m.def("of_lp_raw_preview_gamma_bgr", &of_lp_raw_preview_gamma_bgr_py,
           nb::arg("src_rgb"), nb::arg("dst_bgr"), nb::arg("inv_gamma"), nb::arg("toe_slope"),
           nb::arg("num_threads") = 0);
+    m.def("of_lp_weber_contrast_f32", &of_lp_weber_contrast_f32_py,
+          nb::arg("gray"), nb::arg("fine"), nb::arg("out_diff"), nb::arg("num_threads") = 0);
+    m.def("of_lp_accumulate_max_f32", &of_lp_accumulate_max_f32_py,
+          nb::arg("act"), nb::arg("sum_act"), nb::arg("best_act"), nb::arg("best_idx"),
+          nb::arg("frame_idx"), nb::arg("num_threads") = 0);
 }
 
 }  // namespace openfocus

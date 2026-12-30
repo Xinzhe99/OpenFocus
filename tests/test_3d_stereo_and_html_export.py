@@ -1323,3 +1323,55 @@ def test_html_export_streams_to_staging_with_budgeted_workers(tmp_path, monkeypa
     assert [entry['label'] for entry in payload['frames']] == labels
     assert payload['fused']['src'] == uri
     assert html_text.count('</script>') == 1
+
+
+def test_heightfield_native_zbuf_scatter_and_hole_fill_bit_exact(monkeypatch):
+    """Native C++17 Z-buffer scatter and hole-fill must match the pure-NumPy path bit-for-bit."""
+    from core import _native, stereo_3d_export as s3d
+
+    native = _native.load_native()
+    if native is None:
+        pytest.skip("native extension unavailable")
+    height, texture = _synthetic_surface(160, 200)
+    prep = s3d.PreparedHeightfield(height, mesh_step=120)
+    for fast_fill in (False, True):
+        for yaw, pitch in ((-35.0, 45.0), (20.0, 30.0), (60.0, 55.0)):
+            cpp = s3d.render_heightfield(
+                height, texture, 480, 360, yaw=yaw, pitch=pitch, prepared=prep, fast_fill=fast_fill,
+            )
+            with monkeypatch.context() as mp:
+                mp.setattr(_native, "load_native", lambda: None)
+                ref = s3d.render_heightfield(
+                    height, texture, 480, 360, yaw=yaw, pitch=pitch, prepared=prep, fast_fill=fast_fill,
+                )
+            np.testing.assert_array_equal(cpp, ref)
+
+
+def test_heightfield_native_shading_and_canvas_resolve_parity(monkeypatch):
+    """Native C++17 shading and canvas resolve must match the pure-NumPy path across render modes."""
+    from core import _native, stereo_3d_export as s3d
+
+    native = _native.load_native()
+    if native is None:
+        pytest.skip("native extension unavailable")
+    if (getattr(native, "of_heightfield_shade_colors", None) is None
+            or getattr(native, "of_heightfield_resolve_canvas", None) is None):
+        pytest.skip("native shading/resolve kernels unavailable")
+    height, texture = _synthetic_surface(160, 200)
+    lighting = LightingSettings()
+    for mode in ("textured", "shaded_clay", "depth_color", "textured_wireframe"):
+        prep_native = s3d.PreparedHeightfield(height, mesh_step=120)
+        prep_ref = s3d.PreparedHeightfield(height, mesh_step=120)
+        cpp = s3d.render_heightfield(
+            height, texture, 480, 360, render_mode=mode, lighting=lighting,
+            yaw=-35.0, pitch=45.0, prepared=prep_native,
+        )
+        with monkeypatch.context() as mp:
+            mp.setattr(_native, "load_native", lambda: None)
+            ref = s3d.render_heightfield(
+                height, texture, 480, 360, render_mode=mode, lighting=lighting,
+                yaw=-35.0, pitch=45.0, prepared=prep_ref,
+            )
+        assert cpp.shape == ref.shape
+        max_diff = int(np.abs(cpp.astype(np.int16) - ref.astype(np.int16)).max()) if cpp.size else 0
+        assert max_diff <= 1, f"{mode}: native vs fallback max_diff={max_diff}"

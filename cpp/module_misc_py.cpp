@@ -8,6 +8,7 @@
 #include <cmath>
 #include <cstdint>
 #include <cstring>
+#include <limits>
 #include <optional>
 #include <stdexcept>
 #include <vector>
@@ -385,6 +386,70 @@ void background_peel_py(
     }
     nb::gil_scoped_release release;
     openfocus::background_peel(mask.data(), known.data(), out.data(), height, width, depth);
+}
+
+void guided_filter_color_py(
+    nb::ndarray<const float, nb::shape<-1, -1, 3>, nb::c_contig, nb::device::cpu> I_rgb,
+    nb::ndarray<const float, nb::ndim<2>, nb::c_contig, nb::device::cpu> p,
+    nb::ndarray<float, nb::ndim<2>, nb::c_contig, nb::device::cpu> out,
+    int32_t r, float eps, int32_t num_threads
+) {
+    const int64_t height = static_cast<int64_t>(I_rgb.shape(0));
+    const int64_t width = static_cast<int64_t>(I_rgb.shape(1));
+    if (height > std::numeric_limits<int32_t>::max()
+            || width > std::numeric_limits<int32_t>::max()) {
+        throw std::invalid_argument("Guided filter image is too large");
+    }
+    if (p.shape(0) != I_rgb.shape(0) || p.shape(1) != I_rgb.shape(1)
+            || out.shape(0) != I_rgb.shape(0) || out.shape(1) != I_rgb.shape(1)) {
+        throw std::invalid_argument("Invalid guided filter shape");
+    }
+    nb::gil_scoped_release release;
+    openfocus::guided_filter_color_cpp(
+        I_rgb.data(), p.data(), out.data(),
+        static_cast<int32_t>(height), static_cast<int32_t>(width), r, eps, num_threads);
+}
+
+void background_reduce_energy_f32_py(
+    nb::ndarray<const float, nb::shape<-1, -1, -1>, nb::c_contig, nb::device::cpu> energy,
+    nb::ndarray<float, nb::ndim<2>, nb::c_contig, nb::device::cpu> peak,
+    nb::ndarray<float, nb::ndim<2>, nb::c_contig, nb::device::cpu> median,
+    AnyCpuArray indices,
+    int32_t y_start, int32_t y_stop, int32_t num_threads
+) {
+    const int64_t frames = static_cast<int64_t>(energy.shape(0));
+    const int64_t height = static_cast<int64_t>(energy.shape(1));
+    const int64_t width = static_cast<int64_t>(energy.shape(2));
+    if (frames < 1 || height < 1 || width < 1) {
+        throw std::invalid_argument("Invalid background reduce energy shape");
+    }
+    if (frames > std::numeric_limits<int32_t>::max()
+            || height > std::numeric_limits<int32_t>::max()
+            || width > std::numeric_limits<int32_t>::max()) {
+        throw std::invalid_argument("Background reduce energy array is too large");
+    }
+    const bool indices_c_contig = (indices.ndim() == 2
+        && static_cast<int64_t>(indices.shape(0)) == height
+        && static_cast<int64_t>(indices.shape(1)) == width
+        && (width <= 1 || static_cast<int64_t>(indices.stride(1)) == 1)
+        && (height <= 1 || static_cast<int64_t>(indices.stride(0)) == width));
+    if (peak.shape(0) != height || peak.shape(1) != width
+            || median.shape(0) != height || median.shape(1) != width
+            || !indices_c_contig) {
+        throw std::invalid_argument("Invalid background reduce energy output shape");
+    }
+    bool indices_u16 = false;
+    if (indices.dtype() == nb::dtype<uint16_t>()) {
+        indices_u16 = true;
+    } else if (indices.dtype() != nb::dtype<uint8_t>()) {
+        throw std::invalid_argument("background reduce energy indices must be uint8 or uint16");
+    }
+    void* indices_ptr = indices.data();
+    nb::gil_scoped_release release;
+    openfocus::background_reduce_energy_f32_cpp(
+        energy.data(), static_cast<int32_t>(frames), static_cast<int32_t>(height),
+        static_cast<int32_t>(width), y_start, y_stop, peak.data(), median.data(),
+        indices_ptr, indices_u16, num_threads);
 }
 
 // --------------------------------------------------------------------------
@@ -859,6 +924,14 @@ void register_misc_bindings(nb::module_& m) {
           nb::arg("out").noconvert(), nb::arg("threads") = 0);
     m.def("background_peel", &background_peel_py, nb::arg("mask").noconvert(),
           nb::arg("known").noconvert(), nb::arg("out").noconvert(), nb::arg("depth"));
+    m.def("guided_filter_color", &guided_filter_color_py, nb::arg("I_rgb").noconvert(),
+          nb::arg("p").noconvert(), nb::arg("out").noconvert(), nb::arg("r"),
+          nb::arg("eps"), nb::arg("num_threads") = 0);
+    m.def("background_reduce_energy_f32", &background_reduce_energy_f32_py,
+          nb::arg("energy").noconvert(), nb::arg("peak").noconvert(),
+          nb::arg("median").noconvert(), nb::arg("indices").noconvert(),
+          nb::arg("y_start") = 0, nb::arg("y_stop") = -1,
+          nb::arg("num_threads") = 0);
     m.def("of_table_rows", &of_table_rows_py);
     m.def("of_fill_half_axis", &of_fill_half_axis_py);
     m.def("of_fill_linear_axis", &of_fill_linear_axis_py);

@@ -31,6 +31,8 @@ _INNER_GAP = 2
 _OUTER_RADIUS = 8
 _JPEG_EXTS = frozenset((".jpg", ".jpeg", ".jpe", ".jfif"))
 _FAST_CV2_EXTS = frozenset((".png", ".bmp", ".webp", ".ppm", ".pgm", ".pbm", ".pnm"))
+# Above this frame count, cooperative cancellation checks beat native bulk scoring.
+_NATIVE_CANCEL_FRAME_LIMIT = 512
 
 
 def _check_cancel(should_cancel: Optional[Callable[[], bool]]) -> None:
@@ -84,6 +86,15 @@ def read_fused_thumb_rgb(path: str, *, max_edge: int = _THUMB_MAX_EDGE,
     return np.ascontiguousarray(cv2.blur(img, (3, 3)), dtype=np.uint8)
 
 
+def _native_temporal_anomaly():
+    try:
+        from core._native import load_native
+        mod = load_native()
+        return None if mod is None else getattr(mod, "of_timeseries_temporal_anomaly", None)
+    except (ImportError, OSError, RuntimeError, AttributeError, ValueError, TypeError):
+        return None
+
+
 def _split_neighbors(idx: int, total: int, valid_mask: np.ndarray,
                      inner_gap: int = _INNER_GAP, outer_radius: int = _OUTER_RADIUS) -> tuple[list[int], list[int]]:
     if total <= 1:
@@ -126,16 +137,32 @@ def score_temporal_thumbnails(thumbs: Sequence[Optional[np.ndarray]], *,
     scale = min(1.0, 64.0 / float(max(med_h, med_w)))
     gh, gw = max(12, int(round(med_h * scale))), max(12, int(round(med_w * scale)))
 
-    grid = np.zeros((total, gh, gw, 3), dtype=np.float32)
-    valid_mask = np.zeros(total, dtype=bool)
+    cube = np.zeros((total, gh, gw, 3), dtype=np.uint8)
+    valid_mask = np.zeros(total, dtype=np.uint8)
     for i, t in enumerate(thumbs):
         _check_cancel(should_cancel)
         if t is None or t.ndim != 3 or t.size == 0:
             continue
         arr = t if t.shape[:2] == (gh, gw) else cv2.resize(t, (gw, gh), interpolation=cv2.INTER_AREA)
-        grid[i] = arr.astype(np.float32) * (1.0 / 255.0)
-        valid_mask[i] = True
+        cube[i] = arr
+        valid_mask[i] = 1
 
+    fn = _native_temporal_anomaly()
+    if fn is not None and not (should_cancel is not None and total > _NATIVE_CANCEL_FRAME_LIMIT):
+        out_scores = np.empty(total, dtype=np.float32)
+        try:
+            _check_cancel(should_cancel)
+            rc = int(fn(cube, valid_mask, out_scores, _INNER_GAP, _OUTER_RADIUS, 0))
+        except (RuntimeError, ValueError, TypeError) as exc:
+            logger.debug("Native temporal anomaly fallback: %s", exc)
+        else:
+            if rc == 0:
+                _check_cancel(should_cancel)
+                return [float(out_scores[i]) if valid_mask[i] else None for i in range(total)]
+            logger.debug("Native temporal anomaly returned error code %d; using fallback", rc)
+
+    # Pure-NumPy fallback (also preserves fine-grained cancellation on huge inputs).
+    grid = cube.astype(np.float32) * (1.0 / 255.0)
     scores: list[Optional[float]] = [None] * total
     for i in range(total):
         if i % 32 == 0:

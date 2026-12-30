@@ -180,3 +180,25 @@ def try_native_color_similarity_mask(ref_255, patch: np.ndarray, dtype_max: floa
         if fn(patch, sim, [float(v) for v in ref_255], float(dtype_max), int(tolerance), 0) == 0:
             return sim
     return None
+
+
+def update_source_index_frame(
+    src_small: np.ndarray, base_sub: np.ndarray, mask_u8: Optional[np.ndarray],
+    region_best: np.ndarray, region_idx: np.ndarray, region_any: np.ndarray,
+    frame_idx: int, native_fn=None,
+) -> None:
+    if (
+        native_fn is not None and isinstance(src_small, np.ndarray) and isinstance(base_sub, np.ndarray)
+        and src_small.dtype == base_sub.dtype == np.float32
+        and src_small.ndim == 3 and src_small.shape[2] == 3 and base_sub.shape == src_small.shape
+        and native_fn(src_small, base_sub, mask_u8, region_best, region_idx, region_any.view(np.uint8), frame_idx, 0) == 0
+    ):
+        return
+    import cv2
+    diff = cv2.GaussianBlur(np.mean(np.abs(src_small - base_sub), axis=2), (5, 5), 0)
+    sharp = cv2.GaussianBlur(np.abs(cv2.Laplacian(cv2.cvtColor(src_small, cv2.COLOR_BGR2GRAY), cv2.CV_32F, ksize=3)), (5, 5), 0)
+    score = diff - np.float32(1e-4) * sharp
+    valid_local = (mask_u8 > 0) if mask_u8 is not None else np.ones(src_small.shape[:2], dtype=bool)
+    take = valid_local & (score < region_best)
+    region_best[take], region_idx[take] = score[take], frame_idx
+    region_any |= valid_local
