@@ -173,7 +173,7 @@ def _radius_iir_params(extent, param):
 def _fast_depth_map_half_native(
     native, frames, kernel_size, smoothing, feather, should_cancel,
     progress_callback, thread_count, return_codes, preserve_detail,
-    gpu, device_callback, live_preview, cancel, background=None,
+    gpu, device_callback, live_preview, cancel, background=None, look=None,
 ):
     from core.registration import _deferred_ecc_gpu
     from fusion_methods._openfocus_execution import _current
@@ -220,6 +220,7 @@ def _fast_depth_map_half_native(
         max(source_frames.frame_resolution_bytes(f, metadata_only=True) for f in frames)
         + (2 if preserve_detail else 1) * half_plane_bytes
         + (background.measure_bytes if background is not None else 0)
+        + (2 * gh * gw if look is not None else 0)
     )
     fixed_host = (
         work_buf.nbytes + best.nbytes + depth.nbytes
@@ -238,6 +239,13 @@ def _fast_depth_map_half_native(
         )
     prep_threads = max(1, n_threads // max(1, min(slots, 4))) if slots > 0 else n_threads
 
+    def seen(pixels, cancelled):
+        if look is None:
+            return pixels
+        from fusion_methods._openfocus_pixels import frame_gray_codes, seen_codes
+        with frame_region(pixels) as source:
+            return seen_codes(frame_gray_codes(source, None, cancelled, depth_color=True), look, cancelled)
+
     if slots > 0:
         def _prepare_depth_item(_pos, frame, cancelled):
             pixels = _resolve_with_warp(frame, warp, cancelled)
@@ -249,6 +257,7 @@ def _fast_depth_map_half_native(
             if pixels.dtype not in (np.uint8, np.uint16) or pixels.ndim not in (2, 3):
                 raise TypeError('Unsupported pixel format for native fast depth')
             src_scale = 256 if pixels.dtype == np.uint8 else 1
+            pixels = seen(pixels, cancelled)
             h_out = np.empty((hh, hw), dtype=np.uint16)
             d_out = np.empty((hh, hw), dtype=np.uint16) if preserve_detail else None
             with frame_region(pixels) as source:
@@ -298,6 +307,7 @@ def _fast_depth_map_half_native(
             if pixels.dtype not in (np.uint8, np.uint16) or pixels.ndim not in (2, 3):
                 raise TypeError('Unsupported pixel format for native fast depth')
             src_scale = 256 if pixels.dtype == np.uint8 else 1
+            pixels = seen(pixels, should_cancel)
             with frame_region(pixels) as source:
                 native.of_b_prepare_half_and_detail(
                     _as_nd(source), half_buf, det_target, *v_half, *h_half, int(src_scale), n_threads)
@@ -500,11 +510,11 @@ def _filter(src, radius, cancel, guide=None, low=None, *, allocate=None, overwri
 
 
 def _activity_frames(frames, img_resize, kernel_size, thread_count, should_cancel,
-                     *, half_resolution=False, preserve_detail=False, gpu=None, background=None):
+                     *, half_resolution=False, preserve_detail=False, gpu=None, background=None, look=None):
     """Return ordered activity planes from the admitted source window."""
     from core.registration import _deferred_ecc_gpu
     from fusion_methods._openfocus_depth_rows import activity_rows, detail_rows, smooth_detail_rows
-    from fusion_methods._openfocus_pixels import frame_gray_codes
+    from fusion_methods._openfocus_pixels import frame_gray_codes, seen_codes
     from fusion_methods.openfocus_ab import _check_cancel, _frame_pass_workers, _ordered_frame_results
 
     if not 2 <= len(frames) <= 65536:
@@ -526,7 +536,7 @@ def _activity_frames(frames, img_resize, kernel_size, thread_count, should_cance
 
         pixels = _resolve_with_warp(frames[index], warp, cancelled)
         with frame_region(pixels) as source:
-            gray = frame_gray_codes(source, img_resize, cancelled, depth_color=True)
+            gray = seen_codes(frame_gray_codes(source, img_resize, cancelled, depth_color=True), look, cancelled)
         del pixels
         if gray.shape != shape:
             raise ValueError('OpenFocus depth requires frames with matching shapes')
@@ -609,8 +619,9 @@ def depth_map(frames, img_resize, kernel_size, smoothing, should_cancel,
               use_gpu=True, device_callback=None, _gpu=None, _live_preview=None, _background=False, _files=None):
     """Estimate depth with the specified integer feather, defaulting to F0.
 
-    ``_background`` settles out-of-focus areas on one photo (OpenFocus B). ``_files`` are
-    the frames that know whether the photos are camera-linear, by default ``frames``.
+    ``_background`` settles out-of-focus areas on one photo (OpenFocus B) and judges
+    camera-linear photos in the brightness in which they are seen. ``_files`` are the
+    frames that know whether the photos are camera-linear, by default ``frames``.
     """
     _validate_feather(feather)
     from fusion_methods.openfocus_ab import _check_cancel
@@ -632,22 +643,23 @@ def depth_map(frames, img_resize, kernel_size, smoothing, should_cancel,
     progress_callback = monotonic_progress(progress_callback)
     shape = frames[0].shape[:2] if img_resize is None else (int(img_resize[1]), int(img_resize[0]))
     step = 65535 // (len(frames) - 1)
-    background = None
+    background = look = None
     if _background:
+        from utils._linear_tones import gray_look, linear_metadata
+        files = frames if _files is None else _files
+        if frames[0].dtype != np.uint8 and linear_metadata(files[0]) is not None:
+            # Linear values hold little contrast in dark places. Judged as they are, the light that a bright
+            # subject spills over a dark background counts for more than the background's own detail.
+            look = np.rint(gray_look()).astype(np.uint16)
         from fusion_methods._openfocus_background import BackgroundPick
         plane = (max(1, shape[0] // 2), max(1, shape[1] // 2)) if half_resolution else shape
         background = BackgroundPick.for_stack(len(frames), plane)
-        if background is not None:
-            from utils._linear_tones import gray_look, linear_metadata
-            files = frames if _files is None else _files
-            if frames[0].dtype != np.uint8 and linear_metadata(files[0]) is not None:
-                background.look = gray_look()
 
     if gpu is not None:
         import inspect
         from fusion_methods._openfocus_gpu import GpuError, log_fallback
         streaming_gpu = bool(getattr(getattr(gpu, 'device_ingest', None), 'is_streaming', False))
-        gpu.background, accelerated = background, None
+        gpu.background, gpu.look, accelerated = background, look, None
         try:
             params = inspect.signature(gpu.full_depth).parameters
             has_varkw = any(p.kind is inspect.Parameter.VAR_KEYWORD for p in params.values())
@@ -665,7 +677,7 @@ def depth_map(frames, img_resize, kernel_size, smoothing, should_cancel,
             log_fallback(exc)
             accelerated = None
         finally:
-            gpu.background = None
+            gpu.background = gpu.look = None
             if accelerated is None and background is not None:
                 background.close()
         if accelerated is not None:
@@ -680,7 +692,7 @@ def depth_map(frames, img_resize, kernel_size, smoothing, should_cancel,
             and all(getattr(f, 'dtype', None) in (np.uint8, np.uint16) and getattr(f, 'ndim', 3) in (2, 3) for f in frames)):
         return _fast_depth_map_half_native(
             native, frames, kernel_size, smoothing, feather, should_cancel, progress_callback,
-            thread_count, return_codes, preserve_detail, gpu, device_callback, _live_preview, cancel, background)
+            thread_count, return_codes, preserve_detail, gpu, device_callback, _live_preview, cancel, background, look)
 
     from fusion_methods._openfocus_depth_rows import (
         apply_detail_rows, confidence_hist_rows, detail_confidence_rows, guide_rows,
@@ -694,7 +706,7 @@ def depth_map(frames, img_resize, kernel_size, smoothing, should_cancel,
     best = depth = votes = detail_best = detail_second = detail_winner = None
     produced = _activity_frames(frames, img_resize, kernel_size, thread_count, should_cancel,
                                 half_resolution=half_resolution, preserve_detail=preserve_detail, gpu=gpu,
-                                background=background)
+                                background=background, look=look)
     try:
         for index, (activity, detail) in produced:
             cancel()

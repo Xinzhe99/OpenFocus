@@ -68,7 +68,7 @@ _MERGE_KERNEL_NAMES = (
     'merge_out_u8', 'merge_acc_to_f32', 'preview_sample',
 )
 _DEPTH_KERNEL_NAMES = (
-    'gray_u8', 'gray_u16', 'detail_pool', 'detail_smooth', 'detail_smooth_h',
+    'gray_u8', 'gray_u16', 'gray_seen', 'detail_pool', 'detail_smooth', 'detail_smooth_h',
     'detail_smooth_v', 'detail_select', 'init_detail', 'detail_confidence',
     'confidence', 'zero_u32', 'confidence_hist', 'apply_detail',
     'activity', 'init_activity', 'select_activity', 'guide', 'snap', 'sample_focus_plane',
@@ -942,6 +942,9 @@ __kernel void NAME(__global const SRC_T* src, __global ushort* out, \
 }
 DEFINE_GRAY(gray_u8, uchar)
 DEFINE_GRAY(gray_u16, ushort)
+__kernel void gray_seen(__global ushort* gray, __global const ushort* look, const int n) {
+    int i = get_global_id(0); if (i < n) gray[i] = look[gray[i]];
+}
 __kernel void init_detail(__global ushort* second, __global ushort* winner, const int n) {
     int i = get_global_id(0); if (i < n) { second[i] = 0; winner[i] = 0; }
 }
@@ -1256,6 +1259,8 @@ class _GpuB:
                 allocated.append(buf)
                 return buf
 
+            look = getattr(self.gpu, 'look', None)      # for camera-linear photos: how bright each value looks
+            allocated.append(look_buf := None if look is None else _ro_host_buf(self, look))
             gray_bufs = tuple(_alloc(height * width * 2) for _ in range(2 if ping_pong else 1))
             pb = _alloc(m_bytes) if (preserve_detail or scale != 0.0) else None
             sb = _alloc(m_bytes) if (preserve_detail or scale != 0.0) else None
@@ -1308,6 +1313,9 @@ class _GpuB:
                         uploader=uploader, wait_for=_event_wait_list(prev_slot_ev), cancel=cancel,
                     )
                 cancel()
+                if look_buf is not None:
+                    _enqueue_kernel(self.kernels['gray_seen'], self.q, (height * width,), None, gray_buf, look_buf, np.int32(height * width), wait_for=wait_upload, pad=True)
+                    wait_upload = None
                 if not half_resolution:
                     self.gpu.used = True
                     self.filt.run_buf(gray_buf, fine_buf, oh, ow, fine_r, wait_for=wait_upload)

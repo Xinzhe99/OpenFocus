@@ -153,6 +153,112 @@ def test_bright_colored_detail_in_camera_linear_photos_is_kept():
     assert np.abs(codes[100:-100, 100:-100] / STEP - 4).max() < .1
 
 
+def _shown(photos):
+    """The photos as gray planes that are already as bright as they look."""
+    from fusion_methods._openfocus_pixels import frame_gray_codes
+    from utils._linear_tones import gray_look
+    look = np.rint(gray_look()).astype(np.uint16)
+    return [look[frame_gray_codes(photo, None, None, depth_color=True)] for photo in photos]
+
+
+@pytest.mark.parametrize('route', ['native', 'one thread', 'python', 'gpu'])
+@pytest.mark.parametrize('half', [True, False])
+def test_camera_linear_photos_are_judged_as_they_look_from_the_first_estimate_on(linear_photos, half, route, monkeypatch):
+    options, seen = dict(half_resolution=half, preserve_detail=half, _background=True, thread_count=4), []
+    if route == 'gpu':
+        from fusion_methods._openfocus_gpu import GpuError, Merge
+        try:
+            gpu = Merge(WIDTH, 1)
+        except GpuError:
+            pytest.skip('no OpenCL GPU')
+        options.update(use_gpu=True, _gpu=gpu, device_callback=seen.append)
+    elif route == 'python':
+        from core import _native
+        monkeypatch.setattr(_native, 'load_native', lambda: None)
+    elif route == 'one thread':
+        options.update(thread_count=1)
+    before = [photo.copy() for photo in linear_photos]
+    codes = _codes(_from_files(linear_photos, _linear_metadata()), **options)
+    if 'CPU' in seen:
+        pytest.skip('GPU depth did not fit')
+    assert route != 'gpu' or gpu.look is None
+    np.testing.assert_array_equal(codes, _codes(_shown(linear_photos), **options))
+    assert (codes != _codes(linear_photos, **options)).any(), 'the scene must tell the two apart'
+    for photo, old in zip(linear_photos, before):
+        np.testing.assert_array_equal(photo, old)
+
+
+def test_single_pass_renders_judge_camera_linear_photos_as_they_look(linear_photos, monkeypatch):
+    """There the gray planes are made on the GPU from the photos as they are uploaded."""
+    from core.algorithms import resolve_fusion_parameters
+    from core.multi_focus_fusion import MultiFocusFusion, ensure_openfocus_gpu_available
+    from core.registration import ImageRegistration
+    from core.stream_align_fuse import stream_align_and_fuse
+    from fusion_methods import openfocus_bc
+    from utils._linear_tones import linear_stack
+    if not ensure_openfocus_gpu_available():
+        pytest.skip('no OpenCL GPU')
+    # Steps that read the photos twice would rule the single pass out.
+    parameters = {name: value for name, value in resolve_fusion_parameters('openfocus_b', {}).items() if value is not True}
+    moves = {'max_shift_x_ratio': .05, 'max_shift_y_ratio': .05, 'rotation': 0., 'magnification': 0.,
+             'auto_crop': False, 'interpolation': 'lanczos', 'reference_frame': 1}
+    codes, original = [], openfocus_bc.depth_map
+    monkeypatch.setattr(openfocus_bc, 'depth_map',
+                        lambda *args, **kwargs: codes.append(np.array(original(*args, **kwargs))) or codes[-1])
+
+    def fusion():
+        return MultiFocusFusion('openfocus_b', fusion_parameters=parameters, use_gpu=True, exposure_match=False,
+                                tile_enabled=False, base_frame='none', sort_mode='asc')
+
+    def single_pass():
+        stream_align_and_fuse(linear_photos, fusion=fusion(), reg_params=moves, exposure_match=False, thread_count=1)
+
+    with linear_stack(_linear_metadata()):
+        single_pass()
+        fusion().fuse(ImageRegistration(method='openfocus', parameters=moves, defer_warps=True).process(
+            linear_photos, thread_count=1), thread_count=1)
+    single_pass()
+    one, two, linear = (picks[32:-32, 32:-32] / STEP for picks in codes)
+    differing = (np.abs(one - two) > .5).mean(), (np.abs(one - linear) > .5).mean()
+    assert differing[0] < .01 < .1 < differing[1], differing
+
+
+def test_short_camera_linear_stacks_are_judged_as_they_look(linear_photos):
+    """Two photos are too few for the background step, but not for the first estimate."""
+    photos = linear_photos[:2]
+    np.testing.assert_array_equal(_codes(_from_files(photos, _linear_metadata()), _background=True),
+                                  _codes(_shown(photos), _background=True))
+
+
+def test_a_bright_subject_leaves_no_light_band_in_camera_linear_photos():
+    """Where the subject's blur reaches widest, its light once counted for more than the dark background's own detail."""
+    from utils._linear_tones import gray_look
+    rng, count, focus = np.random.default_rng(5), 8, 5
+    texture = cv2.GaussianBlur(rng.normal(size=(HEIGHT, WIDTH)).astype(np.float32), (0, 0), 6)
+    texture /= texture.std()
+    grain = cv2.GaussianBlur(rng.normal(size=(HEIGHT, WIDTH)).astype(np.float32), (0, 0), 1)
+    solid = np.zeros((HEIGHT, WIDTH), np.float32)
+    solid[:200] = 1
+    photos = []
+    for index in range(count):      # the subject is most blurred in the first photo, the background in the last one clearest
+        spread = .1 + 4 * abs(index - focus)
+        subject, cover = (cv2.GaussianBlur(layer, (0, 0), spread) for layer in (solid * (.6 + .5 * grain), solid))
+        backdrop = .004 + .0003 * cv2.GaussianBlur(texture, (0, 0), .1 + count - 1 - index)
+        light = subject + backdrop * (1 - cover) + rng.normal(0, .0002, cover.shape)
+        photos.append(np.repeat(np.rint(np.clip(light, 0, 1) * 65535).astype(np.uint16)[..., None], 3, axis=2))
+    beside = np.s_[212:300, 60:-60]
+    shown = np.stack([gray_look()[photo[..., 1][beside]] for photo in photos]) / 257
+
+    def band(frames):
+        """The most light beside the subject, above the darkest photo at the same distance, in 8-bit levels."""
+        picks = np.rint(_codes(frames, _background=True)[beside] / (65535 // (count - 1))).astype(np.intp)
+        taken = np.take_along_axis(shown, picks[None], axis=0)[0]
+        return (taken.mean(axis=1) - shown.mean(axis=2).min(axis=0)).max()
+
+    assert band(photos) > 5, 'the scene must show the band when linear values are judged'
+    assert band(_from_files(photos, _linear_metadata())) < 2
+
+
 def test_small_photos_of_a_camera_linear_stack_are_already_developed(stack):
     from utils._linear_tones import linear_stack
     expected = _codes(stack, _background=True)
@@ -422,17 +528,12 @@ def _background_native_or_skip():
 def test_background_native_measure_matches_fallback(monkeypatch):
     native_module, native = _background_native_or_skip()
     rng = np.random.default_rng(17)
-    for mode in ('uint16', 'float32', 'look'):
+    for mode in ('uint16', 'float32'):
         native_pick = background.BackgroundPick.for_stack(20, (972, 1296))
         fallback_pick = background.BackgroundPick.for_stack(20, (972, 1296))
         native_pick.begin()
         fallback_pick.begin()
-        if mode == 'look':
-            lut = rng.uniform(0, 65535, 65536).astype(np.float32)
-            native_pick.look = lut
-            fallback_pick.look = lut
-            plane = rng.integers(0, 65536, native_pick.plane_shape, dtype=np.uint32).astype(np.uint16)
-        elif mode == 'uint16':
+        if mode == 'uint16':
             plane = rng.integers(0, 65536, native_pick.plane_shape, dtype=np.uint32).astype(np.uint16)
         else:
             plane = rng.uniform(-500, 66000, native_pick.plane_shape).astype(np.float32)

@@ -114,8 +114,10 @@ brighter photo also has more noise, so spots with no more fine contrast than the
 noise at their brightness count as blurry here.
 
 Camera-linear photos are judged in the brightness in which they are seen
-(`utils/_linear_tones.py`), because dark detail has very little contrast in linear
-values; the merge itself stays linear. CPU, GPU and tiled renders, masked renders,
+(`utils/_linear_tones.py`), from the first focus estimate on, because dark detail has
+very little contrast in linear values. Otherwise the light that a bright subject
+spills over a dark background would win there and leave a bright band around the
+subject. The merge itself stays linear. CPU, GPU and tiled renders, masked renders,
 compared regions and the exported depth map share the step and judge the whole
 picture; a render cropped to a region judges only that region. The live preview uses it at its own scale and
 finds fewer blurry areas, so it can still show blobs that the finished render does

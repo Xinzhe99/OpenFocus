@@ -155,6 +155,13 @@ Format based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   environments with native-vs-fallback parity tests.
 
 ### Fixed
+- **Bright band around the subject in camera-linear RAW stacks**: OpenFocus B
+  no longer leaves a light band beside a bright subject in front of a dark
+  background when photos are opened as "Camera-linear RAW (Linear DNG)". Its
+  first focus estimate judged the linear values, in which dark places have
+  little contrast, and took the photo with the widest blur there. It now judges
+  the brightness that is seen, as the later steps already did; the merge stays
+  linear. Stacks already rendered in this mode need a new render.
 - **Color fringes in camera-linear RAW stacks**: photos opened as
   "Camera-linear RAW (Linear DNG)" no longer get green and magenta fringes
   along edges. They were demosaiced without white balance, which made red and
