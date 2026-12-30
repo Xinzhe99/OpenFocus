@@ -600,8 +600,10 @@ class BatchWorker(_BaseWorker):
         return saved
 
     def _fuse_one_stack(self, fusion, fusion_method, fusion_input, fusion_params):
-        return fusion.fuse(fusion_input, parameters=resolve_fusion_parameters(fusion_method, fusion_params),
-                           thread_count=self.thread_count, should_cancel=lambda: self.is_cancelled)
+        from utils._linear_tones import linear_stack
+        with linear_stack(self._linear_dng_metadata):
+            return fusion.fuse(fusion_input, parameters=resolve_fusion_parameters(fusion_method, fusion_params),
+                               thread_count=self.thread_count, should_cancel=lambda: self.is_cancelled)
 
     def _collect_folder_image_paths(self, folder_path):
         if not os.path.isdir(folder_path):

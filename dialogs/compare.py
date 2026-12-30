@@ -1497,7 +1497,7 @@ class CompareDialog(QDialog):
         shared = dict(self._shared, fusion_color=None if self._working_inputs else self._fusion_color)
         worker = PreviewWorker(
             self._aligned_frames, pending, self._method_params, shared, region,
-            bool(self.mode_combo.currentData()), self,
+            bool(self.mode_combo.currentData()), self, linear_metadata=self._calibration["linear_dng_metadata"],
             defect_repair=self._defect_repair, aligned=self.align_combo.currentData() != "none",
         )
         worker.result_ready.connect(self._preview_ready)

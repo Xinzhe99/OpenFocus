@@ -1139,7 +1139,7 @@ Each neural tile uses every frame. Source frames and alignment scratch can be di
 ### OpenFocus A / B / C
 
 - **OpenFocus A**: uses a multiscale focus response and blends low-detail backgrounds; ties keep the first frame, and 16-bit precision is preserved.
-- **OpenFocus B**: blends neighboring frames guided by a smoothed depth map.
+- **OpenFocus B**: blends neighboring frames guided by a smoothed depth map. It keeps a large blurry area on one frame where switching between frames would show; the live preview shows this only in part.
 - **OpenFocus C**: combines source detail across a multilevel weighted pyramid.
 - **Parameters**: A and B expose Radius and Smoothing; B also exposes Feather.
   The defaults are R8/S4 for A, R8/S4/F3 for B and S4 for C. A currently ignores

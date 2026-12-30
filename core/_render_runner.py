@@ -44,7 +44,7 @@ class _RenderPipelineMixin:
                  auto_defect_repair=False, roi_preprocessed=False, roi_defect_repair=None, aligned_defect_repair=None,
                  load_scale_factor=1.0, source_paths=None, collect_alignment_report=False, prepared_cache=None,
                  retain_preparation=False, profile_performance=False, retain_aligned_pixels=False,
-                 alignment_roi=None, fusion_masks=None, fusion_color=None):
+                 alignment_roi=None, fusion_masks=None, fusion_color=None, linear_metadata=None):
         super().__init__()
         if algorithm is None:
             if need_fusion or fusion_parameters:
@@ -81,6 +81,7 @@ class _RenderPipelineMixin:
         self._cache_identity_prepared = self.alignment_reused = self.alignment_computed = self._ecc_recovery_applied = False
         self.fusion_masks = dict(fusion_masks or {}) if self.need_fusion else {}
         self.fusion_color = fusion_color if self.need_fusion else None
+        self.linear_metadata = linear_metadata
         self._defer_warps = defers_warps(self.alignment, self.preview, self.need_fusion, self.algorithm, preserve_geometry=bool(self.fusion_masks))
         self.alignment_report = [] if collect_alignment_report else None
         self.prepared_cache = prepared_cache
@@ -602,7 +603,8 @@ class _RenderPipelineMixin:
                 from core.fusion_live_preview import LiveFusionPreview
                 callbacks['live_preview'] = LiveFusionPreview(self.live_preview_sink)
             fusion_started, warp_before_fusion = time.monotonic(), align_timer.elapsed
-            with profile.stage('fusion', resources=True), profile.stage('fuse'):
+            from utils._linear_tones import linear_stack
+            with profile.stage('fusion', resources=True), profile.stage('fuse'), linear_stack(self.linear_metadata):
                 result = fusion.fuse(images, thread_count=self.thread_count, should_cancel=should_cancel,
                                      progress_callback=progress_callback, cpu_fallback_callback=self.cpu_fallback_signal.emit, **callbacks)
         preparation_wall = fusion_started - started

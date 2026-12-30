@@ -1048,7 +1048,8 @@ class RenderManager(
             collect_alignment_report=collect_report and not use_roi_aligned_images, prepared_cache=prepared_cache,
             retain_aligned_pixels=self._prepared_cache is None or retain_preparation, retain_preparation=retain_preparation,
             preview=self._preview_mode, profile_performance=bool(setting("profile_performance", False)),
-            alignment_roi=alignment_roi, fusion_masks=fusion_masks, fusion_color=fusion_color, **worker_kwargs,
+            alignment_roi=alignment_roi, fusion_masks=fusion_masks, fusion_color=fusion_color,
+            linear_metadata=self._render_context["linear_dng_metadata"], **worker_kwargs,
         )
         self.worker.storage_directory, self.worker.live_preview_requested = storage_override, live_preview
         for sig, slot in (

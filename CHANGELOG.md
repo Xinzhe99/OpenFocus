@@ -36,6 +36,13 @@ Format based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - **Source Brush paints at the brightness of the merged picture** when the render
   matched the brightness of its photos. Painting the photo that the picture
   already shows left a darker or brighter area.
+- **OpenFocus B keeps out-of-focus areas steadier.** Where nothing is in focus,
+  its picks jumped from photo to photo and left patches, rings and outlined edges,
+  most of all when the camera moved during the stack. Such an area now stays on
+  the photo that shows it best. Focused detail keeps its photo. Live previews and
+  depth maps show the change too; the standalone C++ renderer does not have it.
+  Comparing a region or rendering with masks takes longer with OpenFocus B,
+  because it now reads the whole picture.
 - **Brightness matching measures all photos of a stack in the same way.** Photos
   that had been decoded before the render, or that were in another format than
   the JPEG files among them, were measured in full color and the others from a

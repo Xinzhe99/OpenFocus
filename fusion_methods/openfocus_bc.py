@@ -34,13 +34,14 @@ def _inputs(input_source, img_resize, should_cancel):
 def _depth(frames, shape, img_resize, kernel_size, smoothing, should_cancel,
            depth_override, thread_count, progress_callback=None, *, return_codes=False,
            half_resolution=False, preserve_detail=False, feather=0, use_gpu=True, gpu=None,
-           live_preview=None, depth_override_is_codes=False):
+           live_preview=None, depth_override_is_codes=False, files=None):
     if depth_override is None:
         return depth_map(frames, img_resize, kernel_size, smoothing, should_cancel,
                          progress_callback=progress_callback, thread_count=thread_count,
                          return_codes=return_codes, half_resolution=half_resolution,
                          preserve_detail=preserve_detail, feather=feather, use_gpu=use_gpu,
-                         _gpu=gpu, _live_preview=live_preview)
+                         _gpu=gpu, _live_preview=live_preview,
+                         **({} if files is None else {'_background': True, '_files': files}))
     depth = np.asarray(depth_override)
     if depth.shape != shape[:2]:
         raise ValueError("depth_override must match the source height and width")
@@ -561,7 +562,8 @@ def openfocus_b_impl(input_source, img_resize=None, kernel_size: int = 17, threa
             half_depth = _depth(depth_proxies, depth_proxies[0].shape, None, kernel_size, smoothing * (5.0 / 1.2),
                                 should_cancel, None, thread_count, depth_progress, return_codes=True,
                                 half_resolution=False, preserve_detail=False, feather=feather,
-                                use_gpu=use_gpu, gpu=None, live_preview=live_preview, depth_override_is_codes=False)
+                                use_gpu=use_gpu, gpu=None, live_preview=live_preview, depth_override_is_codes=False,
+                                files=frames)
             depth = expand_depth(half_depth, shape[:2], should_cancel)
             del half_depth
         finally:
@@ -575,7 +577,7 @@ def openfocus_b_impl(input_source, img_resize=None, kernel_size: int = 17, threa
                        return_codes=True, half_resolution=use_half_depth,
                        preserve_detail=use_half_depth,
                        feather=feather, use_gpu=use_gpu, gpu=gpu, live_preview=live_preview,
-                       depth_override_is_codes=_depth_override_is_codes)
+                       depth_override_is_codes=_depth_override_is_codes, files=frames)
     if gpu is not None and gpu.failed:
         gpu = None
     is_8bit = all(frame.dtype == np.uint8 for frame in frames)

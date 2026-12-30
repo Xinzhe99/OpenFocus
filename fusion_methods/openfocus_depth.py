@@ -112,7 +112,9 @@ def _codes_to_depth(codes, step, cancel):
     return result
 
 
-def _finish_depth_output(depth_codes, step, cancel, gpu, device_callback, return_codes):
+def _finish_depth_output(depth_codes, step, cancel, gpu, device_callback, return_codes, background=None):
+    if background is not None:
+        depth_codes = background.apply(depth_codes, step, cancel)
     if device_callback is not None:
         cancel()
         from fusion_methods._openfocus_gpu import device_status
@@ -171,7 +173,7 @@ def _radius_iir_params(extent, param):
 def _fast_depth_map_half_native(
     native, frames, kernel_size, smoothing, feather, should_cancel,
     progress_callback, thread_count, return_codes, preserve_detail,
-    gpu, device_callback, live_preview, cancel,
+    gpu, device_callback, live_preview, cancel, background=None,
 ):
     from core.registration import _deferred_ecc_gpu
     from fusion_methods._openfocus_execution import _current
@@ -217,12 +219,16 @@ def _fast_depth_map_half_native(
     per_frame_bytes = (
         max(source_frames.frame_resolution_bytes(f, metadata_only=True) for f in frames)
         + (2 if preserve_detail else 1) * half_plane_bytes
+        + (background.measure_bytes if background is not None else 0)
     )
     fixed_host = (
         work_buf.nbytes + best.nbytes + depth.nbytes
         + (votes.nbytes if votes is not None else 0)
         + ((detail_best.nbytes + detail_second.nbytes + detail_winner.nbytes) if preserve_detail else 0)
+        + (background.nbytes if background is not None else 0)
     )
+    if background is not None:
+        background.begin()
     host_budget = min(memory_budget_bytes(), resource_policy.ram_ceiling(resource_policy.probe_memory()))
     slots = 0
     if n_threads >= 2 and count >= 2 and warp is None and not _frame_prefetch._row_parallel_warp(frames):
@@ -249,6 +255,8 @@ def _fast_depth_map_half_native(
                 native.of_b_prepare_half_and_detail(
                     _as_nd(source), h_out, d_out, *v_half, *h_half, int(src_scale), prep_threads)
             del pixels, source
+            if background is not None:
+                background.measure(_pos, h_out)
             return h_out, d_out
 
         prepared_stream = _frame_prefetch._iter_prefetched_pool(
@@ -295,6 +303,8 @@ def _fast_depth_map_half_native(
                     _as_nd(source), half_buf, det_target, *v_half, *h_half, int(src_scale), n_threads)
             del pixels, source
             cancel()
+            if background is not None:
+                background.measure(index, half_buf)
             native.of_b_activity_and_select(
                 half_buf, best_nd if first else work_buf, det_target, best_nd, depth_nd, votes_nd,
                 db_nd, ds_nd, dw_nd, int(q_fine), int(t_fine), int(r_fine),
@@ -339,7 +349,7 @@ def _fast_depth_map_half_native(
         depth_nd, _as_nd(full_depth), *_native_axis_plan_i32(hh, gh, linear=True),
         *_native_axis_plan_i32(hw, gw, linear=True), n_threads)
     del depth, depth_nd
-    return _finish_depth_output(full_depth, step, cancel, gpu, device_callback, return_codes)
+    return _finish_depth_output(full_depth, step, cancel, gpu, device_callback, return_codes, background)
 
 
 def _axis_threads(pixels, axis, limit):
@@ -490,7 +500,7 @@ def _filter(src, radius, cancel, guide=None, low=None, *, allocate=None, overwri
 
 
 def _activity_frames(frames, img_resize, kernel_size, thread_count, should_cancel,
-                     *, half_resolution=False, preserve_detail=False, gpu=None):
+                     *, half_resolution=False, preserve_detail=False, gpu=None, background=None):
     """Return ordered activity planes from the admitted source window."""
     from core.registration import _deferred_ecc_gpu
     from fusion_methods._openfocus_depth_rows import activity_rows, detail_rows, smooth_detail_rows
@@ -561,6 +571,8 @@ def _activity_frames(frames, img_resize, kernel_size, thread_count, should_cance
                       width=width)
             del measure_detail
             gray = half_out if fuse_half else (_resamp.half_gray(gray, cancelled, axes=axes) if half_resolution else gray)
+        if background is not None:
+            background.measure(index, gray)
         extent = np.float32(max(gray.shape))
         fine = _filter(gray, np.float32(extent * fine_parameter / np.float32(100)), cancel)
         diff = fine
@@ -594,8 +606,12 @@ def _activity_frames(frames, img_resize, kernel_size, thread_count, should_cance
 def depth_map(frames, img_resize, kernel_size, smoothing, should_cancel,
               progress_callback=None, thread_count=1, *, return_codes=False,
               half_resolution=False, preserve_detail=False, feather: int = 0,
-              use_gpu=True, device_callback=None, _gpu=None, _live_preview=None):
-    """Estimate depth with the specified integer feather, defaulting to F0."""
+              use_gpu=True, device_callback=None, _gpu=None, _live_preview=None, _background=False, _files=None):
+    """Estimate depth with the specified integer feather, defaulting to F0.
+
+    ``_background`` settles out-of-focus areas on one photo (OpenFocus B). ``_files`` are
+    the frames that know whether the photos are camera-linear, by default ``frames``.
+    """
     _validate_feather(feather)
     from fusion_methods.openfocus_ab import _check_cancel
 
@@ -616,11 +632,22 @@ def depth_map(frames, img_resize, kernel_size, smoothing, should_cancel,
     progress_callback = monotonic_progress(progress_callback)
     shape = frames[0].shape[:2] if img_resize is None else (int(img_resize[1]), int(img_resize[0]))
     step = 65535 // (len(frames) - 1)
+    background = None
+    if _background:
+        from fusion_methods._openfocus_background import BackgroundPick
+        plane = (max(1, shape[0] // 2), max(1, shape[1] // 2)) if half_resolution else shape
+        background = BackgroundPick.for_stack(len(frames), plane)
+        if background is not None:
+            from utils._linear_tones import gray_look, linear_metadata
+            files = frames if _files is None else _files
+            if frames[0].dtype != np.uint8 and linear_metadata(files[0]) is not None:
+                background.look = gray_look()
 
     if gpu is not None:
         import inspect
         from fusion_methods._openfocus_gpu import GpuError, log_fallback
         streaming_gpu = bool(getattr(getattr(gpu, 'device_ingest', None), 'is_streaming', False))
+        gpu.background, accelerated = background, None
         try:
             params = inspect.signature(gpu.full_depth).parameters
             has_varkw = any(p.kind is inspect.Parameter.VAR_KEYWORD for p in params.values())
@@ -637,8 +664,12 @@ def depth_map(frames, img_resize, kernel_size, smoothing, should_cancel,
             gpu.failed = True
             log_fallback(exc)
             accelerated = None
+        finally:
+            gpu.background = None
+            if accelerated is None and background is not None:
+                background.close()
         if accelerated is not None:
-            return _finish_depth_output(accelerated, step, cancel, gpu, device_callback, return_codes)
+            return _finish_depth_output(accelerated, step, cancel, gpu, device_callback, return_codes, background)
         if streaming_gpu:
             raise GpuError('OpenFocus B streaming device ingest requires GPU full-depth workspace')
 
@@ -649,7 +680,7 @@ def depth_map(frames, img_resize, kernel_size, smoothing, should_cancel,
             and all(getattr(f, 'dtype', None) in (np.uint8, np.uint16) and getattr(f, 'ndim', 3) in (2, 3) for f in frames)):
         return _fast_depth_map_half_native(
             native, frames, kernel_size, smoothing, feather, should_cancel, progress_callback,
-            thread_count, return_codes, preserve_detail, gpu, device_callback, _live_preview, cancel)
+            thread_count, return_codes, preserve_detail, gpu, device_callback, _live_preview, cancel, background)
 
     from fusion_methods._openfocus_depth_rows import (
         apply_detail_rows, confidence_hist_rows, detail_confidence_rows, guide_rows,
@@ -658,9 +689,12 @@ def depth_map(frames, img_resize, kernel_size, smoothing, should_cancel,
     )
 
     reciprocal = reciprocal32(len(frames))
+    if background is not None:
+        background.begin()
     best = depth = votes = detail_best = detail_second = detail_winner = None
     produced = _activity_frames(frames, img_resize, kernel_size, thread_count, should_cancel,
-                                half_resolution=half_resolution, preserve_detail=preserve_detail, gpu=gpu)
+                                half_resolution=half_resolution, preserve_detail=preserve_detail, gpu=gpu,
+                                background=background)
     try:
         for index, (activity, detail) in produced:
             cancel()
@@ -727,4 +761,4 @@ def depth_map(frames, img_resize, kernel_size, smoothing, should_cancel,
     if half_resolution:
         from fusion_methods._openfocus_resample import expand_depth
         depth = expand_depth(depth, shape, should_cancel)
-    return _finish_depth_output(depth, step, cancel, gpu, device_callback, return_codes)
+    return _finish_depth_output(depth, step, cancel, gpu, device_callback, return_codes, background)
