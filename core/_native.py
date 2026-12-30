@@ -71,6 +71,7 @@ _MISC_KERNEL_NAMES = frozenset((
     "of_u16_bgr_rev_to_display_u8",
     "of_float_to_display_u8",
     "of_sparse_lsqr_f64",
+    "of_dng_apply_gain_strip_u16",
 ))
 
 

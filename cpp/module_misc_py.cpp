@@ -983,6 +983,50 @@ of_sparse_lsqr_f64_py(
             result.anorm, result.acond, result.arnorm, result.xnorm};
 }
 
+int32_t of_dng_apply_gain_strip_u16_py(
+        nb::ndarray<uint16_t, nb::ndim<3>, nb::c_contig, nb::device::cpu> strip_bgr,
+        int32_t strip_h,
+        int32_t width,
+        int32_t channel_index,
+        bool is_multiply,
+        nb::ndarray<const double, nb::ndim<1>, nb::c_contig, nb::device::cpu> row_axis,
+        nb::ndarray<const double, nb::ndim<1>, nb::c_contig, nb::device::cpu> col_axis,
+        bool swap_coords,
+        nb::ndarray<const float, nb::ndim<1>, nb::c_contig, nb::device::cpu> gains_flat,
+        nb::ndarray<const int32_t, nb::ndim<1>, nb::c_contig, nb::device::cpu> gm_offsets,
+        nb::ndarray<const int32_t, nb::ndim<1>, nb::c_contig, nb::device::cpu> gm_dims,
+        nb::ndarray<const double, nb::ndim<1>, nb::c_contig, nb::device::cpu> gm_params,
+        int32_t n_maps,
+        int32_t num_threads) {
+    if (static_cast<int32_t>(strip_bgr.shape(0)) != strip_h
+            || static_cast<int32_t>(strip_bgr.shape(1)) != width
+            || static_cast<int32_t>(strip_bgr.shape(2)) != 3) {
+        throw std::invalid_argument("strip_bgr shape must be (strip_h, width, 3)");
+    }
+    if (channel_index < 0 || channel_index > 2) {
+        throw std::invalid_argument("channel_index must be in [0, 2]");
+    }
+    if (static_cast<int32_t>(row_axis.shape(0)) != strip_h
+            || static_cast<int32_t>(col_axis.shape(0)) != width) {
+        throw std::invalid_argument("axis lengths must match strip_h and width");
+    }
+    if (n_maps < 0 || static_cast<int32_t>(gm_offsets.shape(0)) < n_maps
+            || static_cast<int64_t>(gm_dims.shape(0)) < static_cast<int64_t>(n_maps) * 6
+            || static_cast<int64_t>(gm_params.shape(0)) < static_cast<int64_t>(n_maps) * 4) {
+        throw std::invalid_argument("gain map metadata arrays are inconsistent");
+    }
+    int32_t rc = 0;
+    {
+        nb::gil_scoped_release release;
+        rc = openfocus::of_dng_apply_gain_strip_u16_cpp(
+            strip_bgr.data(), strip_h, width, channel_index, is_multiply,
+            row_axis.data(), col_axis.data(), swap_coords,
+            gains_flat.data(), gm_offsets.data(), gm_dims.data(), gm_params.data(),
+            n_maps, num_threads);
+    }
+    return rc;
+}
+
 }  // namespace
 
 namespace openfocus {
@@ -1159,6 +1203,12 @@ void register_misc_bindings(nb::module_& m) {
           nb::arg("m"), nb::arg("n"), nb::arg("b"),
           nb::arg("damp"), nb::arg("atol"), nb::arg("btol"), nb::arg("conlim"),
           nb::arg("iter_lim"), nb::arg("x_out"));
+    m.def("of_dng_apply_gain_strip_u16", &of_dng_apply_gain_strip_u16_py,
+          nb::arg("strip_bgr"), nb::arg("strip_h"), nb::arg("width"),
+          nb::arg("channel_index"), nb::arg("is_multiply"),
+          nb::arg("row_axis"), nb::arg("col_axis"), nb::arg("swap_coords"),
+          nb::arg("gains_flat"), nb::arg("gm_offsets"), nb::arg("gm_dims"),
+          nb::arg("gm_params"), nb::arg("n_maps"), nb::arg("num_threads") = 0);
     m.def("of_apply_lut_bgr_rev_rows", &of_apply_lut_bgr_rev_rows_py);
     m.def("of_apply_lut_exchange_red_blue_rows", &of_apply_lut_exchange_red_blue_rows_py);
     m.def("of_apply_lut_bgra_rows", &of_apply_lut_bgra_rows_py);
