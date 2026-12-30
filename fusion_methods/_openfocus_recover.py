@@ -653,8 +653,8 @@ def recover_detail(output, codes, frames, photo, cancel=lambda: None, progress=N
     recovery = DetailRecovery.for_stack(codes, 65535 // (count - 1), count, bool(near_last))
     if recovery is None:
         return output
-    recovery.keep_photos(ram_budget(probe_memory()))
-    recovery.readers = readers_for(frames, output, recovery.estimate(*recovery.shape))
+    recovery.keep_photos(free := ram_budget(probe_memory()))
+    recovery.readers = readers_for(frames, output, free - recovery.estimate(*recovery.shape))
     if near_last is None:
         logger.info('Detail recovery: the files do not tell which end of the stack is near, so the first photo is taken to be the nearest')
     more = () if progress is None else (progress,)

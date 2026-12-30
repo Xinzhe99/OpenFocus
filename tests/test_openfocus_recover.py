@@ -410,14 +410,19 @@ def test_photos_of_one_group_are_gone_before_the_next_is_read():
 
 
 def test_a_render_reads_no_more_photos_at_once_than_its_limits_allow(scene, codes, monkeypatch):
-    from core import multi_focus_fusion
-    from fusion_methods import _frame_prefetch
-    from fusion_methods._openfocus_recover_photos import AHEAD, readers_for
+    from types import SimpleNamespace
+    from core import resource_policy
+    from fusion_methods import _openfocus_execution, _openfocus_recover_photos as photos
     frames, busy, most, lock = scene[0], [0], [0], Lock()
-    monkeypatch.setattr(_frame_prefetch.os, 'cpu_count', lambda: 24)
-    assert 1 <= readers_for(frames, frames[0], 0) <= AHEAD
-    monkeypatch.setattr(multi_focus_fusion, 'memory_budget_bytes', lambda: 5 * frames[0].nbytes)
-    assert readers_for(frames, frames[0], 0) == 1
+    monkeypatch.setattr(photos.os, 'cpu_count', lambda: 24)
+    each = 2 * frames[0].nbytes
+    assert [photos.readers_for(frames, frames[0], free) for free in (-1, 4 * each, 12 * each, 1 << 40)] == [1, 1, 3, photos.AHEAD]
+    token = _openfocus_execution._current.set(SimpleNamespace(thread_count=1))
+    try:
+        assert photos.readers_for(frames, frames[0], 1 << 40) == 1
+    finally:
+        _openfocus_execution._current.reset(token)
+    monkeypatch.setattr(resource_policy, 'ram_budget', lambda _snapshot: 0)
 
     def photo(index):
         with lock:

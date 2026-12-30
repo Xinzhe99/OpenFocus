@@ -7,6 +7,7 @@ from __future__ import annotations
 
 from collections import deque
 from concurrent.futures import ThreadPoolExecutor
+import os
 from threading import Lock
 
 import numpy as np
@@ -19,19 +20,18 @@ HELD_BYTES = 1 << 30
 KEPT_BYTES = 8 << 30        # most bytes of photos kept from the first time they are needed for the second
 
 
-def readers_for(frames, output, held_bytes):
-    """How many photos a render may read at the same time, by the limits that merging them has."""
-    from core.multi_focus_fusion import memory_budget_bytes
-    from core.resource_policy import probe_memory, ram_ceiling
+def readers_for(frames, output, free):
+    """How many photos a render may read at the same time: they take at most a quarter of ``free`` bytes, and one runs on several processors."""
     from core.source_frames import frame_resolution_bytes
-    from fusion_methods._frame_prefetch import prefetch_window
+    from fusion_methods._openfocus_execution import _current
 
     def needed(frame):
         plain = frame.shape[:2] == output.shape[:2] and frame.dtype in (np.uint8, np.uint16)
         return frame_resolution_bytes(frame, metadata_only=True) + (2 * frame.nbytes if plain else 8 * (frame.size + output.size))
 
-    each, budget = max(map(needed, frames)), min(memory_budget_bytes(), ram_ceiling(probe_memory()))
-    return max(1, prefetch_window(budget, each + held_bytes, each, len(frames), max_slots=AHEAD))
+    threads = getattr(_current.get(), 'thread_count', None) or AHEAD
+    processors = max(3, (os.cpu_count() or 1) // 4)
+    return max(1, min(AHEAD, threads, processors, free // (4 * max(map(needed, frames)))))
 
 
 class PhotosTwice:
