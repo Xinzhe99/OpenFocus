@@ -176,6 +176,22 @@ def test_a_render_in_tiles_has_the_step_too(stack, monkeypatch):
     np.testing.assert_array_equal(np.rint(result), np.rint(whole))
 
 
+def test_gray_photos_with_a_color_axis_get_the_step_in_tiles():
+    """Merged in tiles, their picture has no color axis, but the second merge has one."""
+    from core.multi_focus_fusion import MultiFocusFusion
+    photos = [np.full((256, 320, 1), 100 + index, np.uint8) for index in range(5)]
+    photos[0][:110, 1:160:2] += 40
+    photos[4][:110, 161::2] += 40
+
+    def merge(**tiles):
+        fusion = MultiFocusFusion('openfocus_b', use_gpu=False, exposure_match=False, **tiles)
+        return np.asarray(fusion.fuse(photos, edge_detail=True)).astype(int).squeeze()
+
+    tiled = merge(tile_enabled=True, tile_block_size=192, tile_overlap=16, tile_threshold=200)
+    whole = merge(tile_enabled=False)
+    assert tiled.shape == whole.shape == (256, 320) and np.abs(tiled - whole).max() <= 1
+
+
 def test_streaming_is_refused():
     from core.stream_align_fuse import check_streaming_eligibility
     frames = [SimpleNamespace(shape=(1200, 1200, 3), dtype=np.dtype(np.uint8))] * 2

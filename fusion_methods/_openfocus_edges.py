@@ -137,6 +137,8 @@ def add_edge_detail(output, sharp, tones=None, cancel=lambda: None, workers=None
     Both are in 8-bit levels, ``uint8`` or ``float32``. ``tones`` tells how the values of
     camera-linear photos look; detail is judged and added in that brightness.
     """
+    if sharp.ndim > output.ndim and sharp.shape[2] == 1:       # merged in tiles, a gray picture has no color axis
+        sharp = sharp[..., 0]
     if output.shape != sharp.shape or min(output.shape[:2]) < _MIN_SIDE:
         return output
     colors = np.s_[...] if output.ndim == 2 else np.s_[..., :3]
