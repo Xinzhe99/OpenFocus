@@ -51,11 +51,13 @@ def _drive_modal(action):
 
 
 @contextmanager
-def _window_ctx(qapp, tmp_path, monkeypatch, *, hide=False):
+def _window_ctx(qapp, tmp_path, monkeypatch, *, hide=False, wait_for_account=True):
     window = _new_main_window(qapp, tmp_path, monkeypatch)
     if hide:
         window.hide()
     try:
+        if wait_for_account:    # it loads in the background
+            _wait(lambda: window._account_load_job is None)
         yield window
     finally:
         _destroy_main_window(qapp, window)
@@ -153,7 +155,7 @@ def test_account_storage_initialization_failure_can_be_retried(qapp, tmp_path, m
 
     monkeypatch.setattr(account_client, "AccountClient", create_client)
     monkeypatch.setattr(account_dialog, "AccountClient", create_client)
-    with _window_ctx(qapp, tmp_path, monkeypatch) as window:
+    with _window_ctx(qapp, tmp_path, monkeypatch, wait_for_account=False) as window:
         assert entered.wait(5)
         window.hide()
         try:
