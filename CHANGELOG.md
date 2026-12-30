@@ -39,7 +39,9 @@ Format based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   read a larger picture than the one that was loaded.
 - **Aligned GPU renders on ARM computers**: the OpenCL Lanczos4 warp inside GPU
   fusion can now round like OpenCV's ARM builds, so it passes its check against
-  OpenCV instead of sending aligned renders to the slower fallback.
+  OpenCV instead of sending aligned renders to the slower fallback. The OpenCL
+  warp for photos that are aligned one at a time does the same, which saves
+  CPU time with Homography → ECC alignment, defect repair and Auto background.
 - **Installed Chinese, Japanese and Korean fonts are found on more Linux
   distributions**: watermarks and labels with such text failed with a missing
   font message when the distribution keeps its fonts in another folder. Fonts
