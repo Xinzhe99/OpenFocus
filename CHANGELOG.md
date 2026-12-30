@@ -46,6 +46,11 @@ Format based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   repaired stacks already used full-size photos. Depth maps exported with
   OpenFocus C change in the same way. Rendering can take a few seconds more CPU
   time and slightly more memory.
+- **OpenFocus B judges RAW stacks from the full-size photos once they are aligned.**
+  When alignment ran as its own step, as it does with **Keep detail at edges**, B
+  used half-size copies. Aligning them softens every photo except the reference
+  photo, which then showed in blurry backgrounds and left patches and hard edges.
+  Such renders take longer, because every photo is decoded in full twice.
 - **Folder choosers work again on Linux desktops with a strict portal.** Current
   versions of xdg-desktop-portal refused the request ("Expected type 'b' for
   option 'modal', got 'v'"). The reply was also misread, so choosing a folder

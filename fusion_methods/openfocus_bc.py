@@ -382,6 +382,9 @@ def _depth_proxy_frames(frames, shape, should_cancel, thread_count=None):
     chains = [unwrap_raw_geometry_chain(frame) for frame in frames]
     if any(chain is None for chain in chains):
         return None
+    # Aligning a half-size copy softens it. The reference photo is not moved, stays sharper and would win in smooth areas.
+    if any(kind not in ('exposure', 'crop') for _root, ops in chains for kind, _payload, _shape in ops):
+        return None
 
     half_h, half_w = max(1, shape[0] // 2), max(1, shape[1] // 2)
     dummy, inner_frames = np.empty((0,), dtype=np.uint16), []
