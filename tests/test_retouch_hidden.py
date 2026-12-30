@@ -398,7 +398,7 @@ def test_a_reopened_project_can_still_recover_detail(scene, codes, results, tmp_
     ok, error, state = project_file.validate_project(path, allow_retouch=True)
     assert ok, error
     assert len(state['optional_sidecars']) == 1 and not set(state['optional_sidecars']) & set(state['owned_sidecars'])
-    names = [str(file.relative_to(f'{path}.sources')) for file in (tmp_path / 'detail.ofproj.sources').rglob('*.bin')]
+    names = [file.relative_to(f'{path}.sources').as_posix() for file in (tmp_path / 'detail.ofproj.sources').rglob('*.bin')]
     assert sorted(name for name in names if 'depth' in name) == state['optional_sidecars']
     reopened, context, _label = retouch_project.load_retouch_project(path, state)
     assert context.rendered_depth.reverse_order and reopened.hidden_detail.near_last(reopened)
