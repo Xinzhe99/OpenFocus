@@ -225,9 +225,12 @@ def test_new_comparison_parameters_execute_and_restore_main_snapshot(qapp, algor
         assert host.fusion_parameters_for("extension") == {"fraction": .25, "direction": "forward"}
         assert host.registration_parameters_for("shift") == {"delta": 7}
     finally:
+        # The dialog finishes closing, and deletes itself, once its display and
+        # preview workers have stopped. Deleting it sooner lets a late worker's
+        # finished signal reach the destroyed dialog, and the exception in that
+        # slot aborts the whole test process.
         dialog.reject()
-        wait_until(lambda: dialog._worker is None, timeout=15.0, interval=0.005, qapp=qapp)
-        dialog.deleteLater()
+        wait_until(lambda: dialog._finalized, timeout=15.0, interval=0.005, qapp=qapp)
 
 
 def test_new_depth_and_alignment_parameters_compute_only_on_click(qapp, algorithm_host):

@@ -884,3 +884,36 @@ def test_native_demosaic_verdict_gates_and_decode_threads(tmp_path, monkeypatch)
         with ThreadpoolController().select(user_api="openmp").limit(limits=2):
             assert rnd.decode_threads() == (2 if rnd._omp_max_threads is not None else 1)
     assert rnd.decode_threads() >= 1
+
+
+@pytest.mark.parametrize("bgr", [False, True])
+def test_undo_linear_balance_native_parity(monkeypatch, bgr):
+    from core import _native
+    mod = _native.load_native()
+    kern = getattr(mod, "of_raw_undo_linear_balance_u16", None) if mod is not None else None
+    if kern is None:
+        pytest.skip("Native undo linear balance kernel not built")
+    rng = np.random.default_rng(2026)
+    rgb = rng.integers(0, 65536, size=(37, 53, 3), dtype=np.uint16)
+    rgb[0, :] = 0
+    rgb[1, 1] = (0, 0, 0)
+    rgb[2, 2] = (65535, 65535, 65535)
+    rgb[3:9, 4:10] = rng.choice(
+        np.array([0, 1, 32768, 65535], dtype=np.uint16), size=(6, 6, 3))
+    balance = (0.6, 1.0, 0.7)
+    work = rgb.copy()
+    native = rd.undo_linear_balance(work, balance, bgr=bgr)
+    assert work is native
+    readonly = rgb.copy()
+    readonly.flags.writeable = False
+    native_out = rd.undo_linear_balance(readonly, balance, bgr=bgr)
+    monkeypatch.setattr(_native, "load_native", lambda: None)
+    fallback = rd.undo_linear_balance(rgb.copy(), balance, bgr=bgr)
+    assert native.dtype == native_out.dtype == fallback.dtype == np.uint16
+    assert native.shape == native_out.shape == fallback.shape == rgb.shape
+    for got in (native, native_out):
+        assert int(np.abs(got.astype(np.int32) - fallback.astype(np.int32)).max()) <= 1
+    zero_mask = rgb == 0
+    if bgr:
+        zero_mask = zero_mask[..., ::-1]
+    assert np.all(native[zero_mask] == 0) and np.all(native_out[zero_mask] == 0)

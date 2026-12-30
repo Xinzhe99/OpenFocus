@@ -992,3 +992,19 @@ def test_ecc_prepares_on_pool_threads_when_given_several(tmp_path, monkeypatch):
     source_frames.SOURCE_CACHE.clear()
     ImageRegistration("ecc", downscale_width=120, defer_warps=True).process(sources, thread_count=3)
     assert state["peak"] >= 2 and threading.get_ident() not in state["threads"]
+
+
+@pytest.mark.parametrize("dtype", [np.uint8, np.uint16])
+def test_ecc_blur5_norm_cpp_matches_cv2(dtype):
+    from core import _native
+
+    assert _native.native_available()
+    native = _native.load_native()
+    blur = native.of_ecc_blur5_norm_f32
+    rng = np.random.default_rng(2026)
+    src = rng.integers(0, np.iinfo(dtype).max + 1, (37, 53), dtype=dtype)
+    out = np.empty(src.shape, dtype=np.float32)
+    assert blur(src, out, 2) == 0
+    expected = cv2.GaussianBlur(src, (5, 5), 0).astype(np.float32)
+    expected /= 65535.0 if dtype == np.uint16 else 255.0
+    assert float(np.max(np.abs(out - expected))) < 1e-5

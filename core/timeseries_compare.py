@@ -36,6 +36,8 @@ from utils.logging_setup import get_logger
 
 logger = get_logger(__name__)
 
+FRAME_EXPORT_FORMATS = ("png", "jpg", "tif")
+
 # Streaming video export
 # ---------------------------------------------------------------------------
 
@@ -65,6 +67,20 @@ class ExportResult:
     codec: str
     skipped: tuple[tuple[str, str], ...] = ()
     scale_bar_too_small: bool = False
+    frames_dir: str = ""
+    saved_frames: int = 0
+
+
+def default_frames_dir(output_path: str) -> str:
+    """Default sibling directory for per-frame stills matching the exported video stem."""
+    path = os.path.abspath(os.fspath(output_path))
+    stem, _ext = os.path.splitext(path)
+    return stem or f"{path}_frames"
+
+
+def _safe_frame_stem(name: str) -> str:
+    cleaned = "".join("_" if ch in '<>:"/\\|?*' or ord(ch) < 32 else ch for ch in str(name or "")).strip(" .")
+    return cleaned or "frame"
 
 
 def output_paths(output_path: str, layout: str) -> tuple[str, ...]:
@@ -170,11 +186,13 @@ def export_comparison_video(
     pairs: Sequence[MatchedPair], output_path: str, settings: RenderSettings, video_options: Any = None, *,
     hold_frames: int = 1, progress_callback: Optional[Callable[[int, int], None]] = None,
     should_cancel: Optional[Callable[[], bool]] = None, prefer_ffmpeg: bool = True, max_workers: Optional[int] = None,
+    save_frames: bool = False, frames_dir: Optional[str] = None, frame_format: str = "png",
 ) -> ExportResult:
     """Stream one timepoint at a time into the native encoder; partial files are removed on failure."""
     from core.frame_storage import require_disk_space
     from core.stack_video_export import VideoExportCancelled, VideoExportOptions, VideoTiming, _estimate_output_disk_bytes
     from utils.file_modes import apply_destination_mode
+    from utils.image_utils import imwrite_auto
 
     def check_cancel() -> None:
         if should_cancel is not None and should_cancel():
@@ -189,6 +207,13 @@ def export_comparison_video(
     paths = output_paths(output_path, s.layout)
     dest_dir = os.path.dirname(paths[0]) or os.getcwd()
     os.makedirs(dest_dir, exist_ok=True)
+    target_frames_dir = ""
+    frame_ext = str(frame_format or "png").lower().lstrip(".")
+    if frame_ext not in FRAME_EXPORT_FORMATS:
+        frame_ext = "png"
+    if save_frames:
+        target_frames_dir = os.path.abspath(os.fspath(frames_dir)) if frames_dir else default_frames_dir(output_path)
+        os.makedirs(target_frames_dir, exist_ok=True)
     timing = VideoTiming(plan.fps, plan.frames, 0, 0)
     require_disk_space(len(paths) * _estimate_output_disk_bytes(timing, *plan.frame_size, opts), directory=dest_dir)
     check_cancel()
@@ -207,6 +232,7 @@ def export_comparison_video(
     render_settings = replace(s, layout="side_by_side" if dual else layout)
     workers = min(6, max(2, (os.cpu_count() or 2) // 2)) if max_workers is None else max(1, int(max_workers))
     skipped: list[tuple[str, str]] = []
+    frame_pad = max(4, len(str(max(1, plan.timepoints))))
 
     def produce(index: int):
         pair = pairs[index]
@@ -221,6 +247,8 @@ def export_comparison_video(
             return exc
 
     written = 0
+    tp_written = 0
+    saved_frames = 0
     buffers: list[Optional[np.ndarray]] = [None, None]
     try:
         writers = _open_writers(paths, temps, plan, opts, prefer_ffmpeg, should_cancel, check_cancel)
@@ -233,17 +261,31 @@ def export_comparison_video(
                     continue
                 raw, fused = item.raw, item.fused
                 del item
-                for _ in range(hold):
+                tp_written += 1
+                stem = _safe_frame_stem(pairs[index].name) if target_frames_dir else ""
+                for rep in range(hold):
                     check_cancel()
                     if dual:
                         buffers[0] = compose("raw_only", raw, None, out=buffers[0])
                         buffers[1] = compose("fused_only", None, fused, out=buffers[1])
                         writers[0].write(buffers[0])
                         writers[1].write(buffers[1])
+                        if target_frames_dir and rep == 0:
+                            prefix = f"{tp_written:0{frame_pad}d}_{stem}"
+                            for suffix, buf in zip(DUAL_STREAM_SUFFIXES, buffers):
+                                out_img = os.path.join(target_frames_dir, f"{prefix}{suffix}.{frame_ext}")
+                                if not imwrite_auto(out_img, buf):
+                                    raise OSError(f"Failed to write comparison frame: {out_img}")
+                                saved_frames += 1
                     else:
                         split = wipe_position(written, plan.fps, s.wipe_period, s.wipe_motion, s.wipe_split) if wipe else 0.5
                         buffers[0] = compose(layout, raw, fused, split=split, swap_sides=s.swap_sides, out=buffers[0])
                         writers[0].write(buffers[0])
+                        if target_frames_dir and rep == 0:
+                            out_img = os.path.join(target_frames_dir, f"{tp_written:0{frame_pad}d}_{stem}.{frame_ext}")
+                            if not imwrite_auto(out_img, buffers[0]):
+                                raise OSError(f"Failed to write comparison frame: {out_img}")
+                            saved_frames += 1
                     written += 1
                     if progress_callback is not None:
                         progress_callback(written, plan.frames)
@@ -262,7 +304,8 @@ def export_comparison_video(
         temps = []
         frame_w, frame_h = plan.frame_size
         return ExportResult(paths, frame_w, frame_h, plan.fps, written, len(pairs) - len(skipped),
-                            writers[0].backend, writers[0].codec, tuple(skipped), annotator.scale_bar_too_small)
+                            writers[0].backend, writers[0].codec, tuple(skipped), annotator.scale_bar_too_small,
+                            frames_dir=target_frames_dir, saved_frames=saved_frames)
     except TimeseriesCompareCancelled as exc:
         for writer in writers:
             writer.abort()

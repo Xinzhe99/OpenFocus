@@ -22,6 +22,9 @@ void psd_score_rows(const ArrayView& src, const ArrayView& reference,
                     const ArrayView& lap, const ArrayView& out);
 void psd_winner_update(const ArrayView& score, const ArrayView& best,
                        const ArrayView& winner, int64_t frame_index);
+void psd_build_layer_mask(const ArrayView& winner_map, int32_t layer_idx,
+                          int32_t ox, int32_t oy, const ArrayView& out_mask,
+                          int num_threads = 0);
 
 std::vector<std::uint8_t> packbits_encode(const ArrayView& src);
 

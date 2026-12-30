@@ -10,8 +10,11 @@ from typing import Callable, Optional, Sequence
 import cv2
 import numpy as np
 
-from core import _background_smooth as _smooth, frame_storage as _fs, resource_policy as _rp, source_frames as _sf
-from core._background_composite import composite_background_image as _composite_background_image_impl
+from core import _background_smooth as _smooth, _native, frame_storage as _fs, resource_policy as _rp, source_frames as _sf
+from core._background_composite import (
+    blend_halo_zone as _blend_halo_zone,
+    composite_background_image as _composite_background_image_impl,
+)
 from utils.logging_setup import get_logger
 
 log = get_logger(__name__)
@@ -236,13 +239,22 @@ _CPU_FOCUS_STRIPE_BYTES = 32 << 20
 def _reduce_energy_bands(energy, peak, median, indices, check_cancel, progress_cb=None):
     frames, height, width = energy.shape
     rows = max(1, (2 << 20) // max(1, frames * width * energy.dtype.itemsize))
+    kernel = _native.misc_kernel("background_reduce_energy_f32")
+    if (kernel is not None and energy.dtype == peak.dtype == median.dtype == np.float32
+            and indices.dtype in (np.uint8, np.uint16)
+            and all(a.flags.c_contiguous for a in (energy, peak, median, indices))):
+        for y in range(0, height, rows):
+            check_cancel()
+            y_stop = min(height, y + rows)
+            kernel(energy, peak, median, indices, y, y_stop)
+            _notify(progress_cb, y_stop / height)
+        return
     for y in range(0, height, rows):
         check_cancel()
         band = slice(y, y + rows)
         values = np.ascontiguousarray(energy[:, band].transpose(1, 2, 0))
         winner = values.argmax(axis=-1)
-        indices[band] = winner
-        peak[band] = np.take_along_axis(values, winner[..., None], axis=-1)[..., 0]
+        indices[band], peak[band] = winner, np.take_along_axis(values, winner[..., None], axis=-1)[..., 0]
         median[band] = np.median(values, axis=-1, overwrite_input=True)
         _notify(progress_cb, min(height, y + rows) / height)
 
@@ -357,6 +369,14 @@ def _box(x, r):
 def guided_filter_color(I, p, r, eps):
     """He et al. guided filter with a 3-channel guide I (float32 0-1)."""
     h, w = p.shape
+    kernel = _native.misc_kernel("guided_filter_color")
+    if (kernel is not None and isinstance(r, (int, np.integer)) and r >= 0
+            and I.dtype == np.float32 and p.dtype == np.float32
+            and I.ndim == 3 and I.shape == (h, w, 3) and p.flags.c_contiguous
+            and I.flags.c_contiguous):
+        out = np.empty((h, w), np.float32)
+        kernel(I, p, out, int(r), float(eps))
+        return out
     b = [I[..., c] for c in range(3)]
     m, mp, tmp = [_box(bc, r) for bc in b], _box(p, r), np.empty((h, w), np.float32)
     def cov(x, y, mx, my, diag_eps=0.0):
@@ -529,10 +549,8 @@ def fill_halo_zone(bg, dist, sub, width, scale=4):
     lim = 3 * 1.4826 * np.asarray(medians)
     dtype = np.result_type(bg, est, grain, lim, np.float32)
     result = grain if grain.dtype == dtype else np.empty_like(bg, dtype=dtype)
-    for rows in _composite_rows(dist.shape):
-        wr = width[rows] if width.ndim else width
-        keep = _smoothstep(np.clip((dist[rows] - 0.6 * wr) / (0.4 * wr), 0, 1).astype(np.float32))[..., None]
-        result[rows] = bg[rows] * keep + (est[rows] + np.clip(grain[rows], -lim, lim)) * (1 - keep)
+    kern = _native.misc_kernel("of_background_halo_blend") if _native else None
+    _blend_halo_zone(bg, est, grain, dist, width, lim, result, kern, _composite_rows, _smoothstep)
     return result, est
 
 

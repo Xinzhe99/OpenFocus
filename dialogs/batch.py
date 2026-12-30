@@ -1269,6 +1269,8 @@ class BatchProcessingDialog(QDialog):
             'output_name_prefix': str(getattr(self.parent_window, 'output_name_prefix', '') or ''),
             'frozen_stacks': [list(s) for s in self.single_folder_stacks],
             'frame_range': self.frame_range_controls.frame_range_dict(),
+            'motion_filter': self.motion_filter_controls.motion_filter_dict(),
+            'motion_scores': self.motion_filter_controls.cached_scores(),
         }
 
     def preload_single_folder(self, folder_path: str, scale_factor: float = 1.0) -> None:
