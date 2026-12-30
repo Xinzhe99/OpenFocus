@@ -12,6 +12,8 @@ from typing import Callable, Sequence
 
 import numpy as np
 
+from core import _native
+
 
 class SparseMatrix:
     """Compact coordinate-list sparse matrix with fast C-loop matvec/rmatvec."""
@@ -149,6 +151,30 @@ def lsqr(A, b, *, damp: float = 0.0, atol: float = 1e-8, btol: float = 1e-8,
     b = np.asarray(b, dtype=np.float64).ravel()
     if iter_lim is None:
         iter_lim = 2 * n
+    if isinstance(A, SparseMatrix):
+        kernel = _native.misc_kernel("of_sparse_lsqr_f64")
+        if kernel is not None:
+            x_out = np.zeros(n, dtype=np.float64)
+            try:
+                istop, itn, r1norm, rnorm, anorm, acond, arnorm, xnorm = kernel(
+                    np.ascontiguousarray(A.rows, np.int64),
+                    np.ascontiguousarray(A.cols, np.int64),
+                    np.ascontiguousarray(A.data, np.float64),
+                    m,
+                    n,
+                    np.ascontiguousarray(b, np.float64),
+                    float(damp),
+                    float(atol),
+                    float(btol),
+                    float(conlim),
+                    int(iter_lim),
+                    x_out,
+                )
+            except (ImportError, OSError, RuntimeError, AttributeError):
+                pass
+            else:
+                return (x_out, istop, itn, r1norm, rnorm, anorm, acond, arnorm, xnorm,
+                        np.zeros(n, dtype=np.float64))
     ctol = 1.0 / conlim if conlim > 0 else 0.0
     x = np.zeros(n, dtype=np.float64)
     u = b.copy()

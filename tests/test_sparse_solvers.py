@@ -2,6 +2,7 @@
 import numpy as np
 import pytest
 
+from core import _native
 from utils.sparse_solvers import (
     LinearOperator,
     coo_matrix,
@@ -80,3 +81,73 @@ def test_least_squares_bounded_converges_with_bounds_and_sparsity(loss):
     jtj = (res.jac.T @ res.jac).toarray()
     assert jtj.shape == (4, 4)
     assert np.all(np.linalg.eigvalsh(jtj) > 0)
+
+
+def _require_native_lsqr():
+    kernel = _native.misc_kernel("of_sparse_lsqr_f64")
+    if kernel is None:
+        if _native.native_available():
+            pytest.fail("native extension is built but sparse_lsqr_f64 is unavailable")
+        pytest.skip("native extension is not built")
+    return kernel
+
+
+def _lsqr_case(case):
+    rng = np.random.default_rng(123)
+    if case == "overdetermined":
+        m, n, damp = 30, 9, 0.0
+    elif case == "underdetermined":
+        m, n, damp = 8, 24, 0.0
+    elif case == "damped":
+        m, n, damp = 25, 11, 0.1
+    elif case == "zero_rhs":
+        m, n, damp = 12, 7, 0.0
+    elif case == "empty":
+        m, n, damp = 6, 4, 0.0
+    else:
+        raise AssertionError(case)
+    if case == "empty":
+        empty = np.empty(0, dtype=np.intp)
+        A = coo_matrix((np.empty(0, dtype=np.float64), (empty, empty)), shape=(m, n))
+    else:
+        D = rng.normal(size=(m, n))
+        D[np.abs(D) < 0.4] = 0.0
+        D[:min(m, n), :min(m, n)] += np.eye(min(m, n))
+        rows, cols = np.nonzero(D)
+        A = coo_matrix((D[rows, cols], (rows, cols)), shape=(m, n))
+    if case == "zero_rhs":
+        b = np.zeros(m, dtype=np.float64)
+    else:
+        b = rng.normal(size=m)
+    return A, b, damp
+
+
+@pytest.mark.parametrize("case", ["overdetermined", "underdetermined", "damped", "zero_rhs", "empty"])
+def test_lsqr_native_matches_fallback(monkeypatch, case):
+    _require_native_lsqr()
+    A, b, damp = _lsqr_case(case)
+    native = lsqr(A, b, damp=damp, atol=1e-12, btol=1e-12)
+    with monkeypatch.context() as mp:
+        mp.setattr(_native, "misc_kernel", lambda name: None)
+        fallback = lsqr(A, b, damp=damp, atol=1e-12, btol=1e-12)
+    assert native[1] == fallback[1]
+    assert native[2] == fallback[2]
+    np.testing.assert_allclose(native[0], fallback[0], rtol=1e-10, atol=1e-10)
+    np.testing.assert_allclose((native[3], native[4], native[7], native[8]),
+                               (fallback[3], fallback[4], fallback[7], fallback[8]),
+                               rtol=1e-10, atol=1e-11)
+    est_rtol = 5e-2 if damp > 0 else 1e-10
+    np.testing.assert_allclose((native[5], native[6]), (fallback[5], fallback[6]),
+                               rtol=est_rtol, atol=1e-12)
+    np.testing.assert_allclose(native[9], fallback[9], atol=0.0)
+
+
+def test_sparse_lsqr_native_rejects_out_of_bounds_indices():
+    kernel = _require_native_lsqr()
+    rows = np.array([0, 2], dtype=np.int64)
+    cols = np.array([0, 1], dtype=np.int64)
+    data = np.array([1.0, 2.0], dtype=np.float64)
+    b = np.zeros(2, dtype=np.float64)
+    x_out = np.zeros(2, dtype=np.float64)
+    with pytest.raises(ValueError):
+        kernel(rows, cols, data, 2, 2, b, 0.0, 1e-8, 1e-8, 1e8, 10, x_out)
