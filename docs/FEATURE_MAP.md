@@ -20,9 +20,9 @@ Authoritative index mapping user-facing OpenFocus capabilities to source entrypo
 
 ## 3. Outputs, Export, Projects, Recovery & Annotations
 
-- **Source Modules**: `ui/project_session.py`, `controllers/output_manager.py`, `controllers/export_manager.py`, `controllers/label_manager.py`, `utils/image_utils.py`, `utils/project_file.py`, `utils/recovery.py`, `utils/scalebar.py`, `utils/watermark.py`, `core/psd_export.py`, `core/ome_tiff.py`, `core/stack_video_export.py`, `dialogs/stack_video_export.py`, `dialogs/scalebar.py`, `dialogs/watermark.py`, `widgets/magnifier_label.py`, `dialogs/roi.py`
+- **Source Modules**: `ui/project_session.py`, `ui/unsaved_work.py`, `controllers/output_manager.py`, `controllers/export_manager.py`, `controllers/label_manager.py`, `utils/image_utils.py`, `utils/project_file.py`, `utils/recovery.py`, `utils/scalebar.py`, `utils/watermark.py`, `core/psd_export.py`, `core/ome_tiff.py`, `core/stack_video_export.py`, `dialogs/stack_video_export.py`, `dialogs/scalebar.py`, `dialogs/watermark.py`, `widgets/magnifier_label.py`, `dialogs/roi.py`
 - **Agent Control (`ctl`)**: `output.list`, `output.select`, `output.export`, `project.save`, `project.open`
-- **Primary Tests**: `tests/test_atomic_image_export.py`, `tests/test_stack_video_export.py`, `tests/test_workflow_project_contract.py`, `tests/test_labels.py`, `tests/test_watermark.py`
+- **Primary Tests**: `tests/test_atomic_image_export.py`, `tests/test_unsaved_work.py`, `tests/test_stack_video_export.py`, `tests/test_workflow_project_contract.py`, `tests/test_labels.py`, `tests/test_watermark.py`
 
 ## 4. Interactive Tools (Retouch, Compare, Live Preview, Depth/3D, Mosaic, Dust Map)
 

@@ -504,7 +504,7 @@ and preview cleanup may delay closure.
 
 Closing or rejecting a dirty Retouch dialog returns `closed: false` or
 `rejected: false` while its confirmation is open. Discover the confirmation
-with `dialog.list` and click Apply, Discard Changes, or Continue Editing.
+with `dialog.list` and click Apply, Discard changes, or Keep editing.
 
 Dialog controls carry `controlId` values such as `method_combo`,
 `compute_btn`, `btn_save_3d`, `btn_run`, `btn_adopt_output`, `btn_start`,

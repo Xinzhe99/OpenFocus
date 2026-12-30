@@ -15,6 +15,15 @@ Format based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   not follow the focus steps.
 
 ### Changed
+- **Quitting after an export no longer warns about unsaved work.** Exporting a
+  result now counts as saving that stack, unless you changed its frames, masks or
+  labels afterwards. Without a named project, OpenFocus now also asks about a stack
+  you never exported when no setting was changed; before, it was lost silently.
+  The questions say what would be lost, and the buttons say what they do, such as
+  **Quit without exporting** and **Don't quit** instead of **Continue**.
+- **"A job is still running" appears only for work that quitting would lose.** The
+  decoder of the photo on screen stays ready while idle and counted as a job, so
+  quitting and restarting for an update could warn although nothing was running.
 - **Automatic defect repair also finds soft marks** in stacks of five or more
   frames. A camera's JPEG processing spreads a hot pixel into a small soft mark,
   and alignment turned these marks into rows of dots. The option remains off by

@@ -243,7 +243,7 @@ class UpdateUIMixin:
         clicked, (cancel_tasks, _keep) = ask_choice_box(
             self, trans.t("msg_warning"), trans.t("msg_update_discards_work"),
             ((trans.t("btn_cancel_tasks_and_update"), QMessageBox.ButtonRole.DestructiveRole),
-             (trans.t("btn_continue"), QMessageBox.ButtonRole.RejectRole)),
+             (trans.t("btn_keep_working"), QMessageBox.ButtonRole.RejectRole)),
             default_idx=1,
         )
         if clicked is not cancel_tasks:
@@ -259,9 +259,9 @@ class UpdateUIMixin:
             editor.raise_()
             editor.activateWindow()
             return False
-        if self._has_work_in_flight() and not self._confirm_update_quit():
+        if self._has_unfinished_job() and not self._confirm_update_quit():
             return False
-        if self._has_work_in_flight():
+        if self._has_unfinished_job():
             self._show_status_message(trans.t("msg_update_cancel_stopping"), 5000)
             return False
         if hasattr(self, "output_manager") and not self.output_manager.confirm_unexported_on_exit():

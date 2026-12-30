@@ -5,12 +5,12 @@ from PyQt6.QtWidgets import QMessageBox
 
 from locales import trans
 from ui._main_hooks import (
-    ask_choice_box,
     record_feature_event,
     show_message_box,
     show_warning_box,
 )
 from ui._qt_builders import add_actions
+from ui.unsaved_work import confirm_discard_changes
 from utils.settings_store import get_last_dialog_dir, set_last_dialog_dir
 
 
@@ -179,19 +179,7 @@ class ProjectSessionMixin:
             show_warning_box(self, trans.t("msg_error"), str(exc))
 
     def _confirm_discard_project_changes(self, action_key: str) -> bool:
-        if not getattr(self, "_project_dirty", False):
-            return True
-        clicked, (save_button, discard, _cancel) = ask_choice_box(
-            self, trans.t("msg_warning"), trans.t(action_key),
-            ((trans.t("menu_save_project"), QMessageBox.ButtonRole.AcceptRole),
-             (trans.t("btn_discard_changes"), QMessageBox.ButtonRole.DestructiveRole),
-             (trans.t("btn_cancel"), QMessageBox.ButtonRole.RejectRole)),
-            default_idx=2,
-        )
-        if clicked is save_button:
-            self.save_project_dialog(save_as=False)
-            return not getattr(self, "_project_dirty", False)
-        return clicked is discard
+        return confirm_discard_changes(self, action_key)
 
     def load_demo_stack(self, *, on_loaded=None) -> None:
         if getattr(self, "_shutting_down", False) or getattr(self, "_close_confirmation_active", False):

@@ -926,7 +926,7 @@ class RetouchDialog(
         box.setMinimumWidth(620)
         apply_btn = box.addButton(trans.t("retouch_apply_close"), QMessageBox.ButtonRole.AcceptRole)
         discard_btn = box.addButton(trans.t("btn_discard_changes"), QMessageBox.ButtonRole.DestructiveRole)
-        continue_btn = box.addButton(trans.t("btn_continue"), QMessageBox.ButtonRole.RejectRole)
+        continue_btn = box.addButton(trans.t("btn_keep_editing"), QMessageBox.ButtonRole.RejectRole)
         for button in (apply_btn, discard_btn, continue_btn):
             button.setMinimumWidth(120)
         self._confirm_box, self._confirm_apply_button = box, apply_btn
