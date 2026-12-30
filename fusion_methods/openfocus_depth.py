@@ -606,11 +606,13 @@ def _activity_frames(frames, img_resize, kernel_size, thread_count, should_cance
 def depth_map(frames, img_resize, kernel_size, smoothing, should_cancel,
               progress_callback=None, thread_count=1, *, return_codes=False,
               half_resolution=False, preserve_detail=False, feather: int = 0,
-              use_gpu=True, device_callback=None, _gpu=None, _live_preview=None, _background=False, _files=None):
+              use_gpu=True, device_callback=None, _gpu=None, _live_preview=None, _background=False, _files=None,
+              smooth_background=False):
     """Estimate depth with the specified integer feather, defaulting to F0.
 
-    ``_background`` settles out-of-focus areas on one photo (OpenFocus B). ``_files`` are
-    the frames that know whether the photos are camera-linear, by default ``frames``.
+    ``_background`` settles out-of-focus areas on one photo (OpenFocus B), and
+    ``smooth_background`` then shows them softer. ``_files`` are the frames that know their files
+    and whether the photos are camera-linear, by default ``frames``.
     """
     _validate_feather(feather)
     from fusion_methods.openfocus_ab import _check_cancel
@@ -642,6 +644,14 @@ def depth_map(frames, img_resize, kernel_size, smoothing, should_cancel,
             files = frames if _files is None else _files
             if frames[0].dtype != np.uint8 and linear_metadata(files[0]) is not None:
                 background.look = gray_look()
+            if smooth_background:
+                from core.focus_order import FocusProbeCancelled, frames_near_last
+                from core.registration import RegistrationCancelled
+                try:
+                    near_last = frames_near_last(files, cancelled=should_cancel)
+                except FocusProbeCancelled as exc:
+                    raise RegistrationCancelled() from exc
+                background.softer, background.far_last = True, None if near_last is None else not near_last
 
     if gpu is not None:
         import inspect

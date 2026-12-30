@@ -28,7 +28,7 @@ def test_openfocus_a_hides_noop_smoothing_while_preserving_value(qapp):
         panel.set_parameters(get_fusion("openfocus_b").parameters, {"radius": 8, "smoothing": 5.0, "feather": 2})
         assert "smoothing" in panel.editors
         assert "feather" not in panel.editors
-        assert panel.values() == {"radius": 8, "smoothing": 5.0, "feather": 2}
+        assert panel.values() == {"radius": 8, "smoothing": 5.0, "feather": 2, "smooth_background": False}
     finally:
         panel.deleteLater()
         qapp.processEvents()

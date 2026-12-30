@@ -668,6 +668,8 @@ class LivePreviewSession:
         self._pool: ThreadPoolExecutor | None = ThreadPoolExecutor(max_workers=self._compute_workers, thread_name_prefix="live-preview-fuse")
         self._proxy_bgr = self._draft_bgr = self._pix_indices = None
         self._source_shape: tuple[int, int] = (0, 0)
+        from core.focus_order import source_paths
+        self._source_files, self._near_last = source_paths(sources), ()
         self._method_cache_lru: list[str] = []
         self._a_burt_levels: list[np.ndarray] | None = None
         self._a_bg_mean_cache: OrderedDict[tuple[int, int, bool], np.ndarray] = OrderedDict()
@@ -1050,7 +1052,8 @@ class LivePreviewSession:
                 if fast_key == "openfocus_a":
                     img_bgr, hist = self._fuse_openfocus_a(req.radius, req.smoothing, start, end, draft=use_draft, cancel_check=cancel_check)
                 elif fast_key == "openfocus_b":
-                    img_bgr, hist = self._fuse_openfocus_b(req.radius, req.smoothing, req.feather, start, end, draft=use_draft, cancel_check=cancel_check)
+                    img_bgr, hist = self._fuse_openfocus_b(req.radius, req.smoothing, req.feather, start, end, draft=use_draft, cancel_check=cancel_check,
+                                                           softer=bool((req.parameters or {}).get("smooth_background")))
                 elif fast_key == "openfocus_c":
                     img_bgr, hist = self._fuse_openfocus_c(req.smoothing, start, end, draft=use_draft, cancel_check=cancel_check)
                 else:
@@ -1356,10 +1359,24 @@ class LivePreviewSession:
         _, best_idx, guide = self._b_compute_activity(gray_half[start : end + 1, ::2, ::2], radius, cancel_check, subsample_conf=False, contiguous_slice=True)
         return lru_put(self._b_draft_activity_cache, key, (best_idx.astype(np.float32), guide), 3)
 
-    def _b_gather_output(self, depth: np.ndarray, start: int, end: int, draft: bool, cancel_check: Callable[[], bool] | None) -> tuple[np.ndarray, np.ndarray]:
+    def _far_last(self, cancel_check: Callable[[], bool] | None) -> bool | None:
+        """Whether the last photo has the farthest focus; its files are read once, when a setting first needs it."""
+        if not self._near_last:
+            from core.focus_order import FocusProbeCancelled, files_near_last
+            try:
+                self._near_last = (files_near_last(self._source_files, cancelled=cancel_check),)
+            except FocusProbeCancelled as exc:
+                raise LivePreviewCancelled("Live preview operation cancelled") from exc
+        near_last, = self._near_last
+        return None if near_last is None else not near_last
+
+    def _b_gather_output(self, depth: np.ndarray, start: int, end: int, draft: bool, cancel_check: Callable[[], bool] | None,
+                         softer: bool = False) -> tuple[np.ndarray, np.ndarray]:
         assert self._proxy_bgr is not None
         if self._b_background is not None and end - start >= 2:
-            depth = self._b_background.adjust(depth, start, end + 1, lambda: _check_cancel(cancel_check))
+            if softer:
+                self._b_background.far_last = self._far_last(cancel_check)
+            depth = self._b_background.adjust(depth, start, end + 1, lambda: _check_cancel(cancel_check), softer)
         hist = _histogram_from_continuous_depth(depth, self.frame_count, start, end)
         bgr_sub = (self._ensure_draft_bgr(cancel_check) if draft else self._proxy_bgr)[start : end + 1]
         _, oh, ow, _ = bgr_sub.shape
@@ -1367,14 +1384,15 @@ class LivePreviewSession:
         return _gather_color_continuous(bgr_sub, depth_out, None if draft else self._pix_indices, pool=self._pool, workers=self._compute_workers), hist
 
     def _fuse_openfocus_b(self, radius: int, smoothing: float, feather: int, start: int, end: int,
-                          *, draft: bool = False, cancel_check: Callable[[], bool] | None) -> tuple[np.ndarray, np.ndarray]:
+                          *, draft: bool = False, cancel_check: Callable[[], bool] | None,
+                          softer: bool = False) -> tuple[np.ndarray, np.ndarray]:
         assert self._proxy_bgr is not None
         m = end - start + 1
         if draft and (radius, start, end) not in self._b_activity_cache and min(self._proxy_bgr.shape[1:3]) >= 128:
             raw_q, guide_q = self._b_stage1_activity_draft(radius, start, end, cancel_check=cancel_check)
             _check_cancel(cancel_check)
             return self._b_gather_output(_snap_fractional_depth(np.clip(_b_guided_smooth(raw_q, guide_q, smoothing, lo_min=1.0), 0.0, float(m - 1)), feather),
-                                         start, end, True, cancel_check)
+                                         start, end, True, cancel_check, softer)
         raw_depth, guide, detail_mask, det_winner = self._b_stage1_activity(radius, start, end, cancel_check=cancel_check)
         _check_cancel(cancel_check)
         smoothed = self._b_stage2_smooth(radius, smoothing, start, end, raw_depth, guide)
@@ -1382,7 +1400,7 @@ class LivePreviewSession:
         depth_half = _snap_fractional_depth(np.clip(smoothed, 0.0, float(m - 1)), feather)
         if np.any(detail_mask):
             depth_half = np.clip(np.where(detail_mask, det_winner, depth_half), 0.0, float(m - 1))
-        return self._b_gather_output(depth_half, start, end, draft, cancel_check)
+        return self._b_gather_output(depth_half, start, end, draft, cancel_check, softer)
 
     def _ensure_c_cache(self, cancel_check: Callable[[], bool] | None) -> tuple[list[tuple[int, int]], list[np.ndarray], list[np.ndarray]]:
         if self._c_level_shapes is not None and self._c_gauss_levels is not None and self._c_weight_levels is not None:

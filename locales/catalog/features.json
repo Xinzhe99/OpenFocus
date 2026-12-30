@@ -10421,5 +10421,55 @@
       "action_new_window": "Новое окно",
       "new_window_launch_failed": "Не удалось открыть новое окно OpenFocus."
     }
+  },
+  "smooth_background": {
+    "en": {
+      "label_of_smooth_background": "Smoother background",
+      "of_smooth_background_hint": "Shows blurry backgrounds softer by taking them from photos where they are more out of focus. Focused parts and shapes that stand out stay as they are, and so do places where the change would add an outline. Some stacks look better with it and others do not, so compare the result with and without it. A blurry edge of the subject that differs from the background mainly in color can become more blurred. The depth map changes too. If neither the files nor the background tell which end of the stack is farther away, nothing changes."
+    },
+    "zh": {
+      "label_of_smooth_background": "更柔和的背景",
+      "of_smooth_background_hint": "从背景更加失焦的照片中取用背景，使模糊的背景更柔和。清晰的部分和轮廓明显的形状保持不变，若更改会产生轮廓线，该处也保持不变。有些堆栈效果更好，有些则不然，请比较开启和关闭时的结果。如果主体的模糊边缘与背景主要只有颜色差异，该边缘可能会变得更模糊。深度图也会随之改变。如果文件和背景都无法判断堆栈哪一端更远，则不会有任何变化。"
+    },
+    "ja": {
+      "label_of_smooth_background": "背景をより滑らかに",
+      "of_smooth_background_hint": "背景がより大きくぼけている写真を使い、ぼけた背景を柔らかく見せます。ピントの合った部分やはっきりした形はそのまま残り、変更すると輪郭線が出る場所も変わりません。良くなるスタックもそうでないスタックもあるため、オンとオフの結果を比べてください。被写体のぼけた縁が主に色だけで背景と異なる場合、その縁がさらにぼけることがあります。深度マップも変わります。ファイルからも背景からもスタックのどちら側が遠いか分からない場合は、何も変わりません。"
+    },
+    "es": {
+      "label_of_smooth_background": "Fondo más suave",
+      "of_smooth_background_hint": "Muestra los fondos borrosos más suaves, tomándolos de fotos en las que están más desenfocados. Las partes enfocadas y las formas que destacan no cambian, y tampoco los lugares donde el cambio añadiría un contorno. Algunas pilas se ven mejor así y otras no, por lo que conviene comparar el resultado con y sin la opción. Un borde borroso del sujeto que se distingue del fondo sobre todo por el color puede quedar más borroso. El mapa de profundidad también cambia. Si ni los archivos ni el fondo indican qué extremo de la pila está más lejos, no cambia nada."
+    },
+    "de": {
+      "label_of_smooth_background": "Weicherer Hintergrund",
+      "of_smooth_background_hint": "Zeigt unscharfe Hintergründe weicher, indem sie aus Fotos genommen werden, in denen sie stärker unscharf sind. Scharfe Teile und deutlich sichtbare Formen bleiben, wie sie sind, ebenso Stellen, an denen die Änderung eine Kontur erzeugen würde. Manche Stapel sehen damit besser aus, andere nicht; vergleichen Sie daher das Ergebnis mit und ohne die Option. Ein unscharfer Rand des Motivs, der sich vom Hintergrund vor allem in der Farbe unterscheidet, kann noch unschärfer werden. Auch die Tiefenkarte ändert sich. Wenn weder die Dateien noch der Hintergrund zeigen, welches Ende des Stapels weiter entfernt ist, ändert sich nichts."
+    },
+    "fr": {
+      "label_of_smooth_background": "Arrière-plan plus doux",
+      "of_smooth_background_hint": "Rend les arrière-plans flous plus doux en les prenant dans des photos où ils sont plus flous. Les parties nettes et les formes bien visibles ne changent pas, ni les endroits où le changement ajouterait un contour. Certaines piles y gagnent, d'autres non : comparez le résultat avec et sans l'option. Un bord flou du sujet qui se distingue de l'arrière-plan surtout par la couleur peut devenir plus flou. La carte de profondeur change aussi. Si ni les fichiers ni l'arrière-plan n'indiquent quelle extrémité de la pile est la plus éloignée, rien ne change."
+    },
+    "ru": {
+      "label_of_smooth_background": "Более мягкий фон",
+      "of_smooth_background_hint": "Делает размытый фон мягче: он берётся из фотографий, где фон сильнее не в фокусе. Резкие части и хорошо заметные формы не меняются, как и места, где изменение добавило бы контур. Одни стеки от этого выигрывают, другие нет, поэтому сравните результат с этой настройкой и без неё. Размытый край объекта, который отличается от фона в основном цветом, может стать ещё более размытым. Карта глубины тоже меняется. Если ни файлы, ни фон не показывают, какой конец стека дальше, ничего не изменится."
+    },
+    "ko": {
+      "label_of_smooth_background": "더 부드러운 배경",
+      "of_smooth_background_hint": "배경이 더 많이 흐려진 사진에서 배경을 가져와 흐린 배경을 더 부드럽게 표시합니다. 초점이 맞은 부분과 뚜렷한 형태는 그대로 유지되며, 바꾸면 윤곽선이 생기는 곳도 그대로 둡니다. 더 좋아 보이는 스택도 있고 그렇지 않은 스택도 있으므로 켠 결과와 끈 결과를 비교하세요. 피사체의 흐린 가장자리가 배경과 주로 색만 다르면 더 흐려질 수 있습니다. 깊이 맵도 바뀝니다. 파일과 배경 어느 쪽으로도 스택의 어느 끝이 더 먼지 알 수 없으면 아무것도 바뀌지 않습니다."
+    },
+    "pt": {
+      "label_of_smooth_background": "Fundo mais suave",
+      "of_smooth_background_hint": "Mostra os fundos desfocados mais suaves, tirando-os de fotos em que estão mais fora de foco. As partes em foco e as formas que se destacam não mudam, nem os lugares onde a mudança criaria um contorno. Algumas pilhas ficam melhores assim e outras não, por isso compare o resultado com e sem a opção. Uma borda desfocada do objeto que difere do fundo sobretudo na cor pode ficar mais desfocada. O mapa de profundidade também muda. Se nem os arquivos nem o fundo indicarem qual extremidade da pilha está mais distante, nada muda."
+    },
+    "it": {
+      "label_of_smooth_background": "Sfondo più morbido",
+      "of_smooth_background_hint": "Mostra gli sfondi sfocati in modo più morbido, prendendoli da foto in cui sono più fuori fuoco. Le parti a fuoco e le forme ben visibili non cambiano, e nemmeno i punti in cui la modifica aggiungerebbe un contorno. Alcuni stack migliorano, altri no: confronta il risultato con e senza l'opzione. Un bordo sfocato del soggetto che si distingue dallo sfondo soprattutto per il colore può diventare più sfocato. Cambia anche la mappa di profondità. Se né i file né lo sfondo indicano quale estremità dello stack è più lontana, non cambia nulla."
+    },
+    "nl": {
+      "label_of_smooth_background": "Zachtere achtergrond",
+      "of_smooth_background_hint": "Toont onscherpe achtergronden zachter door ze uit foto's te nemen waarin ze verder buiten focus zijn. Scherpe delen en vormen die duidelijk opvallen blijven zoals ze zijn, net als plekken waar de wijziging een contour zou toevoegen. Sommige stacks worden er mooier van en andere niet, dus vergelijk het resultaat met en zonder de optie. Een onscherpe rand van het onderwerp die vooral in kleur van de achtergrond verschilt, kan onscherper worden. De dieptekaart verandert ook. Als noch de bestanden noch de achtergrond laten zien welk uiteinde van de stack verder weg is, verandert er niets."
+    },
+    "pl": {
+      "label_of_smooth_background": "Łagodniejsze tło",
+      "of_smooth_background_hint": "Pokazuje nieostre tło łagodniej, biorąc je ze zdjęć, na których jest bardziej nieostre. Ostre części i wyraźne kształty pozostają bez zmian, podobnie jak miejsca, w których zmiana dodałaby kontur. Niektóre stosy wyglądają z tym lepiej, a inne nie, dlatego porównaj wynik z opcją i bez niej. Nieostra krawędź obiektu, która różni się od tła głównie kolorem, może stać się bardziej rozmyta. Zmienia się też mapa głębi. Jeśli ani pliki, ani tło nie wskazują, który koniec stosu jest dalej, nic się nie zmieni."
+    }
   }
 }

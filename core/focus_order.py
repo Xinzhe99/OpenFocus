@@ -8,6 +8,7 @@ import os
 import shutil
 import struct
 import subprocess
+import threading
 import time
 from typing import List, Optional, Sequence, Tuple
 
@@ -23,6 +24,8 @@ class FocusPosition:
     infinity_step: Optional[float] = None
     distance_m: Optional[float] = None
 
+_near_ends: dict = {}
+_near_ends_lock = threading.Lock()
 _EXIFTOOL_ARGUMENTS = 24000     # characters of file names in one call; Windows takes 32767 in all
 
 class FocusProbeCancelled(InterruptedError):
@@ -262,6 +265,35 @@ def focus_near_end(paths: Sequence[str], *, cancelled=None) -> Optional[int]:
         return None
     near, far = (0, count - 1) if trend < 0 else (count - 1, 0)
     return near if nearness[near] == nearness[order[-1]] and nearness[far] == nearness[order[0]] else None
+
+def source_paths(frames) -> list:
+    """The file that each frame comes from, or None."""
+    from core.source_frames import _original_source
+    return [getattr(_original_source(frame), "path", None) for frame in frames]
+
+def frames_near_last(frames, *, cancelled=None) -> Optional[bool]:
+    """Whether the last of these frames has the nearest focus, or None when their files cannot tell."""
+    return files_near_last(source_paths(frames), cancelled=cancelled)
+
+def files_near_last(paths, *, cancelled=None) -> Optional[bool]:
+    """Whether the last of these files has the nearest focus, or None when they cannot tell."""
+    if not all(isinstance(path, str) and path for path in paths):
+        return None
+    try:
+        stats = [os.stat(path) for path in paths]
+    except OSError:
+        return None
+    # A stack is rendered many times and reading its files again can take seconds.
+    key = tuple((path, stat.st_mtime_ns, stat.st_size) for path, stat in zip(paths, stats))
+    with _near_ends_lock:
+        known, near_end = key in _near_ends, _near_ends.get(key)
+    if not known:
+        near_end = focus_near_end(paths, cancelled=cancelled)
+        with _near_ends_lock:
+            while len(_near_ends) >= 8:
+                _near_ends.pop(next(iter(_near_ends)))
+            _near_ends[key] = near_end
+    return None if near_end is None else near_end > 0
 
 def order_by_focus(paths: Sequence[str], *, cancelled=None) -> Tuple[List[str], Optional[str]]:
     """Return `paths` near-to-far when EXIF focus steps allow it."""

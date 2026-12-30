@@ -804,3 +804,32 @@ def test_project_file_defaults_omitted_thread_count_to_auto(tmp_path):
     project_file._validate_project_body(str(tmp_path / "demo.ofproj"), state, None, False, None)
     assert state["settings"]["thread_count"] == DEFAULT_THREAD_COUNT == 0
     assert dict((k, d) for k, d, _ in project_file._SIMPLE_SETTINGS)["thread_count"] == 0
+
+
+@pytest.mark.parametrize('document', ['project', 'template'])
+@pytest.mark.parametrize('scale', [None, 'dual'])
+def test_stackmff_scale_in_saved_settings(tmp_path, document, scale):
+    paths = _make_stack(str(tmp_path / 'sources'), n=1)
+    source, method = _window(paths, str(tmp_path)), 'stackmffv3'
+    source.set_fusion_method(method)
+    source.set_fusion_parameters(method, {'mode': 'hard', 'inference_scale': 'dual'})
+    path = tmp_path / ('scale.ofproj' if document == 'project' else 'scale.oftemplate')
+    if document == 'project':
+        assert project_file.save_project(source, str(path))[0]
+    else:
+        project_file.save_template(source, str(path))
+    saved = json.loads(path.read_text(encoding='utf-8'))
+    assert saved['settings']['method_parameters'][method] == {'mode': 'hard', 'inference_scale': 'dual', 'smoothing': 0.0}
+    if scale is None:
+        del saved['settings']['method_parameters'][method]['inference_scale']
+        path.write_text(json.dumps(saved), encoding='utf-8')
+    target = _window(paths, str(tmp_path))
+    target.set_fusion_parameters(method, {'inference_scale': 'dual' if scale is None else 'single'})
+    if document == 'project':
+        ok, error, state = project_file.validate_project(str(path))
+        assert ok, error
+        project_file._apply_after_load(target, state)
+    else:
+        project_file.apply_template(target, project_file.load_template(str(path)))
+    assert target.current_fusion_method() == method
+    assert target.fusion_parameters_for(method) == {'mode': 'hard', 'inference_scale': scale or 'single', 'smoothing': 0.0}
