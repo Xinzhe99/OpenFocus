@@ -572,24 +572,33 @@ def _iter_active_merge_sources(frames, active, max_slots: int, prepare_fn, threa
             should_cancel=should_cancel, timing_pipeline=timing_pipeline, on_yield=hint_next, use_native_limit=False,
         )
 
-def _add_edge_detail(output, frames, img_resize, should_cancel, progress_callback=None, done=0, total=0, **options):
+def _add_edge_detail(output, frames, img_resize, should_cancel, progress_callback=None, done=0, total=0, *, prepare=None,
+                     **options):
     """Add the detail beside near objects that OpenFocus C keeps and B loses."""
     from fusion_methods._openfocus_edges import add_edge_detail
     from fusion_methods.openfocus_ab import _check_cancel
     from utils._linear_tones import LinearTones, linear_metadata
+    from utils._repaired_photos import repaired_photos
 
     progress = None
     if progress_callback is not None:
         def progress(index, count):
             progress_callback(done + index * len(frames) // max(1, count), total)
+    # C would show every photo's shifted copy of a hot pixel, a row of dots; B shows at most a few of them.
+    frames = repaired_photos(frames, should_cancel)
+    if prepare is not None:
+        frames = [prepare(index, frame) for index, frame in enumerate(frames)]
     sharp = openfocus_c_impl(frames, img_resize, should_cancel=should_cancel, progress_callback=progress, **options)
     metadata = linear_metadata(frames[0]) if output.ndim == 3 and output.dtype != np.uint8 else None
     return add_edge_detail(output, sharp, None if metadata is None else LinearTones(metadata),
                            lambda: _check_cancel(should_cancel), _row_workers())
 
-def add_edge_detail_tiled(output, frames, should_cancel, use_gpu):
-    """The same after a merge in tiles; it always works on the whole picture."""
-    return _add_edge_detail(output, frames, None, should_cancel, use_gpu=use_gpu)
+def add_edge_detail_tiled(output, frames, prepare, should_cancel, use_gpu):
+    """The same after a merge in tiles; it always works on the whole picture.
+
+    ``prepare(index, frame)`` gives a photo with its exposure matched.
+    """
+    return _add_edge_detail(output, frames, None, should_cancel, prepare=prepare, use_gpu=use_gpu)
 
 @execution_job
 def openfocus_b_impl(input_source, img_resize=None, kernel_size: int = 17, thread_count: int = None,

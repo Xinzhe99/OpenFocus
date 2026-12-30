@@ -109,6 +109,11 @@ faults out: C has to show more at two neighboring scales, which a halo (coarse) 
 (fine) do not, and detail is weakened where C is much brighter than B. Color, brightness
 and smooth backgrounds stay as B merged them.
 
+C would also show a hot pixel of the camera once for every photo, as a row of dots, because
+alignment moves it. The photos for this second merge therefore get the automatic defect
+repair, even when that option is off (`utils/_repaired_photos.py`). Hot pixels that B itself
+shows stay unless the option is on.
+
 It does not remove the soft color of a halo, and beside very bright objects on a dark
 background it can add faint streaks. It merges the photos a second time, so a render takes
 longer and cannot use the single-pass GPU pipeline that aligns and merges together. The

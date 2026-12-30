@@ -983,9 +983,15 @@ def _resolve_static_view(frame, arr, source_to_validate, label, should_cancel):
 @dataclass(frozen=True, eq=False)
 class PreparedFrame(ProcessedFrame):
     original: SourceFrame | None = None
+    made_from: object = None        # the lazy photo with its alignment and other steps
 
     def full_resolution(self, *, should_cancel=None, cache_result=True):
         return _resolve_static_view(self, self.source, self, 'Prepared frame', should_cancel)
+
+
+@dataclass(frozen=True, eq=False)
+class RepairedFrame(ProcessedFrame):
+    """A photo without its hot pixels, to be aligned like the photo from the file (``utils/_repaired_photos.py``)."""
 
 
 @dataclass(frozen=True, eq=False)
@@ -1306,7 +1312,8 @@ def materialize_for_repeated_access(frames, should_cancel=None, *, thread_count=
     result = list(frames)
     for index, original, image in zip(indices, originals, stored):
         result[index] = PreparedFrame(source=image, processor=None, shape=image.shape, dtype=image.dtype,
-                                      should_cancel=should_cancel, original=original)
+                                      should_cancel=should_cancel, original=original,
+                                      made_from=without_retained_pixels(frames[index]))
     return result
 
 

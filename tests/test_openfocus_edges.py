@@ -172,7 +172,7 @@ def test_a_render_in_tiles_has_the_step_too(stack, monkeypatch):
         results.append(np.array(fusion.fuse(list(frames))))
     result, plain = results
     assert _match(result, background) > _match(plain, background) + .3
-    whole = openfocus_bc.add_edge_detail_tiled(plain.copy(), frames, None, False)
+    whole = openfocus_bc.add_edge_detail_tiled(plain.copy(), frames, lambda _index, frame: frame, None, False)
     np.testing.assert_array_equal(np.rint(result), np.rint(whole))
 
 

@@ -511,7 +511,8 @@ def test_openfocus_b_processed_disk_stack_stages_once_and_skips_when_tight(tmp_p
         return op
 
     sources = [process_frame(scan_source(str(p), header_only=True)[0], make_op(i)) for i, p in enumerate(paths)]
-    merger = MultiFocusFusion(algorithm="openfocus_b", use_gpu=False, tile_enabled=False, exposure_match=False)
+    merger = MultiFocusFusion(algorithm="openfocus_b", use_gpu=False, tile_enabled=False, exposure_match=False,
+                              fusion_parameters={"edge_detail": False})      # it looks for hot pixels in the files
     merger.align_images = lambda *args, **kwargs: None
     assert merger.fuse(sources).shape == (1800, 1800, 3)
     assert all(c == 1 for c in resolve_counts)

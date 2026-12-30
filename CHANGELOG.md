@@ -8,7 +8,8 @@ Format based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 ### Added
 - **Keep detail at edges in OpenFocus B**, on by default: fine detail now reaches
   right up to the edge of near objects, where B alone left a blurry band. The
-  detail comes from an OpenFocus C merge of the same photos, without its halos.
+  detail comes from an OpenFocus C merge of the same photos, without its halos and
+  with the camera's hot pixels repaired first.
   Renders with OpenFocus B take longer; the setting can be turned off in the
   method's parameters or with `--param edge_detail=false`. Projects, templates and
   queued jobs from earlier versions keep it off. The live preview and the
