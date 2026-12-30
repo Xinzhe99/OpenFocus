@@ -31,6 +31,18 @@ _SOLID = .6                 # medium contrast in 8-bit levels of a focused objec
 _OUTLINE = 7.0              # cells over which an object's blurred outline still counts as contrast of the background
 _FILL = 12.0                # distance over which spilled places take the photo of the background around them
 _END = .03                  # share of the stack at either end in which a surface cannot be told from a spill
+_GLOW = (.5, 1.5)           # change in brightness, in 8-bit levels, from which a spill beside an edge shows
+_GRAIN = .3                 # 8-bit levels of fine contrast that every photo has
+_LEFT = (.4, .65)           # share of the fine contrast beside an edge that has to stay,
+_VISIBLE = (.6, 1.)         # where it is strong enough to be seen, in 8-bit levels
+_SHARPER = (1.2, 1.8)       # gain in fine contrast from which an object's outline changes photo as well
+_JUMP = .2                  # change of brightness between neighboring photos (logarithm) that only light explains
+_MARGIN = (4., 7.)          # cells from an object up to which its margin reaches; beyond, ``clean_picks`` decides
+_ALONG = 3.                 # cells along an edge that a spill colors alike
+_EVEN = (.6, .85)           # how much of the change there goes toward the object's brightness
+_BAND_LEFT = (.4, .7)       # share of a spill that may still show just outside a corrected place
+_SOFT = .15                 # fine contrast that a spill has of its own, as a share of its brightness
+_APART = .35                # share of the stack by which the blurs of two objects may overlap
 _OWN = (.7, 1.0)            # medium contrast in 8-bit levels from which a place keeps its photo
 
 
@@ -73,13 +85,15 @@ def focused_objects(contrast, strength):
     return (solid & (size >= _SMALL))[labels]
 
 
-def farthest_clear(focus, focused, growth, count, cancel=lambda: None, beside=_BESIDE):
+def farthest_clear(focus, focused, growth, count, cancel=lambda: None, beside=_BESIDE, exact=False):
     """The farthest photo at each cell in which no focused object's blur has reached it."""
     limit = np.full(focus.shape, count - 1, np.float32)
     if not focused.any():
         return limit
     slope = 1 / max(_REACH * growth, 1e-3)
-    levels = np.unique(np.quantile(focus[focused], np.linspace(0, 1, _LEVELS + 1), method='higher'))
+    levels = np.unique(focus[focused])
+    if not exact:
+        levels = np.unique(np.quantile(focus[focused], np.linspace(0, 1, _LEVELS + 1), method='higher'))
     for low, high in zip(np.r_[-np.inf, levels[:-1]], levels):
         cancel()
         here = focused & (focus > low) & (focus <= high)
@@ -90,10 +104,91 @@ def farthest_clear(focus, focused, growth, count, cancel=lambda: None, beside=_B
     return limit
 
 
-def clean_range(focus, focused, growth, count, cancel, beside):
+def clean_range(focus, focused, growth, count, cancel, beside, exact=False):
     """First and last photo at each cell that no focused object's blur has reached."""
-    return (count - 1 - farthest_clear(count - 1 - focus, focused, growth, count, cancel, beside),
-            farthest_clear(focus, focused, growth, count, cancel, beside))
+    return (count - 1 - farthest_clear(count - 1 - focus, focused, growth, count, cancel, beside, exact),
+            farthest_clear(focus, focused, growth, count, cancel, beside, exact))
+
+
+def _growth(grids, current, contrast, start, stop, cancel):
+    count, gray, clear = stop - start, grids._gray[start:stop], contrast > _CLEAR
+    return blur_growth(gray, current, clear, cancel) or blur_growth(gray[::-1], count - 1 - current, clear, cancel)
+
+
+def _steady(gray, away, cancel):
+    """Whether the light stayed the same, judged where focused objects are farthest away.
+
+    Blur changes brightness little by little from photo to photo; a jump comes from the light.
+    """
+    there = away >= np.quantile(away[away > 0], .8)
+    levels = np.empty(len(gray), np.float32)
+    for index, plane in enumerate(gray):
+        cancel()
+        levels[index] = np.median(plane[there])
+    return bool(np.abs(np.diff(np.log(levels + _LEVEL))).max() < _JUMP)
+
+
+def _without_bands(use, now, clean, toward, away):
+    """Take back corrections with the spill still showing just outside them, which would leave a band."""
+    glow = np.maximum((now - clean) * toward, np.float32(1e-3))
+    steps = [(row, column) for row in range(-2, 3) for column in range(-2, 3) if max(abs(row), abs(column)) == 2]
+    size = away.shape
+    around = np.pad(away, 2, constant_values=-1)
+    cut = lambda grid, row, column: grid[2 + row:2 + row + size[0], 2 + column:2 + column + size[1]]  # noqa: E731
+    for _ in range(3):      # the cells next to one that was taken back need another look
+        shown, outside = np.pad(now + use * (clean - now), 2, mode='edge'), np.full(size, -np.inf, np.float32)
+        for row, column in steps:
+            farther = cut(around, row, column) > away + 1
+            np.maximum(outside, (cut(shown, row, column) - clean) * toward, out=outside, where=farther)
+        use = use * (1 - _ramp(outside / glow, *_BAND_LEFT))
+    return use
+
+
+def clean_edges(grids, current, weight, target, contrast, sharpest, start, stop, cancel=lambda: None):
+    """Return ``(weight, target)`` with the spill right beside focused objects taken out.
+
+    The margin that protects an object's edge keeps the photos that focus stacking chose there.
+    Those can show the background with the object's blur over it. They give way to the nearest
+    photo without that blur, unless this takes visible fine detail away. ``sharpest`` is the photo
+    with the most fine contrast: on an outline, ``current`` averages the object and what is behind it.
+    """
+    count = stop - start
+    seen = lambda picks, grid: np.sqrt(grids._at(grid, picks, start, stop)) / np.float32(_LEVEL)  # noqa: E731
+    focused = focused_objects(contrast, seen(current, grids._medium))
+    if not focused.any() or (growth := _growth(grids, current, contrast, start, stop, cancel)) is None:
+        return weight, target
+    now = current + weight * (target - current)
+    near, far = clean_range(np.where(focused, sharpest, current), focused, growth, count, cancel, _BESIDE, exact=True)
+    # Between two objects at different depths the photo in the middle has the least of both blurs.
+    middle, apart = (near + far) / 2, near > far
+    clean = np.clip(now, np.where(apart, middle, near), np.where(apart, middle, far))
+    away = cv2.distanceTransform((~focused).view(np.uint8), cv2.DIST_L2, 5)
+    if not (away > 0).any() or not _steady(grids._gray[start:stop], away, cancel):
+        return weight, target       # then a difference in brightness says nothing about a spill
+    without = seen(clean, grids._gray)
+    glow = seen(now, grids._gray) - without
+    # A spill pulls everything along an edge toward the brightness of the object. Changes that go
+    # both ways come from what is behind it.
+    inside = focused.astype(np.float32)
+    object_level = _blur(seen(sharpest, grids._gray) * inside, _ALONG) / (_blur(inside, _ALONG) + np.float32(1e-6))
+    plain = contrast < _FOCUSED
+    toward = glow * np.sign(object_level - without) * plain
+    glow = np.abs(glow)
+    even = _blur(toward, _ALONG) / (_blur(glow * plain, _ALONG) + np.float32(1e-3))
+    fine, noise = seen(now, grids._fine), np.float32(_GRAIN ** 2)
+    left = (np.square(seen(clean, grids._fine)) + noise) / (np.square(fine) + noise)
+    shows = _ramp(glow, *_GLOW) * _ramp(even, *_EVEN) * (np.abs(clean - now) > .5) * (near - far < _APART * count)
+    margin = 1 - _ramp(away, *_MARGIN)
+    kept = (1 - _ramp(left, *_LEFT)) * _ramp(fine - _SOFT * glow, *_VISIBLE)
+    beside = margin * shows * plain * (1 - kept)
+    beside = _without_bands(beside, seen(now, grids._gray), without, np.sign(object_level - without), away)
+    # The outline goes along where the cleaner photo is also the sharper one.
+    outline = shows * focused * _ramp(left, *_SHARPER) * (cv2.dilate(beside, np.ones((3, 3), np.uint8)) > .5)
+    use = np.maximum(beside, outline)
+    use = np.maximum(use, _blur(use, .7) * plain * (1 - kept))
+    wanted = now + use * (clean - now)
+    weight = np.maximum(weight, use)
+    return weight, np.clip(current + (wanted - current) / np.maximum(weight, np.float32(1e-3)), 0, count - 1)
 
 
 def clean_picks(grids, current, target, region, contrast, surface, start, stop, cancel=lambda: None):
@@ -108,17 +203,20 @@ def clean_picks(grids, current, target, region, contrast, surface, start, stop, 
     focused = focused_objects(contrast, levels(current))
     if not focused.any():
         return target
-    gray, clear = grids._gray[start:stop], contrast > _CLEAR
-    growth = blur_growth(gray, current, clear, cancel) or blur_growth(gray[::-1], count - 1 - current, clear, cancel)
+    growth = _growth(grids, current, contrast, start, stop, cancel)
     if growth is None:
         return target
     middle = (count - 1) * np.float32(.5)
     ends = np.abs(surface - middle) > (.5 - _END) * count      # a spill is strongest at an end of the stack
-    plain = (surface >= 0) & ~ends & ~focused
+    plain = (surface >= 0) & ~focused
     near, far = clean_range(current, focused, growth, count, cancel, _BESIDE)
     plain &= (surface > near - .5) & (surface < far + .5)
+    # At an end a surface keeps its photo where no focused object's blurred outline reaches.
+    near, far = clean_range(current, focused, growth, count, cancel, _OUTLINE)
+    kept = plain & (~ends | ((surface > near - .5) & (surface < far + .5)))
+    plain &= ~ends
     focus, focused = np.where(plain, surface, current), focused | plain
-    own = np.maximum(_ramp(levels(target), *_OWN), _blur(cv2.dilate(plain.astype(np.float32), np.ones((3, 3), np.uint8)), 1.))
+    own = np.maximum(_ramp(levels(target), *_OWN), _blur(cv2.dilate(kept.astype(np.float32), np.ones((3, 3), np.uint8)), 1.))
     # The medium contrast that chose the photo looks some cells around itself.
     low, high = clean_range(focus, focused, growth, count, cancel, _OUTLINE)
     spilled = (np.maximum(low - target, target - high) > .5) & (own < .5)
