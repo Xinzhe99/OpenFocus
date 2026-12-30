@@ -368,6 +368,93 @@ int32_t of_html3d_despike_mad_f32_py(ConstCpuArray filled, ConstCpuArray med5,
     return rc;
 }
 
+int32_t of_mesh_build_stl_facets_py(ConstCpuArray xs, ConstCpuArray ys,
+                                    ConstCpuArray height, ConstCpuArray cells,
+                                    int32_t row_start, int32_t row_end,
+                                    ConstCpuArray row_offsets, double z_scale,
+                                    AnyCpuArray out_bytes, int num_threads) {
+    if (xs.ndim() != 1 || ys.ndim() != 1 || row_offsets.ndim() != 1 ||
+        out_bytes.ndim() != 1) {
+        throw std::invalid_argument("xs, ys, row_offsets and out_bytes must be 1-D");
+    }
+    if (height.ndim() != 2 || cells.ndim() != 2) {
+        throw std::invalid_argument("height and cells must be 2-D");
+    }
+    if (xs.dtype() != nb::dtype<double>() || ys.dtype() != nb::dtype<double>()) {
+        throw std::invalid_argument("xs and ys must be float64");
+    }
+    if (height.dtype() != nb::dtype<float>()) {
+        throw std::invalid_argument("height must be float32");
+    }
+    if (cells.dtype() != nb::dtype<uint8_t>() ||
+        out_bytes.dtype() != nb::dtype<uint8_t>()) {
+        throw std::invalid_argument("cells and out_bytes must be uint8");
+    }
+    if (row_offsets.dtype() != nb::dtype<int32_t>()) {
+        throw std::invalid_argument("row_offsets must be int32");
+    }
+    const int64_t gh = static_cast<int64_t>(height.shape(0));
+    const int64_t gw = static_cast<int64_t>(height.shape(1));
+    if (gh < 2 || gw < 2) {
+        throw std::invalid_argument("height grid must be at least 2x2");
+    }
+    if (static_cast<int64_t>(xs.size()) != gw || static_cast<int64_t>(ys.size()) != gh) {
+        throw std::invalid_argument("xs and ys must match height grid dimensions");
+    }
+    if (static_cast<int64_t>(cells.shape(0)) != gh - 1 ||
+        static_cast<int64_t>(cells.shape(1)) != gw - 1) {
+        throw std::invalid_argument("cells must have shape (gh - 1, gw - 1)");
+    }
+    if (row_start < 0 || row_end < row_start ||
+        static_cast<int64_t>(row_end) > gh - 1) {
+        throw std::invalid_argument("invalid row range");
+    }
+    const int64_t nrows = static_cast<int64_t>(row_end) - static_cast<int64_t>(row_start);
+    if (static_cast<int64_t>(row_offsets.size()) != nrows) {
+        throw std::invalid_argument("row_offsets must have row_end - row_start entries");
+    }
+    require_c_contiguous(xs, "xs");
+    require_c_contiguous(ys, "ys");
+    require_c_contiguous(height, "height");
+    require_c_contiguous(cells, "cells");
+    require_c_contiguous(row_offsets, "row_offsets");
+    require_c_contiguous(out_bytes, "out_bytes");
+    const auto* xs_ptr = static_cast<const double*>(xs.data());
+    const auto* ys_ptr = static_cast<const double*>(ys.data());
+    const auto* height_ptr = static_cast<const float*>(height.data());
+    const auto* cells_ptr = static_cast<const uint8_t*>(cells.data());
+    const auto* offsets_ptr = static_cast<const int32_t*>(row_offsets.data());
+    auto* out_ptr = static_cast<uint8_t*>(out_bytes.data());
+    size_t expected_cells = 0;
+    if (nrows > 0) {
+        const int32_t last_start = offsets_ptr[nrows - 1];
+        if (last_start < 0) {
+            throw std::invalid_argument("row_offsets must be non-negative");
+        }
+        const uint8_t* last_row = cells_ptr +
+            static_cast<size_t>(row_end - 1) * static_cast<size_t>(gw - 1);
+        int64_t last_count = 0;
+        for (int64_t c = 0; c < gw - 1; ++c) {
+            if (last_row[c] != 0) {
+                ++last_count;
+            }
+        }
+        expected_cells = static_cast<size_t>(last_start) + static_cast<size_t>(last_count);
+    }
+    if (static_cast<int64_t>(out_bytes.size()) != static_cast<int64_t>(expected_cells * 100u)) {
+        throw std::invalid_argument("out_bytes size must match 100 * valid cell count");
+    }
+    int32_t rc = 0;
+    {
+        nb::gil_scoped_release release;
+        of_mesh_build_stl_facets_cpp(xs_ptr, static_cast<int32_t>(gw), ys_ptr,
+                                     static_cast<int32_t>(gh), height_ptr, cells_ptr,
+                                     row_start, row_end, offsets_ptr, z_scale, out_ptr,
+                                     num_threads);
+    }
+    return rc;
+}
+
 }  // namespace
 
 void register_stereo_3d_kernels(nb::module_& m) {
@@ -400,6 +487,10 @@ void register_stereo_3d_kernels(nb::module_& m) {
     m.def("of_html3d_despike_mad_f32", &of_html3d_despike_mad_f32_py,
           nb::arg("filled"), nb::arg("med5"), nb::arg("valid"), nb::arg("out"),
           nb::arg("num_threads") = 0);
+    m.def("of_mesh_build_stl_facets", &of_mesh_build_stl_facets_py,
+          nb::arg("xs"), nb::arg("ys"), nb::arg("height"), nb::arg("cells"),
+          nb::arg("row_start"), nb::arg("row_end"), nb::arg("row_offsets"),
+          nb::arg("z_scale"), nb::arg("out_bytes"), nb::arg("num_threads") = 0);
 }
 
 }  // namespace openfocus
