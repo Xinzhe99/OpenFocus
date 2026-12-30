@@ -263,17 +263,14 @@ def _image_requirements(width, height, compressed):
 
 def _tiff_requirements(path, page):
     image_loader.validate_tiff_page(path, page)
-    width, height, samples = int(page.imagewidth), int(page.imagelength), int(page.samplesperpixel)
-    shape, lzw, planar = tuple(int(n) for n in page.shape), page.compression.name == 'LZW', int(page.planarconfig or 1) == 2
-    expected = (height, width) if samples == 1 else (height, width, samples)
-    if (width <= 0 or height <= 0 or samples not in (1, 3, 4)
-            or (shape != expected and not (lzw and planar and shape == (samples, height, width)))
-            or (samples == 1 and page.photometric.name not in ('MINISBLACK', 'PALETTE'))):
+    width, height = int(page.imagewidth), int(page.imagelength)
+    samples = int(getattr(page, 'samplesperpixel', 1) or 1)
+    photometric = int(getattr(page, 'photometric', 1) or 1)
+    if width <= 0 or height <= 0:
+        raise ValueError('Invalid image dimensions.')
+    if photometric in (0, 1, 2) and samples > 4:
         raise ValueError('Unsupported TIFF page layout or color space.')
-    if samples in (3, 4) and page.photometric.name != 'RGB':
-        raise ValueError('Unsupported TIFF color space or layout.')
-    if samples == 4 and (lzw or not page.extrasamples or page.extrasamples[0].name != 'UNASSALPHA'):
-        raise ValueError('Unsupported TIFF alpha representation.')
+    shape = tuple(int(n) for n in page.shape)
     pixel_bytes = math.prod(shape) * np.dtype(page.dtype).itemsize
     ram, disk = _image_requirements(width, height, sum(page.databytecounts))
     return max(ram, pixel_bytes * 4 + sum(page.databytecounts) * 2), disk
@@ -325,34 +322,27 @@ def _decode_tiff(path, page, physical_page, p):
     _tiff_requirements(path, p)
     if p.photometric.name == 'PALETTE':
         return image_loader.decode_indexed_tiff_page(p)
-    planar_lzw_16 = (p.compression.name == 'LZW' and p.samplesperpixel == 3
-                     and int(p.planarconfig or 1) == 2 and p.dtype == np.uint16)
-    opencv_page = p.compression.name == 'LZW' and not planar_lzw_16
-    if opencv_page:
-        encoded = np.memmap(path, dtype=np.uint8, mode='r')
-        try:
-            ok, decoded = cv2.imdecodemulti(encoded, cv2.IMREAD_UNCHANGED, range=(physical_page, physical_page + 1))
-        finally:
-            del encoded
-        if not ok or len(decoded) != 1:
-            raise ValueError(f'Could not decode TIFF page {page + 1}.')
-        a = decoded[0]
-    else:
+    samples, photometric = int(p.samplesperpixel), int(p.photometric)
+    extras = p.extrasamples or ()
+    standard_rgba = (samples == 4 and photometric == 2 and extras
+                     and int(extras[0]) == 2 and p.compression.name != 'LZW')
+    if standard_rgba:
         a = p.asarray(out='memmap' if p.is_memmappable else None, maxworkers=1)
-        if planar_lzw_16:
-            a = np.moveaxis(a, 0, -1)
-    orientation = int(p.tags['Orientation'].value) if 'Orientation' in p.tags else 1
-    if a.dtype not in (np.uint8, np.uint16):
-        raise ValueError('Only 8-bit and 16-bit integer TIFF pages are supported.')
-    if p.samplesperpixel in (3, 4):
-        if a.ndim != 3 or a.shape[-1] != p.samplesperpixel:
+        if a.ndim != 3 or a.shape[-1] != 4:
             raise ValueError('Unsupported TIFF color space or layout.')
-        if not opencv_page:
-            a = cv2.cvtColor(a, cv2.COLOR_RGBA2BGRA if a.shape[-1] == 4 else cv2.COLOR_RGB2BGR)
-    elif a.ndim != 2:
-        raise ValueError('Unsupported TIFF page layout or color space.')
-    transform = None if opencv_page else image_loader._EXIF_TRANSFORMS.get(orientation)
-    return np.ascontiguousarray(transform(a) if transform else a)
+        a = cv2.cvtColor(a, cv2.COLOR_RGBA2BGRA)
+        orientation = int(p.tags['Orientation'].value) if 'Orientation' in p.tags else 1
+        transform = image_loader._EXIF_TRANSFORMS.get(orientation)
+        if transform:
+            a = transform(a)
+    else:
+        from core._tiff_compat import decode_tiff_page_compat
+        a = decode_tiff_page_compat(path, p, maxworkers=1,
+                                    preserve_grayscale=(samples == 1 and photometric in (0, 1)))
+    if not (a.dtype.kind == 'u' and a.dtype.itemsize in (1, 2)):
+        raise ValueError('Only 8-bit and 16-bit integer TIFF pages are supported.')
+    a = a.astype(np.uint16 if a.dtype.itemsize == 2 else np.uint8, copy=False)
+    return np.ascontiguousarray(a)
 
 
 def _decode_fallback(header, data):

@@ -315,6 +315,16 @@ class BatchManager:
                 "not_started": max(0, total_count - success_count - len(failed_folders)),
             }
             info_lines = [trans.t("batch_counts").format(**counts)]
+            if (skipped_motion := int(counts.get("skipped_motion", 0) or 0)) > 0:
+                info_lines.append(trans.t("batch_motion_skipped_summary").format(n=skipped_motion))
+                skipped_names = [
+                    f"{t['name']} ({t['motion_score']:.1f})" if isinstance(t.get("motion_score"), (int, float)) else str(t["name"])
+                    for t in results.get("tasks", ())
+                    if t.get("status") == "skipped_motion"
+                ]
+                if skipped_names:
+                    preview = ", ".join(skipped_names[:8]) + ("…" if len(skipped_names) > 8 else "")
+                    info_lines.append(preview)
             if failed_folders:
                 info_lines.extend(["", *failed_folders])
             problems = counts.get("partial", 0) + counts.get("failed", 0)
