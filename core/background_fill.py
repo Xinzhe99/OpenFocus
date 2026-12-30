@@ -11,7 +11,10 @@ import cv2
 import numpy as np
 
 from core import _background_smooth as _smooth, _native, frame_storage as _fs, resource_policy as _rp, source_frames as _sf
-from core._background_composite import composite_background_image as _composite_background_image_impl
+from core._background_composite import (
+    blend_halo_zone as _blend_halo_zone,
+    composite_background_image as _composite_background_image_impl,
+)
 from utils.logging_setup import get_logger
 
 log = get_logger(__name__)
@@ -545,10 +548,8 @@ def fill_halo_zone(bg, dist, sub, width, scale=4):
     lim = 3 * 1.4826 * np.asarray(medians)
     dtype = np.result_type(bg, est, grain, lim, np.float32)
     result = grain if grain.dtype == dtype else np.empty_like(bg, dtype=dtype)
-    for rows in _composite_rows(dist.shape):
-        wr = width[rows] if width.ndim else width
-        keep = _smoothstep(np.clip((dist[rows] - 0.6 * wr) / (0.4 * wr), 0, 1).astype(np.float32))[..., None]
-        result[rows] = bg[rows] * keep + (est[rows] + np.clip(grain[rows], -lim, lim)) * (1 - keep)
+    kern = _native.misc_kernel("of_background_halo_blend") if _native else None
+    _blend_halo_zone(bg, est, grain, dist, width, lim, result, kern, _composite_rows, _smoothstep)
     return result, est
 
 

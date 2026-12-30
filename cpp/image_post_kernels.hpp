@@ -142,4 +142,18 @@ int32_t of_background_composite(
     int32_t row_stop = -1
 );
 
+int32_t of_background_halo_blend(
+    const float* bg,
+    const float* est,
+    const float* grain,
+    const float* dist,
+    const float* width_map,
+    float width_scalar,
+    const float* lim3,
+    float* out,
+    int32_t height,
+    int32_t width,
+    int32_t num_threads = 0
+);
+
 }  // namespace openfocus
