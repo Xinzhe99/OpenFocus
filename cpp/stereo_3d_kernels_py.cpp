@@ -288,6 +288,86 @@ int32_t of_heightfield_resolve_canvas_py(ConstCpuArray zbuf_roi, ConstCpuArray s
     return rc;
 }
 
+int32_t of_html3d_pack_heightfield_bgra_py(ConstCpuArray z01, ConstCpuArray valid,
+                                           AnyCpuArray out_bgra, bool invert_depth,
+                                           int num_threads) {
+    if (z01.ndim() != 2) {
+        throw std::invalid_argument("z01 must be 2-D");
+    }
+    const int32_t height = static_cast<int32_t>(z01.shape(0));
+    const int32_t width = static_cast<int32_t>(z01.shape(1));
+    if (valid.ndim() != 2 || static_cast<int32_t>(valid.shape(0)) != height ||
+        static_cast<int32_t>(valid.shape(1)) != width) {
+        throw std::invalid_argument("valid must match z01 shape");
+    }
+    if (out_bgra.ndim() != 3 || static_cast<int32_t>(out_bgra.shape(0)) != height ||
+        static_cast<int32_t>(out_bgra.shape(1)) != width || out_bgra.shape(2) != 4) {
+        throw std::invalid_argument("out_bgra must have shape (height, width, 4)");
+    }
+    if (z01.dtype() != nb::dtype<float>()) {
+        throw std::invalid_argument("z01 must be float32");
+    }
+    if (valid.dtype() != nb::dtype<uint8_t>()) {
+        throw std::invalid_argument("valid must be uint8");
+    }
+    if (out_bgra.dtype() != nb::dtype<uint8_t>()) {
+        throw std::invalid_argument("out_bgra must be uint8");
+    }
+    require_c_contiguous(z01, "z01");
+    require_c_contiguous(valid, "valid");
+    require_c_contiguous(out_bgra, "out_bgra");
+    const auto* z01_ptr = static_cast<const float*>(z01.data());
+    const auto* valid_ptr = static_cast<const uint8_t*>(valid.data());
+    auto* out_ptr = static_cast<uint8_t*>(out_bgra.data());
+    int32_t rc;
+    {
+        nb::gil_scoped_release release;
+        rc = of_html3d_pack_heightfield_bgra(z01_ptr, valid_ptr, out_ptr, height, width,
+                                             invert_depth, num_threads);
+    }
+    return rc;
+}
+
+int32_t of_html3d_despike_mad_f32_py(ConstCpuArray filled, ConstCpuArray med5,
+                                     ConstCpuArray valid, AnyCpuArray out,
+                                     int num_threads) {
+    if (filled.ndim() != 2 || med5.ndim() != 2 || out.ndim() != 2 || valid.ndim() != 2) {
+        throw std::invalid_argument("filled, med5, valid, and out must be 2-D");
+    }
+    const int32_t height = static_cast<int32_t>(filled.shape(0));
+    const int32_t width = static_cast<int32_t>(filled.shape(1));
+    if (static_cast<int32_t>(med5.shape(0)) != height ||
+        static_cast<int32_t>(med5.shape(1)) != width ||
+        static_cast<int32_t>(out.shape(0)) != height ||
+        static_cast<int32_t>(out.shape(1)) != width ||
+        static_cast<int32_t>(valid.shape(0)) != height ||
+        static_cast<int32_t>(valid.shape(1)) != width) {
+        throw std::invalid_argument("filled, med5, valid, and out must have matching shapes");
+    }
+    if (filled.dtype() != nb::dtype<float>() || med5.dtype() != nb::dtype<float>() ||
+        out.dtype() != nb::dtype<float>()) {
+        throw std::invalid_argument("filled, med5, and out must be float32");
+    }
+    if (valid.dtype() != nb::dtype<uint8_t>()) {
+        throw std::invalid_argument("valid must be uint8");
+    }
+    require_c_contiguous(filled, "filled");
+    require_c_contiguous(med5, "med5");
+    require_c_contiguous(valid, "valid");
+    require_c_contiguous(out, "out");
+    const auto* filled_ptr = static_cast<const float*>(filled.data());
+    const auto* med5_ptr = static_cast<const float*>(med5.data());
+    const auto* valid_ptr = static_cast<const uint8_t*>(valid.data());
+    auto* out_ptr = static_cast<float*>(out.data());
+    int32_t rc;
+    {
+        nb::gil_scoped_release release;
+        rc = of_html3d_despike_mad_f32(filled_ptr, med5_ptr, valid_ptr, out_ptr, height,
+                                       width, num_threads);
+    }
+    return rc;
+}
+
 }  // namespace
 
 void register_stereo_3d_kernels(nb::module_& m) {
@@ -314,6 +394,12 @@ void register_stereo_3d_kernels(nb::module_& m) {
           nb::arg("zbuf_roi"), nb::arg("shaded_rgb"), nb::arg("n_verts"),
           nb::arg("canvas_rgb"), nb::arg("canvas_w"), nb::arg("x0"), nb::arg("y0"),
           nb::arg("rw"), nb::arg("rh"), nb::arg("num_threads") = 0);
+    m.def("of_html3d_pack_heightfield_bgra", &of_html3d_pack_heightfield_bgra_py,
+          nb::arg("z01"), nb::arg("valid"), nb::arg("out_bgra"),
+          nb::arg("invert_depth"), nb::arg("num_threads") = 0);
+    m.def("of_html3d_despike_mad_f32", &of_html3d_despike_mad_f32_py,
+          nb::arg("filled"), nb::arg("med5"), nb::arg("valid"), nb::arg("out"),
+          nb::arg("num_threads") = 0);
 }
 
 }  // namespace openfocus
