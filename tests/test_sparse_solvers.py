@@ -126,16 +126,20 @@ def _lsqr_case(case):
 def test_lsqr_native_matches_fallback(monkeypatch, case):
     _require_native_lsqr()
     A, b, damp = _lsqr_case(case)
-    native = lsqr(A, b, damp=damp, atol=1e-12, btol=1e-12)
+    tol = 1e-9      # far from what the last two steps reach, so rounding cannot add a step
+    native = lsqr(A, b, damp=damp, atol=tol, btol=tol)
     with monkeypatch.context() as mp:
         mp.setattr(_native, "misc_kernel", lambda name: None)
-        fallback = lsqr(A, b, damp=damp, atol=1e-12, btol=1e-12)
+        fallback = lsqr(A, b, damp=damp, atol=tol, btol=tol)
     assert native[1] == fallback[1]
     assert native[2] == fallback[2]
     np.testing.assert_allclose(native[0], fallback[0], rtol=1e-10, atol=1e-10)
-    np.testing.assert_allclose((native[3], native[4], native[7], native[8]),
-                               (fallback[3], fallback[4], fallback[7], fallback[8]),
+    np.testing.assert_allclose((native[3], native[4], native[8]),
+                               (fallback[3], fallback[4], fallback[8]),
                                rtol=1e-10, atol=1e-11)
+    # Below the stop limit, arnorm is only rounding and differs from one processor to the next.
+    np.testing.assert_allclose(native[7], fallback[7], rtol=1e-10,
+                               atol=max(1e-11, tol * fallback[5] * fallback[4]))
     est_rtol = 5e-2 if damp > 0 else 1e-10
     np.testing.assert_allclose((native[5], native[6]), (fallback[5], fallback[6]),
                                rtol=est_rtol, atol=1e-12)
