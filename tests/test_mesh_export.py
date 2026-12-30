@@ -177,6 +177,53 @@ def test_binary_stl_bounds_hole_and_normals(tmp_path, pixel_size, xy_scale, z_sc
     np.testing.assert_allclose(normals, winding / np.linalg.norm(winding, axis=1, keepdims=True))
 
 
+@pytest.mark.parametrize("pixel_size,relief", [(None, 0.25), (2.5, 0.25)])
+def test_native_stl_facets_match_fallback(tmp_path, monkeypatch, pixel_size, relief):
+    if mesh._native_stl_facets() is None:
+        pytest.skip("native STL kernel is not built")
+    gh, gw = 12, 17
+    height = (np.sin(np.arange(gw)[None, :] * 0.3) + np.arange(gh)[:, None] * 0.4).astype(np.float32)
+    height[2:4, 4:7] = np.nan
+    height[7, :] = np.nan
+    height[10, 12:] = np.nan
+    index01 = np.empty((gh, gw), np.float32)
+    native_path, fallback_path = tmp_path / "native.stl", tmp_path / "fallback.stl"
+    export_stl(native_path, index01, relief=relief, height_field=height, pixel_size_um=pixel_size)
+    with monkeypatch.context() as patch:
+        patch.setattr(mesh, "_native_stl_facets", lambda: None)
+        export_stl(fallback_path, index01, relief=relief, height_field=height, pixel_size_um=pixel_size)
+    assert native_path.read_bytes() == fallback_path.read_bytes()
+
+
+def test_native_stl_facets_chunk_boundaries_match_fallback(tmp_path, monkeypatch):
+    if mesh._native_stl_facets() is None:
+        pytest.skip("native STL kernel is not built")
+    gh, gw = 5, 4100
+    height = (np.arange(gw, dtype=np.float32)[None, :] * 0.01
+              + np.arange(gh, dtype=np.float32)[:, None]).astype(np.float32)
+    height[0, 10:13] = np.nan
+    height[2, 200:205] = np.nan
+    height[4, 4000:] = np.nan
+    index01 = np.empty((gh, gw), np.float32)
+    native_path, fallback_path = tmp_path / "native.stl", tmp_path / "fallback.stl"
+    export_stl(native_path, index01, relief=0.15, height_field=height)
+    with monkeypatch.context() as patch:
+        patch.setattr(mesh, "_native_stl_facets", lambda: None)
+        export_stl(fallback_path, index01, relief=0.15, height_field=height)
+    assert native_path.read_bytes() == fallback_path.read_bytes()
+
+
+def test_stl_fallback_when_native_unavailable(tmp_path, monkeypatch):
+    monkeypatch.setattr(mesh, "_native_stl_facets", lambda: None)
+    height = np.array([[0, 1, 2, 3], [1, 2, np.nan, 4], [2, 3, 4, 5]], np.float32)
+    target = tmp_path / "fallback.stl"
+    info = export_stl(target, np.empty((3, 4), np.float32), relief=0.5, height_field=height)
+    content = target.read_bytes()
+    header, count = struct.unpack_from("<80sI", content)
+    assert b"1 unit = image_pixel" in header and count == info["faces"] == 4
+    assert len(content) == 84 + 50 * count
+
+
 def test_smooth_height_field_despikes_isolated_and_clustered_outliers():
     yy, xx = np.mgrid[0:80, 0:100].astype(np.float32)
     dome = np.exp(-(((xx - 50.0) / 30.0) ** 2 + ((yy - 40.0) / 25.0) ** 2)).astype(np.float32)

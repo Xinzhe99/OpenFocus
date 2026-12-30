@@ -90,4 +90,15 @@ int32_t of_html3d_despike_mad_f32(const float* filled, const float* med5,
                                   int32_t height, int32_t width,
                                   int32_t num_threads = 0);
 
+// of_mesh_build_stl_facets_cpp: write binary STL facets for valid cells in
+// rows [row_start, row_end) matching utils/mesh_export.py::_write_stl. `cells`
+// is (gh - 1, gw - 1) uint8 (nonzero = valid cell); `row_offsets` gives each
+// row's starting cell index in `out_bytes` (100 bytes per cell, two facets).
+void of_mesh_build_stl_facets_cpp(const double* xs, int32_t gw, const double* ys,
+                                  int32_t gh, const float* height,
+                                  const uint8_t* cells, int32_t row_start,
+                                  int32_t row_end, const int32_t* row_offsets,
+                                  double z_scale, uint8_t* out_bytes,
+                                  int32_t num_threads);
+
 }  // namespace openfocus
