@@ -18,7 +18,6 @@ weights on half-size pictures, so the cost follows the area of the bands.
 from __future__ import annotations
 
 from concurrent.futures import ThreadPoolExecutor
-from contextvars import copy_context
 from itertools import product
 import os
 
@@ -26,7 +25,7 @@ import cv2
 import numpy as np
 
 from core.frame_storage import create_transient_frame, frame_region
-from fusion_methods._openfocus_recover_photos import AT_ONCE, HELD_BYTES, KEPT_BYTES, PhotosTwice, readers_for
+from fusion_methods._openfocus_recover_photos import AT_ONCE, HELD_BYTES, KEPT_BYTES, PhotosTwice, readers_for, reading_scope
 from utils.logging_setup import get_logger
 
 logger = get_logger(__name__)
@@ -120,7 +119,6 @@ class DetailRecovery:
     """
 
     _judged = None
-    readers = 3                 # photos read at the same time
     room = 0                    # bytes of photos that may be kept until they are needed again
     keeps_setting = False       # whether what was found out about the area is kept for a second look
     setting = None
@@ -132,6 +130,7 @@ class DetailRecovery:
         # The last cells also stand for the few pixels left over at the edge of the picture.
         self.grid_shape = tuple(-(-side // self.cell) for side in self.shape)
         self._workers = max(1, min(8, (os.cpu_count() or 1) // 2))
+        self.readers = min(3, self._workers)        # photos read at the same time
 
     @classmethod
     def for_stack(cls, codes, step, count, near_last=False):
@@ -139,15 +138,16 @@ class DetailRecovery:
         small = count < _MIN_FRAMES or min(codes.shape[:2]) // 2 < _MIN_SIDE
         return None if small else cls(codes, step, count, near_last)
 
-    def keep_photos(self, free):
-        """Keep photos between the two times they are needed, in half of what the step leaves of ``free`` bytes."""
-        self.room = min(KEPT_BYTES, max(0, free - self.estimate(*self.shape)) // 2)
+    def keep_photos(self, free, frames, output, threads=None):
+        """Keep photos between the two times they are needed, in half of what the step leaves of ``free`` bytes, and read several at once in the rest."""
+        free -= self.estimate(*self.shape, max(min(frame.dtype.itemsize, 2) for frame in frames))
+        self.room, self.readers = min(KEPT_BYTES, max(0, free) // 2), readers_for(frames, output, free, threads)
 
     @staticmethod
-    def estimate(height, width):
-        """Bytes held for a color picture, with the photos searched together and their cell grids."""
-        pixels = height * width
-        return pixels * 25 + AT_ONCE * 16 * pixels // cell_size(height, width) ** 2 + min(HELD_BYTES, (AT_ONCE + 2) * pixels * 3)
+    def estimate(height, width, sample=1):
+        """Bytes held for a color picture, with the photos searched together, of ``sample`` bytes per value, and their cell grids."""
+        pixels, photo = height * width, height * width * 3 * sample
+        return pixels * 25 + AT_ONCE * 16 * pixels // cell_size(height, width) ** 2 + max(3 * photo, min(HELD_BYTES, (AT_ONCE + 2) * photo))
 
     # -- grids ---------------------------------------------------------------------------------
 
@@ -305,7 +305,7 @@ class DetailRecovery:
 
     def photos(self, photo, start=0):
         """Reads the photos that ``photo(index)`` gives, counted from the near end; from ``start`` on they are needed twice."""
-        scope = copy_context()      # reading threads align photos with the merge's threads, not with one
+        scope = reading_scope(self.readers)
         return PhotosTwice(lambda index: scope.copy().run(photo, self.from_near(index)), self.count, self.readers, self.room, start)
 
     def from_near(self, index):
@@ -627,7 +627,7 @@ class DetailRecovery:
             correction[area] = np.rint(_times(correction[area].astype(np.float32), keep))
 
 
-def recover_detail(output, codes, frames, photo, cancel=lambda: None, progress=None):
+def recover_detail(output, codes, frames, photo, cancel=lambda: None, progress=None, threads=None):
     """Add hidden background detail to ``output``, merged from ``frames`` by the depth ``codes``."""
     count = len(frames)
     if count < 2:
@@ -653,13 +653,12 @@ def recover_detail(output, codes, frames, photo, cancel=lambda: None, progress=N
     recovery = DetailRecovery.for_stack(codes, 65535 // (count - 1), count, bool(near_last))
     if recovery is None:
         return output
-    recovery.keep_photos(free := ram_budget(probe_memory()))
-    recovery.readers = readers_for(frames, output, free - recovery.estimate(*recovery.shape))
+    metadata = linear_metadata(frames[0]) if output.dtype != np.uint8 and output.ndim == 3 else None
+    recovery.keep_photos(ram_budget(probe_memory()) - (0 if metadata is None else output.size * 4), frames, output, threads)
     if near_last is None:
         logger.info('Detail recovery: the files do not tell which end of the stack is near, so the first photo is taken to be the nearest')
     more = () if progress is None else (progress,)
-    metadata = linear_metadata(frames[0])
-    if metadata is None or output.dtype == np.uint8 or output.ndim != 3:
+    if metadata is None:
         return recovery.apply(output, photo_codes, cancel, *more)
     # What counts as visible detail is judged in the brightness in which camera-linear photos are seen.
     tones, strips = LinearTones(metadata), [slice(top, top + 256) for top in range(0, len(output), 256)]
@@ -687,7 +686,7 @@ def recover_detail(output, codes, frames, photo, cancel=lambda: None, progress=N
     return output
 
 
-def recover_tiled(output, codes, frames, photo, should_cancel):
+def recover_tiled(output, codes, frames, photo, should_cancel, threads=None):
     """The same after a merge in tiles; ``photo(index)`` gives a photo with its exposure matched."""
     from core.source_frames import without_source_cache_growth, without_storing_resolved_frames
     from fusion_methods.openfocus_ab import _check_cancel
@@ -697,4 +696,4 @@ def recover_tiled(output, codes, frames, photo, should_cancel):
         with without_source_cache_growth(), without_storing_resolved_frames():
             return _source_codes(photo(index), None, should_cancel)
 
-    return recover_detail(output, codes, frames, photo_codes, lambda: _check_cancel(should_cancel))
+    return recover_detail(output, codes, frames, photo_codes, lambda: _check_cancel(should_cancel), threads=threads)

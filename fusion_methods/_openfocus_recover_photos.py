@@ -7,6 +7,8 @@ from __future__ import annotations
 
 from collections import deque
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import nullcontext
+from contextvars import copy_context
 import os
 from threading import Lock
 
@@ -20,8 +22,8 @@ HELD_BYTES = 1 << 30
 KEPT_BYTES = 8 << 30        # most bytes of photos kept from the first time they are needed for the second
 
 
-def readers_for(frames, output, free):
-    """How many photos a render may read at the same time: they take at most a quarter of ``free`` bytes, and one runs on several processors."""
+def readers_for(frames, output, free, threads=None):
+    """How many photos may be read at the same time: they take at most a quarter of ``free`` bytes, and one runs on several processors."""
     from core.source_frames import frame_resolution_bytes
     from fusion_methods._openfocus_execution import _current
 
@@ -29,9 +31,15 @@ def readers_for(frames, output, free):
         plain = frame.shape[:2] == output.shape[:2] and frame.dtype in (np.uint8, np.uint16)
         return frame_resolution_bytes(frame, metadata_only=True) + (2 * frame.nbytes if plain else 8 * (frame.size + output.size))
 
-    threads = getattr(_current.get(), 'thread_count', None) or AHEAD
-    processors = max(3, (os.cpu_count() or 1) // 4)
-    return max(1, min(AHEAD, threads, processors, free // (4 * max(map(needed, frames)))))
+    threads, processors = threads or getattr(_current.get(), 'thread_count', None) or AHEAD, os.cpu_count() or 1
+    return max(1, min(AHEAD, threads, processors // 2, max(3, processors // 4), free // (4 * max(map(needed, frames)))))
+
+
+def reading_scope(readers):
+    """The context for reading threads: they align photos with the merge's threads, and several at once unpack a TIFF with two threads each at most."""
+    from core.source_frames import source_tiff_workers
+    with source_tiff_workers(min(2, max(1, (os.cpu_count() or 1) // readers))) if readers > 1 else nullcontext():
+        return copy_context()
 
 
 class PhotosTwice:
@@ -76,10 +84,10 @@ class PhotosTwice:
             waiting = deque(pool.submit(self.first, index) for index in needed[:ahead])
             for place, index in enumerate(needed):
                 cancel()
-                ready = waiting.popleft()
+                photo = waiting.popleft().result()
                 waiting.extend(pool.submit(self.first, later) for later in needed[place + ahead:place + ahead + 1])
-                use(index, ready.result(), place + 1)
-                del ready
+                use(index, photo, place + 1)
+                del photo
 
     def groups(self, first, frame_bytes, told=lambda index: None):
         """Photos from ``first`` to the far end, in groups with one more photo on either side; ``told`` gets the last one read."""

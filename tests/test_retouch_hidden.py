@@ -162,6 +162,19 @@ def test_only_some_blocks_are_kept(scene, codes, results, monkeypatch):  # noqa:
     assert not doc.hidden_detail.ready(2, [(1, 0)]) and doc.hidden_detail.ready(1, [(1, 0)])
 
 
+def test_the_whole_picture_keeps_to_the_memory_that_is_left(scene, codes, results, monkeypatch):  # noqa: F811
+    from fusion_methods._openfocus_recover import DetailRecovery
+    from utils import _retouch_hidden
+    limits = []
+    monkeypatch.setattr(DetailRecovery, 'apply', lambda self, *_: limits.append((self.readers, self.room)))
+    monkeypatch.setattr('os.cpu_count', lambda: 24)
+    needed = _retouch_hidden._working_bytes(_document(results[0], scene[0], codes))
+    for free in (0, needed + 2 * scene[0][0].nbytes, 1 << 40):
+        monkeypatch.setattr(_retouch_hidden, '_free_memory', lambda left=free: left)
+        assert _document(results[0], scene[0], codes).recover_everywhere() == 'empty'
+    assert limits == [(1, 0), (1, scene[0][0].nbytes), (6, 8 << 30)]
+
+
 @pytest.mark.parametrize('reverse', [False, True])
 def test_the_whole_picture_gets_what_the_setting_adds(scene, codes, results, reverse):  # noqa: F811
     plain, recovered = results

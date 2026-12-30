@@ -233,14 +233,16 @@ def test_a_render_in_tiles_has_the_step_too(scene, codes, monkeypatch):
     from fusion_methods import openfocus_depth
 
     frames, background = scene
-    real, results = openfocus_depth.depth_map, []
+    real, results, limits, step = openfocus_depth.depth_map, [], [], recovery.recover_tiled
     monkeypatch.setattr(openfocus_depth, 'depth_map', lambda *args, **kwargs: real(*args, **kwargs) is None or codes.copy())
+    monkeypatch.setattr(recovery, 'recover_tiled', lambda *args: limits.extend(args[5:]) or step(*args))
     for recover in (True, False):
         fusion = MultiFocusFusion('openfocus_b', use_gpu=False, tile_enabled=True, tile_block_size=512, tile_threshold=600,
                                   exposure_match=False, fusion_parameters={'recover_detail': recover})
         fusion.align_images = lambda *args, **kwargs: None
-        results.append(np.asarray(fusion.fuse(list(frames)), np.float32))
-    tiles, plain = results
+        results.append(np.asarray(fusion.fuse(list(frames), thread_count=2), np.float32))
+    (tiles, plain), [limit] = results, limits
+    assert limit == 2
     assert _match(plain, background) < .15 and _match(tiles, background) > .4
     whole = recovery.recover_tiled(plain.astype(np.uint8), codes, frames, frames.__getitem__, None)
     np.testing.assert_array_equal(tiles, whole)
@@ -321,6 +323,20 @@ def test_no_photo_is_still_being_read_after_an_error():
     with pytest.raises(RuntimeError, match='canceled') as error:
         PhotosTwice(read, 9, 4).in_turn(range(9), lambda: None, use)
     assert error.tb is not None and not reading      # the traceback keeps the step's variables alive
+
+
+def test_no_other_photo_is_started_after_one_that_cannot_be_read():
+    from fusion_methods._openfocus_recover_photos import PhotosTwice
+    started = []
+
+    def read(index):
+        started.append(index)
+        sleep(.05)
+        raise OSError('damaged')
+
+    with pytest.raises(OSError, match='damaged'):
+        PhotosTwice(read, 9, 1).in_turn(range(9), lambda: None, lambda *_: None)
+    assert started == [0]
 
 
 def test_small_blocks_fill_what_whole_tiles_fill(scene, codes, monkeypatch):
@@ -422,7 +438,12 @@ def test_a_render_reads_no_more_photos_at_once_than_its_limits_allow(scene, code
         assert photos.readers_for(frames, frames[0], 1 << 40) == 1
     finally:
         _openfocus_execution._current.reset(token)
-    monkeypatch.setattr(resource_policy, 'ram_budget', lambda _snapshot: 0)
+    assert photos.readers_for(frames, frames[0], 1 << 40, 2) == 2
+    for processors, readers, at_first in ((None, 1, 1), (1, 1, 1), (2, 1, 1), (4, 2, 2), (8, 3, 3), (20, 5, 3), (64, photos.AHEAD, 3)):
+        monkeypatch.setattr(photos.os, 'cpu_count', lambda count=processors: count)
+        assert photos.readers_for(frames, frames[0], 1 << 40) == readers
+        assert recovery.DetailRecovery(codes, STEP, len(frames)).readers == at_first
+    monkeypatch.setattr(photos.os, 'cpu_count', lambda: 24)
 
     def photo(index):
         with lock:
@@ -433,8 +454,35 @@ def test_a_render_reads_no_more_photos_at_once_than_its_limits_allow(scene, code
             busy[0] -= 1
         return frames[index], 256
 
+    # The limit on threads also holds after a merge in tiles, which has no thread setting of its own at that point.
+    recovery.recover_tiled(_merged(frames, codes), codes, frames, lambda index: photo(index)[0], None, 1)
+    assert most == [1]
+    monkeypatch.setattr(resource_policy, 'ram_budget', lambda _snapshot: 0)
     recovery.recover_detail(_merged(frames, codes), codes, frames, photo)
     assert most == [1]
+
+
+def test_photos_read_at_once_unpack_with_few_threads_each():
+    from core.source_frames import _tiff_workers, source_tiff_workers
+    from fusion_methods._openfocus_recover_photos import reading_scope
+    with source_tiff_workers(7):
+        assert reading_scope(1).run(_tiff_workers.get) == 7 and reading_scope(4).run(_tiff_workers.get) in (1, 2)
+        assert _tiff_workers.get() == 7
+
+
+def test_the_visible_copy_of_a_camera_linear_picture_counts(scene, codes, monkeypatch):
+    from core import resource_policy
+    from utils import _linear_tones
+    from utils.linear_dng import LinearDNGMetadata
+    metadata = LinearDNGMetadata(color_matrix=((0.9, -0.2, -0.1), (-0.4, 1.2, 0.2), (0., 0.2, 0.6)), as_shot_neutral=(0.5, 1., 0.7))
+    frames, free, output = scene[0], [], _merged(scene[0], codes).astype(np.float32)
+    monkeypatch.setattr(resource_policy, 'ram_budget', lambda _snapshot: 1 << 40)
+    monkeypatch.setattr(recovery.DetailRecovery, 'keep_photos', lambda self, left, *_: free.append(left))
+    monkeypatch.setattr(recovery.DetailRecovery, 'apply', lambda self, picture, *_: picture)
+    recovery.recover_detail(output.copy(), codes, frames, None)
+    monkeypatch.setattr(_linear_tones, 'linear_metadata', lambda _frame: metadata)
+    recovery.recover_detail(output.copy(), codes, frames, None)
+    assert free == [1 << 40, (1 << 40) - output.nbytes]
 
 
 def test_photos_in_temporary_files_are_kept_in_memory(tmp_path):
@@ -462,12 +510,17 @@ def test_kept_photos_leave_the_shared_frame_memory_free():
 def test_kept_photos_leave_memory_for_the_rest():
     codes = np.zeros((3888, 5184), np.uint16)
     step = recovery.DetailRecovery(codes, STEP, 50)
-    needed = step.estimate(3888, 5184)
-    rooms = []
-    for free in (0, needed, needed + (2 << 30), 1 << 40):
-        step.keep_photos(free)
-        rooms.append(step.room)
-    assert rooms == [0, 0, 1 << 30, recovery.KEPT_BYTES]
+    picture = np.broadcast_to(np.uint8(0), (3888, 5184, 3))
+    for dtype, held in ((np.uint8, 10 * picture.size), (np.uint16, 1 << 30)):
+        photos, rooms = [picture.astype(dtype)] * 2, []
+        needed = step.estimate(3888, 5184, photos[0].itemsize)
+        assert needed - step.estimate(3888, 5184, 0) == held
+        for free in (0, needed, needed + (2 << 30), 1 << 40):
+            step.keep_photos(free, photos, picture)
+            rooms.append(step.room)
+        assert rooms == [0, 0, 1 << 30, recovery.KEPT_BYTES]
+    # Three photos are always held, also when they are larger than the limit.
+    assert step.estimate(9000, 12000, 2) - step.estimate(9000, 12000, 0) == 3 * 9000 * 12000 * 6
 
 
 def test_looking_up_the_near_end_can_be_canceled(scene, codes, monkeypatch):

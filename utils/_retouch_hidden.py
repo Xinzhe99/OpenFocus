@@ -457,8 +457,7 @@ def _recovered_everywhere(document, cancelled, progress):
     tones, own_scale = areas.tones(document), 1 if document.base.dtype == np.uint16 else 256
     strips = [slice(top, min(height, top + _BLOCK)) for top in range(0, height, _BLOCK)]
     recovery, needed = document.hidden_detail._recovery(document, *everything, cancelled)
-    recovery.readers = _readers(document)
-    recovery.keep_photos(_free_memory() - document.height * document.width * 18)
+    recovery.keep_photos(_free_memory() - document.height * document.width * 18, [frame.image for frame in document.frames], document.base)
 
     def seen(rows):
         return _levels(np.array(document.base[rows]), None, tones)
@@ -496,7 +495,7 @@ def _working_bytes(document):
     """Memory that the first step takes in the whole picture, besides the photos."""
     from fusion_methods._openfocus_recover import DetailRecovery
     height, width = document.height, document.width
-    return DetailRecovery.estimate(height, width) + height * width * 18
+    return DetailRecovery.estimate(height, width, min(document.base.dtype.itemsize, 2)) + height * width * 18
 
 
 def recover_everywhere(document, cancelled=None, progress=None):

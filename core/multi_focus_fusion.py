@@ -1424,7 +1424,7 @@ class MultiFocusFusion:
         _check_cancel(should_cancel)
         if global_depth is not None and kwargs.get('recover_detail'):
             from fusion_methods._openfocus_recover import recover_tiled
-            fused = recover_tiled(fused, global_depth, imgs, lambda i: prepare_tile_frame(imgs[i], exposure_gains[i] if deferred_exposure and exposure_gains is not None else None), should_cancel)
+            fused = recover_tiled(fused, global_depth, imgs, lambda i: prepare_tile_frame(imgs[i], exposure_gains[i] if deferred_exposure and exposure_gains is not None else None), should_cancel, thread_count)
         if focus_callback is not None:
             if global_depth is not None:
                 focus_callback(global_depth, (65535 // (num_images - 1)) * (num_images - 1))
