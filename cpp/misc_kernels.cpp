@@ -11,6 +11,7 @@
 #include <cmath>
 #include <cstdint>
 #include <cstring>
+#include <limits>
 #include <stdexcept>
 #include <type_traits>
 #include <vector>
@@ -1422,6 +1423,151 @@ float stack_motion_score(const uint8_t* frames, int32_t count, int32_t height, i
     if (score < 0.0f) return 0.0f;
     if (score > 100.0f) return 100.0f;
     return score;
+}
+
+namespace {
+
+inline int64_t convolve_map_index(int64_t idx, int64_t n, int32_t border_mode) {
+    if (idx >= 0 && idx < n) return idx;
+    if (border_mode == 0) {
+        return idx < 0 ? 0 : n - 1;
+    }
+    if (n == 1) return 0;
+    if (border_mode == 1) {
+        const int64_t period = 2 * n;
+        int64_t r = idx % period;
+        if (r < 0) r += period;
+        return (r < n) ? r : (period - 1 - r);
+    }
+    const int64_t period = 2 * (n - 1);
+    int64_t r = idx % period;
+    if (r < 0) r += period;
+    return (r < n) ? r : (period - r);
+}
+
+template <typename T>
+T convolve_cast_output(double v) {
+    if constexpr (std::is_integral_v<T>) {
+        const double max_val = static_cast<double>(std::numeric_limits<T>::max());
+        if (v >= 0.0 && v <= max_val) {
+            return static_cast<T>(v);
+        }
+        const double period = max_val + 1.0;
+        double r = std::fmod(std::trunc(v), period);
+        if (r < 0.0) r += period;
+        if (!(r >= 0.0)) r = 0.0;
+        return static_cast<T>(r);
+    } else {
+        return static_cast<T>(v);
+    }
+}
+
+template <typename T>
+void convolve_2d_typed(const void* src_v, void* dst_v, int32_t height, int32_t width,
+                       const double* kernel, int32_t kh, int32_t kw,
+                       int32_t border_mode, int num_threads) {
+    const T* src = static_cast<const T*>(src_v);
+    T* dst = static_cast<T*>(dst_v);
+    const int32_t py0 = kh >> 1;
+    const int32_t px0 = kw >> 1;
+    const size_t kernel_n = static_cast<size_t>(kh) * static_cast<size_t>(kw);
+    std::vector<double> kf(kernel_n);
+    for (int32_t i = 0; i < kh; ++i) {
+        const int64_t src_row = static_cast<int64_t>(kh - 1 - i) * kw;
+        for (int32_t j = 0; j < kw; ++j) {
+            kf[static_cast<size_t>(i) * static_cast<size_t>(kw) + static_cast<size_t>(j)] =
+                kernel[static_cast<size_t>(src_row + (kw - 1 - j))];
+        }
+    }
+    const int64_t h64 = height, w64 = width;
+    const int eff_threads = (h64 * w64 >= 16384) ? num_threads : 1;
+    const int64_t band = std::max<int64_t>(16, (h64 + 15) / 16);
+    openfocus::parallel_bands(h64, band, eff_threads, [&](int64_t y_start, int64_t y_stop) {
+        std::vector<const T*> row_ptrs(static_cast<size_t>(kh));
+        std::vector<T> zero_row(static_cast<size_t>(width), static_cast<T>(0));
+        for (int64_t y = y_start; y < y_stop; ++y) {
+            for (int32_t i = 0; i < kh; ++i) {
+                const int64_t sy = y + i - py0;
+                if (border_mode == 3) {
+                    row_ptrs[static_cast<size_t>(i)] =
+                        (sy >= 0 && sy < h64)
+                            ? (src + static_cast<size_t>(sy) * static_cast<size_t>(width))
+                            : zero_row.data();
+                } else {
+                    const int64_t my = convolve_map_index(sy, h64, border_mode);
+                    row_ptrs[static_cast<size_t>(i)] =
+                        src + static_cast<size_t>(my) * static_cast<size_t>(width);
+                }
+            }
+            T* drow = dst + static_cast<size_t>(y) * static_cast<size_t>(width);
+            const int64_t x_lo = px0;
+            const int64_t x_hi = w64 - (kw - 1 - px0);
+            for (int64_t x = 0; x < w64; ++x) {
+                double acc = 0.0;
+                const bool interior_x = (x >= x_lo) && (x < x_hi);
+                if (interior_x) {
+                    for (int32_t i = 0; i < kh; ++i) {
+                        const T* row = row_ptrs[static_cast<size_t>(i)];
+                        const double* krow = kf.data() + static_cast<size_t>(i) * static_cast<size_t>(kw);
+                        const T* base = row + (x - px0);
+                        for (int32_t j = 0; j < kw; ++j) {
+                            acc += static_cast<double>(base[j]) * krow[j];
+                        }
+                    }
+                } else {
+                    for (int32_t i = 0; i < kh; ++i) {
+                        const T* row = row_ptrs[static_cast<size_t>(i)];
+                        const double* krow = kf.data() + static_cast<size_t>(i) * static_cast<size_t>(kw);
+                        for (int32_t j = 0; j < kw; ++j) {
+                            const int64_t sx = x + j - px0;
+                            double sample = 0.0;
+                            if (border_mode != 3 || (sx >= 0 && sx < w64)) {
+                                const int64_t mx = (border_mode == 3)
+                                    ? sx : convolve_map_index(sx, w64, border_mode);
+                                sample = static_cast<double>(row[static_cast<size_t>(mx)]);
+                            }
+                            acc += sample * krow[j];
+                        }
+                    }
+                }
+                drow[x] = convolve_cast_output<T>(acc);
+            }
+        }
+    });
+}
+
+}  // namespace
+
+int32_t of_convolve_2d_cpp(const void* src, void* dst, int32_t height, int32_t width,
+                           int32_t elem_kind, const double* kernel, int32_t kh, int32_t kw,
+                           int32_t border_mode, int32_t num_threads) {
+    if (src == nullptr || dst == nullptr || kernel == nullptr) {
+        return -1;
+    }
+    if (height < 0 || width < 0 || kh <= 0 || kw <= 0
+            || border_mode < 0 || border_mode > 3) {
+        return -1;
+    }
+    if (height == 0 || width == 0) {
+        return 0;
+    }
+    switch (elem_kind) {
+        case 0:
+            convolve_2d_typed<uint8_t>(src, dst, height, width, kernel, kh, kw, border_mode, num_threads);
+            break;
+        case 1:
+            convolve_2d_typed<uint16_t>(src, dst, height, width, kernel, kh, kw, border_mode, num_threads);
+            break;
+        case 2:
+            convolve_2d_typed<float>(src, dst, height, width, kernel, kh, kw, border_mode, num_threads);
+            break;
+        case 3:
+            convolve_2d_typed<double>(src, dst, height, width, kernel, kh, kw, border_mode, num_threads);
+            break;
+        default:
+            return -1;
+    }
+    return 0;
 }
 
 }  // namespace openfocus::misc
