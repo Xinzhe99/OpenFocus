@@ -166,6 +166,21 @@ def test_stacks_too_small_to_judge_are_unchanged(stack, count, shape):
     np.testing.assert_array_equal(_codes(frames, _background=True), _codes(frames))
 
 
+@pytest.mark.parametrize('native', (True, False))
+@pytest.mark.parametrize('levels', ((17, 88, 201), (201, 88, 17), (17, 201, 88)))
+def test_flat_photos_keep_their_picks(levels, native, monkeypatch):
+    """Without any contrast the photos differ only by the rounding of the blurs."""
+    if not native:
+        monkeypatch.setattr(background, '_native_kernel', lambda name: None)
+    grids = background.BackgroundPick.for_stack(3, (513, 515))
+    grids.begin()
+    for index, level in enumerate(levels):
+        grids.measure(index, np.full((513, 515), level * 257, np.uint16))
+    for photo in range(3):
+        codes = np.full((513, 515), photo * 32767, np.uint16)
+        np.testing.assert_array_equal(grids.apply(codes.copy(), 32767), codes)
+
+
 def test_openfocus_b_uses_it_for_render_depth_map_and_tiles(stack, monkeypatch):
     from core.algorithm_adapters import depth_openfocus_b, depth_openfocus_c
     from core.algorithms import resolve_fusion_parameters

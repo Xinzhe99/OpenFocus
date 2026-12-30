@@ -30,6 +30,7 @@ _GRID = 4                   # working pixels per grid cell
 _LEVEL = 257.0              # one 8-bit level in 16-bit codes
 _FINE_FLOOR = (0.30 * _LEVEL) ** 2
 _MEDIUM_FLOOR = (0.15 * _LEVEL) ** 2
+_NOTHING = (0.01 * _LEVEL) ** 2     # less medium contrast than this in every photo is rounding, not a picture
 _FINE_WINDOW, _MEDIUM_WINDOW = 4.0, 10.0
 _WIDE_WINDOW = 8.0          # steadier noise estimate for the "keeps its detail" test
 _EDGE_MARGIN = 10.0         # distance kept from in-focus detail
@@ -352,6 +353,7 @@ class BackgroundPick:
         gain = (self._medium_at(pick, start, stop) + floor) / (self._medium_at(current, start, stop) + floor)
         # A shift of about one photo stays out unless it clearly gains contrast.
         use = np.maximum(_ramp(gain, 1.1, 1.4), _ramp(np.abs(pick - current), 1., 2.)) * _ramp(gain, .9, 1.1)
+        use[best <= np.float32(_NOTHING)] = 0       # flat in every photo: nothing speaks for the pick
         target = current + _blur(use, self._sigma(_PICK_BLEND)) * (pick - current)
         weight, sigma = region + np.float32(1e-4), self._sigma(_FINAL_BLEND)
         target = np.clip(_blur(target * weight, sigma) / _blur(weight, sigma), 0, stop - start - 1)
