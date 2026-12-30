@@ -101,11 +101,12 @@ class SourcePreviewMixin:
                 if self.linear_dng_metadata is not None and not getattr(frame, "preview_is_display", False):
                     from utils.linear_dng import develop_linear
                     image = develop_linear(image, self.linear_dng_metadata)
-                if self.enable_ui_icc_preview:
-                    from core.color_management import convert_bgr_for_display
-                    profiles = self.image_icc_profiles
-                    profile = profiles[index] if self.linear_dng_metadata is None and index < len(profiles) else b""
-                    image = convert_bgr_for_display(image, profile, display_profile_for(self))
+                from core.color_management import convert_bgr_for_display
+                from core.raw_look import preview_profile, shown_profile
+                managed, profiles = self.enable_ui_icc_preview, self.image_icc_profiles
+                profile = profiles[index] if self.linear_dng_metadata is None and index < len(profiles) else b""
+                image = convert_bgr_for_display(image, shown_profile(preview_profile(frame, profile), managed),
+                                                display_profile_for(self) if managed else b"")
                 from ui.qt_image_utils import create_pixmaps
                 self.stack_images[index] = create_pixmaps([image], max_size=(1024, 1024))[0]
             if self.stack_images[index] is not None:
@@ -286,7 +287,8 @@ class SourcePreviewMixin:
         lin_meta = getattr(frame, "linear_metadata", None) or self.linear_dng_metadata
         managed = bool(getattr(self, "enable_ui_icc_preview", True))
         iccs = getattr(self, "image_icc_profiles", ()) or ()
-        worker_icc = (iccs[index] if 0 <= index < len(iccs) else b"") if (lin_meta is None and managed) else b""
+        from core.raw_look import shown_profile
+        worker_icc = shown_profile(iccs[index] if 0 <= index < len(iccs) else b"", managed) if lin_meta is None else b""
         wm_cfg = watermark.export_cfg(self, target="source")
         wm_meta = watermark.context_exif_meta(self, target="source", frame_index=index) if wm_cfg else None
         lm = self.label_manager
@@ -455,7 +457,8 @@ class SourcePreviewMixin:
         if lin_meta is not None and not getattr(frame, "preview_is_display", False):
             from utils.linear_dng import develop_linear
             thumb = develop_linear(thumb, lin_meta)
-        thumb = to_display_uint8(thumb)
+        from core.raw_look import finish_preview
+        thumb = to_display_uint8(finish_preview(frame, thumb))
         if (item := file_list.item(row)) is None:
             return False
         with QSignalBlocker(file_list):

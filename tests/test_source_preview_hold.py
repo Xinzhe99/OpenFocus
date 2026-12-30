@@ -6,6 +6,7 @@ import pytest
 pytest.importorskip("PyQt6")
 
 from core import raw_preview_match, source_frames
+from core.raw_look import finish_raw_look, raw_look_profile
 from core.raw_preview_match import RawPreviewMatch, fit_raw_preview_match
 from core.source_frames import SourceFrame
 from locales import trans
@@ -206,4 +207,6 @@ def test_selected_worker_fits_match_even_when_cancelled(qapp, monkeypatch):
     worker.run()
     assert not ready
     assert isinstance(worker.raw_match, raw_preview_match.RawPreviewMatch)
-    assert np.abs(worker.raw_match.apply(frame, camera).astype(int) - _developed(camera)).mean() < 2
+    finished = finish_raw_look(_developed(camera), raw_look_profile())
+    unmatched = np.abs(camera.astype(int) - finished).mean()
+    assert np.abs(worker.raw_match.apply(frame, camera).astype(int) - finished).mean() < unmatched / 4

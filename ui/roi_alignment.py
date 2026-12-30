@@ -274,8 +274,11 @@ class RoiAlignmentMixin:
             return
         from ui.workers import ROIFramePreviewWorker
         frame = self.roi_aligned_images[key[3]]
+        from core.raw_look import pixel_look
+        profiles = getattr(self, "image_icc_profiles", ()) or ()
         worker = workers[slot] = ROIFramePreviewWorker(
-            frame, key, request, metadata=getattr(frame, "linear_metadata", None) or self.linear_dng_metadata)
+            frame, key, request, metadata=getattr(frame, "linear_metadata", None) or self.linear_dng_metadata,
+            icc_profile=pixel_look(frame, profiles[key[3]] if key[3] < len(profiles) else b""))
 
         def accept(decoded_key, completed_request, image, rect):
             if (decoded_key != getattr(self, "_roi_display_key", None) or image is None
@@ -568,7 +571,8 @@ class RoiAlignmentMixin:
         apply_icc = getattr(self, "enable_ui_icc_preview", True)
         profiles = getattr(self, "image_icc_profiles", ())
         profile = profiles[index] if getattr(self, "linear_dng_metadata", None) is None and 0 <= index < len(profiles) else b""
-        icc_kw = dict(icc_profile=profile, apply_icc=apply_icc,
+        from core.raw_look import preview_profile
+        icc_kw = dict(icc_profile=preview_profile(self.raw_images[index], profile), apply_icc=apply_icc,
                       display_profile=display_profile_for(self) if apply_icc else b"")
 
         if self._has_matching_cached_alignment(included) and index in included:

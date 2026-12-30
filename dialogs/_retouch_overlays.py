@@ -114,7 +114,8 @@ class _RetouchOverlaysMixin:
         worker = worker_cls(
             self.doc.frames, self._sharpness_request,
             navigation_previews=getattr(self.doc, "source_navigation_previews", None),
-            linear_dng_metadata=getattr(getattr(self.doc, "context", None), "linear_dng_metadata", None))
+            linear_dng_metadata=getattr(getattr(self.doc, "context", None), "linear_dng_metadata", None),
+            icc_profile=getattr(getattr(self.doc, "context", None), "icc_profile", b""))
         self._launch_overlay_worker(
             worker, "_sharpness_worker", "_sharpness_request", "_sharpness_finished_callback",
             registry, self._on_sharpness_ready,

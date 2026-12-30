@@ -130,10 +130,12 @@ class ROIRenderOptionsDialog(QDialog):
         self._preview_key = key
         self.lbl_preview.clear()
         metadata = getattr(frame, 'linear_metadata', None) or getattr(self.parent(), 'linear_dng_metadata', None)
+        from ui.frame_pixels import window_look
+        look = window_look(self.parent(), frame, index=index) if metadata is None else b""
         if isinstance(frame, np.ndarray):
             from core.source_previews import render_source_region
             from ui.qt_image_utils import cv2_to_pixmap
-            image, _ = render_source_region(frame, (0, 0, frame.shape[1], frame.shape[0]), (238, 118), metadata)
+            image, _ = render_source_region(frame, (0, 0, frame.shape[1], frame.shape[0]), (238, 118), metadata, icc_profile=look)
             self.lbl_preview.setPixmap(cv2_to_pixmap(image))
             return
         if self._preview_workers:
@@ -141,7 +143,7 @@ class ROIRenderOptionsDialog(QDialog):
             return
         from ui.workers import ROIFramePreviewWorker
         from ui.qt_image_utils import cv2_to_pixmap
-        worker = ROIFramePreviewWorker(frame, key, ('preview', 0, (0, 0, frame.shape[1], frame.shape[0]), (238, 118)), metadata=metadata)
+        worker = ROIFramePreviewWorker(frame, key, ('preview', 0, (0, 0, frame.shape[1], frame.shape[0]), (238, 118)), metadata=metadata, icc_profile=look)
         self._preview_workers.add(worker)
         _ROI_PREVIEW_WORKERS.add(worker)
 

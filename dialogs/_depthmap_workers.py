@@ -384,6 +384,9 @@ def _depth_color_pixels(index, mask, options, values=None):
     if (metadata := options.get("overlay_metadata")) is not None and base.dtype == np.uint16 and base.ndim == 3 and base.shape[2] == 3:
         from utils.linear_dng import develop_linear
         base = develop_linear(base, metadata)
+    elif metadata is None:
+        from core.raw_look import finish_raw_look
+        base = finish_raw_look(base, options.get("overlay_profile", b""))
     base_u8 = to_display_uint8(base[:, :, :3] if base.ndim == 3 and base.shape[2] == 4 else base)
     base_u8 = cv2.cvtColor(base_u8, cv2.COLOR_GRAY2BGR) if base_u8.ndim == 2 else base_u8
     op, out = float(options["opacity"]), np.empty_like(base_u8)
@@ -489,7 +492,7 @@ class DepthVisualWorker(_BaseWorker):
                 if (overlay is not None and opts["overlay_metadata"] is not None
                         and overlay.dtype == np.uint16 and overlay.ndim == 3 and overlay.shape[2] == 3):
                     opts["overlay"] = develop(overlay, opts["overlay_metadata"], "overlay")
-                    opts["overlay_metadata"] = None
+                    opts["overlay_metadata"], opts["overlay_profile"] = None, b""
                 color_key = (smooth_key, opts["colormap"], repr(opts["stops"]), opts["invert"], opts["gamma"],
                              s["overlay_identity"], id(s["color"]["overlay_metadata"]), opts["opacity"])
                 color = self._cached("color", color_key, lambda: _depth_color_pixels(work_index, work_mask, opts, values))
@@ -528,6 +531,9 @@ class DepthVisualWorker(_BaseWorker):
                                 interpolation=cv2.INTER_AREA,
                             )
                         texture = develop(texture, s["texture_metadata"], "texture")
+                        if s["texture_metadata"] is None:
+                            from core.raw_look import finish_raw_look
+                            texture = finish_raw_look(texture, s.get("texture_profile", b""))
                     if texture is None or texture.size == 0:
                         raise ValueError(trans.t("depth_texture_unavailable"))
                     texture = to_display_uint8(texture)

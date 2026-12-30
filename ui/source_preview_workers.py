@@ -221,12 +221,15 @@ class SourceRegionWorker(QThread):
 
     def __init__(self, frame, key, *, labels=None, index=0, scale_cfg=None,
                  watermark_cfg=None, watermark_meta=None, metadata=None, target='input',
-                 develop=True, icc_profile=b"", display_profile=b""):
+                 develop=True, icc_profile=None, display_profile=b""):
         super().__init__()
         configure_native_worker_stack(self)
         self.frame, self.key, self.target, self.labels, self.index = frame, key, target, labels, index
         self.scale_cfg, self.watermark_cfg, self.watermark_meta = scale_cfg, watermark_cfg, watermark_meta
         self.metadata = (getattr(frame, 'linear_metadata', None) if metadata is None else metadata) if develop else None
+        if develop and icc_profile is None and self.metadata is None:
+            from core.raw_look import frame_look
+            icc_profile = frame_look(frame)
         self.icc_profile, self.display_profile = icc_profile or b"", display_profile
         self._scale_mean, self.cancelled, self._condition, self._pending = None, False, threading.Condition(), {}
 
@@ -521,6 +524,8 @@ class StackThumbnailWorker(QThread):
                     pixels = develop_linear(pixels, self.metadata)
                 if should_cancel():
                     return
+                from core.raw_look import finish_preview
+                pixels = finish_preview(source, pixels)
                 rgb = cv2.cvtColor(thumbnail_bgr(source_display_image(pixels), 40), cv2.COLOR_BGR2RGB)
                 self.thumbnail = QImage(rgb.data, rgb.shape[1], rgb.shape[0], rgb.strides[0], QImage.Format.Format_RGB888).copy()
         except Exception:

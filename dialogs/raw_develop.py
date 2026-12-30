@@ -65,6 +65,10 @@ class _RawPreviewWorker(QThread):
         self.generation, self.sample_path, self.settings = int(generation), sample_path, settings.normalized()
         self.max_side, self.position, self.linear_frame = int(max_side), position, linear_frame
 
+    def _plain(self) -> bool:
+        """Whether this photo develops to plain sRGB; linear stacks keep the DNG's own rendering."""
+        return getattr(self.linear_frame, "linear_metadata", None) is None
+
     def run(self) -> None:
         started = time.perf_counter()
         try:
@@ -82,6 +86,8 @@ class _RawPreviewWorker(QThread):
                     on_full_decode=lambda: self.fullDecodeStarted.emit(self.generation),
                 )
                 region = origin, full_size
+            from core.raw_look import finish_raw_look, raw_source_profile
+            bgr = finish_raw_look(bgr, raw_source_profile(self.settings)) if self._plain() else bgr
             if not self.isInterruptionRequested():
                 self.previewReady.emit(self.generation, bgr, (time.perf_counter() - started) * 1000.0, region)
         except Exception as exc:
@@ -813,6 +819,13 @@ QLabel#rawStatusBadge[state="idle"] {{ background-color: {t['surfaceSunken']}; c
                         developed = None
                     cursor._set_raw_develop_preview(None if developed is None else store_preview(developed))
 
+        profiles = getattr(window, "image_icc_profiles", None)
+        if isinstance(profiles, (list, tuple)) and isinstance(raw_images, (list, tuple)) and len(profiles) == len(raw_images):
+            from core.raw_look import raw_source_profile
+            profile = raw_source_profile(saved)
+            window.image_icc_profiles = [
+                profile if (raw := _unwrap_raw_frame(item)) is not None and raw.linear_metadata is None else old
+                for item, old in zip(raw_images, profiles)]
         for cache_attr in ("_bounded_source_previews", "_bounded_source_scores"):
             if isinstance(cache_obj := getattr(window, cache_attr, None), dict):
                 cache_obj.clear()

@@ -28,6 +28,14 @@ Format based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   frames. A camera's JPEG processing spreads a hot pixel into a small soft mark,
   and alignment turned these marks into rows of dots. The option remains off by
   default.
+- **RAW stacks get the contrast and color you expect from a camera.** Plain RAW
+  development looked flat and muted beside the camera's own JPEG. RAW photos now get
+  one standard tone curve and color correction in previews, results and exports. The
+  pixels stay plain while they are aligned and merged, so frame choices are the same
+  as before. Camera-linear RAW and DNG, automatic brightening and the wide RAW color
+  spaces are unchanged. Results rendered earlier keep their colors; rendering a RAW
+  project again gives the new ones.
+  `openfocus retouch replay` cannot use a saved RAW result as its base image.
 
 ### Fixed
 - **The source preview no longer flickers while a stack renders.** The last image,

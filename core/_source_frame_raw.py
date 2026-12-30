@@ -574,7 +574,8 @@ def _scan_dng_linear_fallback(path, tif, linear, metadata, direct_info, header_o
 def _scan_raw_source(tif, path, stamp, scale, linear, header_only, tiff_source, should_cancel, metadata_out, px_size_out, profiles_out):
     import rawpy
     from core import source_frames as _sf
-    from core.image_loader import _raw_oriented_size, _raw_output_icc_profile, _read_safe_exif, _safe_exif_bytes
+    from core.image_loader import _raw_oriented_size, _read_safe_exif, _safe_exif_bytes
+    from core.raw_look import raw_source_profile
     from core.resource_policy import raw_sensor_shape
     from utils.image_utils import SourceExifTooLarge
     generation = _sf._raw_file_generation(path) if linear and not tiff_source else None
@@ -619,7 +620,7 @@ def _scan_raw_source(tif, path, stamp, scale, linear, header_only, tiff_source, 
     _sf._check_preview_cancel(should_cancel)
     _sf._append_tiff_px_size(tif, px_size_out, append_none=True)
     if metadata_out is not None or profiles_out is not None:
-        raw_profile = b'' if linear else _raw_output_icc_profile()
+        raw_profile = b'' if linear else raw_source_profile()
         raw_exif = b''
         if metadata_out is not None:
             if tif is not None and getattr(tif, 'filehandle', None) is not None:

@@ -509,16 +509,19 @@ def _decode(path, page, tiff_page=None, *, max_edge=None, scale=1.0, raw_setting
 
 
 def _write(path, pixels, source, page, ext, cancelled=None, tiff_page=None, *, raw_settings=None):
-    if pixels.dtype == np.uint16 and ext not in ('.jpg', '.png', '.tif'):
+    developed = pixels.dtype == np.uint16  # The camera's own JPEG, used when LibRaw cannot decode, is 8-bit.
+    if developed and ext not in ('.jpg', '.png', '.tif'):
         pixels = to_display_uint8(pixels)
     is_raw = tiff_page is None and image_loader.is_raw_source(source)
     raw_output_color = 'srgb'
     if tiff_page is None:
         exif = image_loader._read_exif_bytes(source) if page == 0 else b''
         if is_raw:
-            from core.raw_develop import icc_profile_for_output_color
-            raw_output_color = _raw_cfg(raw_settings).output_color
-            profile = icc_profile_for_output_color(raw_output_color)
+            from core.raw_look import finished_profile, raw_source_profile
+            raw_cfg = _raw_cfg(raw_settings)
+            raw_output_color, profile = raw_cfg.output_color, raw_source_profile(raw_cfg)
+            if not developed:
+                profile = finished_profile(profile)
         else:
             profile = image_loader._read_icc_profile(source)
     else:

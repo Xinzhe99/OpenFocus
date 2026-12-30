@@ -285,13 +285,16 @@ def _load_single_proxy(item: Any, target_edge: int, *, cancel_check: Callable[[]
     base = _unwrap_source_descriptor(item)
     linear_meta = getattr(base, "linear_metadata", None) if isinstance(base, SourceFrame) else None
 
-    def finalize_proxy(pixels: np.ndarray, *, is_display: bool, meta: Any) -> np.ndarray:
+    def finalize_proxy(pixels: np.ndarray, *, is_display: bool, meta: Any, is_preview: bool = True) -> np.ndarray:
         small = _resize_to_edge(pixels, target_edge)
         for proc in exposure_procs:
             small = _apply_proxy_exposure(small, proc, is_linear=(meta is not None))
         if meta is not None and not is_display:
             from utils.linear_dng import develop_linear
             small = develop_linear(small, meta, should_cancel=cancel_check)
+        elif meta is None:
+            from core.raw_look import finish_raw_look, frame_look, preview_profile
+            small = finish_raw_look(small, preview_profile(item, frame_look(item)) if is_preview else frame_look(item))
         return _to_bgr_u8(small)
     if isinstance(item, np.ndarray):
         return finalize_proxy(item, is_display=(linear_meta is None), meta=linear_meta), item.shape[:2]
@@ -311,7 +314,7 @@ def _load_single_proxy(item: Any, target_edge: int, *, cancel_check: Callable[[]
                 return finalize_proxy(preview, is_display=bool(item.preview_is_display), meta=item.linear_metadata), item.shape[:2]
         with without_source_cache_growth(), source_tiff_workers(1):
             resolved = resolve_frame(item, should_cancel=cancel_check)
-        return finalize_proxy(resolved, is_display=(linear_meta is None), meta=linear_meta), resolved.shape[:2]
+        return finalize_proxy(resolved, is_display=(linear_meta is None), meta=linear_meta, is_preview=False), resolved.shape[:2]
 
 
 

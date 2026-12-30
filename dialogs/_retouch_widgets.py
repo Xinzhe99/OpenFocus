@@ -222,6 +222,7 @@ class _FilmstripDelegate(QStyledItemDelegate):
         self._frames, self._base = document.frames, document.source_previews
         self._navigation = document.source_navigation_previews
         self._metadata = document.context.linear_dng_metadata
+        self._icc_profile = getattr(document.context, "icc_profile", b"")
         self._icons, self._icon_bytes, self._dpr, self._wanted = OrderedDict(), 0, 1.0, set()
         self._worker = None
         self._timer = QTimer(self, singleShot=True, interval=45)
@@ -301,7 +302,7 @@ class _FilmstripDelegate(QStyledItemDelegate):
         edge = min(PREVIEW_EDGE, ceil(_FILMSTRIP_SIZE_MAX * self._dpr))
         from dialogs._retouch_workers import _FilmstripPreviewWorker
         worker = _FilmstripPreviewWorker(tuple((row, self._frames[row].image) for row in rows),
-                                         self._metadata, edge, self._dpr)
+                                         self._metadata, edge, self._dpr, icc_profile=self._icc_profile)
         self._worker = worker
         _FILMSTRIP_WORKERS.add(worker)
         worker.finished.connect(self._load_finished)
@@ -331,10 +332,13 @@ class _FilmstripDelegate(QStyledItemDelegate):
         self._frames = self._base = self._navigation = ()
 
 
-def _display_retouch_image(image, metadata, cancelled=None):
+def _display_retouch_image(image, metadata, cancelled=None, *, icc_profile=b""):
     if metadata is not None:
         from utils.linear_dng import develop_linear
         image = develop_linear(image, metadata, should_cancel=cancelled)
+    else:
+        from core.raw_look import finish_raw_look
+        image = finish_raw_look(image, icc_profile, should_cancel=cancelled)
     return to_display_uint8(image)
 
 

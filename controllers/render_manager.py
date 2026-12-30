@@ -920,7 +920,7 @@ class RenderManager(
         if restored is not None:
             frame_profiles, linear_metadata = restored.profiles[span], restored.linear_metadata
             if queue_options.get("raw_develop") and linear_metadata is None:
-                raw_profile = _lazy("core.image_loader", "_raw_output_icc_profile")(queue_options["raw_develop"]["output_color"])
+                raw_profile = _lazy("core.raw_look", "raw_source_profile")(_lazy("core.raw_develop", "RawDevelopSettings").from_dict(queue_options["raw_develop"]))
                 frame_profiles = tuple(raw_profile if f._raw_kind else p for f, p in zip(stack_images, frame_profiles))
         fusion_color = _lazy("core.fusion_color", "plan_fusion_colors")(stack_images, frame_profiles) if need_fusion and linear_metadata is None else None
         reverse_order = queue_options.get("reverse_order", False) if queue_item is not None else getattr(window, "stack_reverse_order", False)

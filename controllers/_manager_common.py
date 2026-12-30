@@ -23,6 +23,26 @@ def slice_by_indices(values, indices, expected_len: int) -> tuple:
     return tuple(values[i] for i in indices)
 
 
+def merge_row_bands(bands, height: int) -> list[tuple[int, int]]:
+    if not bands:
+        return []
+    clipped = sorted((max(0, int(y0)), min(height, int(y1))) for y0, y1 in bands if int(y1) > 0 and int(y0) < height and int(y1) > int(y0))
+    if not clipped:
+        return []
+    merged = [clipped[0]]
+    for y0, y1 in clipped[1:]:
+        prev_y0, prev_y1 = merged[-1]
+        if y0 <= prev_y1:
+            merged[-1] = (prev_y0, max(prev_y1, y1))
+        else:
+            merged.append((y0, y1))
+    return merged
+
+
+def accepts_kwarg(fn, name: str) -> bool:
+    return any(p.name == name or p.kind == inspect.Parameter.VAR_KEYWORD for p in inspect.signature(fn).parameters.values())
+
+
 def exec_message_box(
     parent,
     icon,

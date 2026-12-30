@@ -199,6 +199,10 @@ class OutputListWidget(QListWidget):
             from utils.linear_dng import develop_linear
 
             image = develop_linear(image, record.linear_dng_metadata)
+        elif record is not None and not record.annotations_baked:
+            from core.raw_look import finish_raw_look
+
+            image = finish_raw_look(image, getattr(record.context, "icc_profile", record.icc_profile))
         if record is None or not record.annotations_baked:
             from utils import scalebar
 
@@ -337,7 +341,9 @@ class OutputListWidget(QListWidget):
 
                     profile = _read_icc_profile(record.export_path)
                 else:
-                    profile = getattr(record.context, "icc_profile", record.icc_profile)
+                    from core.raw_look import finished_profile
+
+                    profile = finished_profile(getattr(record.context, "icc_profile", record.icc_profile))
             if not imwrite_auto(file_path, image, params, icc_profile=profile):
                 raise OSError(file_path)
             return file_path

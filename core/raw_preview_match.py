@@ -1,4 +1,4 @@
-"""Give a RAW file's embedded camera preview the colours OpenFocus develops.
+"""Give a RAW file's embedded camera preview the colours OpenFocus shows.
 
 The camera's embedded JPEG is quick to show, but the camera styles it differently
 from the developed sensor data that replaces it. One developed frame per stack is
@@ -89,6 +89,7 @@ def fit_raw_preview_match(embedded, developed, paths):
 
 def develop_raw_preview_match(frame, paths):
     """Develop one bounded RAW frame and learn its stack's preview colours."""
+    from core.raw_look import finish_raw_look, frame_look
     from core.source_frames import _decode_raw_preview, ensure_preview
-    developed = _decode_raw_preview(frame, None, develop=True)
+    developed = finish_raw_look(_decode_raw_preview(frame, None, develop=True), frame_look(frame))
     return fit_raw_preview_match(ensure_preview(frame), to_display_uint8(developed), paths)

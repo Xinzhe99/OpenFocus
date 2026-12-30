@@ -757,6 +757,13 @@ class DepthMapDialog(_DepthMapUiBuilderMixin, _DepthMapCalibrationMixin, _DepthM
             return getattr(context, "linear_dng_metadata", None)
         return None if self._source_mode == "output" else getattr(self, "_current_linear_dng_metadata", None)
 
+    def _matching_texture_profile(self):
+        """Color profile for the texture _matching_texture() selected."""
+        if self._index01 is not None:
+            return getattr(self, "_map_icc_profile", b"")
+        context = self._source_context()
+        return getattr(context, "icc_profile", b"") if context is not None else getattr(self, "_current_icc_profile", b"")
+
     def _refresh_preview(self):
         if self._closing:
             return
@@ -827,6 +834,7 @@ class DepthMapDialog(_DepthMapUiBuilderMixin, _DepthMapCalibrationMixin, _DepthM
             "texture": texture, "texture_color": texture_color,
             "texture_identity": (repr(self._texture_identity), id(self._map_output_texture), tuple(id(f) for f in self._map_frames)),
             "texture_metadata": getattr(self, "_map_linear_dng_metadata", None),
+            "texture_profile": getattr(self, "_map_icc_profile", b""),
             "physical": self.physical_chk.isChecked(), "z_enabled": self.z_mapping.isChecked(),
             "indices": tuple(self._map_indices), "z0": z0, "step": step, "direction": direction,
             "pixel_size": self._pixel_size(), "mesh_size": self.mesh_size.value(),

@@ -953,7 +953,8 @@ def _read_icc_profile(path: str, page: Optional[int] = None) -> bytes:
     if not PIL_AVAILABLE:
         return b''
     if is_raw_source(path):
-        return _raw_output_icc_profile()
+        from core.raw_look import raw_source_profile
+        return raw_source_profile()
     try:
         if os.path.splitext(path)[1].lower() in _TIFF_EXTENSIONS:
             import tifffile

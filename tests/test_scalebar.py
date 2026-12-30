@@ -642,9 +642,9 @@ def test_scale_preview_slider_coalesces_pixel_jobs_and_resets_range(qapp, monkey
     jobs = []
     worker = scale_dialog.BoundedPreviewWorker
 
-    def count_job(image, *args):
+    def count_job(image, *args, **kwargs):
         jobs.append(id(image))
-        return worker(image, *args)
+        return worker(image, *args, **kwargs)
 
     monkeypatch.setattr(scale_dialog, "BoundedPreviewWorker", count_job)
     dialog = scale_dialog.ScaleBarDialog(host)

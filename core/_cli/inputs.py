@@ -263,9 +263,9 @@ def _load_images_admitted(paths, thread_count, resource_preference,
     from core.source_frames import scan_source
     raw_cfg = _cli_raw_develop_settings(stack_args) if stack_args is not None else None
     raw_profile = None
-    if raw_cfg is not None and raw_cfg.output_color != "srgb":
-        from core.raw_develop import icc_profile_for_output_color
-        raw_profile = icc_profile_for_output_color(raw_cfg.output_color)
+    if raw_cfg is not None:
+        from core.raw_look import raw_source_profile
+        raw_profile = raw_source_profile(raw_cfg)
     manifest = []
     profiles = []
     eager_profiles = {}

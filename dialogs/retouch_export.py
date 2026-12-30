@@ -16,10 +16,10 @@ from utils.file_modes import apply_destination_mode
 class _MissingDataExportWorker(QThread):
     progressed = pyqtSignal(int)
 
-    def __init__(self, image, missing, targets, parent=None, linear_dng_metadata=None):
+    def __init__(self, image, missing, targets, parent=None, linear_dng_metadata=None, icc_profile=b""):
         super().__init__(parent)
         self.image, self.missing, self.targets = image, missing, tuple(targets)
-        self.linear_dng_metadata = linear_dng_metadata
+        self.linear_dng_metadata, self.icc_profile = linear_dng_metadata, icc_profile
         self.error = self.warning = None
         self.status = "cancelled"
 
@@ -39,6 +39,9 @@ class _MissingDataExportWorker(QThread):
                 if self.linear_dng_metadata is not None:
                     image = develop_linear(image, self.linear_dng_metadata,
                                            should_cancel=self.isInterruptionRequested)
+                else:
+                    from core.raw_look import finish_raw_look
+                    image = finish_raw_look(image, self.icc_profile, should_cancel=self.isInterruptionRequested)
                 preview = missing_data_overlay(image, self.missing)
                 layers = (preview, *(layer for _name, layer, _colour in self.missing.layers()))
                 for index, (target, pixels) in enumerate(zip(self.targets, layers)):
@@ -126,7 +129,7 @@ class _MissingDataExportWorker(QThread):
 class MissingDataExportDialog(QDialog):
     """Own the export worker until all native pixel I/O has finished."""
 
-    def __init__(self, image, missing, targets, parent=None, linear_dng_metadata=None):
+    def __init__(self, image, missing, targets, parent=None, linear_dng_metadata=None, icc_profile=b""):
         super().__init__(parent)
         self.setWindowTitle(trans.t("retouch_missing_save"))
         self.setModal(True)
@@ -152,7 +155,7 @@ class MissingDataExportDialog(QDialog):
         register_help_target(self, "retouch_export")
 
         self.worker = _MissingDataExportWorker(
-            image, missing, targets, self, linear_dng_metadata=linear_dng_metadata)
+            image, missing, targets, self, linear_dng_metadata=linear_dng_metadata, icc_profile=icc_profile)
         self.worker.progressed.connect(self._progress)
         self.worker.finished.connect(self._finished)
         self.resize(400, self.sizeHint().height())

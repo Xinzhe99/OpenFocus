@@ -1295,6 +1295,15 @@ class LabelManager:
             return {"images": [record.image], "names": [record.label], "metadata": [self._record_linear_metadata(record)]}
         return {"images": [], "names": [], "metadata": []}
 
+    def _preview_look(self, config, frame, index) -> bytes:
+        from ui.frame_pixels import window_look
+        target = config["target"]
+        if frame is None:
+            return b""
+        record = (self._selected_registered_record() if target == "registered"
+                  else self._output_record(config.get("output_id") or "") if target == "output" else None)
+        return window_look(self.window, frame, record, index, registered=target == "registered")
+
     def _preview_frame_index(self) -> int:
         return self._preview_index.value() - 1
 
@@ -1570,7 +1579,7 @@ class LabelManager:
         self.preview.set_preview(
             frame, preview_config, index,
             linear_dng_metadata=metadata[index] if 0 <= index < len(metadata) else None,
-            labels=preview_labels, target=config["target"],
+            labels=preview_labels, target=config["target"], icc_profile=self._preview_look(config, frame, index),
         )
         self._update_preview_feedback(config, label, index, indices, images, in_range=in_range)
 

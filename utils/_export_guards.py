@@ -26,6 +26,24 @@ def validate_export_dimensions(path, shape):
         raise ValueError(f'{format_name} export limit: {shape[1]}x{shape[0]} px exceeds {limit} px on the longest side')
 
 
+def validate_jpeg_metadata(meta, profile: bytes) -> tuple[bytes, int]:
+    from utils.image_utils import ImageWriteError
+    exif_bytes = meta.tobytes() if meta is not None else b""
+    if len(exif_bytes) + 2 > 65535:
+        raise ImageWriteError(
+            'exif_too_large',
+            f'EXIF is too large for JPEG ({len(exif_bytes)} bytes; max 65533). '
+            'Use PNG/TIFF or remove the metadata.')
+    segment_size = 65519
+    count = (len(profile) + segment_size - 1) // segment_size if profile else 0
+    if count > 255:
+        raise ImageWriteError(
+            'icc_too_large',
+            f'ICC profile is too large for JPEG ({len(profile)} bytes; {count} segments; '
+            'max 255). Use PNG/TIFF or remove the profile.')
+    return exif_bytes, count
+
+
 def resave_webp_metadata(part, image, encoded_exif, profile):
     """Re-embed EXIF/ICC into a written WebP, admitting the full-frame reencode first."""
     from PIL import Image

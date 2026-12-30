@@ -80,6 +80,18 @@ def _read_image_any(path: str):
     return cv2.imdecode(data, cv2.IMREAD_UNCHANGED) if data.size > 0 else None
 
 
+def _finished_stack_frames(window, record, target, frames, metadata=None):
+    """Frames that arrive with the RAW look, for files that hold plain sRGB pixels."""
+    from core.raw_look import finish_frame, pixel_look
+    if metadata is not None or getattr(record, "annotations_baked", False):
+        return tuple(frames)
+    profiles = _stack_frame_metadata(window, record, target, len(frames))[1]
+    common = getattr(record, "icc_profile", b"") or b""
+    return tuple(
+        finish_frame(frame, pixel_look(frame, (profiles[i] if i < len(profiles) else b"") or common))
+        for i, frame in enumerate(frames))
+
+
 def _match_registered_record(window, current_record):
     """Resolve the aligned OutputRecord backing ``window.registration_results``."""
     reg_frames = getattr(window, "registration_results", None) or ()

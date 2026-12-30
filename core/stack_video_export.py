@@ -867,8 +867,9 @@ def _try_fast_raw_proxy(
 ) -> Optional[np.ndarray]:
     if has_annotations or linear_dng_metadata is not None:
         return None
+    from core.raw_look import finish_raw_look, unwrap_look
     from core.source_frames import SourceFrame
-
+    frame, look = unwrap_look(frame)
     if not isinstance(frame, SourceFrame) or getattr(frame, "linear_metadata", None) is not None:
         return None
     shape = getattr(frame, "shape", None)
@@ -884,7 +885,7 @@ def _try_fast_raw_proxy(
     proxy = decode_raw_rgb_proxy(frame, out_w, dtype=np.uint8, should_cancel=should_cancel)
     if proxy is not None:
         frame.validate_source()
-    return proxy
+    return finish_raw_look(proxy, look, should_cancel=should_cancel)
 
 
 def _try_fast_reduced_jpeg(

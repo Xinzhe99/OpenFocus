@@ -34,6 +34,10 @@ class FusionColorTransform:
 
         if should_cancel is not None and should_cancel():
             raise RegistrationCancelled()
+        from core.raw_look import finish_raw_look, is_raw_look
+        source, look = self.source, is_raw_look(self.source)
+        if look:
+            source = srgb_icc_profile()
         destination = create_transient_frame(pixels.shape, np.uint16)
         alpha = pixels.shape[-1] == 4
         layout = 'bgra' if alpha else 'bgr'
@@ -45,8 +49,13 @@ class FusionColorTransform:
                 raise RegistrationCancelled()
             band = slice(start, start + rows_per_band)
             with frame_region(pixels, band) as src, frame_region(destination, band, write=True) as dst:
+                if look:
+                    src = finish_raw_look(src if src.dtype == np.uint16 else src.astype(np.uint16) * 257, self.source)
+                    if self.destination == source:
+                        dst[...] = src
+                        continue
                 cms_transform(
-                    np.ascontiguousarray(src), self.source, self.destination,
+                    np.ascontiguousarray(src), source, self.destination,
                     colorspace=layout, outcolorspace=layout, flags=flags, outdtype=np.uint16, out=dst,
                 )
         if should_cancel is not None and should_cancel():
@@ -92,5 +101,9 @@ def plan_fusion_colors(frames, profiles):
         for frame in frames
     ):
         return None
+    from core.raw_look import is_raw_look
     srgb = srgb_icc_profile()
-    return FusionColorPlan(tuple(profile or srgb for profile in profiles), fusion_working_profile())
+    profiles = tuple(profile or srgb for profile in profiles)
+    # RAW photos beside ordinary photos only need the RAW look, not a wider color space.
+    ordinary = all(profile == srgb or is_raw_look(profile) for profile in profiles)
+    return FusionColorPlan(profiles, srgb if ordinary else fusion_working_profile())

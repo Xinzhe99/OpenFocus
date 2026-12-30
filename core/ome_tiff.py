@@ -404,6 +404,8 @@ def _ome_image_description(image, metadata):
 
 def write_ome_image(path, image, metadata, icc_profile=b''):
     """Write a single image with OME calibration and a group provenance annotation."""
+    from core.raw_look import finish_raw_look, finished_profile
+    image, icc_profile = finish_raw_look(image, icc_profile), finished_profile(icc_profile)
     resolution = {}
     sizes = metadata['output_physical_sizes']
     if {'X', 'Y'} <= sizes.keys():

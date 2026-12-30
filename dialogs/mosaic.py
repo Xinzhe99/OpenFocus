@@ -16,11 +16,13 @@ from PyQt6.QtWidgets import (
     QTabWidget, QWidget,
 )
 
+from core.frame_storage import create_frame
 from core.microscope_scan import fuse_scan, read_scan_csv, write_microscope_tiff
 from core.mosaic import (
     auto_align, canvas_bounds, grid_transforms, initial_transforms, make_frame,
     plan_mosaic, preview_mosaic, render_mosaic,
 )
+from core.raw_look import finish
 from core.registration import RegistrationCancelled
 from core.resource_policy import heavy_job, require_memory
 from dialogs.mosaic_control_points import MosaicControlPointsDialog
@@ -679,9 +681,9 @@ class MosaicDialog(QDialog):
                 for page, image in enumerate(pages):
                     exif = _source_exif(path, page)
                     name = os.path.basename(path) + (f" [{page + 1}]" if len(pages) > 1 else "")
+                    image, profile = finish(image, _read_icc_profile(path, page=page))
                     result.append(make_frame(name, image, path, preview_size=1024,
-                                             icc_profile=_read_icc_profile(path, page=page),
-                                             exif=exif, exposure_time=_exposure_time(exif)))
+                                             icc_profile=profile, exif=exif, exposure_time=_exposure_time(exif)))
                     remaining.pop(0)
                 progress(index + 1, len(paths))
             return result, skipped_total
@@ -732,7 +734,6 @@ class MosaicDialog(QDialog):
         )
 
         def prepare(cancel, progress):
-            from core.frame_storage import create_frame
             result, protected = [], []
             _admit_previews([img.shape[:2] for _, img, *_ in snapshots], max((img.nbytes for _, img, *_ in snapshots), default=0))
             for index, (label, image, icc, exif, source_paths, exported) in enumerate(snapshots):
@@ -740,10 +741,10 @@ class MosaicDialog(QDialog):
                 copied = create_frame(image.shape, image.dtype)
                 for y in range(0, image.shape[0], 128):
                     _check_cancel(cancel)
-                    copied[y:y + 128] = image[y:y + 128]
+                    copied[y:y + 128], profile = finish(image[y:y + 128], icc)
                 if isinstance(copied, np.memmap):
                     copied.flush()
-                result.append(make_frame(label, copied, preview_size=1024, icc_profile=icc, exif=exif, exposure_time=_exposure_time(exif)))
+                result.append(make_frame(label, copied, preview_size=1024, icc_profile=profile, exif=exif, exposure_time=_exposure_time(exif)))
                 protected.extend(path for path in (*source_paths, exported) if path)
                 progress(index + 1, len(snapshots))
             return result, tuple(protected)
@@ -1205,7 +1206,6 @@ class MosaicDialog(QDialog):
             image = pages[0]
             if image.shape[:2] != shape:
                 raise ValueError(trans.t("mosaic_mask_native_dimensions"))
-            from core.frame_storage import create_frame
             mask = create_frame(shape, image.dtype)
             for y in range(0, shape[0], 128):
                 _check_cancel(cancel)

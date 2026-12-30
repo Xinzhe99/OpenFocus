@@ -284,7 +284,8 @@ def _render_stack_body(
     from core.frame_storage import scratch_directory
     from core.image_loader import RAW_FORMATS
     from core.multi_focus_fusion import MultiFocusFusion
-    from core.raw_develop import RawDevelopSettings, icc_profile_for_output_color
+    from core.raw_develop import RawDevelopSettings
+    from core.raw_look import raw_source_profile
     from core.registration import ImageRegistration, RegistrationCancelled
     from core.source_frames import match_align_only_exposure, process_frame, resolve_frame
     from core.storage_preflight import defers_warps, stream_without_snapshots
@@ -431,7 +432,7 @@ def _render_stack_body(
                 icc = b"" if ext == "dng" else (getattr(loader, "source_icc_profile", b"") or b"")
                 develop = RawDevelopSettings.from_dict(config.raw_develop) if config.raw_develop else None
                 if ext != "dng" and develop is not None and any(os.path.splitext(p)[1].lower() in RAW_FORMATS for p in candidate.file_paths):
-                    icc = icc_profile_for_output_color(develop.output_color)
+                    icc = raw_source_profile(develop)
                 linear_meta = getattr(loader, "linear_dng_metadata", None) if ext == "dng" else None
                 linear_px = getattr(loader, "px_size_um", None) if ext == "dng" else None
                 written_path = publish_unique(target, lambda s: imwrite_auto(

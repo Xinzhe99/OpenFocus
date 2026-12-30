@@ -16,12 +16,13 @@ from PyQt6.QtGui import QAction, QActionGroup, QIcon
 from PyQt6.QtWidgets import QListWidgetItem, QMenu, QMessageBox, QProgressDialog
 
 from controllers._manager_common import (
-    build_display_pixmap, develop_linear_fast as _develop_linear_fast, exec_message_box,
-    record_feature, refresh_wipe, slice_by_indices, track_worker_completion,
+    accepts_kwarg, build_display_pixmap, develop_linear_fast as _develop_linear_fast, exec_message_box,
+    merge_row_bands, record_feature, refresh_wipe, slice_by_indices, track_worker_completion,
 )
 from controllers.export_manager import _elapsed_ms, _window_unavailable, get_imwrite_params, image_write_error_text
 from core.algorithms import ALIGN_CROP_ALIGNMENT, CROP_ONLY_ALIGNMENT, STACK_CROP_ALIGNMENTS, get_fusion, get_registration
 from ui.display_profiles import display_profile_for
+from core.raw_look import finish, preview_profile, shown_profile
 from locales import trans
 from ui.progress import show_waiting
 from utils import settings_store
@@ -60,28 +61,6 @@ _ACTIVE_STACK_THUMBNAIL_WORKERS = set()
 _ACTIVE_REGISTRATION_PREVIEW_WORKERS = set()
 _ACTIVE_REGISTRATION_REGION_WORKERS = set()
 _REGISTRATION_PREVIEW_BYTES = 128 * 1024 * 1024
-
-
-def _merge_row_bands(bands, height: int) -> list[tuple[int, int]]:
-    if not bands:
-        return []
-    clipped = sorted((max(0, int(y0)), min(height, int(y1))) for y0, y1 in bands if int(y1) > 0 and int(y0) < height and int(y1) > int(y0))
-    if not clipped:
-        return []
-    merged = [clipped[0]]
-    for y0, y1 in clipped[1:]:
-        prev_y0, prev_y1 = merged[-1]
-        if y0 <= prev_y1:
-            merged[-1] = (prev_y0, max(prev_y1, y1))
-        else:
-            merged.append((y0, y1))
-    return merged
-
-
-def _accepts_kwarg(fn, name: str) -> bool:
-    import inspect
-
-    return any(p.name == name or p.kind == inspect.Parameter.VAR_KEYWORD for p in inspect.signature(fn).parameters.values())
 
 
 def _prepare_label_adder(label, labels, output_id, exif_meta_by_mode, *, y_offset: int = 0):
@@ -126,7 +105,7 @@ def _annotation_row_bands(image_shape, record, labels, state, *, watermark_exif=
                     label_entries.append((by0, by1, label))
 
     if state.get("scale"):
-        if not _accepts_kwarg(scalebar.burn, "canvas_size"):
+        if not accepts_kwarg(scalebar.burn, "canvas_size"):
             return None, ()
         cfg = state["scale"]
         px_um = cfg.get("px_um")
@@ -146,7 +125,7 @@ def _annotation_row_bands(image_shape, record, labels, state, *, watermark_exif=
         bands.append((min(bar_y1 - margin, bar_y1 - stroke, text_y - stroke_w - 4) - 4, max(bar_y2 + margin, bar_y2 + stroke, text_y + text_h + stroke_w + 4) + 4))
 
     if state.get("watermark"):
-        if not _accepts_kwarg(watermark.burn, "canvas_size"):
+        if not accepts_kwarg(watermark.burn, "canvas_size"):
             return None, ()
         wm_cfg = watermark._resolve_config_with_macros(state["watermark"], watermark_exif, 1)
         base = watermark.plan(wm_cfg, width, height)
@@ -159,7 +138,7 @@ def _annotation_row_bands(image_shape, record, labels, state, *, watermark_exif=
             if top < height and top + stamp_h > 0:
                 bands.append((top - 2, top + stamp_h + 2))
 
-    return _merge_row_bands(bands, height), label_entries
+    return merge_row_bands(bands, height), label_entries
 
 
 def _linear_dng_annotated_image(record, labels, state, should_cancel=None, *, watermark_exif=None):
@@ -790,6 +769,8 @@ class OutputManager:
                     if factor < 1:
                         thumbnail = cv2.resize(thumbnail, (max(1, int(w * factor)), max(1, int(h * factor))), interpolation=cv2.INTER_AREA)
                     thumbnail = develop_linear(thumbnail, record.linear_dng_metadata)
+                elif record is not None and record.kind != "batch":
+                    thumbnail, _ = finish(thumbnail, preview_profile(image, self._record_icc_for_frame(record, 0)))
                 item.setIcon(QIcon(cv2_to_pixmap(_thumbnail_bgr(thumbnail, 40))))
             except Exception as exc:
                 logger.debug("Skipping linear thumbnail develop: %s", exc)
@@ -1178,6 +1159,10 @@ class OutputManager:
             image = _develop_linear_fast(image, metadata, should_cancel=should_cancel)
         if image.ndim == 3 and image.shape[2] == 4 and ext != ".png":
             raise ValueError(trans.t("transparent_desktop_unsupported").format(path=path))
+        record_context = getattr(record, "context", None)
+        profile = getattr(record_context, "icc_profile", b"") or getattr(record, "icc_profile", b"")
+        if metadata is None and not record.annotations_baked:
+            image, profile = finish(image, profile, should_cancel)
         if not record.annotations_baked:
             image = scalebar.burn(labels.prepare_bgr_image("output", image, 0, output_id=record.output_id), cfg, strict=True)
         if (wm_cfg := state.get("watermark")):
@@ -1192,9 +1177,7 @@ class OutputManager:
         if baked_path:
             exif, profile = (b"" if strip_exif else _image_loader._read_exif_bytes(baked_path)), _image_loader._read_icc_profile(baked_path)
         else:
-            record_context = getattr(record, "context", None)
             exif = b"" if strip_exif else (getattr(record_context, "source_exif", b"") or getattr(record, "source_exif", b"") or b"")
-            profile = getattr(record_context, "icc_profile", b"") or getattr(record, "icc_profile", b"")
         if metadata is not None:
             profile = srgb_icc_profile()
         if not imwrite_auto(path, image, get_imwrite_params(ext), exif=exif, icc_profile=profile, strip_exif=strip_exif, should_cancel=should_cancel, float32_output=bool(float32_tiff and ext in (".tif", ".tiff"))):
@@ -1313,6 +1296,8 @@ class OutputManager:
             raise ValueError(trans.t("msg_no_valid_image_text"))
         if record.linear_dng_metadata is not None:
             image = _develop_linear_fast(image, record.linear_dng_metadata)
+        elif not record.annotations_baked:
+            image, _ = finish(image, getattr(record, "icc_profile", b""))
         wm_cfg, alpha = watermark.export_cfg(self.window, target="output", record=record), None
         if image.ndim == 3 and image.shape[2] == 4:
             if wm_cfg is not None:
@@ -1835,6 +1820,8 @@ class OutputManager:
             image = self._bounded_result_preview(fusion_image, raw_display, preserve_depth=preserve_depth) if use_region_worker else raw_display
             if need_linear:
                 image = _develop_linear_fast(image, metadata)
+            elif has_decorations:
+                image, profile = finish(image, profile)
             if image.ndim == 3 and image.shape[2] == 4 and has_decorations and apply_icc and (profile or dsp):
                 bgra = np.array(image, copy=True)
                 bgra[..., :3] = window.label_manager.display_bgr_image(
@@ -2088,6 +2075,8 @@ class OutputManager:
                 from utils.linear_dng import develop_linear
 
                 image = develop_linear(image, metadata)
+            profile = self._record_icc_for_frame(record, index) if metadata is None else b""
+            image, profile = finish(image, preview_profile(frame, profile, is_display))
             image = window.label_manager.display_bgr_image(
                 "registered", image, index, scale_cfg=scalebar.export_cfg(window, target="registered", record=record),
                 source_shape=source_shape, watermark_cfg=watermark.export_cfg(window, target="registered", record=record),
@@ -2097,7 +2086,7 @@ class OutputManager:
             self._connect_region_signals(view)
             key = ("registered", getattr(record, "output_id", None), id(frame), self._registration_preview_generation)
             self._registration_region_key = key
-            pixmap = build_display_pixmap(window, image, icc_profile=self._record_icc_for_frame(record, index) if metadata is None else b"")
+            pixmap = build_display_pixmap(window, image, icc_profile=profile)
             native = pixmap if isinstance(frame, np.ndarray) and image.shape[:2] == source_shape[:2] else None
             view.set_display_pixmap(pixmap, source_size=(source_shape[1], source_shape[0]), source_key=key, source_pixmap=native)
             window.lbl_result_info.setText(f"{index + 1} / {len(window.registration_results)}")
@@ -2147,7 +2136,7 @@ class OutputManager:
             frame, record, target = window.registration_results[index], self.record_for_item(window.output_list.currentItem()), "registered"
             metadata = record.linear_dng_metadata if record is not None and record.kind == "aligned" else getattr(window, "linear_dng_metadata", None)
             apply_icc = bool(getattr(window, "enable_ui_icc_preview", True))
-            reg_profile = self._record_icc_for_frame(record, index) if metadata is None and apply_icc else b""
+            reg_profile = self._record_icc_for_frame(record, index) if metadata is None else b""
         if id(frame) != key[2] or getattr(record, "output_id", None) != key[1]:
             return
         baked = bool(record is not None and record.annotations_baked)
@@ -2160,7 +2149,7 @@ class OutputManager:
             frame, key, target=target, index=index, labels=labels,
             scale_cfg=None if baked else scalebar.export_cfg(window, target=target, record=record),
             watermark_cfg=wm_cfg, watermark_meta=wm_meta, metadata=metadata,
-            icc_profile=reg_profile if apply_icc else b"", display_profile=display_profile_for(window) if apply_icc else b"",
+            icc_profile=shown_profile(reg_profile, apply_icc), display_profile=display_profile_for(window) if apply_icc else b"",
         )
 
         def ready(decoded_key, completed_request, pixels, rect):

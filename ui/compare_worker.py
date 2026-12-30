@@ -264,7 +264,10 @@ class DisplayWorker(_CancellableWorker):
                     pixels = develop_linear(pixels, self.metadata)
                 if self._should_cancel():
                     return
-                if self.apply_icc and (self.source_profile or self.display_profile):
+                if not self.apply_icc:
+                    from core.raw_look import finish_raw_look
+                    pixels = finish_raw_look(pixels, self.source_profile)
+                elif self.source_profile or self.display_profile:
                     from core.color_management import convert_bgr_for_display
                     pixels = convert_bgr_for_display(pixels, self.source_profile, self.display_profile)
                 if not self._should_cancel():

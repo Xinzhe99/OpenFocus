@@ -75,11 +75,12 @@ class _SourceWorker(QThread):
     preview_ready = pyqtSignal(int, int, object)
 
     def __init__(self, frame, index, request, metadata, prepared, develop_threads=1, *,
-                 navigation_edge=0, proxy_only: bool = False, display_edge: int = 0):
+                 navigation_edge=0, proxy_only: bool = False, display_edge: int = 0, icc_profile: bytes = b""):
         super().__init__()
         configure_native_worker_stack(self)
         self.input_frame, self.index, self.request = frame, index, request
         self.metadata, self.prepared, self.develop_threads = metadata, prepared, develop_threads
+        self.icc_profile = icc_profile
         self.navigation_edge = max(0, int(navigation_edge or 0))
         self.proxy_only = bool(proxy_only)
         self.display_edge = max(0, int(display_edge or 0))
@@ -92,7 +93,7 @@ class _SourceWorker(QThread):
         target_edge = self.navigation_edge if edge is None else max(1, int(edge))
         return _decode_region_preview(
             self.input_frame.image, target_edge, self.isInterruptionRequested,
-            self.metadata, use_preview_queue=True)
+            self.metadata, use_preview_queue=True, icc_profile=self.icc_profile)
 
     def _try_bounded(self, edge: int | None = None):
         try:
@@ -164,6 +165,9 @@ class _SourceWorker(QThread):
                 from utils.linear_dng import develop_linear
                 image = develop_linear(image, self.metadata, workers=self.develop_threads,
                                        should_cancel=cancelled)
+            else:
+                from core.raw_look import finish_raw_look
+                image = finish_raw_look(image, self.icc_profile, should_cancel=cancelled)
             if cancelled():
                 return
             display = _ensure_bgr(to_display_uint8(image), contiguous=True)
@@ -340,11 +344,11 @@ def _depth_legend_pixmap(bar_w: int, bar_h: int, palette_id: str) -> QPixmap:
 
 
 class _FilmstripPreviewWorker(QThread):
-    def __init__(self, requests, metadata, edge, dpr):
+    def __init__(self, requests, metadata, edge, dpr, *, icc_profile=b""):
         super().__init__()
         configure_native_worker_stack(self)
         self.requests, self.metadata, self.edge, self.dpr = requests, metadata, edge, dpr
-        self.images = {}
+        self.icc_profile, self.images = icc_profile, {}
 
     def run(self):
         for row, image in self.requests:
@@ -352,7 +356,8 @@ class _FilmstripPreviewWorker(QThread):
                 return
             try:
                 preview = retouch_filmstrip_preview(
-                    image, self.metadata, self.edge, cancelled=self.isInterruptionRequested)
+                    image, self.metadata, self.edge, cancelled=self.isInterruptionRequested,
+                    icc_profile=self.icc_profile)
             except InterruptedError:
                 return
             except (OSError, MemoryError, cv2.error):
@@ -368,13 +373,13 @@ class _SharpnessWorker(QThread):
     failed = pyqtSignal(int, str)
 
     def __init__(self, frames, request_id: int, preview_side: int = 768, *,
-                 navigation_previews=None, linear_dng_metadata=None):
+                 navigation_previews=None, linear_dng_metadata=None, icc_profile=b""):
         super().__init__()
         configure_native_worker_stack(self)
         self.frames = list(frames)
         self.request_id, self.preview_side = int(request_id), int(preview_side)
         self.navigation_previews = list(navigation_previews) if navigation_previews is not None else None
-        self.linear_dng_metadata = linear_dng_metadata
+        self.linear_dng_metadata, self.icc_profile = linear_dng_metadata, icc_profile
 
     def _bounded_frame_display(self, index: int, frame):
         from core.source_frames import ProcessedFrame, SourceFrame, resolve_frame
@@ -391,13 +396,18 @@ class _SharpnessWorker(QThread):
         if isinstance(raw, (ProcessedFrame, SourceFrame)):
             preview = _decode_region_preview(
                 raw, self.preview_side, self.isInterruptionRequested,
-                self.linear_dng_metadata, use_preview_queue=False)
+                self.linear_dng_metadata, use_preview_queue=False, icc_profile=self.icc_profile)
             if preview is not None:
                 return preview
 
         image = (resolve_frame(raw, should_cancel=self.isInterruptionRequested)
                  if isinstance(raw, ProcessedFrame) else display_image(raw))
-        return None if (image is None or image.size == 0) else to_display_uint8(image)
+        if image is None or image.size == 0:
+            return None
+        from core.raw_look import finish_raw_look, preview_profile
+        embedded = not isinstance(raw, ProcessedFrame)
+        return to_display_uint8(finish_raw_look(
+            image, preview_profile(raw, self.icc_profile) if embedded else self.icc_profile))
 
     def run(self) -> None:
         try:
@@ -527,6 +537,7 @@ class _RetouchProjectWorker(_TaskWorker):
 
 def _load_project_workspace(path, state, *, cancelled):
     from core.frame_storage import frame_region
+    from core.raw_look import is_raw_look
     from core.resource_policy import require_memory
     from utils.retouch_project import load_retouch_project
 
@@ -536,11 +547,13 @@ def _load_project_workspace(path, state, *, cancelled):
     for image in (document.base, document.working):
         if cancelled():
             raise InterruptedError("Retouch project loading cancelled")
-        if context.linear_dng_metadata is None and image.dtype == np.uint8 and image.ndim == 3:
+        if (context.linear_dng_metadata is None and image.dtype == np.uint8 and image.ndim == 3
+                and not is_raw_look(context.icc_profile)):
             display = image
         else:
             with frame_region(image) as pixels:
-                display = _ensure_bgr(_display_retouch_image(pixels, context.linear_dng_metadata, cancelled))
+                display = _ensure_bgr(_display_retouch_image(
+                    pixels, context.linear_dng_metadata, cancelled, icc_profile=context.icc_profile))
         displays.append(display)
     if cancelled():
         raise InterruptedError("Retouch project loading cancelled")
@@ -677,11 +690,14 @@ class _ToneDialog(_WorkerDialogMixin, QDialog):
         return self.preview.peek_from_pointer()
 
     def _make_preview(self, image):
-        metadata = getattr(getattr(self.parent(), "record", None), "context", None)
-        metadata = getattr(metadata, "linear_dng_metadata", None)
+        context = getattr(getattr(self.parent(), "record", None), "context", None)
+        metadata = getattr(context, "linear_dng_metadata", None)
         if metadata is not None:
             from utils.linear_dng import develop_linear
             image = develop_linear(image, metadata)
+        else:
+            from core.raw_look import finish_raw_look
+            image = finish_raw_look(image, getattr(context, "icc_profile", b""))
         display = to_display_uint8(image)
         if display.ndim == 3 and display.shape[2] == 4:
             display = display[..., :3]

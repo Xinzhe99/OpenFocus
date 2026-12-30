@@ -279,6 +279,9 @@ class _RenderProgressMixin:
         frame = take_preview()
         if frame is not None:
             page = window.live_preview_page
+            if frame[5] == _lazy("core.fusion_live_preview", "PREVIEW_MODE_RGB"):
+                pixels = _lazy("core.raw_look", "finish_bgr8")(frame[0], frame[1], frame[2], context.get("icc_profile", b""))
+                frame = (pixels, *frame[1:])
             page.show_frame(*frame)
             window.view_stack.setCurrentWidget(page)
             if frame[5] != _lazy("core.fusion_live_preview", "PREVIEW_MODE_TILES"):
