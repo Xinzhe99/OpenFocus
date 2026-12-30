@@ -23,6 +23,13 @@ int32_t of_surface_sparse_fill_invalid_sigma2(
     const float* arr, const bool* valid, float* out, int32_t height, int32_t width,
     int32_t max_invalid, int32_t num_threads);
 
+// of_surface_despike_5x5_f32: Pass 1 of _despike_surface (5x5 median,
+// residual 5x5 median-based local MAD, spike replacement) with BORDER_REPLICATE.
+// Supports src == dst. Returns 0 on success.
+int32_t of_surface_despike_5x5_f32(const float* src, float* dst, int32_t height,
+                                   int32_t width, float floor_scale, float ceil_scale,
+                                   int32_t num_threads = 0);
+
 // of_surface_confidence_blend: fused elementwise confidence-weighted blend.
 // alpha = clip(conf / low_thresh, 0, 1); finite z_filled pixels become
 // alpha*z_despiked + (1-alpha)*z_filled, others keep z_despiked. Returns 0 on
