@@ -27,7 +27,7 @@ from core.source_frames import ProcessedFrame, SourceFrame as LazySourceFrame, r
 from utils.image_utils import _as_bgr
 from utils.logging_setup import get_logger
 from utils._retouch_exposure import PhotoGains, stroke_gains
-from utils._retouch_canvas import NATIVE_FALLBACK, try_native_adjust_tones, try_native_brush_mask, try_native_color_similarity_mask, try_native_direct_dab, try_native_masked_blend
+from utils._retouch_canvas import NATIVE_FALLBACK, _native_retouch_kernel, try_native_adjust_tones, try_native_brush_mask, try_native_color_similarity_mask, try_native_direct_dab, try_native_masked_blend
 
 _logger = get_logger(__name__)
 
@@ -1319,18 +1319,14 @@ class RetouchDocument:
             if sx0 >= sx1 or sy0 >= sy1:
                 continue
             sub_w, sub_h = sx1 - sx0, sy1 - sy0
-            src_small = _prep_small(pixels, sub_w, sub_h)
-            diff = cv2.GaussianBlur(np.mean(np.abs(src_small - base_small[sy0:sy1, sx0:sx1]), axis=2), (5, 5), 0)
-            sharp = cv2.GaussianBlur(np.abs(cv2.Laplacian(cv2.cvtColor(src_small, cv2.COLOR_BGR2GRAY), cv2.CV_32F, ksize=3)), (5, 5), 0)
-            score = diff - np.float32(1e-4) * sharp
-            valid_local = np.ones((sub_h, sub_w), dtype=bool)
-            if frame.aligned and (mask := self.mask_for(i)) is not None:
-                valid_local = cv2.resize(mask.astype(np.uint8), (sub_w, sub_h), interpolation=cv2.INTER_NEAREST) > 0
-            region_best = best_score[sy0:sy1, sx0:sx1]
-            take = valid_local & (score < region_best)
-            region_best[take] = score[take]
-            best_idx[sy0:sy1, sx0:sx1][take] = i
-            any_valid[sy0:sy1, sx0:sx1] |= valid_local
+            mask_u8 = (cv2.resize(mask.astype(np.uint8), (sub_w, sub_h), interpolation=cv2.INTER_NEAREST)
+                       if frame.aligned and (mask := self.mask_for(i)) is not None else None)
+            from utils._retouch_canvas import update_source_index_frame
+            update_source_index_frame(
+                _prep_small(pixels, sub_w, sub_h), base_small[sy0:sy1, sx0:sx1], mask_u8,
+                best_score[sy0:sy1, sx0:sx1], best_idx[sy0:sy1, sx0:sx1], any_valid[sy0:sy1, sx0:sx1],
+                i, _native_retouch_kernel("of_retouch_source_index_update"),
+            )
 
         valid_mask = None if np.all(any_valid) else any_valid
         self._source_index_map, self._source_index_map_origin = best_idx, (0, 0)

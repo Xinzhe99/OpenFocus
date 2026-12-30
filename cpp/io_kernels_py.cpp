@@ -198,6 +198,15 @@ void of_io_xtrans_luma_half_py(
                          lut_view, out_view, num_threads);
 }
 
+void of_io_psd_build_layer_mask_py(
+        ConstAnyCpuArray winner_map, int32_t layer_idx, int32_t ox, int32_t oy,
+        ContigArray out_mask, int num_threads) {
+    const ArrayView winner_view = make_view(winner_map);
+    const ArrayView out_view = make_view(out_mask);
+    nb::gil_scoped_release release;
+    io::psd_build_layer_mask(winner_view, layer_idx, ox, oy, out_view, num_threads);
+}
+
 }  // namespace
 
 void register_io_kernels(nb::module_& m) {
@@ -218,6 +227,10 @@ void register_io_kernels(nb::module_& m) {
           nb::arg("src"), nb::arg("reference"), nb::arg("lap"), nb::arg("out"));
     m.def("of_io_psd_winner_update", &of_io_psd_winner_update_py,
           nb::arg("score"), nb::arg("best"), nb::arg("winner"), nb::arg("frame_index"));
+    m.def("of_io_psd_build_layer_mask", &of_io_psd_build_layer_mask_py,
+          nb::arg("winner_map"), nb::arg("layer_idx"),
+          nb::arg("ox"), nb::arg("oy"), nb::arg("out_mask"),
+          nb::arg("num_threads") = 0);
     m.def("of_io_bayer_luma_half", &of_io_bayer_luma_half_py,
           nb::arg("vis"), nb::arg("rr"), nb::arg("rc"),
           nb::arg("g0r"), nb::arg("g0c"), nb::arg("g1r"), nb::arg("g1c"),

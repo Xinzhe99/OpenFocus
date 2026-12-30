@@ -62,3 +62,58 @@ def test_maximum_filter_3x3_reflect_matches_reference(dtype, shape):
     got = ndimage.maximum_filter_3x3_reflect(arr)
     assert got.dtype == arr.dtype
     np.testing.assert_array_equal(got, expected)
+
+
+def _ref_convolve_2d(arr: np.ndarray, weights: np.ndarray, mode: str) -> np.ndarray:
+    kernel = np.asarray(weights, dtype=np.float64)[::-1, ::-1]
+    kh, kw = kernel.shape
+    py0, px0 = kh >> 1, kw >> 1
+    py1, px1 = kh - 1 - py0, kw - 1 - px0
+    pad_mode = {"nearest": "edge", "reflect": "symmetric", "mirror": "reflect", "constant": "constant"}[mode]
+    padded = np.pad(arr.astype(np.float64, copy=False), ((py0, py1), (px0, px1)), mode=pad_mode)
+    win = np.lib.stride_tricks.sliding_window_view(padded, (kh, kw))
+    return np.einsum("ijkl,kl->ij", win, kernel).astype(arr.dtype, copy=False)
+
+
+@pytest.mark.parametrize("mode", ["nearest", "reflect", "mirror", "constant"])
+@pytest.mark.parametrize("dtype", [np.uint8, np.uint16, np.float32, np.float64])
+@pytest.mark.parametrize("kshape", [(1, 1), (3, 3), (2, 2), (4, 5), (5, 2)])
+@pytest.mark.parametrize("shape", [(1, 1), (3, 7), (17, 19), (33, 65)])
+def test_convolve_2d_matches_reference(mode, dtype, kshape, shape):
+    rng = np.random.default_rng(2024 + sum(kshape) + sum(shape))
+    if dtype == np.uint8:
+        arr = rng.integers(0, 256, size=shape, dtype=dtype)
+    elif dtype == np.uint16:
+        arr = rng.integers(0, 65536, size=shape, dtype=dtype)
+    else:
+        arr = rng.uniform(-20.0, 20.0, size=shape).astype(dtype)
+    if np.issubdtype(dtype, np.integer):
+        weights = rng.uniform(0.0, 1.0, size=kshape)
+        weights /= weights.sum()
+    else:
+        weights = rng.normal(0.0, 0.5, size=kshape)
+
+    got = ndimage.convolve_2d(arr, weights, mode=mode)
+    expected = _ref_convolve_2d(arr, weights, mode)
+    assert got.dtype == arr.dtype
+    assert got.shape == arr.shape
+    if np.issubdtype(dtype, np.integer):
+        assert int(np.max(np.abs(got.astype(np.int64) - expected.astype(np.int64)))) <= 1
+    elif dtype == np.float32:
+        np.testing.assert_allclose(got, expected, rtol=1e-5, atol=1e-5)
+    else:
+        np.testing.assert_allclose(got, expected, rtol=1e-12, atol=1e-12)
+
+
+@pytest.mark.parametrize("mode", ["nearest", "reflect", "mirror", "constant"])
+@pytest.mark.parametrize("dtype", [np.uint8, np.uint16])
+def test_convolve_2d_exact_binary_weights_integer(mode, dtype):
+    rng = np.random.default_rng(77)
+    arr = rng.integers(0, 200, size=(17, 19), dtype=dtype)
+    weights = np.array([[0.0625, 0.125, 0.0625],
+                        [0.125,  0.25,  0.125],
+                        [0.0625, 0.125, 0.0625]], dtype=np.float64)
+    np.testing.assert_array_equal(
+        ndimage.convolve_2d(arr, weights, mode=mode),
+        _ref_convolve_2d(arr, weights, mode),
+    )

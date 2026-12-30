@@ -38,7 +38,7 @@ Lanczos4 OpenCL warp: 8-bit and 16-bit images during ECC and homography
 registration, and in any render with GPU acceleration when it resolves
 deferred frames of any fusion method, as whole images or tiles, including
 direct-mapped RGB TIFF sources. The warp reproduces OpenCV Lanczos4 pixel
-for pixel with a device workspace under 64 MiB, and the device proves this
+for pixel with a small device workspace, and the device proves this
 on a small sample before it is used. Unsupported frames, unavailable
 devices and failed GPU operations use the CPU. When the free-VRAM reading is
 temporarily unavailable, later frames can retry GPU admission. Turn off **GPU
@@ -80,9 +80,10 @@ missing extension or an ABI other than 2 sends every native stage to its NumPy
 or OpenCV path, and the native Lanczos4 warp runs only on AVX2 hosts after a
 byte-exact self-check against OpenCV. The exact Lanczos4 OpenCL warp proves
 itself on a small sample before its first use and keeps its workspace under
-64 MiB. The warp inside GPU fusion also has a build that rounds like
-OpenCV's ARM wheels; it needs hardware `fma` for FP32 and FP64, and is used when
-only that build passes the check. GPU area resize for ECC and homography runs on
+64 MiB, plus a second buffer for finished rows where one fits; it runs on Windows with the audited OpenCV builds and on ARM hosts. This warp
+and the one inside GPU fusion each have a build that rounds like
+OpenCV's ARM wheels; it needs hardware `fma` for FP32 and FP64, and is used only when
+it passes the check. GPU area resize for ECC and homography runs on
 Windows with the audited OpenCV builds, and other platforms resize on CPU. Neural inference
 tries an installed native engine pack first, then compatible ONNX Runtime
 providers — CUDA, ROCm, DirectML, OpenVINO and CoreML, each proven by a probe

@@ -74,3 +74,31 @@ def composite_background_image(fused, composite_onto, fz, bgf, alpha, sub, valid
         output[unchanged] = original[rows][unchanged]
         image[rows] = output
     return image
+
+
+def blend_halo_zone(bg, est, grain, dist, width, lim, result, kernel, composite_rows, smoothstep):
+    """Blend background halo zone with smoothstep falloff and clipped grain."""
+    if (kernel is not None and result.dtype == np.float32 and result.ndim == 3
+            and result.shape[2] == 3 and result.flags.c_contiguous
+            and bg.dtype == est.dtype == grain.dtype == np.float32
+            and bg.shape == est.shape == grain.shape == result.shape):
+        w_map = np.ascontiguousarray(width, np.float32) if width.ndim else None
+        w_scalar = 0.0 if width.ndim else float(width)
+        code = kernel(
+            np.ascontiguousarray(bg),
+            np.ascontiguousarray(est),
+            np.ascontiguousarray(grain),
+            np.ascontiguousarray(dist, np.float32),
+            w_map,
+            w_scalar,
+            np.ascontiguousarray(lim, np.float32),
+            result,
+            0,
+        )
+        if code == 0:
+            return result
+    for rows in composite_rows(dist.shape):
+        wr = width[rows] if width.ndim else width
+        keep = smoothstep(np.clip((dist[rows] - 0.6 * wr) / (0.4 * wr), 0, 1).astype(np.float32))[..., None]
+        result[rows] = bg[rows] * keep + (est[rows] + np.clip(grain[rows], -lim, lim)) * (1 - keep)
+    return result

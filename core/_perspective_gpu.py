@@ -2,8 +2,10 @@
 import ctypes
 import math
 import os
+import platform
 import time
 from collections import Counter
+from fractions import Fraction
 from string import Template
 from threading import Lock
 
@@ -14,6 +16,7 @@ from core._ecc_area_gpu import _cpu_contract
 from core._lanczos_warp import normalize_exposure_gain, weight_table
 from core.frame_storage import async_upload_view
 from fusion_methods._openfocus_gpu import _device, _device_cache_key, _free_vram, opencl_device_name
+from fusion_methods._openfocus_gpu_lanczos import _ARITHMETIC, _FUSED_OPTIONS, _has_fast_fma
 from utils.logging_setup import get_logger
 
 _MIN_PIXELS = 1024 * 1024
@@ -66,7 +69,7 @@ $rows
             for (int k = 0; k < 8; ++k) {
                 int xx = sx + k;
                 if (xx < 0 || xx >= sw) continue;
-                sum += convert_$vec($sample)$sw * coeffs[j * 8 + k];
+                sum = MAC_$acc(sum, convert_$vec($sample)$sw, ($vec)(coeffs[j * 8 + k]));
             }
         }
     }
@@ -86,8 +89,9 @@ def _kernel_source(name, pixel, acc, coeff, channels, reverse):
     result = ('convert_' + ('uchar' if pixel == 'uchar' else 'ushort') + suffix + '_sat'
               + ('_rte' if acc == 'float' else ''))
     shift = ' >> 15' if acc == 'int' else ''
-    rows = '\n'.join(('            ' + vec + ' r = ' if k == 0 else '            r += ')
-                     + f'convert_{vec}({sample(k)}){swizzle} * w[{k}];' for k in range(8))
+    taps = [f'convert_{vec}({sample(k)}){swizzle}, ({vec})(w[{k}])' for k in range(8)]
+    rows = '\n'.join([f'            {vec} r = PAIR_{acc}({taps[0]}, {taps[1]});']
+                     + [f'            r = MAC_{acc}(r, {tap});' for tap in taps[2:]])
     # The exposure gain multiplies the already clamped channel value in
     # registers; unit gains round-trip exactly, so the plain warp is unchanged.
     plain = f'{result}(sum{shift})'
@@ -97,17 +101,29 @@ def _kernel_source(name, pixel, acc, coeff, channels, reverse):
     store = (f'vstore{suffix}({outer}(convert_float{suffix}({plain}) * {gain}), 0, out);'
              if suffix else f'out[0] = {outer}(convert_float({plain}) * {gain});')
     return Template(_BODY).substitute(
-        name=name, pixel=pixel, coeff=coeff, ch=channels, vec=vec, sw=swizzle,
+        name=name, pixel=pixel, acc=acc, coeff=coeff, ch=channels, vec=vec, sw=swizzle,
         sample=sample('xx - bx'), zero='1 << 14' if acc == 'int' else '0.0f', rows=rows, store=store)
 
 _SOURCE = ('#pragma OPENCL EXTENSION cl_khr_fp64 : enable\n#pragma OPENCL FP_CONTRACT OFF\n'
-           + ''.join(_kernel_source(*v) for v in _VARIANTS))
+           + _ARITHMETIC + ''.join(_kernel_source(*v) for v in _VARIANTS))
 
 _CHECK_MATRICES = (
     np.array(((1.002, -.004, 5.37), (.003, .998, -3.81), (1e-5, -2e-5, 1))),
     np.array(((.94, .08, -7.4), (-.06, 1.05, 6.7), (4e-4, -3e-4, 1))),
     np.array(((1., 0., 61.), (0., 1., 23.), (0., 0., 1.))),
 )
+# A block starts on a tie here that fused and separate rounding decide differently.
+_FUSED_CHECK_MATRIX = np.array(((1.002, .00151825, 0.), (0., 1., 0.), (0., 0., 1.)))
+
+def _host_options():
+    """Build options for the rounding of the installed OpenCV, or ``None`` where that is not known.
+
+    OpenCV's ARM builds fuse multiply-add. The program repeats that, and its self-check
+    decides whether the pixels match.
+    """
+    if _cpu_contract():
+        return []
+    return _FUSED_OPTIONS if platform.machine().lower() in ('aarch64', 'arm64') else None
 
 def _rect_corners(x0, y0, width, height):
     return np.array(((x0, y0, 1), (x0 + width - 1, y0, 1),
@@ -171,6 +187,16 @@ def _apply_exposure_row_gain(row, gains):
     return scaled.astype(row.dtype)
 
 
+def _block_origin(inverse, x, y):
+    """Where OpenCV starts the block at ``x``, ``y``, rounded as the installed build does."""
+    down = inverse[:, 1] * y
+    if _host_options():         # fused: the first product and the sum are rounded once, together
+        along = np.array([float(Fraction(step) * x + Fraction(rest))
+                          for step, rest in zip(inverse[:, 0].tolist(), down.tolist())])
+    else:
+        along = inverse[:, 0] * x + down
+    return along + inverse[:, 2]
+
 def _repair_rounding_edges(image, inverse, result, coordinates, rect, dsize, should_cancel, *, bgr_rev=False,
                            exposure_gain=None):
     from core.registration import _check_cancel
@@ -183,7 +209,7 @@ def _repair_rounding_edges(image, inverse, result, coordinates, rect, dsize, sho
     shifted[:, 1] = 0
     for y, x in blocks:
         _check_cancel(should_cancel)
-        shifted[:, 2] = (inverse[:, 0] * x + inverse[:, 1] * y) + inverse[:, 2]
+        shifted[:, 2] = _block_origin(inverse, x, y)
         cols = min(block_width, full_w - x)
         row = cv2.warpPerspective(image, shifted, (cols, 1), flags=cv2.INTER_LANCZOS4 | cv2.WARP_INVERSE_MAP)
         if bgr_rev:
@@ -199,13 +225,14 @@ def _self_check(cl, device, program, *, inverse_map=False):
     columns = (0, block - 1, block, 150, 151, 383, 416)
     probe = ExactPerspectiveGpu()
     probe._cl, probe._device = cl, device
+    matrices = (*_CHECK_MATRICES, _FUSED_CHECK_MATRIX) if _host_options() else _CHECK_MATRICES
     layouts = ((3, False),) if inverse_map else ((1, False), (3, False), (3, True), (4, False))
     try:
         for dtype, high in ((np.uint8, 256), (np.uint16, 65536)):
             for channels, reverse in layouts:
                 sample = rng.integers(0, high, (317, 461) if channels == 1 else (317, 461, channels), dtype)
                 logical = np.ascontiguousarray(sample[..., ::-1]) if reverse else sample
-                for matrix in _CHECK_MATRICES:
+                for matrix in matrices:
                     entry = cv2.invert(matrix)[1] if inverse_map else matrix
                     if (geometry := _warp_geometry(entry, 0, 0, *dsize, inverse_map=inverse_map)) is None:
                         raise RuntimeError('OpenCL Lanczos4 self-check geometry was declined')
@@ -234,7 +261,8 @@ def _verified_program(cl, device, *, inverse_map=False):
         built = _program[1]
     else:
         queue = cl.CommandQueue(context, device=device)
-        program = _build_cached_program(cl, device, context, _SOURCE, options=[f'-DREPAIR_LIMIT={_REPAIR_LIMIT}'])
+        program = _build_cached_program(cl, device, context, _SOURCE,
+                                        options=[f'-DREPAIR_LIMIT={_REPAIR_LIMIT}', *(_host_options() or ())])
         kernels = {(2 if pixel == 'ushort' else 1, ch, rev): cl.Kernel(program, name)
                    for name, pixel, _, _, ch, rev in _VARIANTS}
         copy_host = cl.mem_flags.READ_ONLY | cl.mem_flags.COPY_HOST_PTR
@@ -292,12 +320,14 @@ class ExactPerspectiveGpu:
             buffer.release()
 
     def _initialize(self):
-        if not _cpu_contract() or os.environ.get('PYOPENCL_BUILD_OPTIONS'):
+        options = _host_options()
+        if options is None or os.environ.get('PYOPENCL_BUILD_OPTIONS'):
             return False
         import pyopencl as cl
         device = _device(cl)
         if (device is None or not device.endian_little or 'cl_khr_fp64' not in device.extensions.split()
-                or not (device.double_fp_config & cl.device_fp_config.ROUND_TO_NEAREST)):
+                or not (device.double_fp_config & cl.device_fp_config.ROUND_TO_NEAREST)
+                or (options and not _has_fast_fma(cl, device))):
             return False
         try:
             self._round_mode = ctypes.CDLL('ucrtbase').fegetround

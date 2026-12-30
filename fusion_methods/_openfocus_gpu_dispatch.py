@@ -74,14 +74,6 @@ def padded_work_size(kernel, queue, gsize: tuple[int, ...]):
     return gsize, None
 
 
-def half_jpeg_depth_eligible(frames, img_resize, preserve_detail: bool) -> bool:
-    """Whether OpenFocus B GPU depth may decode 1/2-DCT JPEG luma directly."""
-    if preserve_detail or img_resize is not None or not frames:
-        return False
-    from fusion_methods.openfocus_depth import _half_jpeg_pass_eligible
-    return all(_half_jpeg_pass_eligible(frame) for frame in frames)
-
-
 def gf_prepare_run(gpu, frames, height, width, img_resize, label, should_cancel, progress_callback,
                    need_fn, largest_fn):
     """Compute GF/GFG staging, admit workspace & ping-pong, and emit initial progress."""

@@ -14,7 +14,6 @@ from fusion_methods.openfocus_depth import _as_nd, _validate_feather, depth_map
 
 _MERGE_TILE = 128
 _MAX_MERGE_MASK_BYTES = 4 * 1024 * 1024
-_JPEG_DEPTH_PROXY_MIN_PIXELS = 8_000_000
 
 
 
@@ -360,36 +359,6 @@ class _DepthProxyList(list):
         if self._prefetcher is not None:
             self._prefetcher.close()
 
-def _jpeg_proxy_chain(frame):
-    """JPEG proxy geometry chain, tolerating an EXIF orientation.
-
-    ``unwrap_jpeg_proxy_source`` rejects rotated sources, but the depth proxy's
-    DCT decode re-applies orientation itself (``_decode_jpeg_dct``), so a
-    relaxed tail keeps rotated JPEG stacks on the half-resolution proxy path
-    instead of decoding every full-resolution frame.
-    """
-    from core.image_loader import _JPEG_EXTENSIONS
-    from core.raw_proxy import unwrap_geometry_chain, unwrap_jpeg_geometry_chain
-    from core.source_frames import SourceFrame
-
-    chain = unwrap_jpeg_geometry_chain(frame)
-    if chain is not None:
-        return chain
-
-    def tail(current):
-        if (type(current) is not SourceFrame or current.transforms or current.scale != 1.0
-                or not current.path or not current.fingerprint
-                or os.path.splitext(current.path)[1].lower() not in _JPEG_EXTENSIONS
-                or current._rgb_tiff_offset is not None
-                or len(current.shape) != 3 or current.shape[2] != 3
-                or np.dtype(current.dtype) != np.dtype(np.uint8)
-                or current._jpeg_single_scan is not True):
-            return None
-        return current
-
-    return unwrap_geometry_chain(frame, tail)
-
-
 def _depth_proxy_frames(frames, shape, should_cancel, thread_count=None):
     if min(shape[:2]) < 256:
         return None
@@ -409,11 +378,7 @@ def _depth_proxy_frames(frames, shape, should_cancel, thread_count=None):
                 (scope is not None and scope.get(frame, should_cancel=should_cancel) is not None)
                 or (hasattr(frame, 'cached_pixels') and frame.cached_pixels() is not None)):
             return None
-    jpeg_chains = [_jpeg_proxy_chain(frame) for frame in frames]
-    jpeg_proxy = (shape[0] * shape[1] >= _JPEG_DEPTH_PROXY_MIN_PIXELS
-                  and all(chain is not None for chain in jpeg_chains))
-    chains = (jpeg_chains if jpeg_proxy
-              else [unwrap_raw_geometry_chain(frame) for frame in frames])
+    chains = [unwrap_raw_geometry_chain(frame) for frame in frames]
     if any(chain is None for chain in chains):
         return None
 
@@ -421,39 +386,14 @@ def _depth_proxy_frames(frames, shape, should_cancel, thread_count=None):
     dummy, inner_frames = np.empty((0,), dtype=np.uint16), []
     # Depth compares activity across frames, so all RAW proxies must share a decoder: with exposure matching, the
     # reference frame (no exposure step) takes the RGB branch too instead of the brighter, noisier luma branch.
-    rgb_branch = not jpeg_proxy and any(kind == 'exposure' for _root, ops in chains for kind, _p, _s in ops)
+    rgb_branch = any(kind == 'exposure' for _root, ops in chains for kind, _p, _s in ops)
 
     for frame, (root_source, ops) in zip(frames, chains):
-        def _resolve_proxy(_unused, *, _root=root_source, _ops=ops, _is_jpeg=jpeg_proxy):
+        def _resolve_proxy(_unused, *, _root=root_source, _ops=ops):
             import cv2
-            from core.openfocus_alignment import _decode_jpeg_dct
             from fusion_methods._openfocus_pixels import frame_gray_codes
             exp_idx = next((i for i, (kind, _p, _s) in enumerate(_ops) if kind == 'exposure'), None)
-            if _is_jpeg:
-                rgb = _decode_jpeg_dct(_root.path, 0.5, _root.orientation, should_cancel)
-                if rgb is None:
-                    return None
-                if exp_idx is not None:
-                    _kind, proc, _out_shape = _ops[exp_idx]
-                    cur = apply_proxy_geometry_ops(rgb, _root.shape, _ops[:exp_idx], should_cancel=should_cancel)
-                    if cur is None:
-                        return None
-                    gain = proc.gain
-                    if gain is None:
-                        mean = _exposure_mean(cur, should_cancel, normalize_uint16=True, match_rgb=isinstance(proc.target, tuple))
-                        gain = _exposure_gain_for_means(mean, proc.target)
-                    if gain != 1.0:
-                        cur = (_matched_strip if proc.target is not None else apply_exposure_gain)(cur, gain)
-                    if _ops[exp_idx + 1:]:
-                        cur = apply_proxy_geometry_ops(cur, _ops[exp_idx][2], _ops[exp_idx + 1:], should_cancel=should_cancel)
-                        if cur is None:
-                            return None
-                else:
-                    cur = apply_proxy_geometry_ops(rgb, _root.shape, _ops, should_cancel=should_cancel)
-                    if cur is None:
-                        return None
-                gray = frame_gray_codes(cur, None, should_cancel, depth_color=True)
-            elif exp_idx is None and rgb_branch:
+            if exp_idx is None and rgb_branch:
                 rgb = decode_raw_rgb_proxy(_root, half_w, dtype=_root.dtype, should_cancel=should_cancel)
                 cur = None if rgb is None else apply_proxy_geometry_ops(rgb, _root.shape, _ops, should_cancel=should_cancel)
                 if cur is None:
@@ -507,9 +447,8 @@ def _depth_proxy_frames(frames, shape, should_cancel, thread_count=None):
         return _DepthProxyList(inner_frames)
     budget, per_proxy_bytes = memory_budget_bytes(), max(1, half_h * half_w * 8)
     decode_workspace = max([
-        (root_source.shape[0] * root_source.shape[1] * 3 // 2 + half_h * half_w * 8) if is_jpeg
-         else estimate_raw_proxy_decode_bytes(root_source, half_w, is_luma=not rgb_branch)
-         for (root_source, _ops), is_jpeg in zip(chains, [jpeg_proxy] * len(chains))],
+        estimate_raw_proxy_decode_bytes(root_source, half_w, is_luma=not rgb_branch)
+        for root_source, _ops in chains],
         default=per_proxy_bytes)
     per_slot_bytes = per_proxy_bytes + max(per_proxy_bytes, decode_workspace)
     depth = min(4, len(inner_frames), max(1, int(thread_count or 4)), max(1, budget // per_slot_bytes))
@@ -612,9 +551,7 @@ def openfocus_b_impl(input_source, img_resize=None, kernel_size: int = 17, threa
     require_streaming_device_path(device_ingest, gpu is not None, 'OpenFocus B')
     gpu_state = gpu
     depth_progress = (lambda idx, _tot: progress_callback(idx + 1, total)) if progress_callback is not None else None
-    from fusion_methods._openfocus_gpu_dispatch import half_jpeg_depth_eligible
-    use_gpu_half_jpeg = gpu is not None and depth_override is None and half_jpeg_depth_eligible(frames, img_resize, False)
-    depth_proxies = (None if (use_gpu_half_jpeg or getattr(device_ingest, 'is_streaming', False)) else
+    depth_proxies = (None if getattr(device_ingest, 'is_streaming', False) else
                      _depth_proxy_frames(frames, shape, should_cancel, thread_count=thread_count)
                      if (depth_override is None and img_resize is None) else None)
     if depth_proxies is not None:
@@ -631,14 +568,12 @@ def openfocus_b_impl(input_source, img_resize=None, kernel_size: int = 17, threa
             depth_proxies.close()
             del depth_proxies
     else:
-        from fusion_methods.openfocus_depth import _half_jpeg_pass_eligible, openfocus_b_use_half_depth
+        from fusion_methods.openfocus_depth import openfocus_b_use_half_depth
         use_half_depth = depth_override is None and openfocus_b_use_half_depth(shape[0], shape[1], img_resize)
-        half_jpeg_shortcut = (use_half_depth and img_resize is None
-                              and all(_half_jpeg_pass_eligible(frame) for frame in frames))
         depth = _depth(frames, shape, img_resize, kernel_size, smoothing * (5.0 / 1.2),
                        should_cancel, depth_override, thread_count, depth_progress,
                        return_codes=True, half_resolution=use_half_depth,
-                       preserve_detail=bool(use_half_depth and not half_jpeg_shortcut),
+                       preserve_detail=use_half_depth,
                        feather=feather, use_gpu=use_gpu, gpu=gpu, live_preview=live_preview,
                        depth_override_is_codes=_depth_override_is_codes)
     if gpu is not None and gpu.failed:
