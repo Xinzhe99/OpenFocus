@@ -7,6 +7,7 @@ import pytest
 from PyQt6.QtTest import QSignalSpy
 
 from core.source_previews import DISPLAY_REGION_MAX_SIDE, render_source_region
+from tests._support import wait_until
 from ui.source_preview_workers import SourceRegionWorker
 from utils.image_utils import to_display_uint8
 
@@ -426,8 +427,8 @@ def test_previews_publish_each_completed_thumbnail_without_waiting_for_batch(qap
     try:
         assert slow_started.wait(2)
         # The third thumbnail must replace the free slot while the first is blocked.
-        while len(received) < 2:
-            assert received.wait(2000)
+        # QSignalSpy.wait would miss one that arrives between the check and the wait.
+        assert wait_until(lambda: len(received) >= 2)
         assert [entry[:3] for entry in received] == [
             ['stack', 1, id(frames[1])], ['stack', 2, id(frames[2])],
         ]
