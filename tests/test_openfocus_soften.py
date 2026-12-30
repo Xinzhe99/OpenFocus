@@ -1,4 +1,6 @@
 """Smoother background of OpenFocus B: softer blurry areas without new outlines, and off unless asked for."""
+from pathlib import Path
+
 import cv2
 import numpy as np
 import pytest
@@ -180,6 +182,18 @@ def test_the_live_preview_shows_it_and_asks_the_files_for_the_direction(faint, m
     answer[0] = True
     with LivePreviewSession(faint, size='medium', align_method='none') as session:
         assert shown(session, smooth_background=True)[1] > .95 * before     # the other way is not softer
+
+
+@pytest.mark.parametrize('kind', [str, Path])
+def test_a_live_preview_of_file_names_asks_the_same_files(faint, tmp_path, monkeypatch, kind):
+    from core.live_preview import LivePreviewRequest, LivePreviewSession
+    paths, asked = [tmp_path / f'{index:02}.png' for index in range(len(faint))], []
+    for path, frame in zip(paths, faint):
+        assert cv2.imwrite(str(path), frame)
+    monkeypatch.setattr('core.focus_order.files_near_last', lambda files, **_: asked.append(list(files)))
+    with LivePreviewSession([kind(path) for path in paths], size='small', align_method='none') as session:
+        session.render(LivePreviewRequest(method='openfocus_b', parameters={'smooth_background': True}))
+    assert asked == [[str(path) for path in paths]]
 
 
 def test_the_setting_belongs_to_the_depth_and_older_settings_leave_it_off():

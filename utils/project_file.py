@@ -1102,7 +1102,8 @@ def _apply_settings(window, state: Dict[str, Any]) -> None:
     state["openfocus_project"] = FORMAT_VERSION
     method = settings.get("fusion_method")
     for name, values in settings["method_parameters"].items():
-        window.set_fusion_parameters(name, {**window.fusion_parameters_for(name), **values})
+        left_out = {"smooth_background": False} if name == "openfocus_b" else {}    # see _leave_out_unused
+        window.set_fusion_parameters(name, {**window.fusion_parameters_for(name), **left_out, **values})
     for name, values in settings["registration_parameters"].items():
         window.set_registration_parameters(name, {**window.registration_parameters_for(name), **values})
     memory = dict(getattr(window, "_brightness_by_method", {}) or {})

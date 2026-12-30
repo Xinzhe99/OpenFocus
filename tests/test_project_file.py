@@ -807,29 +807,25 @@ def test_project_file_defaults_omitted_thread_count_to_auto(tmp_path):
 
 
 @pytest.mark.parametrize('document', ['project', 'template'])
-@pytest.mark.parametrize('scale', [None, 'dual'])
-def test_stackmff_scale_in_saved_settings(tmp_path, document, scale):
+@pytest.mark.parametrize('saved_on', [False, True])
+def test_smoother_background_is_restored_over_the_open_settings(tmp_path, document, saved_on):
     paths = _make_stack(str(tmp_path / 'sources'), n=1)
-    source, method = _window(paths, str(tmp_path)), 'stackmffv3'
-    source.set_fusion_method(method)
-    source.set_fusion_parameters(method, {'mode': 'hard', 'inference_scale': 'dual'})
-    path = tmp_path / ('scale.ofproj' if document == 'project' else 'scale.oftemplate')
+    source, target = _window(paths, str(tmp_path)), _window(paths, str(tmp_path))
+    source.set_fusion_method('openfocus_b')
+    source.set_fusion_parameters('openfocus_b', {'radius': 9, 'smooth_background': saved_on})
+    target.set_fusion_parameters('openfocus_b', {'radius': 5, 'smooth_background': not saved_on})
+    path = tmp_path / ('b.ofproj' if document == 'project' else 'b.oftemplate')
     if document == 'project':
         assert project_file.save_project(source, str(path))[0]
     else:
         project_file.save_template(source, str(path))
-    saved = json.loads(path.read_text(encoding='utf-8'))
-    assert saved['settings']['method_parameters'][method] == {'mode': 'hard', 'inference_scale': 'dual', 'smoothing': 0.0}
-    if scale is None:
-        del saved['settings']['method_parameters'][method]['inference_scale']
-        path.write_text(json.dumps(saved), encoding='utf-8')
-    target = _window(paths, str(tmp_path))
-    target.set_fusion_parameters(method, {'inference_scale': 'dual' if scale is None else 'single'})
+    saved = json.loads(path.read_text(encoding='utf-8'))['settings']['method_parameters']['openfocus_b']
+    assert ('smooth_background' in saved) is saved_on      # older versions refuse the unknown name
     if document == 'project':
         ok, error, state = project_file.validate_project(str(path))
         assert ok, error
         project_file._apply_after_load(target, state)
     else:
         project_file.apply_template(target, project_file.load_template(str(path)))
-    assert target.current_fusion_method() == method
-    assert target.fusion_parameters_for(method) == {'mode': 'hard', 'inference_scale': scale or 'single', 'smoothing': 0.0}
+    restored = target.fusion_parameters_for('openfocus_b')
+    assert restored['smooth_background'] is saved_on and restored['radius'] == 9

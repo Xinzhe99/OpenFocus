@@ -269,7 +269,8 @@ def focus_near_end(paths: Sequence[str], *, cancelled=None) -> Optional[int]:
 def source_paths(frames) -> list:
     """The file that each frame comes from, or None."""
     from core.source_frames import _original_source
-    return [getattr(_original_source(frame), "path", None) for frame in frames]
+    originals = [_original_source(frame) for frame in frames]
+    return [os.fspath(item) if isinstance(item, (str, os.PathLike)) else getattr(item, "path", None) for item in originals]
 
 def frames_near_last(frames, *, cancelled=None) -> Optional[bool]:
     """Whether the last of these frames has the nearest focus, or None when their files cannot tell."""
