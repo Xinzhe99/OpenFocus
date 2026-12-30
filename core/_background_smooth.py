@@ -26,6 +26,41 @@ MAX_DROP = 0.2
 _GROW_SCALE, _GROW_STEPS, _GROW_CLOSENESS = 4, 12, 0.5
 #: The two colors must differ by this share of the background's, or color cannot tell them apart.
 _GROW_CONTRAST = 0.2
+#: Places darker than this (white is 1) do not tell how bright a photo is. In 8 bits they are 0 to 5 of 255.
+DARK, DARK_8_BIT = 0.001, 0.02
+#: Share of a picture's places that must tell it.
+_ENOUGH = 0.02
+
+
+def _places_size(height, width):
+    step = min(16, max(1, min(height, width) // 64))
+    return width // step, height // step
+
+
+def places(gray):
+    """Mean brightness of small squares of a photo, for ``brightness_level``."""
+    return cv2.resize(np.asarray(gray, np.float32), _places_size(*gray.shape), interpolation=cv2.INTER_AREA)
+
+
+def places_bytes(height, width):
+    """Memory that the ``places`` of a photo of this size take: as much as the photo itself when it is small."""
+    columns, rows = _places_size(height, width)
+    return columns * rows * np.dtype(np.float32).itemsize
+
+
+def brightness_level(own, other, dark=DARK_8_BIT):
+    """How many times brighter a photo is than another, from the ``places`` of both, or 1 where that cannot be told.
+
+    The usual ratio of the same place in both. A photo's own median also changes with a border that alignment left
+    empty, and when a large bright or dark part goes out of focus.
+    """
+    known = (own >= dark) & (other >= dark)
+    return float(np.median(own[known] / other[known])) if known.sum() > _ENOUGH * known.size else 1.0
+
+
+def brightness_levels(G, reference, dark=DARK_8_BIT):
+    other = places(G[reference])
+    return [brightness_level(places(gray), other, dark) for gray in G]
 
 
 def add_offsets(image, fill, fill_offset, real_offset, stack_low, dist, width, reach, rows=512, threads=0):
@@ -84,11 +119,19 @@ def near_areas(subject, near, far, size, valid=None):
         return np.zeros(subject.shape, bool)
     step = max(1, int(size // 4))
     small, s = (max(1, width // step), max(1, height // step)), size / step
+    # The step to a border that alignment left empty in one photo is stronger than any detail, so it is left out.
+    share = None if valid is None or valid.all() else valid.astype(np.float32)
+    weight = None if share is None else cv2.resize(share, small, interpolation=cv2.INTER_AREA)
+
+    def blur(weighted, sigma):
+        blurred = cv2.GaussianBlur(weighted, (0, 0), sigma)
+        return blurred if weight is None else blurred / np.maximum(cv2.GaussianBlur(weight, (0, 0), sigma), 1e-6)
 
     def energy(gray):
-        gray = cv2.resize(np.asarray(gray, np.float32), small, interpolation=cv2.INTER_AREA)
-        band = cv2.GaussianBlur(gray, (0, 0), s / 2) - cv2.GaussianBlur(gray, (0, 0), s)
-        return cv2.GaussianBlur(band * band, (0, 0), 2.5 * s)
+        gray = np.asarray(gray, np.float32)
+        gray = cv2.resize(gray if share is None else gray * share, small, interpolation=cv2.INTER_AREA)
+        band = blur(gray, s / 2) - blur(gray, s)
+        return blur(band * band if weight is None else band * band * weight, 2.5 * s)
 
     lead = cv2.resize(np.log10((energy(near) + 1e-12) / (energy(far) + 1e-12)), (width, height))
     # Close small gaps in the outline, up to the picture's border, so that it separates what is on its two sides.
@@ -146,8 +189,11 @@ def outline_drop(subject, idx, soft, far, far_end, count, unit=1.0):
     return float((late[labels] & (in_far > 4 * np.maximum(in_soft, floor)))[ring].mean())
 
 
-def broad_detail_gain(G, far_end, sigma, check=lambda: None):
-    """Log10 of the most mid-scale detail in any photo over that in the far one; smooth skin shows it, blur does not."""
+def broad_detail_gain(G, far_end, sigma, check=lambda: None, levels=None):
+    """Log10 of the most mid-scale detail in any photo over that in the far one; smooth skin shows it, blur does not.
+
+    With the photos' brightness ``levels``, one that is only brighter than the far one does not pass for a sharper one.
+    """
     height, width = G.shape[1:]
     step = 2 if sigma >= 2 * _MIN_SIGMA and min(height, width) > 64 else 1
     size, s = (width // step, height // step), sigma / step
@@ -156,6 +202,8 @@ def broad_detail_gain(G, far_end, sigma, check=lambda: None):
         gray = np.asarray(G[index], np.float32)
         gray = gray if step == 1 else cv2.resize(gray, size, interpolation=cv2.INTER_AREA)
         band = cv2.GaussianBlur(gray, (0, 0), s / 4) - cv2.GaussianBlur(gray, (0, 0), s * 2 / 3)
+        if levels is not None:
+            band *= np.float32(levels[far_end] / levels[index])
         return cv2.GaussianBlur(band * band, (0, 0), s * 5 / 3)
 
     far = energy(far_end)
@@ -169,7 +217,7 @@ def broad_detail_gain(G, far_end, sigma, check=lambda: None):
 
 
 def smooth_subject(sub_half, G, idx, far_end, sigma, min_area, color=None, limit=1.0,
-                   check=lambda: None):
+                   check=lambda: None, levels=None):
     """Add areas that touch the subject and whose sharpest photo is steady and nearer than the far end.
 
     With ``color`` they also continue into even smoother parts, where no photo is sharpest, as far as their color goes.
@@ -182,7 +230,7 @@ def smooth_subject(sub_half, G, idx, far_end, sigma, min_area, color=None, limit
     spread = cv2.GaussianBlur(depth * depth, (0, 0), sigma) - mean * mean
     steady = ((spread < max(_SPREAD_MIN, _SPREAD_SHARE * count) ** 2)
               & (mean > max(_NEARER_MIN, _NEARER_SHARE * count))
-              & (broad_detail_gain(G, far_end, sigma, check) > _MIN_GAIN)).astype(np.uint8)
+              & (broad_detail_gain(G, far_end, sigma, check, levels) > _MIN_GAIN)).astype(np.uint8)
     size = 2 * int(round(sigma)) + 1
     steady = cv2.morphologyEx(steady, cv2.MORPH_OPEN, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (size, size)))
     # The spread is high within about sigma of an outline, so grow back to it, but only over depths like those inside.
