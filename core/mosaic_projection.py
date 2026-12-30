@@ -15,6 +15,16 @@ def _poll(cancel: Cancel) -> None:
     if cancel is not None and cancel():
         raise InterruptedError("Panorama geometry cancelled")
 
+def _native_undistort_radial():
+    try:
+        from core import _native
+        module = _native.load_native()
+        if module is None:
+            return None
+        return getattr(module, "of_mosaic_undistort_radial_f64")
+    except (ImportError, OSError, RuntimeError, AttributeError):
+        return None
+
 def _finite(*values: float) -> bool:
     return all(math.isfinite(float(value)) for value in values)
 
@@ -186,6 +196,28 @@ def undistort_points(x, y, camera: CameraSpec, *, cancel: Cancel = None):
             upper *= 2.0
         else:
             raise ValueError("Unable to bracket radial inverse")
+    kernel = _native_undistort_radial()
+    if kernel is not None and (cancel is None or target.size > 65536):
+        flat_x = np.ascontiguousarray(x, dtype=np.float64).ravel()
+        flat_y = np.ascontiguousarray(y, dtype=np.float64).ravel()
+        out_x = np.empty(flat_x.size, dtype=np.float64)
+        out_y = np.empty(flat_x.size, dtype=np.float64)
+        out_valid = np.empty(flat_x.size, dtype=np.uint8)
+        lens = camera.lens
+        parameters = (cx, cy, lens.shift_x, lens.shift_y, camera.radius_scale,
+                      lens.a, lens.b, lens.c, camera._source_limit, upper)
+        if cancel is None:
+            kernel(flat_x, flat_y, out_x, out_y, out_valid, *parameters)
+            return (out_x.reshape(x.shape), out_y.reshape(x.shape),
+                    out_valid.view(np.bool_).reshape(x.shape))
+        for start in range(0, flat_x.size, 65536):
+            _poll(cancel)
+            stop = min(start + 65536, flat_x.size)
+            kernel(flat_x[start:stop], flat_y[start:stop], out_x[start:stop], out_y[start:stop],
+                   out_valid[start:stop], *parameters)
+            _poll(cancel)
+        return (out_x.reshape(x.shape), out_y.reshape(x.shape),
+                out_valid.view(np.bool_).reshape(x.shape))
     lo, hi = np.zeros_like(target), np.full_like(target, upper)
     for _ in range(64):
         _poll(cancel)

@@ -1570,4 +1570,219 @@ int32_t of_convolve_2d_cpp(const void* src, void* dst, int32_t height, int32_t w
     return 0;
 }
 
+namespace {
+
+inline void lsqr_sym_ortho(double a, double b, double& c, double& s, double& r) {
+    if (b == 0.0) {
+        c = (a >= 0.0) ? 1.0 : -1.0;
+        s = 0.0;
+        r = std::abs(a);
+        return;
+    }
+    if (a == 0.0) {
+        c = 0.0;
+        s = (b >= 0.0) ? 1.0 : -1.0;
+        r = std::abs(b);
+        return;
+    }
+    if (std::abs(b) > std::abs(a)) {
+        const double tau = a / b;
+        s = std::copysign(1.0 / std::sqrt(1.0 + tau * tau), b);
+        c = s * tau;
+        r = b / s;
+    } else {
+        const double tau = b / a;
+        c = std::copysign(1.0 / std::sqrt(1.0 + tau * tau), a);
+        s = c * tau;
+        r = a / c;
+    }
+}
+
+inline double lsqr_norm(const double* values, int64_t count) {
+    double sum = 0.0;
+    for (int64_t i = 0; i < count; ++i) {
+        sum += values[i] * values[i];
+    }
+    return std::sqrt(sum);
+}
+
+}  // namespace
+
+LsqrResult of_sparse_lsqr_f64_cpp(const int64_t* rows, const int64_t* cols, const double* data,
+                                  int64_t nnz, int64_t m, int64_t n, const double* b,
+                                  double damp, double atol, double btol, double conlim,
+                                  int32_t iter_lim, double* x_out) {
+    if (nnz < 0 || m < 0 || n < 0) {
+        throw std::invalid_argument("sparse LSQR requires non-negative dimensions");
+    }
+    if (nnz > 0) {
+        if (rows == nullptr || cols == nullptr || data == nullptr) {
+            throw std::invalid_argument("sparse LSQR triplets must not be null");
+        }
+        for (int64_t k = 0; k < nnz; ++k) {
+            if (rows[k] < 0 || rows[k] >= m || cols[k] < 0 || cols[k] >= n) {
+                throw std::invalid_argument("sparse LSQR index out of bounds");
+            }
+        }
+    }
+    if ((m > 0 && b == nullptr) || (n > 0 && x_out == nullptr)) {
+        throw std::invalid_argument("sparse LSQR vectors must not be null");
+    }
+
+    std::vector<double> u(static_cast<size_t>(m));
+    std::vector<double> v(static_cast<size_t>(n));
+    std::vector<double> w(static_cast<size_t>(n));
+    std::vector<double> dk(static_cast<size_t>(n));
+    std::vector<double> mv_buf(static_cast<size_t>(std::max(m, n)));
+
+    const auto matvec = [&](const double* src, double* dst) {
+        std::fill(dst, dst + m, 0.0);
+        for (int64_t k = 0; k < nnz; ++k) {
+            dst[rows[k]] += data[k] * src[cols[k]];
+        }
+    };
+    const auto rmatvec = [&](const double* src, double* dst) {
+        std::fill(dst, dst + n, 0.0);
+        for (int64_t k = 0; k < nnz; ++k) {
+            dst[cols[k]] += data[k] * src[rows[k]];
+        }
+    };
+
+    const double ctol = (conlim > 0.0) ? (1.0 / conlim) : 0.0;
+    std::fill(x_out, x_out + n, 0.0);
+    for (int64_t i = 0; i < m; ++i) {
+        u[static_cast<size_t>(i)] = b[i];
+    }
+    const double bnorm = lsqr_norm(u.data(), m);
+    double beta = bnorm;
+    double alfa = 0.0;
+    if (beta > 0.0) {
+        for (int64_t i = 0; i < m; ++i) {
+            u[static_cast<size_t>(i)] /= beta;
+        }
+        rmatvec(u.data(), mv_buf.data());
+        for (int64_t i = 0; i < n; ++i) {
+            v[static_cast<size_t>(i)] = mv_buf[static_cast<size_t>(i)];
+        }
+        alfa = lsqr_norm(v.data(), n);
+    } else {
+        std::fill(v.begin(), v.end(), 0.0);
+    }
+    if (alfa > 0.0) {
+        for (int64_t i = 0; i < n; ++i) {
+            v[static_cast<size_t>(i)] /= alfa;
+        }
+    }
+    for (int64_t i = 0; i < n; ++i) {
+        w[static_cast<size_t>(i)] = v[static_cast<size_t>(i)];
+    }
+
+    double rhobar = alfa;
+    double phibar = beta;
+    double anorm = 0.0, acond = 0.0, ddnorm = 0.0, xnorm = 0.0, xxnorm = 0.0, z = 0.0;
+    double cs2 = -1.0, sn2 = 0.0;
+    double rnorm = alfa * beta;
+    double arnorm = rnorm;
+    double r1norm = rnorm;
+    if (arnorm == 0.0) {
+        return LsqrResult{0, 0, bnorm, bnorm, 0.0, 0.0, 0.0, 0.0};
+    }
+
+    int32_t istop = 0;
+    int32_t itn = 0;
+    const double dampsq = damp * damp;
+    for (int32_t iteration = 1; iteration <= iter_lim; ++iteration) {
+        itn = iteration;
+        matvec(v.data(), mv_buf.data());
+        for (int64_t i = 0; i < m; ++i) {
+            u[static_cast<size_t>(i)] =
+                mv_buf[static_cast<size_t>(i)] - alfa * u[static_cast<size_t>(i)];
+        }
+        beta = lsqr_norm(u.data(), m);
+        if (beta > 0.0) {
+            for (int64_t i = 0; i < m; ++i) {
+                u[static_cast<size_t>(i)] /= beta;
+            }
+            anorm = std::sqrt(anorm * anorm + alfa * alfa + beta * beta + dampsq);
+            rmatvec(u.data(), mv_buf.data());
+            for (int64_t i = 0; i < n; ++i) {
+                v[static_cast<size_t>(i)] =
+                    mv_buf[static_cast<size_t>(i)] - beta * v[static_cast<size_t>(i)];
+            }
+            alfa = lsqr_norm(v.data(), n);
+            if (alfa > 0.0) {
+                for (int64_t i = 0; i < n; ++i) {
+                    v[static_cast<size_t>(i)] /= alfa;
+                }
+            }
+        }
+
+        const double rhobar1 = std::hypot(rhobar, damp);
+        const double cs1 = (rhobar1 > 0.0) ? (rhobar / rhobar1) : 1.0;
+        const double sn1 = (rhobar1 > 0.0) ? (damp / rhobar1) : 0.0;
+        const double psi = sn1 * phibar;
+        phibar = cs1 * phibar;
+
+        double cs = 0.0, sn = 0.0, rho = 0.0;
+        lsqr_sym_ortho(rhobar1, beta, cs, sn, rho);
+        const double theta = sn * alfa;
+        rhobar = -cs * alfa;
+        const double phi = cs * phibar;
+        phibar = sn * phibar;
+        const double tau = sn * phi;
+
+        const double t1 = phi / rho;
+        const double t2 = -theta / rho;
+        for (int64_t i = 0; i < n; ++i) {
+            const size_t idx = static_cast<size_t>(i);
+            const double wi = w[idx];
+            dk[idx] = wi / rho;
+            x_out[idx] += t1 * wi;
+            w[idx] = v[idx] + t2 * wi;
+        }
+        double dk_dot = 0.0;
+        for (int64_t i = 0; i < n; ++i) {
+            const double value = dk[static_cast<size_t>(i)];
+            dk_dot += value * value;
+        }
+        ddnorm += dk_dot;
+
+        const double delta = sn2 * rho;
+        const double gambar = -cs2 * rho;
+        const double rhs = phi - delta * z;
+        const double zbar = (gambar != 0.0) ? (rhs / gambar) : 0.0;
+        xnorm = std::sqrt(xxnorm + zbar * zbar);
+        const double gamma = std::hypot(gambar, theta);
+        cs2 = (gamma > 0.0) ? (gambar / gamma) : 1.0;
+        sn2 = (gamma > 0.0) ? (theta / gamma) : 0.0;
+        z = (gamma > 0.0) ? (rhs / gamma) : 0.0;
+        xxnorm += z * z;
+
+        acond = anorm * std::sqrt(ddnorm);
+        const double res1 = phibar * phibar;
+        const double res2 = psi * psi;
+        rnorm = std::sqrt(res1 + res2);
+        arnorm = alfa * std::abs(tau);
+
+        const double r1sq = rnorm * rnorm - dampsq * xxnorm;
+        r1norm = std::sqrt(std::max(0.0, r1sq));
+        const double test1 = (bnorm > 0.0) ? (rnorm / bnorm) : 0.0;
+        const double test2 = (anorm > 0.0 && rnorm > 0.0) ? (arnorm / (anorm * rnorm)) : 0.0;
+        const double test3 = (acond > 0.0) ? (1.0 / acond) : 0.0;
+        const double rtol = (bnorm > 0.0) ? (btol + atol * anorm * xnorm / bnorm) : btol;
+
+        if (iteration >= iter_lim) istop = 7;
+        if (1.0 + test3 <= 1.0) istop = 6;
+        if (1.0 + test2 <= 1.0) istop = 5;
+        if (1.0 + test1 <= 1.0) istop = 4;
+        if (test3 <= ctol) istop = 3;
+        if (test2 <= atol) istop = 2;
+        if (test1 <= rtol) istop = 1;
+        if (istop != 0) {
+            break;
+        }
+    }
+    return LsqrResult{istop, itn, r1norm, rnorm, anorm, acond, arnorm, xnorm};
+}
+
 }  // namespace openfocus::misc

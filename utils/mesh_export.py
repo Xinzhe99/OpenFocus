@@ -160,14 +160,60 @@ def export_stl(
         overwrite, should_cancel, progress, authorization, _stl_paths)
 
 
+def _native_stl_facets():
+    """Return the compiled STL facet builder if the native extension is present."""
+    try:
+        import importlib
+        import sys
+    except (ImportError, OSError, RuntimeError, AttributeError):
+        return None
+    for module in tuple(sys.modules.values()):
+        fn = getattr(module, "of_mesh_build_stl_facets", None)
+        if callable(fn):
+            return fn
+    for name in (
+        "openfocus_native", "_openfocus_native", "openfocus_cpp", "_openfocus_cpp",
+        "openfocus_kernels", "_openfocus_kernels", "_openfocus",
+        "utils._openfocus_native", "utils._native", "utils._kernels",
+        "_stereo_3d_kernels", "stereo_3d_kernels",
+    ):
+        try:
+            module = importlib.import_module(name)
+        except (ImportError, OSError, RuntimeError, AttributeError):
+            continue
+        fn = getattr(module, "of_mesh_build_stl_facets", None)
+        if callable(fn):
+            return fn
+    return None
+
+
 def _write_stl(stream, xs, ys, height, cells, face_count, unit, relief, span, checkpoint):
     stream.write(struct.pack('<80sI', f'OpenFocus; 1 unit = {unit}'.encode('ascii'), face_count))
     record = np.dtype([('normal', '<f4', (3,)), ('vertices', '<f4', (3, 3)), ('attribute', '<u2')])
     row_offsets, col_offsets = np.array([0, 1, 0, 0, 1, 1]), np.array([0, 0, 1, 1, 0, 1])
     rows_per_chunk = max(1, 8192 // cells.shape[1])
+    native = _native_stl_facets()
+    if native is not None:
+        xs_native = np.ascontiguousarray(xs, dtype=np.float64)
+        ys_native = np.ascontiguousarray(ys, dtype=np.float64)
+        height_native = np.ascontiguousarray(height, dtype=np.float32)
+        cells_native = np.ascontiguousarray(cells, dtype=np.uint8)
+        z_scale = 1.0 if relief is None else float(relief * span)
     for start in range(0, cells.shape[0], rows_per_chunk):
         checkpoint('model')
-        rows, cols = np.nonzero(cells[start:start + rows_per_chunk])
+        chunk_cells = cells[start:start + rows_per_chunk]
+        if native is not None:
+            row_counts = np.count_nonzero(chunk_cells, axis=1)
+            total_cells = int(row_counts.sum())
+            if not total_cells:
+                continue
+            offsets = np.cumsum(row_counts, dtype=np.int32) - row_counts.astype(np.int32)
+            out = np.empty(total_cells * 100, dtype=np.uint8)
+            native(xs_native, ys_native, height_native, cells_native, start,
+                   start + chunk_cells.shape[0], offsets, z_scale, out)
+            stream.write(memoryview(out))
+            continue
+        rows, cols = np.nonzero(chunk_cells)
         if not rows.size:
             continue
         ri, ci = (rows[:, None] + start + row_offsets).reshape(-1, 3), (cols[:, None] + col_offsets).reshape(-1, 3)

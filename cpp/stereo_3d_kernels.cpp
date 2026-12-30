@@ -217,6 +217,62 @@ void normals_from_height(float* smooth_buf, const float* z, float* nx, float* ny
     });
 }
 
+inline void store_f32_le(uint8_t* dst, float value) noexcept {
+    uint32_t bits;
+    std::memcpy(&bits, &value, sizeof(bits));
+    dst[0] = static_cast<uint8_t>(bits & 0xFFu);
+    dst[1] = static_cast<uint8_t>((bits >> 8) & 0xFFu);
+    dst[2] = static_cast<uint8_t>((bits >> 16) & 0xFFu);
+    dst[3] = static_cast<uint8_t>((bits >> 24) & 0xFFu);
+}
+
+inline void write_stl_facet(uint8_t* dst, float p0x, float p0y, float p0z,
+                            float p1x, float p1y, float p1z,
+                            float p2x, float p2y, float p2z) noexcept {
+    const double e1x = static_cast<double>(p1x) - static_cast<double>(p0x);
+    const double e1y = static_cast<double>(p1y) - static_cast<double>(p0y);
+    const double e1z = static_cast<double>(p1z) - static_cast<double>(p0z);
+    const double e2x = static_cast<double>(p2x) - static_cast<double>(p0x);
+    const double e2y = static_cast<double>(p2y) - static_cast<double>(p0y);
+    const double e2z = static_cast<double>(p2z) - static_cast<double>(p0z);
+    double nx = e1y * e2z - e1z * e2y;
+    double ny = e1z * e2x - e1x * e2z;
+    double nz = e1x * e2y - e1y * e2x;
+    const double len = std::sqrt(nx * nx + ny * ny + nz * nz);
+    if (len > 0.0) {
+        nx /= len;
+        ny /= len;
+        nz /= len;
+    }
+    uint8_t* p = dst;
+    store_f32_le(p, static_cast<float>(nx));
+    p += 4;
+    store_f32_le(p, static_cast<float>(ny));
+    p += 4;
+    store_f32_le(p, static_cast<float>(nz));
+    p += 4;
+    store_f32_le(p, p0x);
+    p += 4;
+    store_f32_le(p, p0y);
+    p += 4;
+    store_f32_le(p, p0z);
+    p += 4;
+    store_f32_le(p, p1x);
+    p += 4;
+    store_f32_le(p, p1y);
+    p += 4;
+    store_f32_le(p, p1z);
+    p += 4;
+    store_f32_le(p, p2x);
+    p += 4;
+    store_f32_le(p, p2y);
+    p += 4;
+    store_f32_le(p, p2z);
+    p += 4;
+    p[0] = 0;
+    p[1] = 0;
+}
+
 }  // namespace
 
 int32_t of_stereo_warp_eye(const uint8_t* bgr, const float* depth01, uint8_t* out,
@@ -592,6 +648,52 @@ int32_t of_html3d_despike_mad_f32(const float* filled, const float* med5,
         });
     }
     return 0;
+}
+
+void of_mesh_build_stl_facets_cpp(const double* xs, int32_t gw, const double* ys,
+                                  int32_t gh, const float* height,
+                                  const uint8_t* cells, int32_t row_start,
+                                  int32_t row_end, const int32_t* row_offsets,
+                                  double z_scale, uint8_t* out_bytes,
+                                  int32_t num_threads) {
+    if (xs == nullptr || ys == nullptr || height == nullptr || cells == nullptr ||
+        row_offsets == nullptr || out_bytes == nullptr || gw < 2 || gh < 2 ||
+        row_start < 0 || row_end <= row_start || row_end > gh - 1) {
+        return;
+    }
+    const int32_t cw = gw - 1;
+    const float z_mult = static_cast<float>(z_scale);
+    const bool unit_z = z_scale == 1.0;
+    parallel_bands(row_end - row_start, 32, num_threads, [&](int64_t rr0, int64_t rr1) {
+        for (int64_t rr = rr0; rr < rr1; ++rr) {
+            const int32_t r = row_start + static_cast<int32_t>(rr);
+            const uint8_t* crow = cells + static_cast<size_t>(r) * static_cast<size_t>(cw);
+            int32_t cell_index = row_offsets[rr];
+            const float y0 = static_cast<float>(ys[r]);
+            const float y1 = static_cast<float>(ys[r + 1]);
+            const int64_t hrow0 = static_cast<int64_t>(r) * gw;
+            const int64_t hrow1 = hrow0 + gw;
+            for (int32_t c = 0; c < cw; ++c) {
+                if (crow[c] == 0) {
+                    continue;
+                }
+                const float x0 = static_cast<float>(xs[c]);
+                const float x1 = static_cast<float>(xs[c + 1]);
+                const float z00 = unit_z ? height[hrow0 + c]
+                    : static_cast<float>(height[hrow0 + c] * z_mult);
+                const float z01 = unit_z ? height[hrow0 + c + 1]
+                    : static_cast<float>(height[hrow0 + c + 1] * z_mult);
+                const float z10 = unit_z ? height[hrow1 + c]
+                    : static_cast<float>(height[hrow1 + c] * z_mult);
+                const float z11 = unit_z ? height[hrow1 + c + 1]
+                    : static_cast<float>(height[hrow1 + c + 1] * z_mult);
+                uint8_t* dst = out_bytes + static_cast<size_t>(cell_index) * 100u;
+                ++cell_index;
+                write_stl_facet(dst, x0, y0, z00, x0, y1, z10, x1, y0, z01);
+                write_stl_facet(dst + 50, x1, y0, z01, x0, y1, z10, x1, y1, z11);
+            }
+        }
+    });
 }
 
 }  // namespace openfocus

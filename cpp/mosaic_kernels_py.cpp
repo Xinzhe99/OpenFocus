@@ -417,6 +417,50 @@ int32_t of_mosaic_seam_cost_py(
     );
 }
 
+void of_mosaic_undistort_radial_f64_py(
+    ConstCpuArray x,
+    ConstCpuArray y,
+    AnyCpuArray out_x,
+    AnyCpuArray out_y,
+    AnyCpuArray out_valid,
+    double cx,
+    double cy,
+    double shift_x,
+    double shift_y,
+    double radius_scale,
+    double a,
+    double b,
+    double c,
+    double source_limit,
+    double upper,
+    int num_threads
+) {
+    if (x.ndim() != 1 || x.dtype() != nb::dtype<double>() || !is_c_contiguous(x) ||
+        y.ndim() != 1 || y.dtype() != nb::dtype<double>() || !is_c_contiguous(y)) {
+        throw std::invalid_argument("x and y must be C-contiguous 1-D float64 arrays");
+    }
+    const int64_t count = static_cast<int64_t>(x.shape(0));
+    if (static_cast<int64_t>(y.shape(0)) != count) {
+        throw std::invalid_argument("x and y length mismatch");
+    }
+    require_1d<double>(out_x, count, "out_x");
+    require_1d<double>(out_y, count, "out_y");
+    require_1d<uint8_t>(out_valid, count, "out_valid");
+    const auto* x_ptr = static_cast<const double*>(x.data());
+    const auto* y_ptr = static_cast<const double*>(y.data());
+    auto* out_x_ptr = static_cast<double*>(out_x.data());
+    auto* out_y_ptr = static_cast<double*>(out_y.data());
+    auto* out_valid_ptr = static_cast<uint8_t*>(out_valid.data());
+    nb::gil_scoped_release release;
+    of_mosaic_undistort_radial_f64_cpp(
+        x_ptr, y_ptr, count,
+        cx, cy, shift_x, shift_y, radius_scale,
+        a, b, c, source_limit, upper,
+        out_x_ptr, out_y_ptr, out_valid_ptr,
+        num_threads > 0 ? num_threads : 0
+    );
+}
+
 }  // namespace
 
 void register_mosaic_kernels(nb::module_& m) {
@@ -486,6 +530,26 @@ void register_mosaic_kernels(nb::module_& m) {
         nb::arg("grad_a_y") = nb::none(),
         nb::arg("grad_b_x") = nb::none(),
         nb::arg("grad_b_y") = nb::none(),
+        nb::arg("num_threads") = 0
+    );
+    m.def(
+        "of_mosaic_undistort_radial_f64",
+        &of_mosaic_undistort_radial_f64_py,
+        nb::arg("x"),
+        nb::arg("y"),
+        nb::arg("out_x"),
+        nb::arg("out_y"),
+        nb::arg("out_valid"),
+        nb::arg("cx"),
+        nb::arg("cy"),
+        nb::arg("shift_x"),
+        nb::arg("shift_y"),
+        nb::arg("radius_scale"),
+        nb::arg("a"),
+        nb::arg("b"),
+        nb::arg("c"),
+        nb::arg("source_limit"),
+        nb::arg("upper"),
         nb::arg("num_threads") = 0
     );
 }

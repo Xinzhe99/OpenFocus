@@ -43,6 +43,15 @@ _MIN_ALPHA = 0.004
 _BAND = 64
 
 
+def _native_kernel(name):
+    try:
+        from core._native import load_native
+        native = load_native()
+    except (ImportError, OSError, RuntimeError, AttributeError):
+        return None
+    return getattr(native, name, None) if native is not None else None
+
+
 def _blur(image, sigma):
     return cv2.GaussianBlur(image, (0, 0), max(0.3, float(sigma)), borderType=cv2.BORDER_REFLECT_101)
 
@@ -53,6 +62,13 @@ def _ramp(value, low, high):
 
 def _close_dips(depth, count, area, cancel=lambda: None):
     """Raise enclosed areas smaller than ``area`` cells to the lowest level that opens them."""
+    kernel = _native_kernel('of_b_bg_close_dips_f32')
+    if kernel is not None and depth.ndim == 2 and depth.size > 0:
+        cancel()
+        depth_c = np.ascontiguousarray(depth, dtype=np.float32)
+        out = np.empty(depth_c.shape, dtype=np.float32)
+        kernel(depth_c, int(count), int(area), out)
+        return out
     cells = depth.ravel()
     order, first = np.argsort(cells, kind="stable"), int(np.floor(depth.min()))
     ends = np.searchsorted(cells, np.arange(first, count, dtype=np.float32), side="right", sorter=order)
@@ -149,6 +165,34 @@ class BackgroundPick:
         if plane.shape != self.plane_shape:
             raise ValueError('OpenFocus background planes must have matching shapes')
         source_type = plane.dtype
+        rows, columns = self._covered
+        grid_h, grid_w = self.grid_shape
+        reduce = self._reduce
+        rh = rows // reduce if reduce > 0 else 0
+        rw = columns // reduce if reduce > 0 else 0
+        if (reduce > 0 and rows % reduce == 0 and columns % reduce == 0
+                and rh % grid_h == 0 and rw % grid_w == 0
+                and rh // grid_h == rw // grid_w and rh // grid_h > 0):
+            cell = rh // grid_h
+            kernel = _native_kernel('of_b_bg_measure_plane')
+            if kernel is not None:
+                is_u16 = source_type == np.uint16
+                source = (np.ascontiguousarray(plane) if is_u16 else
+                          np.ascontiguousarray(plane, dtype=np.float32))
+                look = (None if self.look is None else
+                        np.ascontiguousarray(self.look, dtype=np.float32))
+                fine = np.empty(self.grid_shape, np.float32)
+                medium = np.empty(self.grid_shape, np.float32)
+                gray = np.empty(self.grid_shape, np.uint16)
+                threads = 1 if self._pool is not None else 0
+                kernel(source, is_u16, look, grid_h, grid_w,
+                       reduce, cell, float(self._scale),
+                       float(self._sigma(_FINE_WINDOW)),
+                       float(self._sigma(_MEDIUM_WINDOW)), fine, medium, gray, threads)
+                self._gray[index] = gray
+                self._fine[index] = fine
+                self._medium[index] = medium
+                return
         if self.look is None:
             plane = plane.astype(np.float32)
             if source_type != np.uint16:        # NaN in a float photo becomes a huge code
@@ -221,6 +265,13 @@ class BackgroundPick:
         """Lower median over photos, a few grid rows at a time."""
         rows, columns = self.grid_shape
         result = np.empty((rows, columns), np.float32)
+        kernel = _native_kernel('of_b_bg_median_sq_f16')
+        if kernel is not None and stop > start:
+            cancel()
+            sl = stack[start:stop]
+            if isinstance(sl, np.ndarray) and sl.dtype == np.float16 and sl.flags.c_contiguous:
+                kernel(sl.view(np.uint16), result, 0)
+                return result
         middle = (stop - start - 1) // 2
         band = max(1, (1 << 22) // max(1, (stop - start) * columns))
         for top in range(0, rows, band):
@@ -396,6 +447,15 @@ class BackgroundPick:
             return codes
         if not codes.flags.writeable:
             codes = np.array(codes)
+
+        kernel = _native_kernel('of_b_bg_apply_codes_u16')
+        if kernel is not None and codes.dtype == np.uint16 and codes.flags.c_contiguous:
+            kernel(codes, np.ascontiguousarray(weight, dtype=np.float32),
+                   np.ascontiguousarray(pick, dtype=np.float32),
+                   self.grid_shape[0], self.grid_shape[1], covered[0], covered[1],
+                   float(np.float32(step)), float(np.float32((self.count - 1) * step)),
+                   float(_MIN_ALPHA), 0)
+            return codes
 
         def places(length, extent, cells):
             position = np.clip((np.arange(length) + .5) * (cells / extent) - .5, 0, cells - 1)

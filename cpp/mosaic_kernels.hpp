@@ -144,4 +144,30 @@ int32_t of_mosaic_seam_cost(
     int32_t num_threads = 0
 );
 
+/**
+ * Radial lens undistortion matching core/mosaic_projection.py::undistort_points.
+ *
+ * `x`, `y`, `out_x`, and `out_y` are C-contiguous 1-D float64 arrays of length
+ * `count`; `out_valid` is C-contiguous 1-D uint8 receiving 0 or 1 per element.
+ */
+void of_mosaic_undistort_radial_f64_cpp(
+    const double* x,
+    const double* y,
+    int64_t count,
+    double cx,
+    double cy,
+    double shift_x,
+    double shift_y,
+    double radius_scale,
+    double a,
+    double b,
+    double c,
+    double source_limit,
+    double upper,
+    double* out_x,
+    double* out_y,
+    uint8_t* out_valid,
+    int32_t num_threads
+);
+
 }  // namespace openfocus

@@ -1,5 +1,7 @@
 #include "module_bindings.hpp"
 
+#include <nanobind/nanobind.h>
+#include <nanobind/stl/optional.h>
 #include <nanobind/stl/vector.h>
 
 #include <cstdint>
@@ -1415,6 +1417,104 @@ void register_fusion_bindings(nb::module_& m) {
     m.def("of_b_active_row_spans", &of_b_active_row_spans_py,
           nb::arg("depth"), nb::arg("step"), nb::arg("row_min"),
           nb::arg("row_max"), nb::arg("count"), nb::arg("num_threads") = 1);
+    m.def("of_b_bg_measure_plane",
+          [](ConstAnyCpuArray plane, bool is_u16, std::optional<ConstF32_1D> look,
+             int32_t grid_h, int32_t grid_w,
+             int32_t reduce, int32_t cell, float scale,
+             float sigma_fine, float sigma_med,
+             F32_2D out_fine, F32_2D out_med, U16_2D out_gray,
+             int32_t num_threads) -> int32_t {
+              if (plane.ndim() != 2 || plane.stride(1) != 1) {
+                  throw std::invalid_argument("plane must be a row-contiguous 2-D array");
+              }
+              if (is_u16 && plane.dtype() != nb::dtype<uint16_t>()) {
+                  throw std::invalid_argument("expected uint16 plane");
+              }
+              if (!is_u16 && plane.dtype() != nb::dtype<float>()) {
+                  throw std::invalid_argument("expected float32 plane");
+              }
+              if (look.has_value() && look->shape(0) < 65536) {
+                  throw std::invalid_argument("look LUT must have at least 65536 entries");
+              }
+              if (out_fine.shape(0) != grid_h || out_fine.shape(1) != grid_w
+                  || out_med.shape(0) != grid_h || out_med.shape(1) != grid_w
+                  || out_gray.shape(0) != grid_h || out_gray.shape(1) != grid_w
+                  || out_gray.stride(1) != 1 || out_gray.stride(0) != grid_w) {
+                  throw std::invalid_argument("output grids must match (grid_h, grid_w)");
+              }
+              const void* plane_ptr = plane.data();
+              const float* look_ptr = look.has_value() ? look->data() : nullptr;
+              const int32_t plane_h = static_cast<int32_t>(plane.shape(0));
+              const int32_t plane_w = static_cast<int32_t>(plane.shape(1));
+              const int32_t plane_stride = static_cast<int32_t>(plane.stride(0));
+              float* fine_ptr = out_fine.data();
+              float* med_ptr = out_med.data();
+              uint16_t* gray_ptr = out_gray.data();
+              nb::gil_scoped_release release;
+              return of_b_bg_measure_plane_cpp(
+                  plane_ptr, is_u16, look_ptr, plane_h, plane_w, plane_stride,
+                  grid_h, grid_w, reduce, cell, scale, sigma_fine, sigma_med,
+                  fine_ptr, med_ptr, gray_ptr, num_threads);
+          },
+          nb::arg("plane"), nb::arg("is_u16"), nb::arg("look").none(),
+          nb::arg("grid_h"), nb::arg("grid_w"),
+          nb::arg("reduce"), nb::arg("cell"), nb::arg("scale"),
+          nb::arg("sigma_fine"), nb::arg("sigma_med"),
+          nb::arg("out_fine"), nb::arg("out_med"), nb::arg("out_gray"),
+          nb::arg("num_threads") = 0);
+    m.def("of_b_bg_apply_codes_u16",
+          [](U16_2D codes, ConstFloat2D weight, ConstFloat2D pick,
+             int32_t grid_h, int32_t grid_w, int32_t cov_h, int32_t cov_w,
+             float step, float limit, float min_alpha, int32_t num_threads) -> int32_t {
+              if (codes.stride(1) != 1 || codes.stride(0) != static_cast<int64_t>(codes.shape(1))) {
+                  throw std::invalid_argument("codes must be a C-contiguous 2-D uint16 array");
+              }
+              if (weight.shape(0) != grid_h || weight.shape(1) != grid_w
+                  || pick.shape(0) != grid_h || pick.shape(1) != grid_w) {
+                  throw std::invalid_argument("weight and pick must match (grid_h, grid_w)");
+              }
+              uint16_t* codes_ptr = codes.data();
+              const int32_t height = static_cast<int32_t>(codes.shape(0));
+              const int32_t width = static_cast<int32_t>(codes.shape(1));
+              const float* weight_ptr = weight.data();
+              const float* pick_ptr = pick.data();
+              nb::gil_scoped_release release;
+              return of_b_bg_apply_codes_u16_cpp(
+                  codes_ptr, height, width, weight_ptr, pick_ptr,
+                  grid_h, grid_w, cov_h, cov_w, step, limit, min_alpha, num_threads);
+          },
+          nb::arg("codes"), nb::arg("weight"), nb::arg("pick"),
+          nb::arg("grid_h"), nb::arg("grid_w"), nb::arg("cov_h"), nb::arg("cov_w"),
+          nb::arg("step"), nb::arg("limit"), nb::arg("min_alpha"),
+          nb::arg("num_threads") = 0);
+    m.def("of_b_bg_close_dips_f32",
+          [](ConstFloat2D depth, int32_t count, int32_t area, F32_2D out) {
+              const int32_t h = static_cast<int32_t>(depth.shape(0));
+              const int32_t w = static_cast<int32_t>(depth.shape(1));
+              if (out.shape(0) != h || out.shape(1) != w) {
+                  throw std::invalid_argument("out must match depth shape");
+              }
+              const float* d_ptr = depth.data();
+              float* o_ptr = out.data();
+              nb::gil_scoped_release release;
+              of_b_bg_close_dips_f32_cpp(d_ptr, h, w, count, area, o_ptr);
+          },
+          nb::arg("depth"), nb::arg("count"), nb::arg("area"), nb::arg("out"));
+    m.def("of_b_bg_median_sq_f16",
+          [](nb::ndarray<const uint16_t, nb::ndim<3>, nb::c_contig, nb::device::cpu> stack_bits,
+             F32_2D out, int32_t num_threads) {
+              const int32_t count = static_cast<int32_t>(stack_bits.shape(0));
+              const int32_t rows = static_cast<int32_t>(stack_bits.shape(1));
+              const int32_t cols = static_cast<int32_t>(stack_bits.shape(2));
+              if (out.shape(0) != rows || out.shape(1) != cols) {
+                  throw std::invalid_argument("out must match (rows, cols)");
+              }
+              const uint16_t* s_ptr = stack_bits.data();
+              float* o_ptr = out.data();
+              nb::gil_scoped_release release;
+              of_b_bg_median_sq_f16_cpp(s_ptr, count, rows, cols, o_ptr, num_threads);
+          },
+          nb::arg("stack_bits"), nb::arg("out"), nb::arg("num_threads") = 0);
     m.def("of_b_merge_frame_parallel", &of_b_merge_frame_parallel_py,
           nb::arg("accumulator"), nb::arg("image"), nb::arg("depth"),
           nb::arg("index"), nb::arg("step"), nb::arg("scale"), nb::arg("first"),

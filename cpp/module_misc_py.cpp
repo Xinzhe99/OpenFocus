@@ -949,6 +949,40 @@ void of_convolve_2d_py(ConstAnyCpuArray src, ConstAnyCpuArray kernel, AnyCpuArra
     }
 }
 
+std::tuple<int32_t, int32_t, double, double, double, double, double, double>
+of_sparse_lsqr_f64_py(
+        openfocus::ConstI64_1D rows,
+        openfocus::ConstI64_1D cols,
+        nb::ndarray<const double, nb::ndim<1>, nb::c_contig, nb::device::cpu> data,
+        int64_t m,
+        int64_t n,
+        nb::ndarray<const double, nb::ndim<1>, nb::c_contig, nb::device::cpu> b,
+        double damp,
+        double atol,
+        double btol,
+        double conlim,
+        int32_t iter_lim,
+        nb::ndarray<double, nb::ndim<1>, nb::c_contig, nb::device::cpu> x_out) {
+    const int64_t nnz = static_cast<int64_t>(rows.shape(0));
+    if (static_cast<int64_t>(cols.shape(0)) != nnz
+            || static_cast<int64_t>(data.shape(0)) != nnz) {
+        throw std::invalid_argument("sparse LSQR triplets must share one length");
+    }
+    if (static_cast<int64_t>(b.shape(0)) != m
+            || static_cast<int64_t>(x_out.shape(0)) != n) {
+        throw std::invalid_argument("sparse LSQR vector shapes must match m and n");
+    }
+    openfocus::misc::LsqrResult result{};
+    {
+        nb::gil_scoped_release release;
+        result = openfocus::misc::of_sparse_lsqr_f64_cpp(
+            rows.data(), cols.data(), data.data(), nnz, m, n, b.data(),
+            damp, atol, btol, conlim, iter_lim, x_out.data());
+    }
+    return {result.istop, result.itn, result.r1norm, result.rnorm,
+            result.anorm, result.acond, result.arnorm, result.xnorm};
+}
+
 }  // namespace
 
 namespace openfocus {
@@ -1120,6 +1154,11 @@ void register_misc_bindings(nb::module_& m) {
     m.def("of_v2_scatter_strip", &of_v2_scatter_strip_py);
     m.def("of_sum_u16_2d_norm_f64", &of_sum_u16_2d_norm_f64_py);
     m.def("of_sum_u16_3ch_norm_f64", &of_sum_u16_3ch_norm_f64_py);
+    m.def("of_sparse_lsqr_f64", &of_sparse_lsqr_f64_py,
+          nb::arg("rows"), nb::arg("cols"), nb::arg("data"),
+          nb::arg("m"), nb::arg("n"), nb::arg("b"),
+          nb::arg("damp"), nb::arg("atol"), nb::arg("btol"), nb::arg("conlim"),
+          nb::arg("iter_lim"), nb::arg("x_out"));
     m.def("of_apply_lut_bgr_rev_rows", &of_apply_lut_bgr_rev_rows_py);
     m.def("of_apply_lut_exchange_red_blue_rows", &of_apply_lut_exchange_red_blue_rows_py);
     m.def("of_apply_lut_bgra_rows", &of_apply_lut_bgra_rows_py);
