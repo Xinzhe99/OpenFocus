@@ -19,6 +19,11 @@ class Face:
     def getname(self):
         return self.family, self.style
 
+    def set_variation_by_name(self, name):
+        if self.style != 'Thin':
+            raise OSError('not a variation font')
+        self.instance = name
+
     def getbbox(self, text):
         if not self.can_layout and len(text) > 1:
             raise OSError('division by zero')
@@ -139,6 +144,42 @@ def test_text_layout_error_at_requested_size_uses_covering_fallback(tmp_path, mo
 
     assert (family, substituted) == ('Working', 'Broken')
     assert face.getbbox('© 漢') == (0, 0, 21, 7)
+
+
+def test_cjk_font_in_an_unlisted_folder_is_found_by_family(tmp_path, monkeypatch):
+    latin = touch(tmp_path, 'latin.ttf')
+    cjk = touch(tmp_path, 'some-distribution/cjk.ttc')
+    setup_fonts(monkeypatch, tmp_path, {
+        (latin, 0): ('Latin', 'Regular', False),
+        (cjk, 0): ('Noto Sans CJK JP', 'Regular', True),
+        (cjk, 1): ('Noto Sans CJK SC', 'Regular', True),
+    })
+    monkeypatch.setattr(fonts, '_cjk_capable_candidates', lambda: ())
+
+    _face, family, substituted = fonts.load_font_for_text(20, 'Latin', '漢')
+
+    assert (family, substituted) == ('Noto Sans CJK SC', 'Latin')
+
+
+def test_family_behind_hundreds_of_other_fonts_is_found(tmp_path, monkeypatch):
+    metadata = {(touch(tmp_path, f'a{i:03d}.ttf'), 0): (f'Other {i}', 'Regular') for i in range(650)}
+    metadata[(touch(tmp_path, 'last.ttf'), 0)] = ('Last', 'Regular')
+    setup_fonts(monkeypatch, tmp_path, metadata)
+
+    assert fonts.load_font(20, 'Last')[1] == 'Last'
+
+
+@pytest.mark.parametrize('bold, instance', [(False, 'Regular'), (True, 'Bold')])
+def test_variable_font_with_a_thin_default_uses_the_requested_weight(tmp_path, monkeypatch, bold, instance):
+    path = touch(tmp_path, 'variable.ttc')
+    setup_fonts(monkeypatch, tmp_path, {(path, 0): ('Variable', 'Thin', True)})
+
+    by_family, _ = fonts.load_font(20, 'Variable', bold)
+    by_path, _ = fonts.load_font(20, path, bold)
+    monkeypatch.setattr(fonts, '_FALLBACK_CANDIDATES', (path,))
+    fallback, _ = fonts.load_font(20, '', bold)
+
+    assert [face.instance for face in (by_family, by_path, fallback)] == [instance] * 3
 
 
 def test_pillow_unavailable(tmp_path, monkeypatch):

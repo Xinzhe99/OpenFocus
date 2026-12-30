@@ -367,7 +367,13 @@ def _feather_layer_mask(winner_map: np.ndarray, layer_idx: int, fh: int, fw: int
                         ox: int, oy: int, valid: Optional[np.ndarray], sigma: float) -> np.ndarray:
     res_h, res_w = winner_map.shape[:2]
     x1, y1, mask = min(res_w, ox + fw), min(res_h, oy + fh), np.zeros((fh, fw), dtype=np.uint8)
-    if ox < res_w and oy < res_h and x1 > ox and y1 > oy:
+    native = _native_module()
+    build_mask = (getattr(native, "of_io_psd_build_layer_mask", None)
+                  if native is not None else None)
+    if (build_mask is not None and ox >= 0 and oy >= 0
+            and winner_map.dtype in (np.uint8, np.uint16, np.int16, np.int32)):
+        build_mask(winner_map, int(layer_idx), int(ox), int(oy), mask)
+    elif ox < res_w and oy < res_h and x1 > ox and y1 > oy:
         roi_w, roi_h, win_roi = x1 - ox, y1 - oy, winner_map[oy:y1, ox:x1]
         if win_roi.dtype == np.int16:
             if ox == 0 and oy == 0 and roi_h == fh and roi_w == fw:

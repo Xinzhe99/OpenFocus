@@ -387,6 +387,135 @@ void of_align_down_half_rows_cpp(
     }
 }
 
+int32_t of_ecc_blur5_norm_f32_cpp(
+    const void* src, int64_t src_row_stride_elems, float* dst,
+    int32_t height, int32_t width, bool is_u16, int32_t num_threads
+) {
+    if (!src || !dst || height <= 0 || width <= 0
+            || src_row_stride_elems < static_cast<int64_t>(width)) {
+        return -1;
+    }
+    const int64_t h = height;
+    const int64_t w = width;
+    auto reflect = [](int64_t i, int64_t n) noexcept -> int64_t {
+        if (n <= 1) {
+            return 0;
+        }
+        while (i < 0 || i >= n) {
+            i = (i < 0) ? -i : (2 * n - 2 - i);
+        }
+        return i;
+    };
+    const float inv = is_u16 ? (1.0f / 65535.0f) : (1.0f / 255.0f);
+
+    auto blur_h_row = [&](int64_t y, uint32_t* hrow) {
+        const int64_t ry = reflect(y, h);
+        if (is_u16) {
+            const auto* row = static_cast<const uint16_t*>(src) + ry * src_row_stride_elems;
+            if (w >= 5) {
+                for (int64_t x = 0; x < 2; ++x) {
+                    hrow[x] = static_cast<uint32_t>(row[reflect(x - 2, w)])
+                            + 4u * static_cast<uint32_t>(row[reflect(x - 1, w)])
+                            + 6u * static_cast<uint32_t>(row[x])
+                            + 4u * static_cast<uint32_t>(row[x + 1])
+                            + static_cast<uint32_t>(row[x + 2]);
+                }
+                for (int64_t x = 2; x < w - 2; ++x) {
+                    hrow[x] = static_cast<uint32_t>(row[x - 2])
+                            + 4u * static_cast<uint32_t>(row[x - 1])
+                            + 6u * static_cast<uint32_t>(row[x])
+                            + 4u * static_cast<uint32_t>(row[x + 1])
+                            + static_cast<uint32_t>(row[x + 2]);
+                }
+                for (int64_t x = w - 2; x < w; ++x) {
+                    hrow[x] = static_cast<uint32_t>(row[x - 2])
+                            + 4u * static_cast<uint32_t>(row[x - 1])
+                            + 6u * static_cast<uint32_t>(row[x])
+                            + 4u * static_cast<uint32_t>(row[reflect(x + 1, w)])
+                            + static_cast<uint32_t>(row[reflect(x + 2, w)]);
+                }
+            } else {
+                for (int64_t x = 0; x < w; ++x) {
+                    hrow[x] = static_cast<uint32_t>(row[reflect(x - 2, w)])
+                            + 4u * static_cast<uint32_t>(row[reflect(x - 1, w)])
+                            + 6u * static_cast<uint32_t>(row[x])
+                            + 4u * static_cast<uint32_t>(row[reflect(x + 1, w)])
+                            + static_cast<uint32_t>(row[reflect(x + 2, w)]);
+                }
+            }
+        } else {
+            const auto* row = static_cast<const uint8_t*>(src) + ry * src_row_stride_elems;
+            if (w >= 5) {
+                for (int64_t x = 0; x < 2; ++x) {
+                    hrow[x] = static_cast<uint32_t>(row[reflect(x - 2, w)])
+                            + 4u * static_cast<uint32_t>(row[reflect(x - 1, w)])
+                            + 6u * static_cast<uint32_t>(row[x])
+                            + 4u * static_cast<uint32_t>(row[x + 1])
+                            + static_cast<uint32_t>(row[x + 2]);
+                }
+                for (int64_t x = 2; x < w - 2; ++x) {
+                    hrow[x] = static_cast<uint32_t>(row[x - 2])
+                            + 4u * static_cast<uint32_t>(row[x - 1])
+                            + 6u * static_cast<uint32_t>(row[x])
+                            + 4u * static_cast<uint32_t>(row[x + 1])
+                            + static_cast<uint32_t>(row[x + 2]);
+                }
+                for (int64_t x = w - 2; x < w; ++x) {
+                    hrow[x] = static_cast<uint32_t>(row[x - 2])
+                            + 4u * static_cast<uint32_t>(row[x - 1])
+                            + 6u * static_cast<uint32_t>(row[x])
+                            + 4u * static_cast<uint32_t>(row[reflect(x + 1, w)])
+                            + static_cast<uint32_t>(row[reflect(x + 2, w)]);
+                }
+            } else {
+                for (int64_t x = 0; x < w; ++x) {
+                    hrow[x] = static_cast<uint32_t>(row[reflect(x - 2, w)])
+                            + 4u * static_cast<uint32_t>(row[reflect(x - 1, w)])
+                            + 6u * static_cast<uint32_t>(row[x])
+                            + 4u * static_cast<uint32_t>(row[reflect(x + 1, w)])
+                            + static_cast<uint32_t>(row[reflect(x + 2, w)]);
+                }
+            }
+        }
+    };
+
+    const int max_workers = clamp_threads(num_threads, h);
+    const int64_t band = std::max<int64_t>(32, (h + max_workers * 2 - 1) / (max_workers * 2));
+    auto run_band = [&](int64_t y0, int64_t y1) {
+        std::vector<uint32_t> ring(static_cast<size_t>(5) * static_cast<size_t>(w));
+        uint32_t* rows[5];
+        for (int k = 0; k < 5; ++k) {
+            rows[k] = ring.data() + static_cast<size_t>(k) * static_cast<size_t>(w);
+        }
+        // Prime first 4 rows: y0-2, y0-1, y0, y0+1
+        for (int k = 0; k < 4; ++k) {
+            blur_h_row(y0 - 2 + k, rows[k]);
+        }
+        for (int64_t y = y0; y < y1; ++y) {
+            const int i4 = static_cast<int>((y - y0 + 4) % 5);
+            blur_h_row(y + 2, rows[i4]);
+            const uint32_t* r0 = rows[(y - y0 + 0) % 5];
+            const uint32_t* r1 = rows[(y - y0 + 1) % 5];
+            const uint32_t* r2 = rows[(y - y0 + 2) % 5];
+            const uint32_t* r3 = rows[(y - y0 + 3) % 5];
+            const uint32_t* r4 = rows[i4];
+            float* out = dst + static_cast<size_t>(y) * static_cast<size_t>(w);
+            for (int64_t x = 0; x < w; ++x) {
+                const uint32_t sum = r0[x] + 4u * r1[x] + 6u * r2[x]
+                                   + 4u * r3[x] + r4[x];
+                out[x] = static_cast<float>((sum + 128u) >> 8u) * inv;
+            }
+        }
+    };
+
+    if (num_threads == 1 || h * w < 65536) {
+        run_band(0, h);
+    } else {
+        parallel_bands(h, band, max_workers, run_band);
+    }
+    return 0;
+}
+
 void of_align_blur5_cpp(const ArrayView& src, const ArrayView& dst) {
     const int64_t h = src.shape[0], w = src.shape[1];
     const auto* input = static_cast<const uint16_t*>(src.data);

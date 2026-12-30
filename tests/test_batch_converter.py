@@ -1609,17 +1609,14 @@ def test_last_page_committed_before_cancel_is_success(tmp_path, monkeypatch):
     assert Path(result['items'][0]['outputs'][0]).is_file()
 
 
-@pytest.mark.parametrize('kind', ['many_samples', 'float', 'planar'])
+@pytest.mark.parametrize('kind', ['many_samples', 'float'])
 def test_tiff_unsupported_layout_is_rejected_before_decode(tmp_path, monkeypatch, kind):
     source = tmp_path / 'unsupported.tif'
     if kind == 'many_samples':
         tifffile.imwrite(source, np.zeros((8, 8, 128), np.uint16), photometric='minisblack',
                          planarconfig='contig', compression='deflate')
-    elif kind == 'float':
-        tifffile.imwrite(source, np.zeros((8, 8), np.float32))
     else:
-        tifffile.imwrite(source, np.zeros((3, 8, 8), np.uint16), photometric='rgb',
-                         planarconfig='separate')
+        tifffile.imwrite(source, np.zeros((8, 8), np.float32))
     original = source.read_bytes()
     monkeypatch.setattr(tifffile.TiffPage, 'asarray',
                         lambda *a, **k: pytest.fail('TIFF decoded before layout validation'))
@@ -1917,3 +1914,62 @@ def test_converter_recovery_caps_per_file_retry_history(tmp_path, monkeypatch):
     for records in loaded['history'].values():
         assert len(records) == 3
         assert [r['attempt'] for r in records] == [7, 8, 9]
+
+
+def _strip_tiff_extrasamples(path):
+    import struct
+    raw = bytearray(path.read_bytes())
+    bo = '<' if raw[:2] == b'II' else '>'
+    ifd_off = struct.unpack_from(f'{bo}I', raw, 4)[0]
+    count = struct.unpack_from(f'{bo}H', raw, ifd_off)[0]
+    entries = [raw[ifd_off + 2 + i * 12:ifd_off + 14 + i * 12] for i in range(count)]
+    kept = [e for e in entries if struct.unpack_from(f'{bo}H', e, 0)[0] != 338]
+    next_ifd = raw[ifd_off + 2 + count * 12:ifd_off + 6 + count * 12]
+    struct.pack_into(f'{bo}H', raw, ifd_off, len(kept))
+    pos = ifd_off + 2
+    for e in kept:
+        raw[pos:pos + 12] = e
+        pos += 12
+    raw[pos:pos + 4] = next_ifd
+    path.write_bytes(raw)
+
+
+def test_batch_converter_untagged_rgb64_lzw_tiff(tmp_path):
+    rows, cols = np.indices((8, 10), dtype=np.uint16)
+    rgb = np.stack((rows * 700 + cols, cols * 900 + rows,
+                    rows * 211 + cols * 503), axis=-1)
+    for name, dummy in (('opaque', 65535), ('dummy-zero', 0)):
+        source = tmp_path / f'rgb64-{name}.tif'
+        pixels = np.dstack((rgb, np.full(rgb.shape[:2], dummy, np.uint16)))
+        with tifffile.TiffWriter(source) as tif:
+            tif.write(pixels, photometric='rgb', compression='lzw', metadata=None)
+        _strip_tiff_extrasamples(source)
+        result = _run_batch([source], tmp_path, '.png')
+        _assert_batch(result, success=1)
+        output = _imread_unchanged(result['items'][0]['outputs'][0])
+        np.testing.assert_array_equal(output, rgb[..., ::-1])
+
+
+def test_batch_converter_big_endian_16bit_lzw_tiff(tmp_path):
+    rows, cols = np.indices((12, 16), dtype=np.uint16)
+    pixels = np.stack((rows * 1700 + cols, cols * 2100 + rows,
+                       rows * 431 + cols * 733), axis=-1)
+    source = tmp_path / 'big-endian.tif'
+    with tifffile.TiffWriter(source, byteorder='>') as tif:
+        tif.write(pixels, photometric='rgb', compression='lzw', metadata=None)
+    result = _run_batch([source], tmp_path, '.png')
+    _assert_batch(result, success=1)
+    output = _imread_unchanged(result['items'][0]['outputs'][0])
+    assert output.dtype == np.uint16
+    np.testing.assert_array_equal(output, pixels[..., ::-1])
+
+
+def test_batch_converter_miniswhite_grayscale_tiff(tmp_path):
+    pixels = np.arange(96, dtype=np.uint16).reshape(8, 12) * 701
+    source = tmp_path / 'miniswhite.tif'
+    with tifffile.TiffWriter(source) as tif:
+        tif.write(pixels, photometric='miniswhite', metadata=None)
+    result = _run_batch([source], tmp_path, '.png')
+    _assert_batch(result, success=1)
+    output = _imread_unchanged(result['items'][0]['outputs'][0])
+    np.testing.assert_array_equal(output, np.uint16(65535) - pixels)

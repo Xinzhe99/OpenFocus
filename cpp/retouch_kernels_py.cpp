@@ -3,10 +3,12 @@
 #include "retouch_kernels.hpp"
 
 #include <nanobind/ndarray.h>
+#include <nanobind/stl/optional.h>
 #include <nanobind/stl/vector.h>
 
 #include <cstdint>
 #include <limits>
+#include <optional>
 #include <stdexcept>
 #include <string>
 #include <vector>
@@ -170,6 +172,94 @@ int32_t of_retouch_color_similarity_mask_py(
     );
 }
 
+bool is_bool_or_u8(const nb::dlpack::dtype& dt) {
+    return dt == nb::dtype<uint8_t>() || dt == nb::dtype<bool>();
+}
+
+int32_t of_retouch_source_index_update_py(
+    ConstCpuArray src_bgr,
+    ConstCpuArray base_bgr,
+    std::optional<ConstCpuArray> valid_mask,
+    AnyCpuArray best_score,
+    AnyCpuArray best_idx,
+    AnyCpuArray any_valid,
+    int frame_idx,
+    int num_threads
+) {
+    if (src_bgr.dtype() != nb::dtype<float>() || base_bgr.dtype() != nb::dtype<float>()) {
+        throw std::invalid_argument("src_bgr and base_bgr must be float32");
+    }
+    int32_t sh = 0, sw = 0, sc = 0;
+    int32_t bh = 0, bw = 0, bc = 0;
+    const int64_t src_stride = check_row_packed_layout(src_bgr, "src_bgr", &sh, &sw, &sc);
+    const int64_t base_stride = check_row_packed_layout(base_bgr, "base_bgr", &bh, &bw, &bc);
+    if (sc != 3 || bc != 3) {
+        throw std::invalid_argument("src_bgr and base_bgr must have 3 channels");
+    }
+    if (sh != bh || sw != bw) {
+        throw std::invalid_argument("src_bgr and base_bgr shapes must match");
+    }
+    if (src_stride != static_cast<int64_t>(sw) * 3) {
+        throw std::invalid_argument("src_bgr rows must be tightly packed");
+    }
+    if (best_score.dtype() != nb::dtype<float>() || best_score.ndim() != 2) {
+        throw std::invalid_argument("best_score must be a float32 2-D array");
+    }
+    int32_t sch = 0, scw = 0, scc = 0;
+    const int64_t score_stride = check_row_packed_layout(best_score, "best_score", &sch, &scw, &scc);
+    if (sch != sh || scw != sw) {
+        throw std::invalid_argument("best_score shape must match src_bgr");
+    }
+    if ((best_idx.dtype() != nb::dtype<uint8_t>() && best_idx.dtype() != nb::dtype<uint16_t>())
+        || best_idx.ndim() != 2) {
+        throw std::invalid_argument("best_idx must be a uint8 or uint16 2-D array");
+    }
+    const bool idx_u16 = best_idx.dtype() == nb::dtype<uint16_t>();
+    int32_t ih = 0, iw = 0, ic = 0;
+    const int64_t idx_stride = check_row_packed_layout(best_idx, "best_idx", &ih, &iw, &ic);
+    if (ih != sh || iw != sw) {
+        throw std::invalid_argument("best_idx shape must match src_bgr");
+    }
+    if (!is_bool_or_u8(any_valid.dtype()) || any_valid.ndim() != 2) {
+        throw std::invalid_argument("any_valid must be a bool or uint8 2-D array");
+    }
+    int32_t ah = 0, aw = 0, ac = 0;
+    const int64_t any_stride = check_row_packed_layout(any_valid, "any_valid", &ah, &aw, &ac);
+    if (ah != sh || aw != sw) {
+        throw std::invalid_argument("any_valid shape must match src_bgr");
+    }
+    const uint8_t* mask_ptr = nullptr;
+    if (valid_mask.has_value()) {
+        const ConstCpuArray& mask = *valid_mask;
+        if (!is_bool_or_u8(mask.dtype()) || mask.ndim() != 2) {
+            throw std::invalid_argument("valid_mask must be a bool or uint8 2-D array");
+        }
+        if (static_cast<int32_t>(mask.shape(0)) != sh || static_cast<int32_t>(mask.shape(1)) != sw) {
+            throw std::invalid_argument("valid_mask shape must match src_bgr");
+        }
+        if ((sw > 1 && static_cast<int64_t>(mask.stride(1)) != 1)
+            || (sh > 1 && static_cast<int64_t>(mask.stride(0)) != sw)) {
+            throw std::invalid_argument("valid_mask must be tightly packed");
+        }
+        mask_ptr = static_cast<const uint8_t*>(mask.data());
+    }
+    if (frame_idx < 0 || (idx_u16 ? frame_idx > 65535 : frame_idx > 255)) {
+        throw std::invalid_argument("frame_idx out of range for best_idx dtype");
+    }
+    const float* src_ptr = static_cast<const float*>(src_bgr.data());
+    const float* base_ptr = static_cast<const float*>(base_bgr.data());
+    auto* score_ptr = static_cast<float*>(best_score.data());
+    void* idx_ptr = best_idx.data();
+    auto* any_ptr = static_cast<uint8_t*>(any_valid.data());
+    nb::gil_scoped_release release;
+    return of_retouch_source_index_update(
+        src_ptr, base_ptr, base_stride, mask_ptr,
+        score_ptr, score_stride, idx_ptr, idx_stride, idx_u16,
+        any_ptr, any_stride, sh, sw, static_cast<int32_t>(frame_idx),
+        num_threads > 0 ? num_threads : 0
+    );
+}
+
 }  // namespace
 
 void register_retouch_kernels(nb::module_& m) {
@@ -203,6 +293,18 @@ void register_retouch_kernels(nb::module_& m) {
         nb::arg("ref_255"),
         nb::arg("dtype_max"),
         nb::arg("tolerance"),
+        nb::arg("num_threads") = 0
+    );
+    m.def(
+        "of_retouch_source_index_update",
+        &of_retouch_source_index_update_py,
+        nb::arg("src_bgr"),
+        nb::arg("base_bgr"),
+        nb::arg("valid_mask"),
+        nb::arg("best_score"),
+        nb::arg("best_idx"),
+        nb::arg("any_valid"),
+        nb::arg("frame_idx"),
         nb::arg("num_threads") = 0
     );
 }

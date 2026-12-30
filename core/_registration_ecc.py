@@ -281,9 +281,24 @@ def _align_ecc_impl(
         device = _gpu_stage1(pixels, pixels.shape[0], pixels.shape[1])
         if device is not None:
             return device, scale, None, identity
-        pixels = cv2.GaussianBlur(pixels, (5, 5), 0)
-        gray = np.divide(pixels, 65535.0 if pixels.dtype == np.uint16 else 255.0, dtype=np.float32)
-        del pixels
+        native_blur = getattr(_reg, "of_ecc_blur5_norm_f32", None)
+        if (native_blur is not None and pixels.ndim == 2
+                and pixels.dtype in (np.uint8, np.uint16)
+                and pixels.strides[1] == pixels.itemsize):
+            gray = np.empty(pixels.shape, dtype=np.float32)
+            if native_blur(pixels, gray) != 0:
+                gray = np.divide(
+                    cv2.GaussianBlur(pixels, (5, 5), 0),
+                    65535.0 if pixels.dtype == np.uint16 else 255.0,
+                    dtype=np.float32,
+                )
+            del pixels
+        else:
+            pixels = cv2.GaussianBlur(pixels, (5, 5), 0)
+            gray = np.divide(
+                pixels, 65535.0 if pixels.dtype == np.uint16 else 255.0, dtype=np.float32
+            )
+            del pixels
         if recent_pairs is None:
             key = None
         else:

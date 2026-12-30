@@ -8,6 +8,7 @@
 #include <cmath>
 #include <cstdint>
 #include <cstring>
+#include <limits>
 #include <optional>
 #include <stdexcept>
 #include <vector>
@@ -385,6 +386,70 @@ void background_peel_py(
     }
     nb::gil_scoped_release release;
     openfocus::background_peel(mask.data(), known.data(), out.data(), height, width, depth);
+}
+
+void guided_filter_color_py(
+    nb::ndarray<const float, nb::shape<-1, -1, 3>, nb::c_contig, nb::device::cpu> I_rgb,
+    nb::ndarray<const float, nb::ndim<2>, nb::c_contig, nb::device::cpu> p,
+    nb::ndarray<float, nb::ndim<2>, nb::c_contig, nb::device::cpu> out,
+    int32_t r, float eps, int32_t num_threads
+) {
+    const int64_t height = static_cast<int64_t>(I_rgb.shape(0));
+    const int64_t width = static_cast<int64_t>(I_rgb.shape(1));
+    if (height > std::numeric_limits<int32_t>::max()
+            || width > std::numeric_limits<int32_t>::max()) {
+        throw std::invalid_argument("Guided filter image is too large");
+    }
+    if (p.shape(0) != I_rgb.shape(0) || p.shape(1) != I_rgb.shape(1)
+            || out.shape(0) != I_rgb.shape(0) || out.shape(1) != I_rgb.shape(1)) {
+        throw std::invalid_argument("Invalid guided filter shape");
+    }
+    nb::gil_scoped_release release;
+    openfocus::guided_filter_color_cpp(
+        I_rgb.data(), p.data(), out.data(),
+        static_cast<int32_t>(height), static_cast<int32_t>(width), r, eps, num_threads);
+}
+
+void background_reduce_energy_f32_py(
+    nb::ndarray<const float, nb::shape<-1, -1, -1>, nb::c_contig, nb::device::cpu> energy,
+    nb::ndarray<float, nb::ndim<2>, nb::c_contig, nb::device::cpu> peak,
+    nb::ndarray<float, nb::ndim<2>, nb::c_contig, nb::device::cpu> median,
+    AnyCpuArray indices,
+    int32_t y_start, int32_t y_stop, int32_t num_threads
+) {
+    const int64_t frames = static_cast<int64_t>(energy.shape(0));
+    const int64_t height = static_cast<int64_t>(energy.shape(1));
+    const int64_t width = static_cast<int64_t>(energy.shape(2));
+    if (frames < 1 || height < 1 || width < 1) {
+        throw std::invalid_argument("Invalid background reduce energy shape");
+    }
+    if (frames > std::numeric_limits<int32_t>::max()
+            || height > std::numeric_limits<int32_t>::max()
+            || width > std::numeric_limits<int32_t>::max()) {
+        throw std::invalid_argument("Background reduce energy array is too large");
+    }
+    const bool indices_c_contig = (indices.ndim() == 2
+        && static_cast<int64_t>(indices.shape(0)) == height
+        && static_cast<int64_t>(indices.shape(1)) == width
+        && (width <= 1 || static_cast<int64_t>(indices.stride(1)) == 1)
+        && (height <= 1 || static_cast<int64_t>(indices.stride(0)) == width));
+    if (peak.shape(0) != height || peak.shape(1) != width
+            || median.shape(0) != height || median.shape(1) != width
+            || !indices_c_contig) {
+        throw std::invalid_argument("Invalid background reduce energy output shape");
+    }
+    bool indices_u16 = false;
+    if (indices.dtype() == nb::dtype<uint16_t>()) {
+        indices_u16 = true;
+    } else if (indices.dtype() != nb::dtype<uint8_t>()) {
+        throw std::invalid_argument("background reduce energy indices must be uint8 or uint16");
+    }
+    void* indices_ptr = indices.data();
+    nb::gil_scoped_release release;
+    openfocus::background_reduce_energy_f32_cpp(
+        energy.data(), static_cast<int32_t>(frames), static_cast<int32_t>(height),
+        static_cast<int32_t>(width), y_start, y_stop, peak.data(), median.data(),
+        indices_ptr, indices_u16, num_threads);
 }
 
 // --------------------------------------------------------------------------
@@ -835,9 +900,68 @@ void of_u16_bgr_rev_to_display_u8_py(ConstAnyCpuArray src, AnyCpuArray dst,
     openfocus::misc::u16_bgr_rev_to_display_u8(sv, dv, start, stop);
 }
 
+void of_convolve_2d_py(ConstAnyCpuArray src, ConstAnyCpuArray kernel, AnyCpuArray dst,
+                       int32_t border_mode, int32_t num_threads) {
+    const auto sv = make_array_view(src);
+    const auto kv = make_array_view(kernel);
+    const auto dv = make_array_view(dst);
+    if (sv.ndim != 2 || kv.ndim != 2 || dv.ndim != 2) {
+        throw std::invalid_argument("of_convolve_2d expects 2-D source, kernel, and destination");
+    }
+    if (sv.shape[0] != dv.shape[0] || sv.shape[1] != dv.shape[1]
+            || sv.itemsize != dv.itemsize || sv.is_float != dv.is_float
+            || sv.is_signed != dv.is_signed) {
+        throw std::invalid_argument("of_convolve_2d buffers must share one shape and dtype");
+    }
+    int32_t elem_kind = -1;
+    if (!sv.is_float && !sv.is_signed && sv.itemsize == 1) {
+        elem_kind = 0;
+    } else if (!sv.is_float && !sv.is_signed && sv.itemsize == 2) {
+        elem_kind = 1;
+    } else if (sv.is_float && sv.itemsize == 4) {
+        elem_kind = 2;
+    } else if (sv.is_float && sv.itemsize == 8) {
+        elem_kind = 3;
+    } else {
+        throw std::invalid_argument("of_convolve_2d supports uint8, uint16, float32, and float64");
+    }
+    if (kv.itemsize != 8 || !kv.is_float) {
+        throw std::invalid_argument("of_convolve_2d kernel must be float64");
+    }
+    const bool src_contig = sv.shape[0] == 0 || sv.shape[1] == 0
+        || ((sv.shape[1] <= 1 || sv.stride[1] == 1) && (sv.shape[0] <= 1 || sv.stride[0] == sv.shape[1]));
+    const bool dst_contig = dv.shape[0] == 0 || dv.shape[1] == 0
+        || ((dv.shape[1] <= 1 || dv.stride[1] == 1) && (dv.shape[0] <= 1 || dv.stride[0] == dv.shape[1]));
+    const bool kernel_contig = kv.shape[0] == 0 || kv.shape[1] == 0
+        || ((kv.shape[1] <= 1 || kv.stride[1] == 1) && (kv.shape[0] <= 1 || kv.stride[0] == kv.shape[1]));
+    if (!src_contig || !dst_contig || !kernel_contig) {
+        throw std::invalid_argument("of_convolve_2d requires C-contiguous buffers");
+    }
+    const int32_t rc = [&]() {
+        nb::gil_scoped_release release;
+        return openfocus::misc::of_convolve_2d_cpp(
+            sv.data, dv.data, static_cast<int32_t>(sv.shape[0]), static_cast<int32_t>(sv.shape[1]),
+            elem_kind, static_cast<const double*>(kv.data), static_cast<int32_t>(kv.shape[0]),
+            static_cast<int32_t>(kv.shape[1]), border_mode, num_threads);
+    }();
+    if (rc != 0) {
+        throw std::invalid_argument("of_convolve_2d rejected its arguments");
+    }
+}
+
 }  // namespace
 
 namespace openfocus {
+
+float of_stack_motion_score_py(
+    nb::ndarray<const uint8_t, nb::ndim<3>, nb::c_contig, nb::device::cpu> frames
+) {
+    const int32_t count = static_cast<int32_t>(frames.shape(0));
+    const int32_t height = static_cast<int32_t>(frames.shape(1));
+    const int32_t width = static_cast<int32_t>(frames.shape(2));
+    nb::gil_scoped_release release;
+    return openfocus::misc::stack_motion_score(frames.data(), count, height, width);
+}
 
 void register_misc_bindings(nb::module_& m) {
     m.def("background_area4", &background_area4_py, nb::arg("image").noconvert(),
@@ -849,6 +973,14 @@ void register_misc_bindings(nb::module_& m) {
           nb::arg("out").noconvert(), nb::arg("threads") = 0);
     m.def("background_peel", &background_peel_py, nb::arg("mask").noconvert(),
           nb::arg("known").noconvert(), nb::arg("out").noconvert(), nb::arg("depth"));
+    m.def("guided_filter_color", &guided_filter_color_py, nb::arg("I_rgb").noconvert(),
+          nb::arg("p").noconvert(), nb::arg("out").noconvert(), nb::arg("r"),
+          nb::arg("eps"), nb::arg("num_threads") = 0);
+    m.def("background_reduce_energy_f32", &background_reduce_energy_f32_py,
+          nb::arg("energy").noconvert(), nb::arg("peak").noconvert(),
+          nb::arg("median").noconvert(), nb::arg("indices").noconvert(),
+          nb::arg("y_start") = 0, nb::arg("y_stop") = -1,
+          nb::arg("num_threads") = 0);
     m.def("of_table_rows", &of_table_rows_py);
     m.def("of_fill_half_axis", &of_fill_half_axis_py);
     m.def("of_fill_linear_axis", &of_fill_linear_axis_py);
@@ -924,6 +1056,9 @@ void register_misc_bindings(nb::module_& m) {
           nb::arg("src"), nb::arg("dst"), nb::arg("ksize"), nb::arg("num_threads") = 0);
     m.def("of_maximum_filter_3x3_reflect", &of_maximum_filter_3x3_reflect_py,
           nb::arg("src"), nb::arg("dst"), nb::arg("num_threads") = 0);
+    m.def("of_convolve_2d", &of_convolve_2d_py,
+          nb::arg("src"), nb::arg("kernel"), nb::arg("dst"),
+          nb::arg("border_mode"), nb::arg("num_threads") = 0);
     m.def("of_dct_copy_selected_blocks", &of_dct_copy_selected_blocks_py);
     m.def("of_smf_pack_rgb_window", &of_smf_pack_rgb_window_py);
     m.def("of_smf_pack_rgb_indexed", &of_smf_pack_rgb_indexed_py);
@@ -940,6 +1075,7 @@ void register_misc_bindings(nb::module_& m) {
     m.def("of_apply_lut_bgra_rows", &of_apply_lut_bgra_rows_py);
     m.def("of_exposure_matched_rows", &of_exposure_matched_rows_py);
     m.def("of_u16_bgr_rev_to_display_u8", &of_u16_bgr_rev_to_display_u8_py);
+    m.def("of_stack_motion_score", &of_stack_motion_score_py, nb::arg("frames").noconvert());
 }
 
 }  // namespace openfocus

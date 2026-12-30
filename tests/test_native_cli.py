@@ -1388,3 +1388,95 @@ def test_fuse_directory_openfocus_align_and_exposure_combined(native_cli_binary:
     assert psnr_fixed >= 38.0
     assert psnr_fixed > psnr_raw + 15.0
     assert mse_fixed < mse_raw * 0.03
+
+
+def test_tiff_multipage_with_reduced_thumbnails_scan(native_cli_binary: Path, tmp_path: Path):
+    multi = tmp_path / "multipage_thumbnails.tif"
+    with tifffile.TiffWriter(multi) as writer:
+        for idx in range(24):
+            full = np.full((32, 48, 3), idx * 8, dtype=np.uint8)
+            writer.write(full, photometric="rgb", compression=None, subfiletype=0)
+            thumb = np.full((8, 12, 3), idx * 8, dtype=np.uint8)
+            writer.write(thumb, photometric="rgb", compression=None, subfiletype=1)
+    res = subprocess.run(
+        [str(native_cli_binary), "info", "--json", str(multi)],
+        capture_output=True, text=True, check=False,
+    )
+    assert res.returncode == 0, res.stderr
+    payload = json.loads(res.stdout)
+    assert payload["width"] == 48 and payload["height"] == 32
+    assert payload["multi_page"] is True
+    assert payload["streamable"] is True
+
+
+def test_fuse_miniswhite_grayscale_tiff(native_cli_binary: Path, tmp_path: Path):
+    yy, xx = np.mgrid[0:32, 0:48]
+    gray = ((yy * 3 + xx * 5) % 200).astype(np.uint8)
+    paths = []
+    for idx in range(3):
+        path = tmp_path / f"miniswhite_{idx}.tif"
+        tifffile.imwrite(path, gray, photometric="miniswhite", compression=None)
+        paths.append(path)
+    out = tmp_path / "miniswhite_out.tif"
+    res = subprocess.run(
+        [
+            str(native_cli_binary), "fuse", "--method", "b", "--threads", "2",
+            "--json", "--output", str(out), *(str(p) for p in paths),
+        ],
+        capture_output=True, text=True, check=False,
+    )
+    assert res.returncode == 0, res.stderr
+    actual = tifffile.imread(out)
+    expected_gray = (255 - gray).astype(np.uint8)
+    expected = np.stack([expected_gray, expected_gray, expected_gray], axis=-1)
+    assert actual.shape == expected.shape and actual.dtype == np.uint8
+    assert int(np.max(np.abs(actual.astype(np.int16) - expected.astype(np.int16)))) <= 1
+
+
+def _strip_tiff_extrasamples_tag(path: Path) -> None:
+    import struct
+    raw = bytearray(path.read_bytes())
+    bo = "<" if raw[:2] == b"II" else ">"
+    ifd_off = struct.unpack_from(f"{bo}I", raw, 4)[0]
+    count = struct.unpack_from(f"{bo}H", raw, ifd_off)[0]
+    entries = [raw[ifd_off + 2 + i * 12:ifd_off + 14 + i * 12] for i in range(count)]
+    kept = [e for e in entries if struct.unpack_from(f"{bo}H", e, 0)[0] != 338]
+    next_ifd = raw[ifd_off + 2 + count * 12:ifd_off + 6 + count * 12]
+    struct.pack_into(f"{bo}H", raw, ifd_off, len(kept))
+    pos = ifd_off + 2
+    for e in kept:
+        raw[pos:pos + 12] = e
+        pos += 12
+    raw[pos:pos + 4] = next_ifd
+    path.write_bytes(raw)
+
+
+def test_fuse_uncompressed_untagged_rgb64_tiff(native_cli_binary: Path, tmp_path: Path):
+    yy, xx = np.mgrid[0:24, 0:32]
+    base = np.stack([
+        (yy * 7 + xx * 3) % 65536,
+        (yy * 5 + xx * 11 + 17) % 65536,
+        (yy * 13 + xx * 2 + 29) % 65536,
+    ], axis=-1).astype(np.uint16)
+    rgba = np.concatenate(
+        [base, np.full((24, 32, 1), 65535, dtype=np.uint16)], axis=-1)
+    paths = []
+    for idx in range(2):
+        path = tmp_path / f"rgb64_{idx}.tif"
+        tifffile.imwrite(path, rgba, photometric="rgb", compression=None)
+        _strip_tiff_extrasamples_tag(path)
+        with tifffile.TiffFile(path) as tif:
+            assert "ExtraSamples" not in tif.pages[0].tags
+        paths.append(path)
+    out = tmp_path / "rgb64_out.tif"
+    res = subprocess.run(
+        [
+            str(native_cli_binary), "fuse", "--method", "b", "--threads", "2",
+            "--json", "--output", str(out), *(str(p) for p in paths),
+        ],
+        capture_output=True, text=True, check=False,
+    )
+    assert res.returncode == 0, res.stderr
+    actual = tifffile.imread(out)
+    assert actual.shape == base.shape and actual.dtype == np.uint16
+    assert int(np.max(np.abs(actual.astype(np.int64) - base.astype(np.int64)))) <= 2

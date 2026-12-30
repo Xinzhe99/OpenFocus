@@ -320,10 +320,10 @@ def _file_digest(path, should_cancel):
 _ORIGINAL_FILE_DIGEST = _file_digest
 
 
-def _can_use_file_digest(frame, *, allow_mapped_tiff=False):
+def _can_use_file_digest(frame, *, allow_mapped_tiff=False, allow_scaled=False):
     from core.source_frames import SourceFrame, is_direct_rgb_tiff
 
-    return (type(frame) is SourceFrame and not frame.transforms and frame.scale == 1.0
+    return (type(frame) is SourceFrame and not frame.transforms and (allow_scaled or frame.scale == 1.0)
             and bool(frame.path) and bool(frame.fingerprint)
             and (allow_mapped_tiff or not is_direct_rgb_tiff(frame)))
 
@@ -1866,7 +1866,7 @@ def _jpeg_alignment_dct_scale(sources, w, h):
     scale = 1.0
     for den in (2, 4, 8):
         dct = 1.0 / den
-        qualifies = True
+        qualifies, larger_than_load = True, False
         for f in sources:
             if not (type(f) is SourceFrame and is_scaled_jpeg(f.path, dct)
                     and not f.transforms
@@ -1874,6 +1874,7 @@ def _jpeg_alignment_dct_scale(sources, w, h):
                 qualifies = False
                 break
             if dct > f.scale:
+                larger_than_load = True
                 continue
             if ((tuple(f.native_shape[:2]) if f.native_shape else tuple(f.shape[:2]))
                     != ref_native):
@@ -1886,7 +1887,7 @@ def _jpeg_alignment_dct_scale(sources, w, h):
                 break
         if not qualifies:
             break
-        scale = dct
+        scale = scale if larger_than_load else dct
     return scale
 
 

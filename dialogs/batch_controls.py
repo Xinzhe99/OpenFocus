@@ -64,6 +64,10 @@ def percent_slider(lo: int, hi: int, val: int, *, step: int = 1, page: int = 10,
 def build_options_tab(dialog) -> QWidget:
     """Build the Batch dialog Options tab with full Render Settings parity."""
     from dialogs.batch_frame_range import BatchFrameRangeControls
+    from dialogs.batch_motion import (
+        BatchMotionFilterControls, bind_folder_list_motion_menu,
+        refresh_folder_list_motion_badges, sync_dialog_motion_sources,
+    )
 
     advanced = QWidget()
     adv_lay = make_vbox(advanced, margins=10, spacing=12)
@@ -104,6 +108,14 @@ def build_options_tab(dialog) -> QWidget:
     dialog.frame_range_controls.btn_preview.clicked.connect(
         lambda: dialog.frame_range_controls.open_preview(dialog),
     )
+    dialog.frame_range_controls.changed.connect(
+        lambda: sync_dialog_motion_sources(dialog, invalidate_scores=True),
+    )
+
+    dialog.motion_filter_controls = BatchMotionFilterControls(advanced)
+    dialog.motion_filter_controls.filterChanged.connect(lambda: refresh_folder_list_motion_badges(dialog))
+    dialog.finished.connect(lambda _res: dialog.motion_filter_controls.stop_scan())
+    bind_folder_list_motion_menu(dialog)
 
     for widget, topic in (
         (dialog.chk_reverse_order, 'opt_reverse_order'),
@@ -116,6 +128,6 @@ def build_options_tab(dialog) -> QWidget:
     ):
         register_help_target(widget, topic)
 
-    for w in (order_card, sensor_card, post_card, dialog.frame_range_controls):
+    for w in (order_card, sensor_card, post_card, dialog.frame_range_controls, dialog.motion_filter_controls):
         adv_lay.addWidget(w)
     return advanced
