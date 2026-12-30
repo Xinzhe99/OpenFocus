@@ -45,4 +45,26 @@ int32_t of_heightfield_scatter_zbuf(const int32_t* px, const int32_t* py,
 int32_t of_zbuf_fill_holes(uint64_t* zbuf_roi, const uint8_t* inside_surface,
                            int32_t rh, int32_t rw, int32_t max_passes);
 
+// of_heightfield_shade_colors: Blinn-Phong heightfield vertex shading matching
+// PreparedHeightfield.shaded_colors. Inputs are n RGB uint8 albedo vertices and
+// n float32 unit normals; outputs n RGB uint8 vertices in ``out_rgb``. Returns 0
+// on success, negative on invalid arguments.
+int32_t of_heightfield_shade_colors(const uint8_t* albedo_rgb, const float* nx,
+                                    const float* ny, const float* nz, int64_t n,
+                                    float lkx, float lky, float lkz,
+                                    float lfx, float lfy, float lfz,
+                                    float ambient, float key_intensity,
+                                    float fill_intensity, float spec_gain,
+                                    float hx, float hy, float hz, float shininess,
+                                    uint8_t* out_rgb, int32_t num_threads = 0);
+
+// of_heightfield_resolve_canvas: resolve a packed Z-buffer ROI into the RGB
+// canvas by copying each hit vertex's shaded color, matching the NumPy resolve
+// in render_heightfield. Returns 0 on success, negative on invalid arguments.
+int32_t of_heightfield_resolve_canvas(const uint64_t* zbuf_roi,
+                                      const uint8_t* shaded_rgb, int64_t n_verts,
+                                      uint8_t* canvas_rgb, int32_t canvas_w,
+                                      int32_t x0, int32_t y0, int32_t rw,
+                                      int32_t rh, int32_t num_threads = 0);
+
 }  // namespace openfocus
