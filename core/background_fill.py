@@ -11,10 +11,7 @@ import cv2
 import numpy as np
 
 from core import _background_smooth as _smooth, _native, frame_storage as _fs, resource_policy as _rp, source_frames as _sf
-from core._background_composite import (
-    blend_halo_zone as _blend_halo_zone,
-    composite_background_image as _composite_background_image_impl,
-)
+from core._background_composite import blend_halo_zone as _blend_halo_zone, composite_background_image as _composite_background_image_impl
 from utils.logging_setup import get_logger
 
 log = get_logger(__name__)
