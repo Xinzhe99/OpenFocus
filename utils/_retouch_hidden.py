@@ -33,7 +33,6 @@ _BLOCK = 512                # pixels; whole tiles of a stroke
 _PAD = 64                   # least number of pixels around a block that its detail depends on
 _MARGIN = 40                # pixels around a block that are kept with it
 _KEPT_BLOCKS = 32
-_KEPT_PHOTOS = 4 << 30      # most bytes of whole photos that are kept while the whole picture is worked out
 _WIDER, _AGREE = 8.0, (0.2, 0.4)    # area over which neighboring photos have to agree as well, and the share of the detail
 _PEAK = 4                   # how strongly the photo with the clearest detail wins
 _VISIBLE = 1.0              # squared levels of fine detail at the start of a stroke that make the first step worth it
@@ -459,21 +458,7 @@ def _recovered_everywhere(document, cancelled, progress):
     strips = [slice(top, min(height, top + _BLOCK)) for top in range(0, height, _BLOCK)]
     recovery, needed = document.hidden_detail._recovery(document, *everything, cancelled)
     recovery.readers = _readers(document)
-    kept, room, lock = {}, [min(_KEPT_PHOTOS, max(0, _free_memory() - _working_bytes(document)) // 4)], Lock()
-
-    def once(index):
-        """A photo; most are needed twice, so they are kept for the second time where there is room."""
-        with lock:
-            if index in kept:
-                photo_, scale = kept.pop(index)
-                room[0] += photo_.nbytes
-                return photo_, scale
-        photo_, scale = photo(index)
-        with lock:
-            if photo_.nbytes <= room[0]:
-                kept[index] = photo_, scale
-                room[0] -= photo_.nbytes
-        return photo_, scale
+    recovery.keep_photos(_free_memory() - document.height * document.width * 18)
 
     def seen(rows):
         return _levels(np.array(document.base[rows]), None, tones)
@@ -498,8 +483,7 @@ def _recovered_everywhere(document, cancelled, progress):
         return pixels, own_scale
 
     picture = np.concatenate([seen(rows) for rows in strips])
-    recovery.apply(picture, once, lambda: _stopped(cancelled), progress or (lambda _share: None))
-    kept.clear()
+    recovery.apply(picture, photo, lambda: _stopped(cancelled), progress or (lambda _share: None))
     added = np.empty(picture.shape, np.float16)
     for rows in strips:
         added[rows] = picture[rows] - seen(rows)

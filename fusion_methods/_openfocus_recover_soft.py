@@ -87,14 +87,14 @@ def add_softer(recovery, output, before, photo, cancel=lambda: None):
     setting = recovery.setting
     if setting is None:
         return output
-    total, weight, strength = _collect(recovery, setting, recovery.in_order(photo), output, cancel)
+    total, weight, strength = _collect(recovery, setting, recovery.photos(photo), output, cancel)
     correction, share = _finish(recovery, setting, output, before, total, weight, strength, cancel)
     recovery._drop_lone(correction, share, setting)
     recovery.add(output, correction, share, setting)
     return output
 
 
-def _collect(recovery, setting, photo, output, cancel):
+def _collect(recovery, setting, photos, output, cancel):
     """Weighted sum of the photos' softer detail, the weights and the strongest detail of every place."""
     cell, count = recovery.cell, recovery.count
     channels = _color(output[:1, :1]).shape[2]
@@ -175,10 +175,11 @@ def _collect(recovery, setting, photo, output, cancel):
         cover, coarse = recovery._view(held[index], setting)
         return cover, _blur(coarse.max(axis=2), 1.)
 
-    for group, held in recovery._groups(max(0, int(np.floor(min(lowest)))), photo, output.size * 2):
+    for group, held in photos.groups(max(0, int(np.floor(min(lowest)))), output.size * 2):
         cancel()
         views = dict(zip(group, recovery._each(lambda index: view(index, held), group)))
         recovery._each(lambda place: search(place, group, held, views), range(len(lowest)))
+        views = None
     return total, weight, strength
 
 
