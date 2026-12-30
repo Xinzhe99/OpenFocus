@@ -1,4 +1,5 @@
 #include "module_bindings.hpp"
+#include "raw_kernels.hpp"
 
 #include <nanobind/stl/string.h>
 #include <nanobind/stl/vector.h>
@@ -919,6 +920,45 @@ nb::dict of_fuse_openfocus_a_tiff_ring_grouped_py(
         fuse_threads, allow_simd, cancel_at, warp_threads, on_frame_obj);
 }
 
+void of_raw_undo_linear_balance_u16_py(
+    ConstAnyCpuArray src, AnyCpuArray dst,
+    float inv_r, float inv_g, float inv_b,
+    float off_r, float off_g, float off_b,
+    bool swap_rb, int num_threads
+) {
+    if (src.dtype() != nb::dtype<uint16_t>() || dst.dtype() != nb::dtype<uint16_t>()) {
+        throw std::invalid_argument("undo linear balance: src and dst must be uint16");
+    }
+    if (src.ndim() != 3 || dst.ndim() != 3 || src.shape(2) != 3 || dst.shape(2) != 3) {
+        throw std::invalid_argument("undo linear balance: src and dst must be (H, W, 3)");
+    }
+    const int64_t height = static_cast<int64_t>(src.shape(0));
+    const int64_t width = static_cast<int64_t>(src.shape(1));
+    if (height > 2147483647LL || width > 2147483647LL) {
+        throw std::invalid_argument("undo linear balance: dimensions exceed int32 range");
+    }
+    if (dst.shape(0) != src.shape(0) || dst.shape(1) != src.shape(1)) {
+        throw std::invalid_argument("undo linear balance: src and dst shapes must match");
+    }
+    if (src.stride(2) != 1 || src.stride(1) != 3 || src.stride(0) != width * 3
+            || dst.stride(2) != 1 || dst.stride(1) != 3 || dst.stride(0) != width * 3) {
+        throw std::invalid_argument("undo linear balance: src and dst must be contiguous");
+    }
+    if (height > 0 && width > 0
+            && (!naturally_aligned<uint16_t>(src.data())
+                || !naturally_aligned<uint16_t>(dst.data()))) {
+        throw std::invalid_argument("undo linear balance: uint16 arrays must be naturally aligned");
+    }
+    {
+        nb::gil_scoped_release release;
+        openfocus::of_raw_undo_linear_balance_u16_cpp(
+            static_cast<const uint16_t*>(src.data()),
+            static_cast<uint16_t*>(dst.data()),
+            static_cast<int32_t>(height), static_cast<int32_t>(width),
+            inv_r, inv_g, inv_b, off_r, off_g, off_b, swap_rb, num_threads);
+    }
+}
+
 }  // namespace
 
 namespace openfocus {
@@ -1005,6 +1045,11 @@ void register_pipeline_bindings(nb::module_& m) {
           nb::arg("warp_threads") = 1, nb::arg("on_frame") = nb::none(),
           nb::arg("compressions") = nb::none(), nb::arg("rows_per_strip") = nb::none(),
           nb::arg("strip_offsets") = nb::none(), nb::arg("strip_byte_counts") = nb::none());
+    m.def("of_raw_undo_linear_balance_u16", &of_raw_undo_linear_balance_u16_py,
+          nb::arg("src").noconvert(), nb::arg("dst").noconvert(),
+          nb::arg("inv_r"), nb::arg("inv_g"), nb::arg("inv_b"),
+          nb::arg("off_r"), nb::arg("off_g"), nb::arg("off_b"),
+          nb::arg("swap_rb"), nb::arg("num_threads") = 0);
 }
 
 }  // namespace openfocus
