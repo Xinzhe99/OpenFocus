@@ -1117,3 +1117,49 @@ def test_guided_filter_color_native_matches_python_fallback(monkeypatch, shape, 
     assert actual.dtype == np.float32
     assert actual.shape == shape
     assert float(np.max(np.abs(actual.astype(np.float64) - expected.astype(np.float64)))) < 1e-4
+
+
+@pytest.mark.parametrize(("frames", "index_dtype"), [
+    (5, np.uint8),
+    (6, np.uint16),
+    (2, np.uint8),
+    (1, np.uint8),
+])
+def test_reduce_energy_bands_native_matches_fallback(monkeypatch, frames, index_dtype):
+    from core import _native
+    from core import background_fill as bf
+
+    if _native.misc_kernel("background_reduce_energy_f32") is None:
+        pytest.skip("requires the native background_reduce_energy_f32 kernel")
+    rng = np.random.default_rng(frames * 97 + 13)
+    height, width = 23, 19
+    energy = rng.random((frames, height, width), dtype=np.float32)
+    # Tie-breaking: equal maxima must select the earliest frame.
+    energy[:, 5, 7] = 0.75
+    if frames >= 3:
+        energy[:, 6, 8] = 0.25
+        energy[2, 6, 8] = 0.9
+        energy[frames - 1, 6, 8] = 0.9
+
+    def run(use_native):
+        peak = np.empty((height, width), np.float32)
+        median = np.empty((height, width), np.float32)
+        indices = np.empty((height, width), index_dtype)
+        progress = []
+        with monkeypatch.context() as patch:
+            if not use_native:
+                patch.setattr(bf._native, "misc_kernel", lambda name: None)
+            bf._reduce_energy_bands(energy, peak, median, indices, lambda: None,
+                                    lambda value: progress.append(value))
+        return peak, median, indices, progress
+
+    actual = run(True)
+    expected = run(False)
+    np.testing.assert_array_equal(actual[0], expected[0])
+    np.testing.assert_array_equal(actual[2], expected[2])
+    np.testing.assert_allclose(actual[1], expected[1], rtol=0, atol=1e-6)
+    assert actual[2].dtype == index_dtype
+    assert actual[2][5, 7] == 0
+    if frames >= 3:
+        assert actual[2][6, 8] == 2
+    assert actual[3] == expected[3]
