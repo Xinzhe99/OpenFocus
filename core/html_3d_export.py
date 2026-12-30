@@ -54,6 +54,16 @@ def _normalize_hex_color(value: str, default: str = "#000000") -> str:
     return raw.lower() if _HEX_COLOR_RE.match(raw) else default
 
 
+def _load_html3d_native():
+    """Return the compiled native module when available, else None."""
+    try:
+        from core import _native
+
+        return _native.load_native()
+    except (ImportError, OSError, RuntimeError, AttributeError, ValueError, TypeError):
+        return None
+
+
 def despike_heightfield(height: np.ndarray, *, smoothing: float = 0.0) -> np.ndarray:
     """Despike (and optionally smooth) a 2D heightfield while preserving NaNs.
 
@@ -81,14 +91,29 @@ def despike_heightfield(height: np.ndarray, *, smoothing: float = 0.0) -> np.nda
     filled = np.where(valid, arr, np.float32(med_fill)).astype(np.float32)
     # 5x5 median filter removes isolated needle spikes without smearing domes.
     med5 = cv2.medianBlur(filled, 5)
-    diff = np.abs(filled - med5)
-    mad = float(np.median(diff[valid]))
-    thresh = max(0.06, 3.5 * 1.4826 * mad)
-    out = np.where(diff > thresh, med5, filled).astype(np.float32)
-    # Suppress extreme p1..p99 perimeter spikes.
-    p1, p99 = np.percentile(out[valid], (1.0, 99.0))
-    if p99 > p1 + 1e-5:
-        out = np.clip(out, float(p1), float(p99)).astype(np.float32)
+    out = None
+    native = _load_html3d_native()
+    if native is not None:
+        despike_kernel = getattr(native, "of_html3d_despike_mad_f32", None)
+        if despike_kernel is not None:
+            cand = np.empty_like(filled)
+            rc = despike_kernel(
+                np.ascontiguousarray(filled, dtype=np.float32),
+                np.ascontiguousarray(med5, dtype=np.float32),
+                np.ascontiguousarray(valid, dtype=np.uint8),
+                cand,
+            )
+            if rc == 0:
+                out = cand
+    if out is None:
+        diff = np.abs(filled - med5)
+        mad = float(np.median(diff[valid]))
+        thresh = max(0.06, 3.5 * 1.4826 * mad)
+        out = np.where(diff > thresh, med5, filled).astype(np.float32)
+        # Suppress extreme p1..p99 perimeter spikes.
+        p1, p99 = np.percentile(out[valid], (1.0, 99.0))
+        if p99 > p1 + 1e-5:
+            out = np.clip(out, float(p1), float(p99)).astype(np.float32)
     sm = max(0.0, min(100.0, float(smoothing)))
     if sm > 0.5:
         s_norm = sm / 100.0
@@ -236,16 +261,29 @@ def encode_heightfield_png_data_uri(
     if despike:
         z_masked = np.where(valid_ds, z01, np.float32(np.nan))
         z01 = np.nan_to_num(despike_heightfield(z_masked, smoothing=0.0), nan=0.0)
-    z01 = np.clip(np.asarray(z01, dtype=np.float32), 0.0, 1.0)
-    if invert_depth:
-        z01 = 1.0 - z01
-
-    quant = np.where(valid_ds, np.rint(z01 * 65534.0) + 1.0, 0.0).astype(np.uint16)
     bgra = np.empty((grid_h, grid_w, 4), dtype=np.uint8)
-    bgra[:, :, 0] = np.where(valid_ds, 255, 0)
-    bgra[:, :, 1] = (quant & np.uint16(0xFF)).astype(np.uint8)
-    bgra[:, :, 2] = (quant >> np.uint16(8)).astype(np.uint8)
-    bgra[:, :, 3] = 255
+    packed = False
+    native = _load_html3d_native()
+    if native is not None:
+        pack_kernel = getattr(native, "of_html3d_pack_heightfield_bgra", None)
+        if pack_kernel is not None:
+            rc = pack_kernel(
+                np.ascontiguousarray(z01, dtype=np.float32),
+                np.ascontiguousarray(valid_ds, dtype=np.uint8),
+                bgra,
+                bool(invert_depth),
+            )
+            packed = rc == 0
+    if not packed:
+        z01 = np.clip(np.asarray(z01, dtype=np.float32), 0.0, 1.0)
+        if invert_depth:
+            z01 = 1.0 - z01
+
+        quant = np.where(valid_ds, np.rint(z01 * 65534.0) + 1.0, 0.0).astype(np.uint16)
+        bgra[:, :, 0] = np.where(valid_ds, 255, 0)
+        bgra[:, :, 1] = (quant & np.uint16(0xFF)).astype(np.uint8)
+        bgra[:, :, 2] = (quant >> np.uint16(8)).astype(np.uint8)
+        bgra[:, :, 3] = 255
     b64 = base64.b64encode(encode_png_rgba(bgra)).decode("ascii")
     return f"data:image/png;base64,{b64}", grid_w, grid_h, half_w, half_h
 

@@ -5,6 +5,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdint>
+#include <cstring>
 
 namespace openfocus {
 namespace {
@@ -223,6 +224,114 @@ int32_t of_retouch_apply_dab_gain(
     } else {
         run_rows(0, height);
     }
+    return 0;
+}
+
+namespace {
+
+inline float settle_shown_at_pick(
+    const uint16_t* gray, int32_t count, int64_t plane, int64_t cell, float pick) noexcept {
+    const double p = std::clamp(static_cast<double>(pick), 0.0, static_cast<double>(count - 1));
+    const int32_t i0 = static_cast<int32_t>(p);
+    const int32_t i1 = std::min(i0 + 1, count - 1);
+    const double t = p - static_cast<double>(i0);
+    const double a = static_cast<double>(gray[static_cast<int64_t>(i0) * plane + cell]);
+    const double b = static_cast<double>(gray[static_cast<int64_t>(i1) * plane + cell]);
+    return static_cast<float>((1.0 - t) * a + t * b);
+}
+
+inline float f16_to_f32(uint16_t h) {
+    const uint32_t sign = static_cast<uint32_t>(h & 0x8000u) << 16;
+    const uint32_t exp = (h >> 10) & 0x1Fu;
+    const uint32_t man = h & 0x3FFu;
+    uint32_t bits;
+    if (exp == 0) {
+        if (man == 0) {
+            bits = sign;
+        } else {
+            uint32_t m = man;
+            int32_t e = -14;
+            while ((m & 0x400u) == 0) {
+                m <<= 1;
+                --e;
+            }
+            m &= 0x3FFu;
+            bits = sign | (static_cast<uint32_t>(e + 127) << 23) | (m << 13);
+        }
+    } else if (exp == 31) {
+        bits = sign | 0x7F800000u | (man << 13);
+    } else {
+        bits = sign | ((exp + 112u) << 23) | (man << 13);
+    }
+    float value;
+    std::memcpy(&value, &bits, sizeof(value));
+    return value;
+}
+
+}  // namespace
+
+int32_t of_b_settle_switches_f32(
+    const uint16_t* gray_u16, int32_t count, int32_t grid_h, int32_t grid_w,
+    const float* picks, float scale, float low, float high,
+    float* out_f32, int32_t num_threads) {
+    if (count <= 0 || grid_h < 0 || grid_w < 0 || high <= low) return -1;
+    if (grid_h == 0 || grid_w == 0) return 0;
+    if (!gray_u16 || !picks || !out_f32) return -1;
+    const int64_t plane = static_cast<int64_t>(grid_h) * grid_w;
+    auto run_rows = [&](int64_t y0, int64_t y1) {
+        for (int64_t y = y0; y < y1; ++y) {
+            const int32_t yi = static_cast<int32_t>(y);
+            const int32_t down_y = std::min(yi + 1, grid_h - 1);
+            const int64_t row_off = static_cast<int64_t>(yi) * grid_w;
+            const int64_t down_off = static_cast<int64_t>(down_y) * grid_w;
+            for (int32_t x = 0; x < grid_w; ++x) {
+                const int32_t right_x = std::min(x + 1, grid_w - 1);
+                const int64_t cell = row_off + x;
+                const float here = settle_shown_at_pick(gray_u16, count, plane, cell, picks[cell]);
+                const float down = settle_shown_at_pick(gray_u16, count, plane, cell, picks[down_off + x]);
+                const float right = settle_shown_at_pick(gray_u16, count, plane, cell, picks[row_off + right_x]);
+                const float step = std::hypot(down - here, right - here) * scale;
+                out_f32[cell] = std::clamp((step - low) / (high - low), 0.0f, 1.0f);
+            }
+        }
+    };
+    parallel_bands(grid_h, kBandRows, num_threads, run_rows);
+    return 0;
+}
+
+int32_t of_b_settle_shared_photo_f16(
+    const uint16_t* med_f16_bits, int32_t count, int32_t box_h, int32_t box_w,
+    int32_t full_h, int32_t full_w, int32_t y0, int32_t x0,
+    const float* present, const uint8_t* active, const float* best,
+    float faint, float near_f, float stay, float* out_costs, int32_t num_threads) {
+    if (count <= 0 || box_h < 0 || box_w < 0 || full_h <= 0 || full_w <= 0) return -1;
+    if (y0 < 0 || x0 < 0 || y0 > full_h - box_h || x0 > full_w - box_w) return -1;
+    if (!med_f16_bits || !present || !active || !best || !out_costs) return -1;
+    if (faint <= 0.0f || near_f <= 0.0f) return -1;
+    const int64_t full_plane = static_cast<int64_t>(full_h) * full_w;
+    auto run_index = [&](int64_t i0, int64_t i1) {
+        for (int64_t index = i0; index < i1; ++index) {
+            const uint16_t* plane = med_f16_bits + index * full_plane;
+            double total = 0.0;
+            int64_t seen = 0;
+            for (int32_t y = 0; y < box_h; ++y) {
+                const int64_t row = static_cast<int64_t>(y0 + y) * full_w + x0;
+                const int64_t cell_row = static_cast<int64_t>(y) * box_w;
+                for (int32_t x = 0; x < box_w; ++x) {
+                    const int64_t p = cell_row + x;
+                    if (active[p] == 0) continue;
+                    const float v = f16_to_f32(plane[row + x]);
+                    const float lost = std::min((best[p] - v * v) / faint, 1.0f);
+                    const float near = stay * std::min(
+                        std::fabs(present[p] - static_cast<float>(index)) / near_f, 1.0f);
+                    total += static_cast<double>(lost + near);
+                    ++seen;
+                }
+            }
+            out_costs[index] = seen > 0 ? static_cast<float>(total / static_cast<double>(seen)) : 0.0f;
+        }
+    };
+    parallel_bands(count, 1, num_threads, run_index);
     return 0;
 }
 

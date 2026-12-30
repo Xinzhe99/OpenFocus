@@ -67,4 +67,27 @@ int32_t of_heightfield_resolve_canvas(const uint64_t* zbuf_roi,
                                       int32_t x0, int32_t y0, int32_t rw,
                                       int32_t rh, int32_t num_threads = 0);
 
+// of_html3d_pack_heightfield_bgra: single fused pass matching the BGRA
+// quantization in encode_heightfield_png_data_uri (core/html_3d_export.py):
+// clamp z01 to [0, 1], optionally invert, round to 16-bit with
+// nearbyintf(v * 65534) + 1, and pack BGRA with blue=255 / alpha=255 for valid
+// pixels and zeroed color (alpha=255) for masked pixels. Returns 0 on success,
+// negative on invalid arguments.
+int32_t of_html3d_pack_heightfield_bgra(const float* z01, const uint8_t* valid,
+                                        uint8_t* out_bgra, int32_t height,
+                                        int32_t width, bool invert_depth,
+                                        int32_t num_threads = 0);
+
+// of_html3d_despike_mad_f32: median-absolute-deviation outlier filter matching
+// despike_heightfield (core/html_3d_export.py). Takes the NaNs-filled field and
+// its 5x5 median, computes fabsf(filled - med5) over valid pixels, the exact
+// median MAD, thresh = max(0.06, 3.5 * 1.4826 * mad), replaces outliers with
+// med5, then computes exact linear-interpolated p1/p99 over valid outputs and
+// clips to [p1, p99] when p99 > p1 + 1e-5. Returns 0 on success, negative on
+// invalid arguments.
+int32_t of_html3d_despike_mad_f32(const float* filled, const float* med5,
+                                  const uint8_t* valid, float* out,
+                                  int32_t height, int32_t width,
+                                  int32_t num_threads = 0);
+
 }  // namespace openfocus
