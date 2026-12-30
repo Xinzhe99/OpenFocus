@@ -267,6 +267,60 @@ void of_depth_post_confidence_and_hist_cpp(
     int num_threads
 );
 
+int32_t of_b_bg_measure_plane_cpp(
+    const void* plane,
+    bool is_u16,
+    const float* look_lut65536,
+    int32_t plane_h,
+    int32_t plane_w,
+    int32_t plane_stride,
+    int32_t grid_h,
+    int32_t grid_w,
+    int32_t reduce,
+    int32_t cell,
+    float scale,
+    float sigma_fine,
+    float sigma_med,
+    float* out_fine_f32,
+    float* out_med_f32,
+    uint16_t* out_gray_u16,
+    int32_t num_threads
+);
+
+int32_t of_b_bg_apply_codes_u16_cpp(
+    uint16_t* codes,
+    int32_t height,
+    int32_t width,
+    const float* weight,
+    const float* pick,
+    int32_t grid_h,
+    int32_t grid_w,
+    int32_t cov_h,
+    int32_t cov_w,
+    float step,
+    float limit,
+    float min_alpha,
+    int32_t num_threads = 0
+);
+
+void of_b_bg_close_dips_f32_cpp(
+    const float* depth,
+    int32_t height,
+    int32_t width,
+    int32_t count,
+    int32_t area,
+    float* out
+);
+
+void of_b_bg_median_sq_f16_cpp(
+    const uint16_t* stack_f16_bits,
+    int32_t count,
+    int32_t rows,
+    int32_t cols,
+    float* out_f32,
+    int32_t num_threads = 0
+);
+
 void of_depth_guide_parallel_cpp(
     uint16_t* best, int64_t b_sy,
     const float* lut,
