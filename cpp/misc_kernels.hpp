@@ -83,4 +83,8 @@ void median_filter_2d_nearest(const ArrayView& src, const ArrayView& dst, int64_
                               int num_threads);
 void maximum_filter_3x3_reflect(const ArrayView& src, const ArrayView& dst, int num_threads);
 
+// Compute a defocus- and exposure-invariant stack motion score in [0, 100] from
+// K contiguous grayscale uint8 thumbnails of shape (count, height, width).
+float stack_motion_score(const uint8_t* frames, int32_t count, int32_t height, int32_t width);
+
 }  // namespace openfocus::misc

@@ -85,4 +85,28 @@ int32_t of_adaptive_pair_similarity(
     float* out_score
 );
 
+/**
+ * Score each frame's inter-stack temporal dissimilarity in [0, 100] against its
+ * guard-gapped rolling temporal median, matching
+ * core/_timeseries_anomaly.py::score_temporal_thumbnails.
+ *
+ * `cube` is contiguous uint8 BGR of shape (total, height, width, 3) with values
+ * already normalized to the common grid; `valid_mask` is length `total` (0 or 1);
+ * `out_scores` is length `total` float32, NaN for invalid frames. Neighbor
+ * indices match `_split_neighbors(total, valid_mask, inner_gap, outer_radius)`.
+ *
+ * Returns 0 on success, negative error code on invalid arguments.
+ */
+int32_t of_timeseries_temporal_anomaly(
+    const uint8_t* cube,
+    const uint8_t* valid_mask,
+    int32_t total,
+    int32_t height,
+    int32_t width,
+    int32_t inner_gap,
+    int32_t outer_radius,
+    float* out_scores,
+    int32_t num_threads = 0
+);
+
 }  // namespace openfocus

@@ -1091,3 +1091,75 @@ def test_retouch_auto_background_borrows_published_aligned_pixels(scene, tmp_pat
     for (_, a, _c), (_, b, _d) in zip(fill.missing.layers(), borrowed_fill.missing.layers()):
         np.testing.assert_array_equal(a, b)
     del keep_alive
+
+
+@pytest.mark.parametrize(("shape", "r", "eps"), [
+    ((17, 23), 1, 2e-4),
+    ((37, 51), 7, 1e-5),
+    ((64, 96), 29, 2e-4),
+    ((23, 31), 40, 1e-4),
+    ((1, 5), 3, 2e-4),
+    ((5, 1), 4, 2e-4),
+])
+def test_guided_filter_color_native_matches_python_fallback(monkeypatch, shape, r, eps):
+    from core import _native
+    from core import background_fill as bf
+
+    if _native.misc_kernel("guided_filter_color") is None:
+        pytest.skip("requires the native guided_filter_color kernel")
+    rng = np.random.default_rng(shape[0] * 131 + shape[1] * 17 + r)
+    guide = rng.random(shape + (3,), dtype=np.float32)
+    p = (rng.random(shape, dtype=np.float32) > 0.5).astype(np.float32)
+    with monkeypatch.context() as patch:
+        patch.setattr(bf._native, "misc_kernel", lambda name: None)
+        expected = bf.guided_filter_color(guide, p, r, eps)
+    actual = bf.guided_filter_color(guide, p, r, eps)
+    assert actual.dtype == np.float32
+    assert actual.shape == shape
+    assert float(np.max(np.abs(actual.astype(np.float64) - expected.astype(np.float64)))) < 1e-4
+
+
+@pytest.mark.parametrize(("frames", "index_dtype"), [
+    (5, np.uint8),
+    (6, np.uint16),
+    (2, np.uint8),
+    (1, np.uint8),
+])
+def test_reduce_energy_bands_native_matches_fallback(monkeypatch, frames, index_dtype):
+    from core import _native
+    from core import background_fill as bf
+
+    if _native.misc_kernel("background_reduce_energy_f32") is None:
+        pytest.skip("requires the native background_reduce_energy_f32 kernel")
+    rng = np.random.default_rng(frames * 97 + 13)
+    height, width = 23, 19
+    energy = rng.random((frames, height, width), dtype=np.float32)
+    # Tie-breaking: equal maxima must select the earliest frame.
+    energy[:, 5, 7] = 0.75
+    if frames >= 3:
+        energy[:, 6, 8] = 0.25
+        energy[2, 6, 8] = 0.9
+        energy[frames - 1, 6, 8] = 0.9
+
+    def run(use_native):
+        peak = np.empty((height, width), np.float32)
+        median = np.empty((height, width), np.float32)
+        indices = np.empty((height, width), index_dtype)
+        progress = []
+        with monkeypatch.context() as patch:
+            if not use_native:
+                patch.setattr(bf._native, "misc_kernel", lambda name: None)
+            bf._reduce_energy_bands(energy, peak, median, indices, lambda: None,
+                                    lambda value: progress.append(value))
+        return peak, median, indices, progress
+
+    actual = run(True)
+    expected = run(False)
+    np.testing.assert_array_equal(actual[0], expected[0])
+    np.testing.assert_array_equal(actual[2], expected[2])
+    np.testing.assert_allclose(actual[1], expected[1], rtol=0, atol=1e-6)
+    assert actual[2].dtype == index_dtype
+    assert actual[2][5, 7] == 0
+    if frames >= 3:
+        assert actual[2][6, 8] == 2
+    assert actual[3] == expected[3]

@@ -6,6 +6,8 @@
 #include <cmath>
 #include <cstdint>
 #include <cstring>
+#include <limits>
+#include <vector>
 
 namespace openfocus {
 namespace {
@@ -108,6 +110,208 @@ inline void replicate_row_right(uint8_t* drow, int32_t comp_w, int32_t out_w) {
             drow[off + 2] = r;
         }
     }
+}
+
+struct TemporalScratch {
+    std::vector<int32_t> left;
+    std::vector<int32_t> right;
+    std::vector<int32_t> combined;
+    std::vector<float> buf;
+    std::vector<float> diff;
+};
+
+inline void split_neighbors_native(
+    int32_t idx,
+    int32_t total,
+    const uint8_t* valid_mask,
+    int32_t inner_gap,
+    int32_t outer_radius,
+    std::vector<int32_t>& left,
+    std::vector<int32_t>& right
+) {
+    left.clear();
+    right.clear();
+    if (total <= 1) {
+        return;
+    }
+    const int32_t left_lo = std::max<int32_t>(0, idx - outer_radius);
+    const int32_t left_hi = std::max<int32_t>(0, idx - inner_gap);
+    for (int32_t j = left_lo; j < left_hi; ++j) {
+        if (valid_mask[j] != 0) {
+            left.push_back(j);
+        }
+    }
+    const int32_t right_lo = std::min<int32_t>(total, idx + inner_gap + 1);
+    const int32_t right_hi = std::min<int32_t>(total, idx + outer_radius + 1);
+    for (int32_t j = right_lo; j < right_hi; ++j) {
+        if (valid_mask[j] != 0) {
+            right.push_back(j);
+        }
+    }
+    if (left.size() >= 2 && right.size() >= 2) {
+        return;
+    }
+    // Near sequence boundaries shrink the guard gap to 1 so the available side
+    // keeps enough clean samples and stays temporally close to idx.
+    const int32_t gap = 1;
+    left.clear();
+    right.clear();
+    const int32_t b_left_lo = std::max<int32_t>(0, idx - outer_radius);
+    const int32_t b_left_hi = std::max<int32_t>(0, idx - gap);
+    for (int32_t j = b_left_lo; j < b_left_hi; ++j) {
+        if (valid_mask[j] != 0) {
+            left.push_back(j);
+        }
+    }
+    const int32_t b_right_lo = std::min<int32_t>(total, idx + gap + 1);
+    const int32_t b_right_hi = std::min<int32_t>(total, idx + outer_radius + 1);
+    for (int32_t j = b_right_lo; j < b_right_hi; ++j) {
+        if (valid_mask[j] != 0) {
+            right.push_back(j);
+        }
+    }
+    if (left.size() + right.size() >= 3) {
+        return;
+    }
+    left.clear();
+    right.clear();
+    const int32_t fb_lo = std::max<int32_t>(0, idx - outer_radius);
+    const int32_t fb_hi = std::min<int32_t>(total, idx + outer_radius + 1);
+    for (int32_t j = fb_lo; j < fb_hi; ++j) {
+        if (j != idx && valid_mask[j] != 0) {
+            left.push_back(j);
+        }
+    }
+}
+
+inline float median_from_cube(
+    const uint8_t* cube,
+    int64_t pixel_count,
+    int64_t pixel,
+    int32_t channel,
+    const int32_t* idxs,
+    int32_t n,
+    float* buf
+) {
+    constexpr float kInv255 = 1.0f / 255.0f;
+    for (int32_t k = 0; k < n; ++k) {
+        const int64_t base = (static_cast<int64_t>(idxs[k]) * pixel_count + pixel) * 3;
+        buf[k] = static_cast<float>(cube[base + channel]) * kInv255;
+    }
+    // Small fixed neighbor count: insertion sort beats std::sort overhead.
+    for (int32_t k = 1; k < n; ++k) {
+        const float key = buf[k];
+        int32_t m = k - 1;
+        while (m >= 0 && buf[m] > key) {
+            buf[m + 1] = buf[m];
+            --m;
+        }
+        buf[m + 1] = key;
+    }
+    if ((n & 1) != 0) {
+        return buf[n >> 1];
+    }
+    return 0.5f * (buf[(n >> 1) - 1] + buf[n >> 1]);
+}
+
+inline void score_temporal_frame(
+    int32_t i,
+    int32_t total,
+    int32_t height,
+    int32_t width,
+    const uint8_t* cube,
+    const uint8_t* valid_mask,
+    int32_t inner_gap,
+    int32_t outer_radius,
+    float* out_scores,
+    TemporalScratch& scratch
+) {
+    if (valid_mask[i] == 0) {
+        out_scores[i] = std::numeric_limits<float>::quiet_NaN();
+        return;
+    }
+    const int64_t pixel_count = static_cast<int64_t>(height) * static_cast<int64_t>(width);
+    split_neighbors_native(i, total, valid_mask, inner_gap, outer_radius, scratch.left, scratch.right);
+
+    const bool two_sided = (scratch.left.size() >= 2 && scratch.right.size() >= 2);
+    const int32_t* combined_idx = nullptr;
+    int32_t combined_n = 0;
+    if (!two_sided) {
+        scratch.combined.clear();
+        scratch.combined.insert(scratch.combined.end(), scratch.left.begin(), scratch.left.end());
+        scratch.combined.insert(scratch.combined.end(), scratch.right.begin(), scratch.right.end());
+        if (scratch.combined.empty()) {
+            out_scores[i] = 0.0f;
+            return;
+        }
+        combined_idx = scratch.combined.data();
+        combined_n = static_cast<int32_t>(scratch.combined.size());
+    }
+
+    size_t need = two_sided
+        ? std::max(scratch.left.size(), scratch.right.size())
+        : static_cast<size_t>(combined_n);
+    if (scratch.buf.size() < need) {
+        scratch.buf.resize(need);
+    }
+    if (scratch.diff.size() != static_cast<size_t>(pixel_count)) {
+        scratch.diff.resize(static_cast<size_t>(pixel_count));
+    }
+
+    const int64_t frame_base = static_cast<int64_t>(i) * pixel_count * 3;
+    const int32_t left_n = static_cast<int32_t>(scratch.left.size());
+    const int32_t right_n = static_cast<int32_t>(scratch.right.size());
+    const int32_t* left_idx = scratch.left.data();
+    const int32_t* right_idx = scratch.right.data();
+    float* buf = scratch.buf.data();
+    float* diff = scratch.diff.data();
+
+    for (int64_t p = 0; p < pixel_count; ++p) {
+        const int64_t frame_pixel = frame_base + p * 3;
+        float abs_sum = 0.0f;
+        for (int32_t c = 0; c < 3; ++c) {
+            float ref;
+            if (two_sided) {
+                const float ml = median_from_cube(cube, pixel_count, p, c, left_idx, left_n, buf);
+                const float mr = median_from_cube(cube, pixel_count, p, c, right_idx, right_n, buf);
+                ref = 0.5f * (ml + mr);
+            } else {
+                ref = median_from_cube(cube, pixel_count, p, c, combined_idx, combined_n, buf);
+            }
+            const float val = static_cast<float>(cube[frame_pixel + c]) * (1.0f / 255.0f);
+            abs_sum += std::fabs(val - ref);
+        }
+        diff[p] = abs_sum * (1.0f / 3.0f);
+    }
+
+    double sum = 0.0;
+    for (int64_t p = 0; p < pixel_count; ++p) {
+        sum += static_cast<double>(diff[p]);
+    }
+    const float mean_diff = static_cast<float>(sum / static_cast<double>(pixel_count));
+
+    const double pos = 0.95 * static_cast<double>(pixel_count - 1);
+    int64_t lo = static_cast<int64_t>(std::floor(pos));
+    int64_t hi = static_cast<int64_t>(std::ceil(pos));
+    lo = std::max<int64_t>(0, std::min<int64_t>(lo, pixel_count - 1));
+    hi = std::max<int64_t>(0, std::min<int64_t>(hi, pixel_count - 1));
+    auto begin = diff;
+    std::nth_element(begin, begin + lo, begin + pixel_count);
+    const float v_lo = diff[lo];
+    float v_hi = v_lo;
+    if (hi != lo) {
+        std::nth_element(begin, begin + hi, begin + pixel_count);
+        v_hi = diff[hi];
+    }
+    const double frac = pos - static_cast<double>(lo);
+    const float p95_diff = static_cast<float>(
+        static_cast<double>(v_lo)
+        + (static_cast<double>(v_hi) - static_cast<double>(v_lo)) * frac
+    );
+
+    const float raw = 0.65f * p95_diff + 0.35f * mean_diff;
+    const float scaled = raw * 220.0f;
+    out_scores[i] = std::max(0.0f, std::min(100.0f, scaled));
 }
 
 }  // namespace
@@ -514,6 +718,75 @@ int32_t of_adaptive_pair_similarity(
     }
     sim = std::max(0.0, std::min(1.0, sim));
     *out_score = static_cast<float>(sim);
+    return 0;
+}
+
+int32_t of_timeseries_temporal_anomaly(
+    const uint8_t* cube,
+    const uint8_t* valid_mask,
+    int32_t total,
+    int32_t height,
+    int32_t width,
+    int32_t inner_gap,
+    int32_t outer_radius,
+    float* out_scores,
+    int32_t num_threads
+) {
+    if (cube == nullptr || valid_mask == nullptr || out_scores == nullptr) {
+        return -1;
+    }
+    if (total < 0 || height <= 0 || width <= 0 || inner_gap < 0 || outer_radius < 0) {
+        return -2;
+    }
+    if (total == 0) {
+        return 0;
+    }
+    if (total == 1) {
+        out_scores[0] = (valid_mask[0] != 0)
+            ? 0.0f
+            : std::numeric_limits<float>::quiet_NaN();
+        return 0;
+    }
+
+    const int workers = (total >= 16) ? clamp_threads(num_threads, total) : 1;
+    std::vector<TemporalScratch> scratches(static_cast<size_t>(std::max(1, workers)));
+    const size_t reserve_n = static_cast<size_t>(2 * outer_radius + 1);
+    for (auto& scratch : scratches) {
+        scratch.left.reserve(reserve_n);
+        scratch.right.reserve(reserve_n);
+        scratch.combined.reserve(reserve_n);
+    }
+
+    auto run_frames = [&](int slot, int64_t start, int64_t stop) {
+        TemporalScratch& scratch = scratches[static_cast<size_t>(slot)];
+        for (int64_t i = start; i < stop; ++i) {
+            score_temporal_frame(
+                static_cast<int32_t>(i),
+                total,
+                height,
+                width,
+                cube,
+                valid_mask,
+                inner_gap,
+                outer_radius,
+                out_scores,
+                scratch
+            );
+        }
+    };
+
+    if (total >= 16) {
+        parallel_bands_indexed(
+            total,
+            1,
+            num_threads,
+            [&](int slot, int64_t start, int64_t stop) {
+                run_frames(slot, start, stop);
+            }
+        );
+    } else {
+        run_frames(0, 0, total);
+    }
     return 0;
 }
 
