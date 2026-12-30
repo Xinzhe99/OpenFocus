@@ -27,6 +27,8 @@ struct TiffImageInfo {
     uint16_t predictor = 1;
     uint16_t sample_format = 1;
     uint16_t orientation = 1;
+    uint16_t fill_order = 1;
+    std::vector<uint64_t> extra_samples;
     uint32_t rows_per_strip = 0;
     std::vector<uint64_t> strip_offsets;
     std::vector<uint64_t> strip_byte_counts;
@@ -47,18 +49,22 @@ TiffImageInfo inspect_tiff_page(const std::string& path, uint32_t page_index);
 // overview (same bounded heuristic as utils/image_loader.py).
 std::vector<uint32_t> tiff_source_page_indices(const std::string& path);
 
-// Validates that ``info`` can be streamed directly by openfocus_core's TIFF
-// reader (uncompressed or PackBits chunky RGB 8-bit/16-bit TIFF, or
-// photometric=1 grayscale samples=1 8-bit/16-bit TIFF, orientations 1..8) and
-// builds the corresponding TiffFrameSpec. Grayscale frames are expanded to
+// Validates that openfocus_core's TIFF reader supports ``info`` (see
+// is_streamable_tiff) and builds the corresponding TiffFrameSpec.
+// photometric=0 grayscale (inverted) and RGB with a non-alpha fourth channel
+// (dropped) are decoded here in full and kept in TiffFrameSpec::memory in their
+// stored orientation; other frames are streamed. Grayscale frames are expanded to
 // R=G=B during decode to match Python/tifffile's default RGB-normalized load.
 // Orientations 2..8 are transformed after decode to match Python/tifffile EXIF
 // orientation; 5..8 swap width/height. Throws std::runtime_error with a clear
-// diagnostic if unsupported.
+// diagnostic if unsupported, or if a frame decoded here cannot be read.
 openfocus::TiffFrameSpec make_tiff_frame_spec(const TiffImageInfo& info, bool swap_rb = false);
 
-// Returns true if ``info`` is directly supported by ``make_tiff_frame_spec``.
-// If ``reason`` is non-null and false is returned, populates a short message.
+// Returns true if ``make_tiff_frame_spec`` supports the layout of ``info``; the
+// rules are listed at of_inspect_tiff in openfocus_c_api.h. RGB with samples=4
+// and no ExtraSamples tag is decoded from ``info.path`` to check the fourth
+// channel. If ``reason`` is non-null and false is returned, populates a short
+// message.
 bool is_streamable_tiff(const TiffImageInfo& info, std::string* reason = nullptr);
 
 // Logical frame dimensions after applying the TIFF Orientation tag (5..8

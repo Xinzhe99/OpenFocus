@@ -284,62 +284,65 @@ class MultiFocusFusion:
             return []
         frames, scope, match_rgb = list(input_source), _frc.current(), self.exposure_match_rgb
         large_stack = not _frc.within_retention_limit(frames)
+        how = {'normalize_uint16': normalize_uint16, 'match_rgb': match_rgb}
+        def _at_hand(frame):
+            if isinstance(frame, np.ndarray): return frame
+            cached = scope.get(frame, should_cancel=should_cancel) if scope is not None else None
+            return (frame.cached_pixels() if isinstance(frame, source_frames.SourceFrame) else None) if cached is None else cached
         def _measure(frame):
             _check_cancel(should_cancel)
-            if isinstance(frame, np.ndarray):
-                return _exposure_mean(frame, should_cancel, normalize_uint16=normalize_uint16, match_rgb=match_rgb)
-            cached = scope.get(frame, should_cancel=should_cancel) if scope is not None else None
-            cached = (frame.cached_pixels() if isinstance(frame, source_frames.SourceFrame) else None) if cached is None else cached
-            if cached is not None:
+            if by_proxy:
+                if missed.is_set(): return None
+                mean = exposure_proxy.raw_proxy_exposure_mean(frame, should_cancel, **how)
+                mean = exposure_proxy.fast_proxy_exposure_mean(frame, should_cancel, **how) if mean is None else mean
+                if mean is None: missed.set()
+                return mean
+            if (cached := _at_hand(frame)) is not None:
                 with _fs.frame_region(cached) as pixels:
-                    return _exposure_mean(pixels, should_cancel, normalize_uint16=normalize_uint16, match_rgb=match_rgb)
-            if (pm := exposure_proxy.raw_proxy_exposure_mean(frame, should_cancel,
-                                                             normalize_uint16=normalize_uint16, match_rgb=match_rgb)) is not None:
-                return pm
-            if (jm := exposure_proxy.fast_proxy_exposure_mean(frame, should_cancel,
-                                                              normalize_uint16=normalize_uint16, match_rgb=match_rgb)) is not None:
-                return jm
-            with _reuse_only_ctx(large_stack or not isinstance(frame, source_frames.SourceFrame)), (
-                    source_frames.without_source_cache_growth() if large_stack else nullcontext()), _fs.frame_region(
+                    return _exposure_mean(pixels, should_cancel, **how)
+            with (source_frames.without_source_cache_growth() if large_stack else nullcontext()), _fs.frame_region(
                     source_frames.resolve_frame(frame, should_cancel=should_cancel)) as pixels:
-                return _exposure_mean(pixels, should_cancel, normalize_uint16=normalize_uint16, match_rgb=match_rgb)
+                return _exposure_mean(pixels, should_cancel, **how)
         try:
             req_threads = int(thread_count) if thread_count is not None else 0
         except (TypeError, ValueError):
             req_threads = 0
-        # 1/8 thumbnails are a few megabytes, so an all-proxy stack may run wider.
-        proxy_ready = bool(frames) and all(exposure_proxy.is_fast_exposure_proxy(f) for f in frames)
-        worker_cap = max(4, min(12, (os.cpu_count() or 1) // 2)) if proxy_ready else 4
-        workers = 1 if (len(frames) == 1 or req_threads == 1) else min(worker_cap, len(frames), max(1, os.cpu_count() or 1))
-        if workers > 1 and req_threads > 0:
-            workers = min(workers, req_threads)
-        if workers > 1:
-            def _worker_bytes(f):
-                if isinstance(f, (np.ndarray, source_frames.RetainedFrame, source_frames.PreparedFrame)) or (
-                        scope is not None and scope.get(f, should_cancel=should_cancel) is not None) or (
-                        isinstance(f, source_frames.SourceFrame) and f.cached_pixels() is not None):
-                    return 0
-                if (pb := exposure_proxy.estimate_fast_proxy_bytes(f, match_rgb=match_rgb)) > 0: return pb
-                chain = raw_proxy.unwrap_raw_geometry_chain(f)
-                return max(raw_proxy.estimate_raw_proxy_decode_bytes(chain[0], 1024, is_luma=False),
-                           raw_proxy.estimate_raw_full_decode_bytes(chain[0])) if chain is not None else source_frames.frame_resolution_bytes(f)
-            if (wb := max((_worker_bytes(f) for f in frames), default=0)) > 0 and (snap := policy.probe_memory()).ram_known:
-                workers = max(1, min(workers, int(policy.ram_ceiling(snap) // max(1, wb))))
-        if workers <= 1:
-            means = [_measure(f) for f in frames]
-        else:
-            scratch = capture_scratch()
-            with concurrent.futures.ThreadPoolExecutor(max_workers=workers, thread_name_prefix='openfocus-exp') as pool:
-                # Executor threads start from a blank context, so carry the
-                # submitting context (retention flags) per frame.
-                futures = [pool.submit(run_with_scratch, scratch, context.run, _measure, f)
-                           for context, f in zip([contextvars.copy_context() for _ in frames], frames)]
-                try:
-                    means = [(_check_cancel(should_cancel), fut.result())[1] for fut in futures]
-                finally:
-                    for fut in futures:
-                        fut.cancel()
-        if reference_index is None: return means    # for tools that compare photos later
+        # Proxies weigh colors differently from whole photos, so all photos are measured in the same way.
+        missed, shared = threading.Event(), exposure_proxy.share_a_proxy(frames) and any(_at_hand(f) is None for f in frames)
+        for by_proxy in (True, False) if shared else (False,):
+            # 1/8 thumbnails are a few megabytes, so an all-proxy stack may run wider.
+            proxy_ready = by_proxy and all(exposure_proxy.is_fast_exposure_proxy(f) for f in frames)
+            worker_cap = max(4, min(12, (os.cpu_count() or 1) // 2)) if proxy_ready else 4
+            workers = 1 if (len(frames) == 1 or req_threads == 1) else min(worker_cap, len(frames), max(1, os.cpu_count() or 1))
+            if workers > 1 and req_threads > 0:
+                workers = min(workers, req_threads)
+            if workers > 1:
+                def _worker_bytes(f):
+                    if isinstance(f, (source_frames.RetainedFrame, source_frames.PreparedFrame)) or (not by_proxy and _at_hand(f) is not None):
+                        return 0
+                    if by_proxy and (pb := exposure_proxy.estimate_fast_proxy_bytes(f, match_rgb=match_rgb)) > 0: return pb
+                    chain = raw_proxy.unwrap_raw_geometry_chain(f)
+                    return max(raw_proxy.estimate_raw_proxy_decode_bytes(chain[0], 1024, is_luma=False),
+                               raw_proxy.estimate_raw_full_decode_bytes(chain[0])) if chain is not None else source_frames.frame_resolution_bytes(f)
+                if (wb := max((_worker_bytes(f) for f in frames), default=0)) > 0 and (snap := policy.probe_memory()).ram_known:
+                    workers = max(1, min(workers, int(policy.ram_ceiling(snap) // max(1, wb))))
+            # The scope is shared by the threads, so it is switched for all of them at once.
+            keep = _reuse_only_ctx(not by_proxy and (large_stack or not all(isinstance(f, source_frames.SourceFrame) for f in frames)))
+            if workers <= 1:
+                with keep: means = [_measure(f) for f in frames]
+            else:
+                scratch = capture_scratch()
+                with keep, concurrent.futures.ThreadPoolExecutor(max_workers=workers, thread_name_prefix='openfocus-exp') as pool:
+                    # Executor threads start from a blank context, so carry the
+                    # submitting context (retention flags) per frame.
+                    futures = [pool.submit(run_with_scratch, scratch, context.run, _measure, f)
+                               for context, f in zip([contextvars.copy_context() for _ in frames], frames)]
+                    try:
+                        means = [(_check_cancel(should_cancel), fut.result())[1] for fut in futures]
+                    finally:
+                        for fut in futures:
+                            fut.cancel()
+            if None not in means: break
         return [_exposure_gain_for_means(m, means[reference_index]) for m in means]
 
     def _gpu_base_correction(self, fused, base, *, out_dtype, should_cancel):
@@ -606,22 +609,13 @@ class MultiFocusFusion:
         from core.registration import deferred_warp_threads
         scope_ctx = deferred_warp_threads(policy.native_thread_ceiling(self.resource_preference, requested_thread_count))
         if native_codes:
-            scope = _frc.current()
             with _reuse_only_ctx(reuse_only), _profile().stage('exposure_gains'), scope_ctx:
                 if (fast_exp := exposure_proxy.fast_jpeg_exposure_frames(input_source, self._exposure_gains_for_source, should_cancel, reference_index=processed_reference, thread_count=requested_thread_count, retain_aligned_pixels=self.retain_aligned_pixels)) is not None:
                     return fast_exp
-                ref = input_source[processed_reference] if processed_reference is not None and isinstance(input_source, list) else None
-                proxy_target = (exposure_proxy.raw_proxy_exposure_mean(ref, should_cancel, normalize_uint16=True, match_rgb=self.exposure_match_rgb)
-                                if ref is not None and (scope is None or scope.get(ref, should_cancel=should_cancel) is None) else None)
-                if proxy_target is not None:
-                    store_src = _frc.within_retention_limit(input_source) and not reuse_only
-                    input_source = [source_frames.process_frame(
-                        f, source_frames._ExposureGain(1.0 if f is ref else None, proxy_target, should_cancel),
-                        store_source=store_src, should_cancel=should_cancel,
-                        scratch_bytes=f.nbytes + source_frames._exposure_workspace_bytes(f)) for f in input_source]
-                else:
-                    input_source = source_frames.match_exposure_frames(input_source, should_cancel, reference_index=processed_reference, match_rgb=self.exposure_match_rgb)
-            return input_source, None
+                target = exposure_proxy.raw_reference_mean(input_source, processed_reference, should_cancel, match_rgb=self.exposure_match_rgb)
+                return source_frames.match_exposure_frames(
+                    input_source, should_cancel, reference_index=processed_reference, match_rgb=self.exposure_match_rgb,
+                    target=target, store_source=target is None or not reuse_only), None
         with _profile().stage('exposure_gains'), scope_ctx:
             gains = self._exposure_gains_for_source(
                 input_source, should_cancel, reference_index=processed_reference,
@@ -867,6 +861,7 @@ class MultiFocusFusion:
             or (self.algorithm == 'openfocus_b' and all(source_frames.is_direct_rgb_tiff(f) for f in input_source)))
         if over_native_cap and self.algorithm == 'openfocus_b': reuse_only = True
         exposure_gains_ = streaming_gains if streaming_gains is not None else (cached_gains if reuse_preparation else None)
+        matched_frames = None
         if not reuse_preparation and self.exposure_match and streaming_gains is None and not getattr(streaming_ingest, 'handles_exposure', False):
             input_source, exposure_gains_ = self._apply_lease_exposure(
                 input_source, native_codes=native_codes and streaming_ingest is None, streaming_sources=streaming_sources,
@@ -874,6 +869,7 @@ class MultiFocusFusion:
                 native_u16_algo=native_u16_algo, normalize_with_gain=normalize_with_gain,
                 processed_reference=processed_reference, normalized_owned=normalized_owned,
                 reuse_only=reuse_only, requested_thread_count=req_threads, should_cancel=should_cancel)
+            matched_frames = input_source
             if streaming_ingest is not None and not streaming_ingest.exposure_gains and exposure_gains_ is not None: streaming_ingest.exposure_gains = list(exposure_gains_)
         neural_streaming_tiles = spec.neural and tiling and streaming_sources
         if neural_streaming_tiles and not (reuse_preparation or native_neural_tiles):
@@ -959,7 +955,9 @@ class MultiFocusFusion:
         _check_cancel(should_cancel)
         if streaming_sources:
             self._validate_streaming_sources(identity_sources, should_cancel)
+        exposure_gains_ = exposure_gains_ or (native_cache.gains if reuse_native else source_frames.reported_gains(matched_frames))
         if native_cache is not None:
+            if not reuse_native: native_cache = replace(native_cache, gains=exposure_gains_)
             self.prepared_cache = (native_cache if native_cache.matches(
                 source_frames.NativePreparedCache.source_identities(identity_sources, should_cancel)) else None)
         if sharpen_strength and result is not None and not epilogue_applied:
@@ -975,8 +973,10 @@ class MultiFocusFusion:
             options.extend((('exposure_reference_index', exposure_reference), ('exposure_match_rgb', self.exposure_match_rgb)))
         if spec.sort_frames:
             options.append(('reverse_order', self.sort_mode == 'desc'))
+        if exposure_gains_ and spec.sort_frames and self.sort_mode == 'desc': exposure_gains_ = exposure_gains_[::-1]
         self.fusion_details = FusionDetails(self.algorithm, (width, height), tuple(parameters.items()), tuple(options),
-                                            self._tile_grid, tile_request=(self.tile_block_size, self.tile_overlap) if self._tile_grid else None)
+                                            self._tile_grid, tile_request=(self.tile_block_size, self.tile_overlap) if self._tile_grid else None,
+                                            exposure_gains=tuple(exposure_gains_) if exposure_gains_ and self.exposure_match else None)
         if device_epilogue_plan is not None:
             chain = device_epilogue_plan.chain
             self.device_transfer_counts = {

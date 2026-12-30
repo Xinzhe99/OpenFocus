@@ -1344,23 +1344,27 @@ def test_oriented_streamable_tiff_matches_python_orientation(c_api: ctypes.CDLL,
     (np.uint16, "packbits", ">"),
 ], ids=["u8_raw_le", "u16_raw_be", "u8_pb_le", "u16_pb_be"])
 @pytest.mark.parametrize("orientation", [1, 6])
+@pytest.mark.parametrize("photometric", ["miniswhite", "minisblack"])
 def test_grayscale_streamable_tiff_parity_with_python(
-    c_api: ctypes.CDLL, tmp_path: Path, dtype, compression, byteorder: str, orientation: int,
+    c_api: ctypes.CDLL, tmp_path: Path, dtype, compression, byteorder: str, orientation: int, photometric: str,
 ):
     from core.image_loader import decode_image
 
     rows, cols = 23, 17
     peak = 255 if dtype == np.uint8 else 65535
     yy, xx = np.mgrid[0:rows, 0:cols]
+    scale = 1 if dtype == np.uint8 else 46  # reach the high bits of 16-bit samples
     frames = [
-        ((yy * 7 + xx * 11 + 13 * idx + (yy * xx + idx) * 3) % (peak + 1)).astype(dtype)
+        ((yy * 7 + xx * 11 + 13 * idx + (yy * xx + idx) * 3) * scale % (peak + 1)).astype(dtype)
         for idx in range(3)
     ]
+    for frame in frames:
+        frame[4:8] = 0xAB * (peak // 255)  # equal bytes, so that PackBits stores repeat runs
     frame_paths = []
     for idx, frame in enumerate(frames):
         path = tmp_path / f"gray_{dtype.__name__}_{orientation}_{idx}.tif"
         tifffile.imwrite(
-            path, frame, photometric="minisblack", compression=compression,
+            path, frame, photometric=photometric, compression=compression,
             rowsperstrip=4, byteorder=byteorder,
             resolution=(250, 250), resolutionunit="CENTIMETER",
             extratags=[(274, "H", 1, orientation, False)],
@@ -1371,7 +1375,9 @@ def test_grayscale_streamable_tiff_parity_with_python(
     assert c_api.of_inspect_tiff(os.fsencode(str(frame_paths[0])), ctypes.byref(info)) == OF_STATUS_OK
     assert (info.width, info.height, info.bits_per_sample, info.channels) == (
         cols, rows, np.dtype(dtype).itemsize * 8, 1)
-    assert info.photometric == 1 and info.is_streamable == 1
+    assert info.photometric == (photometric == "minisblack") and info.is_streamable == 1
+    assert (info.compression, info.big_endian, info.orientation) == (
+        32773 if compression else 1, byteorder == ">", orientation)
     um = ctypes.c_double()
     assert c_api.of_detect_tiff_calibration_um(
         os.fsencode(str(frame_paths[0])), ctypes.byref(um)) == OF_STATUS_OK
@@ -1397,6 +1403,9 @@ def test_grayscale_streamable_tiff_parity_with_python(
         np.repeat(np.ascontiguousarray(decode_image(str(p), preserve_grayscale=True))[..., None], 3, axis=2)
         for p in frame_paths
     ]
+    for frame, rgb in zip(frames, rgb_frames, strict=True):
+        shown = peak - frame if photometric == "miniswhite" else frame
+        np.testing.assert_array_equal(rgb[..., 0], _apply_orientation_value(shown, orientation))
     expected = _run_python_reference(OF_METHOD_C, rgb_frames, radius=8, smoothing=4.0)
     assert actual.shape == expected.shape
     assert actual.dtype == expected.dtype
@@ -1405,19 +1414,20 @@ def test_grayscale_streamable_tiff_parity_with_python(
 
 def test_grayscale_unsupported_layout_diagnostics(c_api: ctypes.CDLL, tmp_path: Path):
     cases = (
-        ("tiled", np.zeros((32, 32), dtype=np.uint8),
+        ("tiled", 1, np.zeros((32, 32), dtype=np.uint8),
          {"photometric": "minisblack", "tile": (16, 16)}, b"tiled TIFFs"),
-        ("miniswhite", np.zeros((32, 32), dtype=np.uint8),
-         {"photometric": "miniswhite", "compression": None}, b"photometric=1"),
-        ("int16", np.zeros((32, 32), dtype=np.int16),
+        ("palette", 3, np.zeros((32, 32), dtype=np.uint8),
+         {"photometric": "palette", "colormap": np.zeros((3, 256), dtype=np.uint16), "compression": None},
+         b"photometric=0/1"),
+        ("int16", 1, np.zeros((32, 32), dtype=np.int16),
          {"photometric": "minisblack", "compression": None}, b"unsigned integer"),
     )
     info = OfTiffInfo()
-    for name, array, kwargs, needle in cases:
+    for name, photometric, array, kwargs, needle in cases:
         path = tmp_path / f"gray_{name}.tif"
         tifffile.imwrite(path, array, **kwargs)
         assert c_api.of_inspect_tiff(os.fsencode(str(path)), ctypes.byref(info)) == OF_STATUS_OK
-        assert info.channels == 1 and info.is_streamable == 0
+        assert (info.photometric, info.channels, info.is_streamable) == (photometric, 1, 0)
         c_paths, _keep = _make_c_paths([path, path])
         out_ptr = ctypes.POINTER(OfImageBuffer)()
         assert c_api.of_fuse_tiff_stack(
@@ -1425,6 +1435,97 @@ def test_grayscale_unsupported_layout_diagnostics(c_api: ctypes.CDLL, tmp_path: 
         ) == OF_STATUS_UNSUPPORTED
         assert not bool(out_ptr)
         assert needle in c_api.of_last_error_message()
+
+
+def _patch_tiff_tag(path: Path, code: int, *, new_code: int | None = None, shorts: tuple[int, ...] = ()) -> None:
+    """Rename a tag of a little-endian TIFF, or replace its value with one or two SHORTs."""
+    with tifffile.TiffFile(path) as tif:
+        entry = tif.pages[0].tags[code].offset
+    with open(path, "r+b") as handle:
+        if new_code is not None:
+            handle.seek(entry)
+            handle.write(struct.pack("<H", new_code))
+        if shorts:
+            handle.seek(entry + 2)
+            handle.write(struct.pack("<HI", 3, len(shorts)) + struct.pack(f"<{len(shorts)}H", *shorts).ljust(4, b"\0"))
+
+
+@pytest.mark.parametrize("photometric", ["miniswhite", "minisblack", "rgb"])
+def test_reversed_bit_order_is_refused(c_api: ctypes.CDLL, tmp_path: Path, photometric: str):
+    path = tmp_path / "fill_order.tif"
+    shape = (32, 32, 3) if photometric == "rgb" else (32, 32)
+    tifffile.imwrite(path, np.full(shape, 0x80, dtype=np.uint8), photometric=photometric, compression=None,
+                     byteorder="<", extratags=[(65000, "H", 1, 1, False)])
+    info = OfTiffInfo()
+    assert c_api.of_inspect_tiff(os.fsencode(str(path)), ctypes.byref(info)) == OF_STATUS_OK
+    assert info.is_streamable == 1
+
+    _patch_tiff_tag(path, 65000, new_code=266, shorts=(2,))
+    assert c_api.of_inspect_tiff(os.fsencode(str(path)), ctypes.byref(info)) == OF_STATUS_OK
+    assert info.is_streamable == 0
+    c_paths, _keep = _make_c_paths([path, path])
+    out_ptr = ctypes.POINTER(OfImageBuffer)()
+    assert c_api.of_fuse_tiff_stack(
+        c_paths, 2, None, None, OF_PROGRESS_CB(0), None, ctypes.byref(out_ptr)
+    ) == OF_STATUS_UNSUPPORTED
+    assert b"FillOrder=2" in c_api.of_last_error_message()
+
+
+@pytest.mark.skipif(not sys.platform.startswith("linux"), reason="limits the address space of a process")
+def test_running_out_of_memory_while_inspecting_is_reported(openfocus_c_shared_lib: Path, tmp_path: Path):
+    path = tmp_path / "large_rgbx.tif"
+    # A sparse file: 256 MB of zeros that take no disk space.
+    tifffile.memmap(path, shape=(8000, 8000, 4), dtype=np.uint8, photometric="rgb", byteorder="<")
+    _patch_tiff_tag(path, 338, new_code=337)
+    code = """if True:
+        import ctypes, os, resource, sys
+        lib = ctypes.CDLL(sys.argv[1])
+        used = int(open("/proc/self/statm").read().split()[0]) * os.sysconf("SC_PAGE_SIZE")
+        limit = used + 64 * 1024 * 1024
+        resource.setrlimit(resource.RLIMIT_AS, (limit, limit))
+        print(lib.of_inspect_tiff(os.fsencode(sys.argv[2]), ctypes.create_string_buffer(1024)))
+    """
+    result = subprocess.run([sys.executable, "-c", code, str(openfocus_c_shared_lib), str(path)],
+                            capture_output=True, text=True, check=False)
+    assert result.returncode == 0, result.stderr
+    assert int(result.stdout) == OF_STATUS_OUT_OF_MEMORY
+
+
+@pytest.mark.parametrize("dtype", [np.uint8, np.uint16])
+@pytest.mark.parametrize("extra_samples,rgb,fourth,accepted", [
+    ((0,), 90, "mixed", True),
+    ((1,), 90, "mixed", False),
+    ((2,), 90, "mixed", False),
+    ((2, 0), 90, "mixed", False),
+    ((0, 2), 90, "mixed", False),
+    ((), 90, "maximum", True),
+    ((), 90, "zero", True),
+    ((), 90, "mixed", False),
+    ((), 0, "maximum", True),
+    ((), 0, "zero", False),
+])
+def test_four_channel_rgb_is_accepted_only_without_alpha(
+    c_api: ctypes.CDLL, tmp_path: Path, dtype, extra_samples: tuple[int, ...], rgb: int, fourth: str, accepted: bool,
+):
+    path = tmp_path / "rgbx.tif"
+    pixels = np.full((16, 24, 4), rgb, dtype=dtype)
+    pixels[..., 3] = {"maximum": np.iinfo(dtype).max, "zero": 0, "mixed": np.arange(24)}[fourth]
+    tifffile.imwrite(path, pixels, photometric="rgb", extrasamples=[2], compression=None, byteorder="<")
+    # Without a value to test, turn the tag into one that no reader knows.
+    _patch_tiff_tag(path, 338, new_code=None if extra_samples else 337, shorts=extra_samples)
+
+    info = OfTiffInfo()
+    assert c_api.of_inspect_tiff(os.fsencode(str(path)), ctypes.byref(info)) == OF_STATUS_OK
+    assert (info.photometric, info.channels, info.is_streamable) == (2, 4, accepted)
+    c_paths, _keep = _make_c_paths([path, path])
+    out_ptr = ctypes.POINTER(OfImageBuffer)()
+    status = c_api.of_fuse_tiff_stack(c_paths, 2, None, None, OF_PROGRESS_CB(0), None, ctypes.byref(out_ptr))
+    assert status == (OF_STATUS_OK if accepted else OF_STATUS_UNSUPPORTED)
+    if accepted:
+        try:
+            np.testing.assert_array_equal(_image_buffer_to_numpy(out_ptr), pixels[..., :3])
+        finally:
+            c_api.of_image_buffer_destroy(out_ptr)
 
 
 @pytest.mark.parametrize("orientation,dtype", [(6, np.uint8), (5, np.uint16)])

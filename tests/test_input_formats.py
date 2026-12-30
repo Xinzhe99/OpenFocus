@@ -353,3 +353,72 @@ def test_raw_dispatch_bypasses_display_depth_gate(tmp_path, monkeypatch):
     monkeypatch.setattr(image_loader, 'validate_tiff_page',
                         lambda *_args: pytest.fail('RAW must not use display TIFF depth validation'))
     assert decode_image(str(path)) is expected
+
+
+def _write_bgra_bmp(path, bgra, *, with_alpha_mask=False):
+    height, width = bgra.shape[:2]
+    pixels = bgra[::-1].tobytes()
+    if with_alpha_mask:
+        dib_size = 108  # BITMAPV4HEADER with explicit BI_BITFIELDS RGBA masks
+        offset = 14 + dib_size
+        header = struct.pack('<2sIHHI', b'BM', offset + len(pixels), 0, 0, offset)
+        info = struct.pack(
+            '<IiiHHIIiiIIIIII',
+            dib_size, width, height, 1, 32, 3, len(pixels), 2835, 2835, 0, 0,
+            0x00FF0000, 0x0000FF00, 0x000000FF, 0xFF000000,
+        ) + b'\x00' * (dib_size - 56)
+    else:
+        header = struct.pack('<2sIHHI', b'BM', 54 + len(pixels), 0, 0, 54)
+        info = struct.pack('<IiiHHIIiiII', 40, width, height, 1, 32, 0, len(pixels), 2835, 2835, 0, 0)
+    path.write_bytes(header + info + pixels)
+
+
+def test_bmp_zero_alpha_padding_is_opaque_for_industrial_camera(tmp_path):
+    from core.source_frames import ensure_preview
+
+    bgr = (np.arange(9 * 13 * 3, dtype=np.uint16).reshape(9, 13, 3) % 251 + 1).astype(np.uint8)
+    bgra = np.zeros((9, 13, 4), np.uint8)
+    bgra[:, :, :3] = bgr
+    for with_mask, name in ((False, 'camera_v3.bmp'), (True, 'camera_v4.bmp')):
+        path = tmp_path / name
+        _write_bgra_bmp(path, bgra, with_alpha_mask=with_mask)
+        np.testing.assert_array_equal(decode_image(str(path)), bgr)
+        frame, = scan_source(path)
+        assert frame.shape == bgr.shape and frame.dtype == np.uint8
+        np.testing.assert_array_equal(frame.full_resolution(), bgr)
+        np.testing.assert_array_equal(ensure_preview(frame), bgr)
+
+
+def test_bmp_mixed_alpha_is_still_rejected_as_transparent(tmp_path):
+    bgra = np.full((9, 13, 4), 120, np.uint8)
+    bgra[0, 0, 3] = 255
+    path = tmp_path / 'mixed-alpha.bmp'
+    _write_bgra_bmp(path, bgra, with_alpha_mask=True)
+
+    _assert_rejected(UnsupportedTransparency, None, lambda: decode_image(str(path)))
+
+
+@pytest.mark.parametrize('extension', ['.ppm', '.pgm'])
+def test_pnm_stacks_load_through_image_stack_loader(tmp_path, extension):
+    first, second = tmp_path / f'first{extension}', tmp_path / f'second{extension}'
+    if extension == '.ppm':
+        images = [np.linspace(0, 240, 9 * 13 * 3, dtype=np.uint8).reshape(9, 13, 3),
+                  np.linspace(15, 255, 9 * 13 * 3, dtype=np.uint8).reshape(9, 13, 3)]
+        expected = [image[:, :, ::-1] for image in images]
+        for path, image in zip((first, second), images):
+            Image.fromarray(image, 'RGB').save(path)
+    else:
+        images = [np.linspace(5, 200, 9 * 13, dtype=np.uint8).reshape(9, 13),
+                  np.linspace(55, 250, 9 * 13, dtype=np.uint8).reshape(9, 13)]
+        expected = [cv2.cvtColor(image, cv2.COLOR_GRAY2BGR) for image in images]
+        for path, image in zip((first, second), images):
+            Image.fromarray(image, 'L').save(path)
+
+    loader = ImageStackLoader()
+    ok, message, frames, names = loader.load_from_filepaths([str(first), str(second)], thread_count=1)
+    assert ok, message
+    assert names == [first.name, second.name]
+    assert len(frames) == 2
+    for frame, exp in zip(frames, expected):
+        assert frame.dtype == np.uint8 and frame.shape == exp.shape
+        np.testing.assert_array_equal(frame, exp)

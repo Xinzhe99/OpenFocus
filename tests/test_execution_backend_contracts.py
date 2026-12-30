@@ -206,6 +206,7 @@ def test_watch_stream_guard_rejects(overrides):
 class _BatchWorker:
     def __init__(self, **overrides):
         self.exposure_match = True
+        self.exposure_match_rgb = False
         self.exposure_reference_index = None
         self.use_gpu = True
         self.thread_count = 1

@@ -5,6 +5,7 @@
 
 #include <cstdint>
 #include <cstring>
+#include <limits>
 #include <stdexcept>
 #include <tuple>
 #include <vector>
@@ -209,6 +210,33 @@ void of_align_blur5_py(ConstU16_2D src, U16_2D dst) {
     const auto dv = make_array_view(dst);
     nb::gil_scoped_release release;
     openfocus::of_align_blur5_cpp(sv, dv);
+}
+
+int32_t of_ecc_blur5_norm_f32_py(ConstAnyCpuArray src, AnyCpuArray dst, int32_t num_threads) {
+    const auto sv = make_array_view(src);
+    const auto dv = make_array_view(dst);
+    const bool is_u16 = src.dtype() == nb::dtype<uint16_t>();
+    if (src.ndim() != 2 || dst.ndim() != 2
+            || (!is_u16 && src.dtype() != nb::dtype<uint8_t>())
+            || dst.dtype() != nb::dtype<float>()
+            || sv.shape[0] != dv.shape[0] || sv.shape[1] != dv.shape[1]
+            || sv.shape[0] <= 0 || sv.shape[1] <= 0
+            || sv.shape[0] > std::numeric_limits<int32_t>::max()
+            || sv.shape[1] > std::numeric_limits<int32_t>::max()
+            || sv.stride[0] < sv.shape[1] || sv.stride[1] != 1
+            || dv.stride[0] != dv.shape[1] || dv.stride[1] != 1) {
+        throw std::invalid_argument(
+            "of_ecc_blur5_norm_f32 expects matching 2D uint8/uint16 input and contiguous float32 output");
+    }
+    int32_t rc = 0;
+    {
+        nb::gil_scoped_release release;
+        rc = openfocus::of_ecc_blur5_norm_f32_cpp(
+            sv.data, sv.stride[0], static_cast<float*>(dv.data),
+            static_cast<int32_t>(sv.shape[0]), static_cast<int32_t>(sv.shape[1]),
+            is_u16, num_threads);
+    }
+    return rc;
 }
 
 void of_align_sample_gradient_py(ConstU16_2D image, ConstF32_1D u, ConstF32_1D v, F64_2D out) {
@@ -525,6 +553,13 @@ void register_alignment_bindings(nb::module_& m) {
     m.def("of_align_gray16_rows", &of_align_gray16_rows_py);
     m.def("of_align_down_half_rows", &of_align_down_half_rows_py);
     m.def("of_align_blur5", &of_align_blur5_py);
+    m.def(
+        "of_ecc_blur5_norm_f32",
+        &of_ecc_blur5_norm_f32_py,
+        nb::arg("src"),
+        nb::arg("dst"),
+        nb::arg("num_threads") = 0
+    );
     m.def("of_align_sample_gradient", &of_align_sample_gradient_py);
     m.def("of_align_fast_downsize_u16_rows", &of_align_fast_downsize_u16_rows_py);
     m.def("of_align_warp_int_rows", &of_align_warp_int_rows_py);

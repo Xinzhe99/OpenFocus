@@ -312,12 +312,14 @@ def test_opencl_ecc_warp_keeps_lanczos_pixels_at_stripes_and_rounding_edges(monk
     from core import _perspective_gpu as perspective
     from fusion_methods import _openfocus_gpu
 
-    if not perspective._cpu_contract() or cv2.ipp.useIPP_NotExact():
-        pytest.skip('requires the audited OpenCV Windows warp path')
+    if perspective._host_options() is None or cv2.ipp.useIPP_NotExact():
+        pytest.skip('requires the audited OpenCV Windows warp path or an ARM host')
     cl = pytest.importorskip('pyopencl')
     device = _openfocus_gpu._device(cl)
     if (device is None or not device.endian_little or 'cl_khr_fp64' not in device.extensions.split()
-            or not device.double_fp_config & cl.device_fp_config.ROUND_TO_NEAREST or not _openfocus_gpu._free_vram(device)):
+            or not device.double_fp_config & cl.device_fp_config.ROUND_TO_NEAREST
+            or (perspective._host_options() and not perspective._has_fast_fma(cl, device))
+            or not (device.host_unified_memory or _openfocus_gpu._free_vram(device))):
         pytest.skip('requires an admitted OpenCL GPU with FP64')
     monkeypatch.setattr(perspective, '_MIN_PIXELS', 0)
     image = _textured_rgb(530, 785, dtype=np.uint8, seed=55)

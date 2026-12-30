@@ -228,48 +228,6 @@ def is_raw_proxy_candidate(frame: Any) -> bool:
     return unwrap_raw_proxy_source(frame) is not None
 
 
-def unwrap_jpeg_proxy_source(frame: Any):
-    """The underlying single-scan JPEG ``SourceFrame`` if pixels are unaltered.
-
-    Unlike the RAW proxy, a JPEG proxy tolerates spatial warp/crop/exposure
-    processors on the chain (``unwrap_jpeg_geometry_chain`` re-applies them at
-    half resolution); only a retained/resolved raster or an unrecognised
-    processor disqualifies the source.
-    """
-    from core import openfocus_alignment as _oa
-    from core.image_loader import _JPEG_EXTENSIONS
-    from core.registration import PerspectiveWarp
-    from core.source_frames import (
-        PreparedFrame, ProcessedFrame, RetainedFrame, SourceFrame, _crop_pixels, _ExposureGain)
-    current = frame
-    while isinstance(current, ProcessedFrame):
-        if isinstance(current, (PreparedFrame, RetainedFrame)):
-            return None
-        proc = current.processor
-        if (isinstance(proc, (_ExposureGain, PerspectiveWarp))
-                or (isinstance(proc, partial) and proc.func in (
-                    _crop_pixels, _oa._ORIGINAL_APPLY_ALIGNMENT, _oa.apply_alignment,
-                    _oa._ORIGINAL_APPLY_TRANSLATION, _oa.apply_translation))):
-            current = current.source
-            continue
-        return None
-    if type(current) is not SourceFrame:
-        return None
-    if (current.transforms or current.scale != 1.0 or not current.path or not current.fingerprint
-            or os.path.splitext(current.path)[1].lower() not in _JPEG_EXTENSIONS
-            or current._rgb_tiff_offset is not None
-            or len(current.shape) != 3 or current.shape[2] != 3
-            or np.dtype(current.dtype) != np.dtype(np.uint8)
-            or current._jpeg_single_scan is not True or current.orientation != 1):
-        return None
-    return current
-
-
-def unwrap_jpeg_geometry_chain(frame: Any):
-    """Like :func:`unwrap_raw_geometry_chain` but rooted at a JPEG source."""
-    return unwrap_geometry_chain(frame, unwrap_jpeg_proxy_source)
-
-
 def unwrap_geometry_chain(frame: Any, tail, ignore=None) -> Optional[tuple[Any, tuple[Any, ...]]]:
     """Unwrap spatial warp/crop/exposure wrappers down to ``tail(current)``.
 
