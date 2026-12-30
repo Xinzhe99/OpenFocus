@@ -21,6 +21,14 @@ Format based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   default.
 
 ### Fixed
+- **OpenFocus B judges large JPEG stacks from the full-size photos.** It used
+  half-size decodes, which are noisier in smooth areas, so blurry backgrounds
+  could show halos, dark lines and muddy patches. When alignment ran as its own
+  step, it also softened every half-size photo except the reference photo, which
+  then showed in soft areas where another photo was sharper. PNG, TIFF and
+  repaired stacks already used full-size photos. Depth maps exported with
+  OpenFocus C change in the same way. Rendering can take a few seconds more CPU
+  time and slightly more memory.
 - **Folder choosers work again on Linux desktops with a strict portal.** Current
   versions of xdg-desktop-portal refused the request ("Expected type 'b' for
   option 'modal', got 'v'"). The reply was also misread, so choosing a folder
@@ -51,7 +59,6 @@ Format based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   instead of read with wrong values, a fourth RGB channel is dropped only when
   the file marks it as unused, and running out of memory while inspecting a file
   is reported instead of ending the program.
-
 - **Automatic defect repair no longer changes OpenFocus and homography alignment**:
   large repaired photos were measured at full size and the originals on a reduced
   copy, so switching the repair on could shift photos and leave repeated edges.
@@ -4820,7 +4827,6 @@ Three additional fusion methods:
 - Declining the quit confirmation re-arms background update checks.
 - The failed-update message no longer promises that the old version is intact
   (a failed robocopy can leave a mixed install).
-
 - **Multi-page TIFF stacks no longer explode on restore**: projects and crash
   recovery recorded one entry per *page* pointing at the same container, and
   every entry was expanded into all pages again — a 40-page Z-stack came
