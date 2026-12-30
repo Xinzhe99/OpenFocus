@@ -17,6 +17,11 @@ using AnyCpuArray = nb::ndarray<nb::device::cpu>;
 using ConstAnyCpuArray = nb::ndarray<nb::ro, nb::device::cpu>;
 using ComplexPlaneRO = nb::ndarray<const std::complex<float>, nb::ro, nb::ndim<3>, nb::device::cpu>;
 using ComplexPlaneRW = nb::ndarray<std::complex<float>, nb::ndim<3>, nb::device::cpu>;
+using F32Contig4DRO =
+    nb::ndarray<const float, nb::ro, nb::ndim<4>, nb::c_contig, nb::device::cpu>;
+using F32Contig2DRW = nb::ndarray<float, nb::ndim<2>, nb::c_contig, nb::device::cpu>;
+using I32Contig2DRO =
+    nb::ndarray<const int32_t, nb::ro, nb::ndim<2>, nb::c_contig, nb::device::cpu>;
 
 // ---------------------------------------------------------------------------
 // View plumbing (same conventions as cpp/module.cpp and cpp/misc_kernels.cpp)
@@ -386,6 +391,36 @@ void of_dtcwt_levelk_select_sparse_rows_py(ConstAnyCpuArray lolo, ConstAnyCpuArr
                                      qy_stop);
 }
 
+void of_dtcwt_highpass_energy_upsample_add_f32_py(F32Contig4DRO hp_re_im,
+                                                  F32Contig2DRW acc,
+                                                  int32_t num_threads) {
+    const int32_t lh = static_cast<int32_t>(hp_re_im.shape(0));
+    const int32_t lw = static_cast<int32_t>(hp_re_im.shape(1));
+    const int32_t orientations = static_cast<int32_t>(hp_re_im.shape(2));
+    if (hp_re_im.shape(3) != 2) {
+        throw std::invalid_argument("hp_re_im last dimension must be 2");
+    }
+    const int32_t dst_h = static_cast<int32_t>(acc.shape(0));
+    const int32_t dst_w = static_cast<int32_t>(acc.shape(1));
+    const float* hp_ptr = hp_re_im.data();
+    float* acc_ptr = acc.data();
+    nb::gil_scoped_release release;
+    dtcwt::highpass_energy_upsample_add_f32(hp_ptr, lh, lw, orientations, acc_ptr, dst_h, dst_w,
+                                            num_threads);
+}
+
+void of_depth_norm_index_f32_py(I32Contig2DRO argmax_map, int32_t n_frames, F32Contig2DRW out,
+                                int32_t num_threads) {
+    if (argmax_map.shape(0) != out.shape(0) || argmax_map.shape(1) != out.shape(1)) {
+        throw std::invalid_argument("argmax_map and out shape mismatch");
+    }
+    const int32_t* src_ptr = argmax_map.data();
+    float* out_ptr = out.data();
+    const int64_t count = static_cast<int64_t>(argmax_map.shape(0)) * argmax_map.shape(1);
+    nb::gil_scoped_release release;
+    dtcwt::depth_norm_index_f32(src_ptr, count, n_frames, out_ptr, num_threads);
+}
+
 }  // namespace
 
 void register_dtcwt_kernels(nb::module_& m) {
@@ -414,6 +449,11 @@ void register_dtcwt_kernels(nb::module_& m) {
     m.def("of_dtcwt_colifilt_h_add_trim", &of_dtcwt_colifilt_h_add_trim_py);
     m.def("of_dtcwt_colfilter_v_add0_rows", &of_dtcwt_colfilter_v_add0_rows_py);
     m.def("of_dtcwt_colfilter_h_add0_rows", &of_dtcwt_colfilter_h_add0_rows_py);
+    m.def("of_dtcwt_highpass_energy_upsample_add_f32",
+          &of_dtcwt_highpass_energy_upsample_add_f32_py, nb::arg("hp_re_im"), nb::arg("acc"),
+          nb::arg("num_threads") = 0);
+    m.def("of_depth_norm_index_f32", &of_depth_norm_index_f32_py, nb::arg("argmax_map"),
+          nb::arg("n_frames"), nb::arg("out"), nb::arg("num_threads") = 0);
 }
 
 }  // namespace openfocus
