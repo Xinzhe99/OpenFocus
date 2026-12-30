@@ -461,6 +461,107 @@ void of_mosaic_undistort_radial_f64_py(
     );
 }
 
+template <typename NDArray>
+bool floating_dtype_kind(const NDArray& arr, bool& is_f64) {
+    if (arr.dtype() == nb::dtype<double>()) {
+        is_f64 = true;
+        return true;
+    }
+    if (arr.dtype() == nb::dtype<float>()) {
+        is_f64 = false;
+        return true;
+    }
+    return false;
+}
+
+void of_mosaic_srgb_transfer_py(
+    ConstCpuArray src,
+    AnyCpuArray dst,
+    int32_t channels,
+    bool preserve_alpha,
+    bool inverse,
+    int num_threads
+) {
+    if (channels != 1 && channels != 3 && channels != 4) {
+        throw std::invalid_argument("channels must be 1, 3, or 4");
+    }
+    if (src.ndim() < 1 || src.ndim() > 2 || dst.ndim() != src.ndim()) {
+        throw std::invalid_argument("src and dst must be 1-D or 2-D arrays with matching rank");
+    }
+    if (src.ndim() == 1 && channels != 1) {
+        throw std::invalid_argument("1-D arrays require channels == 1");
+    }
+    if (src.ndim() == 2 && static_cast<int64_t>(src.shape(1)) != channels) {
+        throw std::invalid_argument("src trailing dimension must equal channels");
+    }
+    for (int i = 0; i < static_cast<int>(src.ndim()); ++i) {
+        if (static_cast<int64_t>(dst.shape(i)) != static_cast<int64_t>(src.shape(i))) {
+            throw std::invalid_argument("src and dst shape mismatch");
+        }
+    }
+    if (!is_c_contiguous(src) || !is_c_contiguous(dst)) {
+        throw std::invalid_argument("src and dst must be C-contiguous");
+    }
+    bool is_f64 = false;
+    if (dst.dtype() != src.dtype() || !floating_dtype_kind(src, is_f64)) {
+        throw std::invalid_argument("src and dst must share float32 or float64 dtype");
+    }
+    const int64_t n_pixels = static_cast<int64_t>(src.shape(0));
+    nb::gil_scoped_release release;
+    of_mosaic_srgb_transfer_cpp(
+        src.data(), dst.data(), n_pixels, channels,
+        preserve_alpha, inverse, is_f64,
+        num_threads > 0 ? num_threads : 0
+    );
+}
+
+void of_mosaic_apply_photometric_tile_py(
+    ConstCpuArray src,
+    AnyCpuArray dst,
+    ConstCpuArray uv_x,
+    ConstCpuArray uv_y,
+    ConstCpuArray coeffs_3x6,
+    double k1,
+    double k2,
+    double k3,
+    bool has_vignette,
+    bool linear,
+    int num_threads
+) {
+    if (src.ndim() != 2 || dst.ndim() != 2) {
+        throw std::invalid_argument("src and dst must be 2-D arrays");
+    }
+    const int64_t channel_count64 = static_cast<int64_t>(src.shape(1));
+    if (channel_count64 != 3 && channel_count64 != 4) {
+        throw std::invalid_argument("src must have 3 or 4 channels");
+    }
+    const int32_t channels = static_cast<int32_t>(channel_count64);
+    const int64_t n_pixels = static_cast<int64_t>(src.shape(0));
+    if (static_cast<int64_t>(dst.shape(0)) != n_pixels ||
+        static_cast<int64_t>(dst.shape(1)) != channel_count64) {
+        throw std::invalid_argument("src and dst shape mismatch");
+    }
+    if (!is_c_contiguous(src) || !is_c_contiguous(dst)) {
+        throw std::invalid_argument("src and dst must be C-contiguous");
+    }
+    bool is_f64 = false;
+    if (dst.dtype() != src.dtype() || !floating_dtype_kind(src, is_f64)) {
+        throw std::invalid_argument("src and dst must share float32 or float64 dtype");
+    }
+    require_1d<double>(uv_x, n_pixels, "uv_x");
+    require_1d<double>(uv_y, n_pixels, "uv_y");
+    require_2d<double>(coeffs_3x6, 3, 6, "coeffs_3x6");
+    nb::gil_scoped_release release;
+    of_mosaic_apply_photometric_tile_cpp(
+        src.data(), dst.data(), n_pixels, channels, is_f64,
+        static_cast<const double*>(uv_x.data()),
+        static_cast<const double*>(uv_y.data()),
+        static_cast<const double*>(coeffs_3x6.data()),
+        k1, k2, k3, has_vignette, linear,
+        num_threads > 0 ? num_threads : 0
+    );
+}
+
 }  // namespace
 
 void register_mosaic_kernels(nb::module_& m) {
@@ -550,6 +651,31 @@ void register_mosaic_kernels(nb::module_& m) {
         nb::arg("c"),
         nb::arg("source_limit"),
         nb::arg("upper"),
+        nb::arg("num_threads") = 0
+    );
+    m.def(
+        "of_mosaic_srgb_transfer",
+        &of_mosaic_srgb_transfer_py,
+        nb::arg("src"),
+        nb::arg("dst"),
+        nb::arg("channels"),
+        nb::arg("preserve_alpha"),
+        nb::arg("inverse"),
+        nb::arg("num_threads") = 0
+    );
+    m.def(
+        "of_mosaic_apply_photometric_tile",
+        &of_mosaic_apply_photometric_tile_py,
+        nb::arg("src"),
+        nb::arg("dst"),
+        nb::arg("uv_x"),
+        nb::arg("uv_y"),
+        nb::arg("coeffs_3x6"),
+        nb::arg("k1"),
+        nb::arg("k2"),
+        nb::arg("k3"),
+        nb::arg("has_vignette"),
+        nb::arg("linear"),
         nb::arg("num_threads") = 0
     );
 }
