@@ -1165,8 +1165,11 @@ def test_turntable_video_container_fallback_never_replaces_derived_target(tmp_pa
     video_writer = cv2.VideoWriter
 
     def unavailable_mp4(path, *args):
+        # A writer that never opened stands in for a missing MP4 encoder. Asking the
+        # real avc1 encoder on the test's main thread makes OpenCV's FFmpeg plugin
+        # (4.14 and later, Windows) crash when the test process exits.
         if Path(path).suffix == '.mp4':
-            path = str(tmp_path / 'missing' / Path(path).name)
+            return video_writer()
         return video_writer(path, *args)
 
     monkeypatch.setattr(stereo.cv2, 'VideoWriter', unavailable_mp4)
