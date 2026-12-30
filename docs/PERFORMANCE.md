@@ -662,6 +662,10 @@ depth with correction truncated toward zero, then expand it to the canvas.
 B also measures full-resolution fine detail and corrects the depth when a
 strong, unambiguous signal was lost during downsampling. The corrected depth
 is shared by B's depth export and whole-frame or tiled fusion.
+JPEG stacks are decoded and warped at full size before the gray planes are
+halved. A half-size JPEG decode is cheaper but noisier in smooth areas, and
+aligning it softens every photo except the reference, which then wins in soft
+areas.
 For color sources, both methods form depth gray codes before resizing using an
 equal-channel sum scaled by 85/256. Eight-bit samples enter that calculation
 at 256 codes per value; 16-bit samples retain their input code precision.

@@ -90,7 +90,7 @@ class DepthWorker(QThread):
         self.parameters = resolve_fusion_parameters(method, parameters, depth=True)
         self._cancelled = self.reverse_order = False
         self.source_frames, self.alignment, self.registration_settings = (), "none", {}
-        self.valid_mask = self.rendered_depth = None
+        self.valid_mask = self.rendered_depth = self.linear_dng_metadata = None
 
     def cancel(self):
         self._cancelled = True
@@ -248,14 +248,16 @@ class DepthWorker(QThread):
 
     def _compute_focus(self, images):
         from core.depth_map import compute_focus_index
+        from utils._linear_tones import linear_stack
 
-        return compute_focus_index(
-            images, self._method, parameters=self.parameters, use_gpu=self._use_gpu,
-            progress_callback=lambda i, n: self.progress.emit(i, n),
-            should_cancel=lambda: self._cancelled,
-            thread_count=self.registration_settings.get("thread_count", 0),
-            resource_preference=self.registration_settings.get("resource_preference", RESOURCE_PREFERENCE_DEFAULT),
-        )
+        with linear_stack(self.linear_dng_metadata):
+            return compute_focus_index(
+                images, self._method, parameters=self.parameters, use_gpu=self._use_gpu,
+                progress_callback=lambda i, n: self.progress.emit(i, n),
+                should_cancel=lambda: self._cancelled,
+                thread_count=self.registration_settings.get("thread_count", 0),
+                resource_preference=self.registration_settings.get("resource_preference", RESOURCE_PREFERENCE_DEFAULT),
+            )
 
     def _run_admitted(self):
         from core.depth_map import DepthMapCancelled

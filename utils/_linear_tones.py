@@ -38,6 +38,15 @@ def _as_seen(gain):
     return (255 * np.where(light <= .0031308, 12.92 * light, 1.055 * light ** (1 / 2.4) - .055)).astype(np.float32)
 
 
+def gray_look():
+    """How bright the linear values of a gray plane look, in 16-bit codes.
+
+    There is no white balance: a gray plane mixes the colors, and a gain for all of them
+    would push bright colored places past white, where their detail would be lost.
+    """
+    return _as_seen(1) * np.float32(257)
+
+
 class LinearTones:
     def __init__(self, metadata):
         from utils.linear_dng import _validate_metadata

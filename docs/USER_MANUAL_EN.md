@@ -485,8 +485,14 @@ or opening the `.ofproj` directly restores the retouch workspace at the saved
 edit state.
 
 The title bar shows a named project's file name with a `*` while it has unsaved
-changes. An unnamed workspace displays **OpenFocus**. Closing the app or opening
-another project still asks before discarding unsaved edits. Source images are referenced, not copied.
+changes. An unnamed workspace displays **OpenFocus**. Source images are referenced, not copied.
+
+Exporting a result saves your work: without a named project, OpenFocus then quits
+without asking about that stack. It asks if a stacked image was never exported, if
+you changed frames, masks or labels after the export, or if the exported render
+was made before those changes. Method and parameter choices are kept as preferences
+and do not cause a question on their own. A named project instead asks when its file
+does not include your latest changes, even if you exported the image.
 
 ### Processing Templates
 
@@ -1139,7 +1145,7 @@ Each neural tile uses every frame. Source frames and alignment scratch can be di
 ### OpenFocus A / B / C
 
 - **OpenFocus A**: uses a multiscale focus response and blends low-detail backgrounds; ties keep the first frame, and 16-bit precision is preserved.
-- **OpenFocus B**: blends neighboring frames guided by a smoothed depth map.
+- **OpenFocus B**: blends neighboring frames guided by a smoothed depth map. It keeps a large blurry area on one frame where switching between frames would show; the live preview shows this only in part.
 - **OpenFocus C**: combines source detail across a multilevel weighted pyramid.
 - **Parameters**: A and B expose Radius and Smoothing; B also exposes Feather
   and Keep detail at edges.
@@ -1179,9 +1185,11 @@ for isolated bright or dark pixels that recur at fixed coordinates and replaces
 them with each input frame's neighborhood median before alignment. In stacks of
 five or more frames it also finds the small soft marks that a camera's JPEG
 processing makes of such pixels, which otherwise show as rows of dots. Faint
-marks, marks within 8 pixels of the frame edge, and marks where nothing around
-them moves stay as they are. It uses the loaded frames and needs no calibration
-image. Inspect the result if the stack contains fixed, isolated image detail.
+marks, marks within 8 pixels of the frame edge, and most marks beside other
+detail that keeps its place stay as they are. It uses the loaded frames and
+needs no calibration image. A small real spot that keeps its place on a smooth area, such
+as a highlight on a still subject, can be taken for a mark while other parts of
+the picture move, so inspect the result.
 
 **Render settings → Output → Sharpen fused output** applies an unsharp mask
 after fusion and before conversion to the output bit depth. Sharpening is off

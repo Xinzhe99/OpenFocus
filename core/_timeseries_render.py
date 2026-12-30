@@ -160,6 +160,13 @@ class PanelAnnotator:
             variant = "black" if color == "black" else "white"
         premul, inv_alpha = self._bar_overlays[variant]
         roi = panel[y0:y1, x0:x1]
+        fn = _native_timeseries_blend_patch()
+        if fn is not None:
+            try:
+                if fn(roi, premul, inv_alpha, True) == 0:
+                    return
+            except (RuntimeError, ValueError, TypeError) as exc:
+                logger.debug("Native timeseries scale-bar blend fallback: %s", exc)
         roi[:] = premul + ((roi.astype(np.uint16) * inv_alpha + 127) // 255).astype(np.uint8)
 
     def _get_font(self, font_px: int, family: str, text: str):
@@ -248,6 +255,13 @@ class PanelAnnotator:
         roi = panel[iy0:iy1, ix0:ix1]
         if transparent:
             fg_mul, inv_a = cached
+            fn = _native_timeseries_blend_patch()
+            if fn is not None:
+                try:
+                    if fn(roi, fg_mul, inv_a, False) == 0:
+                        return
+                except (RuntimeError, ValueError, TypeError) as exc:
+                    logger.debug("Native timeseries text blend fallback: %s", exc)
             roi[:] = ((fg_mul + roi.astype(np.uint16) * inv_a + 127) // 255).astype(np.uint8)
         else:
             roi[:] = cached[0]
@@ -365,6 +379,15 @@ def _native_timeseries_compose():
         from core._native import load_native
         mod = load_native()
         return None if mod is None else getattr(mod, "of_timeseries_compose", None)
+    except (ImportError, OSError, RuntimeError, AttributeError, ValueError, TypeError):
+        return None
+
+
+def _native_timeseries_blend_patch():
+    try:
+        from core._native import load_native
+        mod = load_native()
+        return None if mod is None else getattr(mod, "of_timeseries_blend_patch_u8", None)
     except (ImportError, OSError, RuntimeError, AttributeError, ValueError, TypeError):
         return None
 

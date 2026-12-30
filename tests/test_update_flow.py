@@ -1102,7 +1102,7 @@ def test_restart_preparation_refuses_without_a_snapshot(qapp, monkeypatch):
     from utils import recovery
 
     host = type("H", (), {})()
-    host._has_work_in_flight = lambda: False
+    host._has_unfinished_job = lambda: False
     host._project_dirty = False
     host.persist_settings = lambda: None
     warnings = []

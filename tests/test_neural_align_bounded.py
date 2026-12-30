@@ -10,6 +10,7 @@ from types import SimpleNamespace
 
 import cv2
 import numpy as np
+import pytest
 
 from core import openfocus_alignment as alignment
 
@@ -87,6 +88,40 @@ def test_dct_scale_qualifies_pre_scaled_jpeg_stack(tmp_path):
     h, w = alignment._alignment_stack_geometry(frames)
     # A load scale of 0.7 still decodes 1/2 of the full JPEG as a proxy.
     assert alignment._jpeg_alignment_dct_scale(frames, w, h) == 0.5
+
+
+def test_dct_scale_never_exceeds_the_load_scale(tmp_path):
+    small = _scaled_jpeg_frames(tmp_path, count=2, scale=0.2, w=640, h=360)
+    assert alignment._jpeg_alignment_dct_scale(small, *small[0].shape[1::-1]) == 1.0
+    large = _scaled_jpeg_frames(tmp_path, count=2, scale=0.4, w=4400, h=2200)
+    assert alignment._jpeg_alignment_dct_scale(large, *large[0].shape[1::-1]) == 0.25
+
+
+@pytest.mark.parametrize('scale,size', [(0.7, (2560, 1920)), (0.5, (2560, 1920)), (0.2, (640, 360))])
+def test_downsampled_jpeg_stack_aligns_and_resolves(tmp_path, scale, size):
+    """The aligner's own fingerprint must accept the frames it was made from."""
+    from core.registration import ImageRegistration
+    from core.source_frames import resolve_frame
+    frames = _scaled_jpeg_frames(tmp_path, count=3, scale=scale, w=size[0], h=size[1])
+    aligned = ImageRegistration('openfocus', defer_warps=True).process(frames)
+    assert len(aligned) == 3
+    assert len({resolve_frame(frame).shape for frame in aligned}) == 1
+
+
+def test_downsampled_jpeg_fingerprint_still_rejects_other_sources(tmp_path):
+    from core.source_frames import resolve_frame, scan_source
+    frames = _scaled_jpeg_frames(tmp_path, count=2, scale=0.5)
+    fingerprint = alignment.estimate_alignment_plan(frames, reference_frame=1).transforms[0].source
+    assert fingerprint.digest_kind == 'file'
+    pixels = resolve_frame(frames[0])
+    fingerprint.validate_pixels(pixels, source=frames[0])
+    fingerprint.validate_pixels(pixels)
+    other_scale = scan_source(frames[0].path, scale=0.25)[0]
+    for wrong in (frames[1], other_scale):
+        with pytest.raises(ValueError, match='identity changed'):
+            fingerprint.validate_pixels(pixels, source=wrong)
+    with pytest.raises(ValueError, match='pixels changed'):
+        fingerprint.validate_pixels(resolve_frame(frames[1]))
 
 
 def test_dct_scale_rejects_a_raster_too_small_for_the_dct_factor(tmp_path):

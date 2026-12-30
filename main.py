@@ -1031,7 +1031,7 @@ class OpenFocus(
             before = self._capture_parameter_state()
             self._restore_parameter_state(state["parameters"])
             if self._capture_parameter_state() != before:
-                self._mark_project_dirty()
+                self._mark_project_dirty(settings_only=True)
             return
         if state.get("annotations_only"):
             before = (self._capture_label_state(), self._capture_scalebar_state(), self._capture_watermark_state())
@@ -1121,7 +1121,7 @@ class OpenFocus(
             self.source_manager.refresh_exposure_reference_badge()
             self.refresh_algorithm_parameters()
             self.refresh_registration_parameters()
-        self._mark_project_dirty()
+        self._mark_project_dirty(settings_only=True)
         self.persist_settings()
         self.lbl_source_img.reset_view()
         self.lbl_result_img.reset_view()
@@ -1476,7 +1476,8 @@ class OpenFocus(
         else:
             self.setWindowTitle("OpenFocus")
 
-    def _mark_project_dirty(self) -> None:
+    def _mark_project_dirty(self, *, settings_only: bool = False) -> None:
+        self._stack_edited = getattr(self, '_stack_edited', False) or not settings_only
         self._project_edit_revision = getattr(self, '_project_edit_revision', 0) + 1
         if not getattr(self, "_project_dirty", False):
             self._project_dirty = True
@@ -1484,10 +1485,10 @@ class OpenFocus(
 
     def _mark_project_setting_changed(self) -> None:
         if not getattr(self, "_restore_depth", 0):
-            self._mark_project_dirty()
+            self._mark_project_dirty(settings_only=True)
 
     def _clear_project_dirty(self) -> None:
-        self._project_dirty = False
+        self._project_dirty = self._stack_edited = False
         self._update_project_title()
 
     def _remember_alignment_choice(self, *_args) -> None:

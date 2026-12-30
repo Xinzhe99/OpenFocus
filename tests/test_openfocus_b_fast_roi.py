@@ -1,4 +1,4 @@
-"""Fast half-resolution DCT depth and active row-span ROI keep merge semantics exact."""
+"""OpenFocus B reads JPEG stacks at full size, and active row-span ROI keeps merge semantics exact."""
 import functools
 
 import cv2
@@ -6,7 +6,6 @@ import numpy as np
 import pytest
 
 from fusion_methods import openfocus_bc as bc
-from fusion_methods import openfocus_depth as od
 
 
 def _write_jpeg(path, image_bgr, quality=90):
@@ -17,7 +16,7 @@ def _write_jpeg(path, image_bgr, quality=90):
 
 
 def _smooth_stack(height, width, count, seed=11, shift=0):
-    """Low-frequency focus levels so DCT-scaled and full decodes select alike."""
+    """Low-frequency focus levels, softer from frame to frame."""
     rng = np.random.default_rng(seed)
     coarse = rng.integers(0, 256, (max(2, height // 96), max(2, width // 96)), np.uint8)
     base = cv2.resize(coarse, (width, height), interpolation=cv2.INTER_CUBIC).astype(np.float32)
@@ -233,140 +232,42 @@ def test_openfocus_b_impl_band_resolution_matches_full_merge(tmp_path, monkeypat
     np.testing.assert_array_equal(optimized, reference)
 
 
-def test_try_resolve_half_jpeg_gray_contract(tmp_path):
-    from core import source_frames
-    from core.source_frames import _ExposureGain
-
-    rng = np.random.default_rng(3)
-    image = _smooth_stack(2400, 3200, 1, seed=3)[0]
-    path = _write_jpeg(tmp_path / '深度_focus_π.jpg', image)
-    source = source_frames.scan_source(path, header_only=True)[0]
-    source_frames.SOURCE_CACHE.clear()
-
-    gray = od._try_resolve_half_jpeg_gray(source, (1200, 1600), None)
-    assert gray is not None and gray.dtype == np.uint16 and gray.shape == (1200, 1600)
-    assert int(gray.max()) <= 65535
-    gain_frame = source_frames.process_frame(
-        source, _ExposureGain(1.2, None, None), shape=source.shape, dtype=source.dtype)
-    assert od._try_resolve_half_jpeg_gray(gain_frame, (1200, 1600), None) is not None
-    passthrough = source_frames.process_frame(
-        source, _ExposureGain(1.0, None, None), shape=source.shape, dtype=source.dtype)
-    assert od._try_resolve_half_jpeg_gray(passthrough, (1200, 1600), None) is not None
-
-    def identity(pixels):
-        return pixels
-
-    altered = source_frames.process_frame(
-        source, identity, shape=source.shape, dtype=source.dtype)
-    assert od._try_resolve_half_jpeg_gray(altered, (1200, 1600), None) is None
-
-    source_frames.SOURCE_CACHE.put(source._source_cache_key(), np.zeros(source.shape, np.uint8))
-    try:
-        assert od._try_resolve_half_jpeg_gray(source, (1200, 1600), None) is None
-    finally:
-        source_frames.SOURCE_CACHE.clear()
-
-    small = _write_jpeg(tmp_path / 'small.jpg', rng.integers(0, 256, (768, 1024, 3), np.uint8))
-    small_source = source_frames.scan_source(small, header_only=True)[0]
-    assert od._try_resolve_half_jpeg_gray(small_source, (384, 512), None) is None
-    png = tmp_path / 'plain.png'
-    cv2.imwrite(str(png), image)
-    png_source = source_frames.scan_source(str(png), header_only=True)[0]
-    assert od._try_resolve_half_jpeg_gray(png_source, (1200, 1600), None) is None
-
-
-def test_half_jpeg_depth_parity_without_full_decode(tmp_path, monkeypatch):
-    from core import image_loader, source_frames
-
-    count = 4
-    sources = []
-    for k, image in enumerate(_smooth_stack(2400, 3200, count)):
-        path = _write_jpeg(tmp_path / f'focus_{k}.jpg', image)
-        sources.append(source_frames.scan_source(path, header_only=True)[0])
-    source_frames.SOURCE_CACHE.clear()
-
-    calls = []
-    original = image_loader.decode_image
-
-    def counting(path, **kwargs):
-        calls.append(path)
-        return original(path, **kwargs)
-
-    monkeypatch.setattr(image_loader, 'decode_image', counting)
-    options = dict(thread_count=1, use_gpu=False, half_resolution=True, preserve_detail=False)
-    with monkeypatch.context() as reference_patch:
-        reference_patch.setattr(od, '_half_jpeg_pass_eligible', lambda frame: False)
-        reference_patch.setattr(od, '_try_resolve_half_jpeg_gray', lambda *a, **k: None)
-        exact = od.depth_map(sources, None, 17, 1.44, None, **options)
-    assert len(calls) == count
-    calls.clear()
-    fast = od.depth_map(sources, None, 17, 1.44, None, **options)
-    assert not calls, 'Pass 1 must not run a full-resolution decode'
-    mae = float(np.mean(np.abs(fast.astype(np.float64) - exact.astype(np.float64)))) / 257.0
-    assert mae < 1.5
-
-
-def test_openfocus_b_impl_half_jpeg_stack_parity(tmp_path, monkeypatch):
-    from core import source_frames
-
-    count = 4
-    sources = []
-    for k, image in enumerate(_smooth_stack(2400, 3200, count, seed=12, shift=3)):
-        path = _write_jpeg(tmp_path / f'macro_{k}.jpg', image)
-        sources.append(source_frames.scan_source(path, header_only=True)[0])
-    source_frames.SOURCE_CACHE.clear()
-    options = dict(thread_count=1, use_gpu=False)
-
-    with monkeypatch.context() as reference_patch:
-        reference_patch.setattr(od, '_half_jpeg_pass_eligible', lambda frame: False)
-        reference_patch.setattr(od, '_try_resolve_half_jpeg_gray', lambda *a, **k: None)
-        exact = bc.openfocus_b_impl(sources, **options)
-
-    helper_calls = []
-    real = od._try_resolve_half_jpeg_gray
-
-    def counted(frame, target, cancel):
-        result = real(frame, target, cancel)
-        helper_calls.append(result is not None)
-        return result
-
-    monkeypatch.setattr(od, '_try_resolve_half_jpeg_gray', counted)
-    fast = bc.openfocus_b_impl(sources, **options)
-    assert sum(helper_calls) == count, 'Pass 1 must decode every frame at 1/2 DCT scale'
-    mae = float(np.mean(np.abs(fast.astype(np.float64) - exact.astype(np.float64))))
-    assert mae < 1.5
-
-
-def test_half_jpeg_gray_respects_exif_orientation(tmp_path):
+@pytest.mark.parametrize('kind', ['plain', 'aligned', 'rotated'])
+@pytest.mark.parametrize('use_gpu', [False, True])
+def test_large_jpeg_depth_reads_full_size_photos(tmp_path, monkeypatch, use_gpu, kind):
+    """A half-size JPEG decode is noisier, and softer once aligned, so depth must come from the full photo."""
     from PIL import Image
 
+    from core import openfocus_alignment as oa
     from core import source_frames
-    from core.image_loader import decode_image
-    from fusion_methods import _openfocus_resample as resamp
-    from fusion_methods._openfocus_pixels import frame_gray_codes
+    from fusion_methods import _openfocus_gpu
 
-    height, width = 2400, 3200  # as stored; orientation 6 displays it rotated
-    rng = np.random.default_rng(21)
-    coarse = rng.integers(0, 256, (height // 96, width // 96), np.uint8)
-    stored = cv2.resize(coarse, (width, height), interpolation=cv2.INTER_CUBIC)
-    path = tmp_path / 'rotated.jpg'
-    exif = Image.Exif()
-    exif[274] = 6
-    Image.fromarray(cv2.cvtColor(stored, cv2.COLOR_BGR2RGB)).save(str(path), quality=92, exif=exif)
-    source = source_frames.scan_source(str(path), header_only=True)[0]
+    if use_gpu:
+        if not _openfocus_gpu.gpu_available():
+            pytest.skip('no OpenCL GPU')
+        monkeypatch.setattr(_openfocus_gpu, '_free_vram', lambda device: (int(device.global_mem_size),) * 2)
+    frames = []
+    for k, gray in enumerate(_smooth_stack(2576, 3264, 3, seed=12)):
+        color = np.dstack([gray, 255 - gray, gray // 2])
+        path = tmp_path / f'macro_{k}.jpg'
+        exif = Image.Exif()
+        exif[274] = 6 if kind == 'rotated' else 1
+        Image.fromarray(color).save(path, quality=90, exif=exif)
+        frame = source_frames.scan_source(str(path), header_only=True)[0]
+        if kind == 'aligned' and k:
+            f8 = (1632.4, 1288.7, 1632., 1288., .1, 1.002, 1.002, 1.)
+            fingerprint = oa._build_source_fingerprint(frame, frame.full_resolution(), None)
+            frame = source_frames.process_frame(frame, functools.partial(
+                oa.apply_alignment, transform=oa.AlignmentTransform(1, f8, f8, fingerprint, 0, 1, '')))
+        frames.append(frame)
     source_frames.SOURCE_CACHE.clear()
-    assert source.orientation == 6
-    assert source.shape == (width, height, 3)
-
-    gray = od._try_resolve_half_jpeg_gray(source, (width // 2, height // 2), None)
-    assert gray is not None and gray.shape == (width // 2, height // 2)
-
-    full = decode_image(str(path))
-    assert full.shape == (width, height, 3)
-    reference = resamp.half_gray(frame_gray_codes(full, None, None, depth_color=True), None)
-    correlation = np.corrcoef(gray.ravel().astype(np.float64),
-                              np.asarray(reference).ravel().astype(np.float64))[0, 1]
-    assert correlation > 0.99
+    assert bc._depth_proxy_frames(frames, frames[0].shape, None, thread_count=1) is None
+    devices = []
+    options = dict(thread_count=1, use_gpu=use_gpu, device_callback=devices.append)
+    from_files = bc.openfocus_b_impl(frames, **options)
+    pixels = [np.asarray(source_frames.resolve_frame(frame)) for frame in frames]
+    np.testing.assert_array_equal(from_files, bc.openfocus_b_impl(pixels, **options))
+    assert devices and all(device.startswith('OpenCL: ') == use_gpu for device in devices)
 
 
 def _native_spans_reference(depth, step, count):

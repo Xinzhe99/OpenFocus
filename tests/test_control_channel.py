@@ -3705,7 +3705,7 @@ def test_dirty_retouch_confirmation_replies_on_same_socket(server, qapp, command
             button = next(item for item in buttons if item['text'] == trans.t(label))
             request('ui.click', path=button['path'])
 
-        click('btn_continue', boxes[0]['root'])
+        click('btn_keep_editing', boxes[0]['root'])
         assert dialog.isVisible() and dialog.doc.is_dirty and not published
         assert request(command, title=title)[result_key] is False
         box = next(item for item in request('dialog.list')['dialogs']

@@ -1375,6 +1375,6 @@ class AdvancedSettingsDialog(QDialog):
         log_action("settings.applied", changed=sorted(key for key in draft if previous[key] != draft[key]),
                    usage_enabled=self.chk_usage.isChecked())
         if any(previous[key] != draft[key] for key in (set(draft) - _NON_PROCESSING_KEYS)):
-            if (mark_dirty := getattr(w, "_mark_project_dirty", None)) is not None:
+            if (mark_dirty := getattr(w, "_mark_project_setting_changed", None)) is not None:
                 mark_dirty()
         self.accept()

@@ -219,7 +219,10 @@ def open_modal_dialog(parent, module_path: str, class_name: str, *args, **kwargs
 
 def push_undo_entry(host, entry: dict, *, mark_dirty: bool = True) -> None:
     if mark_dirty and hasattr(host, "_mark_project_dirty"):
-        host._mark_project_dirty()
+        if entry.get("parameters_only"):
+            host._mark_project_dirty(settings_only=True)
+        else:
+            host._mark_project_dirty()
     host._undo_stack.append(entry)
     if len(host._undo_stack) > getattr(host, "UNDO_LIMIT", 20):
         host._undo_stack.pop(0)

@@ -83,7 +83,7 @@ def restore_after_update(window, restore_hint: str) -> bool:
 
     def _restored_ok():
         window.project_path = (document.get('project_path') or None) if document else (restore_hint or None)
-        window._project_dirty = document['dirty'] if document else True
+        window._project_dirty = window._stack_edited = document['dirty'] if document else True
         window._update_project_title()
         window._show_status_message(trans.t('update_restored_session'), 8000)
         _log.info("restored the session after an update (%s)", window.project_path)
@@ -118,7 +118,7 @@ def restore_crash_session(window):
 
     def restored():
         window.project_path = (document['project_path'] or None) if document else None
-        window._project_dirty = document['dirty'] if document else True
+        window._project_dirty = window._stack_edited = document['dirty'] if document else True
         window._update_project_title()
         _log.info('Recovered the previous session')
 
