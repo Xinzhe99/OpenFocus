@@ -4,6 +4,7 @@
 #include "thread_scratch.hpp"
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <cstring>
 #include <vector>
@@ -48,6 +49,71 @@ GaussianKernel make_gaussian_kernel(float sigma) {
             static_cast<float>(raw[static_cast<size_t>(i)] * inv);
     }
     return kernel;
+}
+
+constexpr float kMadToSigmaScale = static_cast<float>(2.5 * 1.4826);
+
+inline void cswap_f32(float& a, float& b) noexcept {
+    const float lo = a < b ? a : b;
+    const float hi = a < b ? b : a;
+    a = lo;
+    b = hi;
+}
+
+// Optimal 99-comparator branchless 25-element median selection network (Paeth).
+inline float median25_branchless(float p[25]) noexcept {
+    cswap_f32(p[0], p[1]);   cswap_f32(p[3], p[4]);   cswap_f32(p[2], p[4]);
+    cswap_f32(p[2], p[3]);   cswap_f32(p[6], p[7]);   cswap_f32(p[5], p[7]);
+    cswap_f32(p[5], p[6]);   cswap_f32(p[9], p[10]);  cswap_f32(p[8], p[10]);
+    cswap_f32(p[8], p[9]);   cswap_f32(p[12], p[13]); cswap_f32(p[11], p[13]);
+    cswap_f32(p[11], p[12]); cswap_f32(p[15], p[16]); cswap_f32(p[14], p[16]);
+    cswap_f32(p[14], p[15]); cswap_f32(p[18], p[19]); cswap_f32(p[17], p[19]);
+    cswap_f32(p[17], p[18]); cswap_f32(p[21], p[22]); cswap_f32(p[20], p[22]);
+    cswap_f32(p[20], p[21]); cswap_f32(p[23], p[24]); cswap_f32(p[2], p[5]);
+    cswap_f32(p[3], p[6]);   cswap_f32(p[0], p[6]);   cswap_f32(p[0], p[3]);
+    cswap_f32(p[4], p[7]);   cswap_f32(p[1], p[7]);   cswap_f32(p[1], p[4]);
+    cswap_f32(p[11], p[14]); cswap_f32(p[8], p[14]);  cswap_f32(p[8], p[11]);
+    cswap_f32(p[12], p[15]); cswap_f32(p[9], p[15]);  cswap_f32(p[9], p[12]);
+    cswap_f32(p[13], p[16]); cswap_f32(p[10], p[16]); cswap_f32(p[10], p[13]);
+    cswap_f32(p[20], p[23]); cswap_f32(p[17], p[23]); cswap_f32(p[17], p[20]);
+    cswap_f32(p[21], p[24]); cswap_f32(p[18], p[24]); cswap_f32(p[18], p[21]);
+    cswap_f32(p[19], p[22]); cswap_f32(p[8], p[17]);  cswap_f32(p[9], p[18]);
+    cswap_f32(p[0], p[18]);  cswap_f32(p[0], p[9]);   cswap_f32(p[10], p[19]);
+    cswap_f32(p[1], p[19]);  cswap_f32(p[1], p[10]);  cswap_f32(p[11], p[20]);
+    cswap_f32(p[2], p[20]);  cswap_f32(p[2], p[11]);  cswap_f32(p[12], p[21]);
+    cswap_f32(p[3], p[21]);  cswap_f32(p[3], p[12]);  cswap_f32(p[13], p[22]);
+    cswap_f32(p[4], p[22]);  cswap_f32(p[4], p[13]);  cswap_f32(p[14], p[23]);
+    cswap_f32(p[5], p[23]);  cswap_f32(p[5], p[14]);  cswap_f32(p[15], p[24]);
+    cswap_f32(p[6], p[24]);  cswap_f32(p[6], p[15]);  cswap_f32(p[7], p[16]);
+    cswap_f32(p[7], p[19]);  cswap_f32(p[13], p[21]); cswap_f32(p[15], p[23]);
+    cswap_f32(p[7], p[13]);  cswap_f32(p[7], p[15]);  cswap_f32(p[1], p[9]);
+    cswap_f32(p[3], p[11]);  cswap_f32(p[5], p[17]);  cswap_f32(p[11], p[17]);
+    cswap_f32(p[9], p[17]);  cswap_f32(p[4], p[10]);  cswap_f32(p[6], p[12]);
+    cswap_f32(p[7], p[14]);  cswap_f32(p[4], p[6]);   cswap_f32(p[4], p[7]);
+    cswap_f32(p[12], p[14]); cswap_f32(p[10], p[14]); cswap_f32(p[6], p[7]);
+    cswap_f32(p[10], p[12]); cswap_f32(p[6], p[10]);  cswap_f32(p[6], p[17]);
+    cswap_f32(p[12], p[17]); cswap_f32(p[7], p[17]);  cswap_f32(p[7], p[10]);
+    cswap_f32(p[12], p[18]); cswap_f32(p[7], p[12]);  cswap_f32(p[10], p[18]);
+    cswap_f32(p[12], p[20]); cswap_f32(p[10], p[20]); cswap_f32(p[10], p[12]);
+    return p[12];
+}
+
+inline float median5x5_at(const float* const rows[5], int width, int x,
+                          std::array<float, 25>& values) noexcept {
+    const int xl2 = x > 1 ? x - 2 : 0;
+    const int xl1 = x > 0 ? x - 1 : 0;
+    const int xr1 = x + 1 < width ? x + 1 : width - 1;
+    const int xr2 = x + 2 < width ? x + 2 : width - 1;
+    int n = 0;
+    for (int r = 0; r < 5; ++r) {
+        const float* row = rows[r];
+        values[n++] = row[xl2];
+        values[n++] = row[xl1];
+        values[n++] = row[x];
+        values[n++] = row[xr1];
+        values[n++] = row[xr2];
+    }
+    return median25_branchless(values.data());
 }
 
 }  // namespace
@@ -277,6 +343,89 @@ int32_t of_surface_confidence_blend(const float* z_despiked, const float* z_fill
             }
         }
     });
+    return 0;
+}
+
+int32_t of_surface_despike_5x5_f32(const float* src, float* dst, int32_t height,
+                                   int32_t width, float floor_scale, float ceil_scale,
+                                   int32_t num_threads) {
+    if (height <= 0 || width <= 0 || src == nullptr || dst == nullptr) {
+        return -1;
+    }
+    const size_t total = static_cast<size_t>(height) * static_cast<size_t>(width);
+    std::vector<float> alias_buffer;
+    float* target = dst;
+    if (src == dst) {
+        alias_buffer.resize(total);
+        target = alias_buffer.data();
+    }
+
+    struct DespikeScratch {
+        std::vector<float> med;
+        std::vector<float> residual;
+    };
+
+    parallel_bands(height, 64, num_threads, [&](int64_t y0, int64_t y1) {
+        DespikeScratch& scratch = thread_scratch<DespikeScratch>();
+        const int band_top = std::max(0, static_cast<int>(y0) - 2);
+        const int band_bottom = std::min(height, static_cast<int>(y1) + 2);
+        const size_t band_width = static_cast<size_t>(width);
+        const size_t scratch_count =
+            static_cast<size_t>(band_bottom - band_top) * band_width;
+        if (scratch.med.size() < scratch_count) {
+            scratch.med.resize(scratch_count);
+            scratch.residual.resize(scratch_count);
+        }
+        std::array<float, 25> window{};
+
+        // Pass A: 5x5 median and absolute residual for the band plus its 2-row halo.
+        for (int y = band_top; y < band_bottom; ++y) {
+            const float* rows[5];
+            for (int r = 0; r < 5; ++r) {
+                const int sy = clamp_index(y + r - 2, height);
+                rows[r] = src + static_cast<size_t>(sy) * band_width;
+            }
+            const size_t local = static_cast<size_t>(y - band_top) * band_width;
+            const float* srow = src + static_cast<size_t>(y) * band_width;
+            float* med_row = scratch.med.data() + local;
+            float* residual_row = scratch.residual.data() + local;
+            for (int x = 0; x < width; ++x) {
+                const float med = median5x5_at(rows, width, x, window);
+                med_row[x] = med;
+                residual_row[x] = std::fabs(srow[x] - med);
+            }
+        }
+
+        // Pass B: 5x5 median of the residual (true local MAD), threshold and replace.
+        for (int y = static_cast<int>(y0); y < static_cast<int>(y1); ++y) {
+            const float* rows[5];
+            for (int r = 0; r < 5; ++r) {
+                const int sy = clamp_index(y + r - 2, height);
+                const size_t local = static_cast<size_t>(sy - band_top) * band_width;
+                rows[r] = scratch.residual.data() + local;
+            }
+            const size_t local = static_cast<size_t>(y - band_top) * band_width;
+            const float* med_row = scratch.med.data() + local;
+            const float* residual_row = scratch.residual.data() + local;
+            const float* srow = src + static_cast<size_t>(y) * band_width;
+            float* drow = target + static_cast<size_t>(y) * band_width;
+            for (int x = 0; x < width; ++x) {
+                const float local_mad = median5x5_at(rows, width, x, window);
+                float thresh = kMadToSigmaScale * local_mad;
+                if (thresh < floor_scale) {
+                    thresh = floor_scale;
+                }
+                if (thresh > ceil_scale) {
+                    thresh = ceil_scale;
+                }
+                drow[x] = residual_row[x] > thresh ? med_row[x] : srow[x];
+            }
+        }
+    });
+
+    if (src == dst) {
+        std::memcpy(dst, target, total * sizeof(float));
+    }
     return 0;
 }
 

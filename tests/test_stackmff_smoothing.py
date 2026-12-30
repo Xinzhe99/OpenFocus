@@ -469,3 +469,38 @@ def test_cold_smoothed_batch_forwards_focus_only(monkeypatch, module_name):
     assert seen == {'focus_only': True, 'smoothing': 0.0}
     batch_impl([], 'model.onnx', False, 'soft', smoothing=1.5, _focus_only=True)
     assert seen == {'focus_only': True, 'smoothing': 1.5}
+
+
+def test_native_despike_pass1_matches_opencv():
+    cv2 = pytest.importorskip('cv2')
+    from core._surface_smooth import _despike_pass1_native
+
+    yy, xx = np.indices((160, 192), dtype=np.float32)
+    surface = (0.25 * yy + 0.1 * xx).astype(np.float32)
+    surface[:, 96:] += np.float32(3.0)
+    surface[32:48, 40:52] += np.float32(1.25)
+    for iy in range(5):
+        for ix in range(5):
+            y = 12 + iy * 34
+            x = 14 + ix * 36
+            surface[y, x] += np.float32(7.0 if (iy + ix) % 2 == 0 else -6.0)
+
+    z_range = float(surface.max() - surface.min())
+    floor_scale = np.float32(max(1e-4, 0.03 * z_range))
+    ceil_scale = np.float32(max(1e-4, 0.12 * z_range))
+
+    got = _despike_pass1_native(surface, floor_scale, ceil_scale)
+    if got is None:
+        pytest.skip('native surface_smooth extension is unavailable')
+
+    med5 = cv2.medianBlur(surface, 5)
+    residual = np.abs(surface - med5)
+    local_mad = cv2.medianBlur(residual, 5)
+    thresh = np.clip(np.float32(2.5 * 1.4826) * local_mad, floor_scale, ceil_scale)
+    spikes = residual > thresh
+    expected = surface.copy()
+    expected[spikes] = med5[spikes]
+
+    assert np.count_nonzero(spikes) > 0
+    assert np.isfinite(got).all()
+    assert float(np.max(np.abs(got - expected))) < 1e-5

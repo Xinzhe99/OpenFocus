@@ -104,6 +104,26 @@ int32_t of_surface_sparse_fill_invalid_sigma2_py(
     return rc;
 }
 
+int32_t of_surface_despike_5x5_f32_py(ConstCpuArray src, AnyCpuArray dst, double floor_scale,
+                                      double ceil_scale, int num_threads) {
+    int64_t height = 0;
+    int64_t width = 0;
+    require_f32_2d(src, "src", &height, &width);
+    require_f32_2d(dst, "dst", &height, &width);
+    require_same_shape(src, dst, "dst");
+    const auto* src_ptr = static_cast<const float*>(src.data());
+    auto* dst_ptr = static_cast<float*>(dst.data());
+    const int32_t rc = [&]() {
+        nb::gil_scoped_release release;
+        return of_surface_despike_5x5_f32(src_ptr, dst_ptr, static_cast<int32_t>(height),
+                                          static_cast<int32_t>(width),
+                                          static_cast<float>(floor_scale),
+                                          static_cast<float>(ceil_scale),
+                                          num_threads > 0 ? num_threads : 0);
+    }();
+    return rc;
+}
+
 int32_t of_surface_confidence_blend_py(ConstCpuArray z_despiked, ConstCpuArray z_filled,
                                        ConstCpuArray conf, AnyCpuArray out, double low_thresh,
                                        int num_threads) {
@@ -140,6 +160,9 @@ void register_surface_smooth_kernels(nb::module_& m) {
           &of_surface_sparse_fill_invalid_sigma2_py,
           nb::arg("arr"), nb::arg("valid"), nb::arg("out"),
           nb::arg("max_invalid"), nb::arg("num_threads") = 0);
+    m.def("of_surface_despike_5x5_f32", &of_surface_despike_5x5_f32_py, nb::arg("src"),
+          nb::arg("dst"), nb::arg("floor_scale"), nb::arg("ceil_scale"),
+          nb::arg("num_threads") = 0);
     m.def("of_surface_confidence_blend", &of_surface_confidence_blend_py, nb::arg("z_despiked"),
           nb::arg("z_filled"), nb::arg("conf"), nb::arg("out"), nb::arg("low_thresh"),
           nb::arg("num_threads") = 0);
