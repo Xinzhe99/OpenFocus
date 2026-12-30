@@ -86,6 +86,11 @@ Format based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - **RAW stacks are aligned the same way whether or not the photos are in memory.**
   Photos that were already loaded were measured at full size instead of on the
   reduced copy, which could move the corners by several pixels.
+- **Closing OpenFocus right after it opens no longer starts the usage report.**
+  The delayed start still ran after the window had closed, and its background
+  thread could crash the program while it was exiting.
+- **`OPENFOCUS_DISABLE_TELEMETRY=1` also stops the daily usage report** of the
+  desktop app. It already stopped the startup heartbeat and the feature reports.
 
 ## [2.2.4] - 2026-12-29
 

@@ -53,7 +53,8 @@ Usage statistics are independent of account sign-in and diagnostic reporting.
   the send timestamp, and stops future reports; enabling it again creates a new
   seed. Closing the application performs at most one bounded flush of buffered
   non-PII events and cancels future reports; a request already in flight may
-  still complete.
+  still complete. With `OPENFOCUS_DISABLE_TELEMETRY=1` in its environment, a
+  desktop run sends none of these reports, whatever the saved setting is.
 - **Client configuration** — while usage reporting is enabled, the desktop
   requests `account.openfocus.top/v1/client-config` for notices, release policy,
   feature flags and the telemetry gate, sending the app version, platform,
