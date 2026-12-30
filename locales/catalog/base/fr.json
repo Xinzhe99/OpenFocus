@@ -817,7 +817,7 @@
   "chk_exposure_match_rgb": "Équilibrage RVB entre images",
   "chk_exposure_match_rgb_hint": "Aligne séparément les canaux rouge, vert et bleu des images couleur sur la référence d’exposition. S’applique lorsque la correspondance d’exposition est activée. Désactivé par défaut.",
   "chk_auto_defect_repair": "Correction automatique des pixels défectueux",
-  "chk_auto_defect_repair_hint": "Détecte les pixels chauds ou morts isolés qui réapparaissent aux mêmes coordonnées dans la pile source et les corrige avant l’alignement. Aucune image d’étalonnage n’est nécessaire.",
+  "chk_auto_defect_repair_hint": "Détecte les pixels chauds ou morts isolés qui réapparaissent aux mêmes coordonnées dans la pile source et les corrige avant l’alignement. À partir de cinq images, trouve aussi les petites taches floues que le traitement JPEG de l’appareil photo en fait. Un petit point réel sur une zone lisse peut être confondu avec l’une d’elles. Aucune image d’étalonnage n’est nécessaire.",
   "chk_reverse_order": "Inverser l'ordre de la pile (balayage loin → près)",
   "chk_reverse_order_hint": "Pour les piles balayées de loin vers près : inverse les images afin que la référence de base OpenFocus A/B/C, l'a priori sur la dernière image et les étiquettes de la carte de profondeur s'ancrent sur l'extrémité voulue. Sinon, l'ordre des fichiers est conservé.",
   "radio_no_fusion": "Alignement seul (sans fusion)",

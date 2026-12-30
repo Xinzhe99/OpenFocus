@@ -68,7 +68,9 @@ def _resolve_fast_live_preview_engine(method: str) -> str | None:
 
 _LP_KERNEL_NAMES = ('update_max', 'merge_max', 'argmax_u8_chunk',
                     'gather_indexed_band', 'gather_continuous_band',
-                    'gather_normalized_detail_band')
+                    'gather_normalized_detail_band', 'detail_top2_u16',
+                    'weber_contrast_f32', 'accumulate_max_f32',
+                    'pyramid_weight_u8')
 _NATIVE_KERNEL_NAMES = tuple(f'of_lp_{name}' for name in _LP_KERNEL_NAMES)
 _NATIVE_LOCK = threading.Lock()
 _NATIVE_STATE = 0  # 0 untried, 1 available, 2 unavailable
@@ -90,7 +92,7 @@ def _ensure_native() -> bool:
 
 
 def _bind_native_kernels(mod) -> bool:
-    """Bind the six native ``of_lp_*`` preview kernels when all six exist."""
+    """Bind the seven native ``of_lp_*`` preview kernels when all seven exist."""
     fns = [getattr(mod, n, None) for n in _NATIVE_KERNEL_NAMES]
     if not all(fns):
         return False
@@ -669,7 +671,7 @@ class LivePreviewSession:
         self._method_cache_lru: list[str] = []
         self._a_burt_levels: list[np.ndarray] | None = None
         self._a_bg_mean_cache: OrderedDict[tuple[int, int, bool], np.ndarray] = OrderedDict()
-        self._b_gray_half = self._b_detail_half = None
+        self._b_gray_half = self._b_detail_half = self._b_background = None
         self._b_detail_top2_cache: OrderedDict[tuple[int, int], tuple[np.ndarray, np.ndarray, np.ndarray]] = OrderedDict()
         self._b_activity_cache: OrderedDict[tuple[int, int, int], tuple[Any, ...]] = OrderedDict()
         self._b_draft_activity_cache: OrderedDict[tuple[int, int, int], tuple[np.ndarray, np.ndarray]] = OrderedDict()
@@ -737,7 +739,7 @@ class LivePreviewSession:
         return approx_array_bytes((
             self._proxy_bgr, self._draft_bgr, self._pix_indices, self._b_gray_half, self._b_detail_half,
             *(self._a_burt_levels or ()), *(self._c_gauss_levels or ()), *(self._c_weight_levels or ()),
-            *self._a_bg_mean_cache.values(), *self._b_smooth_cache.values(),
+            *self._a_bg_mean_cache.values(), *self._b_smooth_cache.values(), *(self._b_background.arrays if self._b_background else ()),
             *(arr for cache in caches for entry in cache.values() for arr in entry),
         ))
 
@@ -758,7 +760,7 @@ class LivePreviewSession:
             self._a_burt_levels = None
             self._a_bg_mean_cache.clear()
         elif method == "openfocus_b":
-            self._b_gray_half = self._b_detail_half = None
+            self._b_gray_half = self._b_detail_half = self._b_background = None
             for cache in (self._b_detail_top2_cache, self._b_activity_cache, self._b_draft_activity_cache, self._b_smooth_cache):
                 cache.clear()
         elif method == "openfocus_c":
@@ -1229,6 +1231,9 @@ class LivePreviewSession:
         n, h, w, _ = proxy_bgr.shape
         hh, hw = max(1, h // 2), max(1, w // 2)
         gray_half, detail_half = np.empty((n, hh, hw), dtype=np.float32), np.empty((n, hh, hw), dtype=np.uint16)
+        from fusion_methods._openfocus_background import BackgroundPick
+        if (background := BackgroundPick.for_preview(n, (hh, hw), self._source_shape)) is not None:
+            background.begin()
 
         def _build_chunk(rng: tuple[int, int]) -> None:
             for i in range(rng[0], rng[1]):
@@ -1236,9 +1241,11 @@ class LivePreviewSession:
                 g_f = _bgr_sum_u16(proxy_bgr[i]).astype(np.float32) * np.float32(1.0 / 3.0)
                 gray_half[i] = cv2.resize(g_f, (hw, hh), interpolation=cv2.INTER_AREA)
                 detail_half[i] = _detail_energy_half(np.clip(g_f, 0.0, 255.0).astype(np.uint8))
+                if background is not None:
+                    background.measure(i, gray_half[i] * np.float32(257))
             _check_cancel(cancel_check)
-        self._run_cache_build("openfocus_b", n * hh * hw * 6, n, _build_chunk, cancel_check, lambda: None)
-        self._b_gray_half, self._b_detail_half = gray_half, detail_half
+        self._run_cache_build("openfocus_b", n * hh * hw * 6 + (background.nbytes if background is not None else 0), n, _build_chunk, cancel_check, lambda: None)
+        self._b_gray_half, self._b_detail_half, self._b_background = gray_half, detail_half, background
         return gray_half, detail_half
 
     def _b_detail_top2(self, start: int, end: int, detail_half: np.ndarray, *, cancel_check: Callable[[], bool] | None) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
@@ -1247,29 +1254,35 @@ class LivePreviewSession:
             return cached
         d_sub = detail_half[start : end + 1]
         m, hh, hw = d_sub.shape
-
-        def _eval_det_chunk(rng: tuple[int, int]) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
-            det_best, det_second = np.zeros((hh, hw), dtype=np.uint16), np.zeros((hh, hw), dtype=np.uint16)
-            det_winner = np.zeros((hh, hw), dtype=np.int16)
-            mask1, mask2 = np.empty((hh, hw), dtype=np.uint8), np.empty((hh, hw), dtype=np.uint8)
-            m1_b, m2_b = mask1.view(bool), mask2.view(bool)
-            for local_i in range(rng[0], rng[1]):
-                _check_cancel(cancel_check)
-                det = d_sub[local_i]
-                cv2.compare(det, det_best, cv2.CMP_GT, dst=mask1)
-                cv2.compare(det, det_second, cv2.CMP_GT, dst=mask2)
-                np.copyto(det_second, det, where=m2_b & ~m1_b)
-                np.copyto(det_second, det_best, where=m1_b)
-                np.copyto(det_best, det, where=m1_b)
-                np.copyto(det_winner, local_i, where=m1_b)
-            return det_best, det_second, det_winner
-        chunks = list(self._pool_map(_eval_det_chunk, chunk_ranges(m, self._compute_workers)))
-        _check_cancel(cancel_check)
-        det_best, det_second, det_winner = chunks[0]
-        for db, ds, dw in chunks[1:]:
-            take_d1 = db > det_best
-            det_second = np.where(take_d1, np.maximum(det_best, ds), np.maximum(det_second, db))
-            det_best, det_winner = np.where(take_d1, db, det_best), np.where(take_d1, dw, det_winner)
+        if _ensure_native() and d_sub.dtype == np.uint16 and d_sub.dtype.isnative:
+            det_best, det_second = np.empty((hh, hw), dtype=np.uint16), np.empty((hh, hw), dtype=np.uint16)
+            det_winner = np.empty((hh, hw), dtype=np.int16)
+            _check_cancel(cancel_check)
+            _LP_KERNELS['detail_top2_u16'](d_sub, det_best, det_second, det_winner, self._compute_workers)
+            _check_cancel(cancel_check)
+        else:
+            def _eval_det_chunk(rng: tuple[int, int]) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+                det_best, det_second = np.zeros((hh, hw), dtype=np.uint16), np.zeros((hh, hw), dtype=np.uint16)
+                det_winner = np.zeros((hh, hw), dtype=np.int16)
+                mask1, mask2 = np.empty((hh, hw), dtype=np.uint8), np.empty((hh, hw), dtype=np.uint8)
+                m1_b, m2_b = mask1.view(bool), mask2.view(bool)
+                for local_i in range(rng[0], rng[1]):
+                    _check_cancel(cancel_check)
+                    det = d_sub[local_i]
+                    cv2.compare(det, det_best, cv2.CMP_GT, dst=mask1)
+                    cv2.compare(det, det_second, cv2.CMP_GT, dst=mask2)
+                    np.copyto(det_second, det, where=m2_b & ~m1_b)
+                    np.copyto(det_second, det_best, where=m1_b)
+                    np.copyto(det_best, det, where=m1_b)
+                    np.copyto(det_winner, local_i, where=m1_b)
+                return det_best, det_second, det_winner
+            chunks = list(self._pool_map(_eval_det_chunk, chunk_ranges(m, self._compute_workers)))
+            _check_cancel(cancel_check)
+            det_best, det_second, det_winner = chunks[0]
+            for db, ds, dw in chunks[1:]:
+                take_d1 = db > det_best
+                det_second = np.where(take_d1, np.maximum(det_best, ds), np.maximum(det_second, db))
+                det_best, det_winner = np.where(take_d1, db, det_best), np.where(take_d1, dw, det_winner)
         return lru_put(self._b_detail_top2_cache, key, (det_best.astype(np.float32), det_second.astype(np.float32), det_winner.astype(np.float32)), 3)
 
     def _b_compute_activity(self, g_sub: np.ndarray, radius: int, cancel_check: Callable[[], bool] | None,
@@ -1278,23 +1291,37 @@ class LivePreviewSession:
         param, extent = float(radius) * 0.075, float(max(hh, hw))
         fine_sigma, coarse_sigma = max(0.35, extent * (param * 0.5) / 100.0 * 0.65), max(0.55, extent * (param * 2.0) / 100.0 * 0.65)
 
+        kernels = _LP_KERNELS if _ensure_native() else {}
+        weber_kernel = kernels.get("weber_contrast_f32")
+        accumulate_kernel = kernels.get("accumulate_max_f32")
+        use_native = weber_kernel is not None and accumulate_kernel is not None
+
         def _eval_chunk(rng: tuple[int, int]) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
             best_act, best_idx, sum_act = np.full((hh, hw), -1.0, dtype=np.float32), np.zeros((hh, hw), dtype=np.int16), np.zeros((hh, hw), dtype=np.float32)
-            fine, diff, denom, act, tmp_blur = (np.empty((hh, hw), dtype=np.float32) for _ in range(5))
-            mask_u8 = np.empty((hh, hw), dtype=np.uint8)
-            mask_bool = mask_u8.view(bool)
+            if use_native:
+                fine, diff, act, tmp_blur = (np.empty((hh, hw), dtype=np.float32) for _ in range(4))
+            else:
+                fine, diff, denom, act, tmp_blur = (np.empty((hh, hw), dtype=np.float32) for _ in range(5))
+                mask_u8 = np.empty((hh, hw), dtype=np.uint8)
+                mask_bool = mask_u8.view(bool)
             for local_i in range(rng[0], rng[1]):
                 _check_cancel(cancel_check)
                 g = np.ascontiguousarray(g_sub[local_i]) if contiguous_slice else g_sub[local_i]
                 _fast_blur_f32(g, fine_sigma, fine, tmp_blur)
-                np.subtract(g, fine, out=diff)
-                np.abs(diff, out=diff)
-                np.maximum(g, fine, out=denom)
-                denom += np.float32(25.5)
-                np.divide(diff, denom, out=diff)
+                if use_native:
+                    weber_kernel(g, fine, diff, num_threads=1)
+                else:
+                    np.subtract(g, fine, out=diff)
+                    np.abs(diff, out=diff)
+                    np.maximum(g, fine, out=denom)
+                    denom += np.float32(25.5)
+                    np.divide(diff, denom, out=diff)
                 _fast_blur_f32(diff, coarse_sigma, act, tmp_blur)
-                sum_act += act
-                _update_max_plane(act, best_act, best_idx, local_i, mask_u8, mask_bool)
+                if use_native:
+                    accumulate_kernel(act, sum_act, best_act, best_idx, local_i, num_threads=1)
+                else:
+                    sum_act += act
+                    _update_max_plane(act, best_act, best_idx, local_i, mask_u8, mask_bool)
             return best_act, best_idx, sum_act
         best_act, best_idx, sum_act = _merge_max_chunks(list(self._pool_map(_eval_chunk, chunk_ranges(m, self._compute_workers))))
         _check_cancel(cancel_check)
@@ -1331,6 +1358,8 @@ class LivePreviewSession:
 
     def _b_gather_output(self, depth: np.ndarray, start: int, end: int, draft: bool, cancel_check: Callable[[], bool] | None) -> tuple[np.ndarray, np.ndarray]:
         assert self._proxy_bgr is not None
+        if self._b_background is not None and end - start >= 2:
+            depth = self._b_background.adjust(depth, start, end + 1, lambda: _check_cancel(cancel_check))
         hist = _histogram_from_continuous_depth(depth, self.frame_count, start, end)
         bgr_sub = (self._ensure_draft_bgr(cancel_check) if draft else self._proxy_bgr)[start : end + 1]
         _, oh, ow, _ = bgr_sub.shape
@@ -1375,9 +1404,11 @@ class LivePreviewSession:
 
         def _build_chunk(rng: tuple[int, int]) -> None:
             up_bufs = [np.empty((lh, lw, 3), dtype=np.uint8) for lh, lw in level_shapes[:-1]]
-            diff_bufs = [np.empty((lh, lw, 3), dtype=np.uint8) for lh, lw in level_shapes[:-1]]
-            sum_bufs = [np.empty((lh, lw), dtype=np.float32) for lh, lw in level_shapes[:-1]]
-            den_bufs = [np.empty((lh, lw), dtype=np.float32) for lh, lw in level_shapes[:-1]]
+            weight_kernel = _LP_KERNELS.get('pyramid_weight_u8') if _ensure_native() else None
+            if weight_kernel is None:
+                diff_bufs = [np.empty((lh, lw, 3), dtype=np.uint8) for lh, lw in level_shapes[:-1]]
+                sum_bufs = [np.empty((lh, lw), dtype=np.float32) for lh, lw in level_shapes[:-1]]
+                den_bufs = [np.empty((lh, lw), dtype=np.float32) for lh, lw in level_shapes[:-1]]
             for i in range(rng[0], rng[1]):
                 _check_cancel(cancel_check)
                 fine_u8 = proxy_bgr[i]
@@ -1387,25 +1418,29 @@ class LivePreviewSession:
                     coarse_u8 = gauss_levels[lvl][i]
                     if not (lvl == 0 and reuse_draft):
                         cv2.resize(fine_u8, (cw, ch), dst=coarse_u8, interpolation=cv2.INTER_AREA)
-                    up_u8, diff_u8, sum_f, den_f = up_bufs[lvl], diff_bufs[lvl], sum_bufs[lvl], den_bufs[lvl]
+                    up_u8 = up_bufs[lvl]
                     cv2.resize(coarse_u8, (lw, lh), dst=up_u8, interpolation=cv2.INTER_LINEAR)
-                    cv2.absdiff(fine_u8, up_u8, dst=diff_u8)
-                    np.add(diff_u8[:, :, 0], diff_u8[:, :, 1], out=sum_f, casting="unsafe")
-                    sum_f += diff_u8[:, :, 2]
-                    np.add(up_u8[:, :, 0], up_u8[:, :, 1], out=den_f, casting="unsafe")
-                    den_f += up_u8[:, :, 2]
-                    den_f *= np.float32(1.0 / 3.0)
-                    den_f += np.float32(25.5)
-                    np.divide(sum_f, den_f, out=sum_f)
-                    np.sqrt(sum_f, out=sum_f)
-                    sum_f *= sqrt_scale
-                    np.clip(sum_f, 0.0, 255.0, out=sum_f)
                     w_u8 = weight_levels[lvl][i]
-                    w_u8[...] = sum_f.astype(np.uint8)
-                    if lh > 2:
-                        w_u8[0, :] = w_u8[-1, :] = 0
-                    if lw > 2:
-                        w_u8[:, 0] = w_u8[:, -1] = 0
+                    if weight_kernel is not None:
+                        weight_kernel(fine_u8, up_u8, w_u8, num_threads=1)
+                    else:
+                        diff_u8, sum_f, den_f = diff_bufs[lvl], sum_bufs[lvl], den_bufs[lvl]
+                        cv2.absdiff(fine_u8, up_u8, dst=diff_u8)
+                        np.add(diff_u8[:, :, 0], diff_u8[:, :, 1], out=sum_f, casting="unsafe")
+                        sum_f += diff_u8[:, :, 2]
+                        np.add(up_u8[:, :, 0], up_u8[:, :, 1], out=den_f, casting="unsafe")
+                        den_f += up_u8[:, :, 2]
+                        den_f *= np.float32(1.0 / 3.0)
+                        den_f += np.float32(25.5)
+                        np.divide(sum_f, den_f, out=sum_f)
+                        np.sqrt(sum_f, out=sum_f)
+                        sum_f *= sqrt_scale
+                        np.clip(sum_f, 0.0, 255.0, out=sum_f)
+                        w_u8[...] = sum_f.astype(np.uint8)
+                        if lh > 2:
+                            w_u8[0, :] = w_u8[-1, :] = 0
+                        if lw > 2:
+                            w_u8[:, 0] = w_u8[:, -1] = 0
                     fine_u8 = coarse_u8
             _check_cancel(cancel_check)
         try:

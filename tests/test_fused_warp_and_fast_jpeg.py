@@ -206,8 +206,8 @@ def warp_gpu(monkeypatch):
     """Admit a real OpenCL device with FP64, mirroring tests/test_perspective_gpu.py."""
     from core import _perspective_gpu as gpu
 
-    if not gpu._cpu_contract() or cv2.ipp.useIPP_NotExact():
-        pytest.skip('outside the audited OpenCV Windows warp path')
+    if gpu._host_options() is None or cv2.ipp.useIPP_NotExact():
+        pytest.skip('outside the audited OpenCV Windows warp path and ARM hosts')
     cl = pytest.importorskip('pyopencl')
     from fusion_methods import _openfocus_gpu
 
@@ -215,7 +215,8 @@ def warp_gpu(monkeypatch):
     if (device is None or not device.endian_little
             or 'cl_khr_fp64' not in device.extensions.split()
             or not device.double_fp_config & cl.device_fp_config.ROUND_TO_NEAREST
-            or not _openfocus_gpu._free_vram(device)):
+            or (gpu._host_options() and not gpu._has_fast_fma(cl, device))
+            or not (device.host_unified_memory or _openfocus_gpu._free_vram(device))):
         pytest.skip('outside an admitted OpenCL GPU with FP64')
     from core import resource_policy
 

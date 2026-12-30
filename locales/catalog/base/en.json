@@ -845,7 +845,7 @@
   "chk_exposure_match_rgb": "Inter-frame RGB balancing",
   "chk_exposure_match_rgb_hint": "Matches the red, green, and blue channels of color frames separately to the exposure reference. Applies when exposure matching is enabled. Off by default.",
   "chk_auto_defect_repair": "Automatic defect repair",
-  "chk_auto_defect_repair_hint": "Finds isolated hot or dead pixels that recur at the same coordinates across the input stack and repairs them before alignment. No calibration image is required.",
+  "chk_auto_defect_repair_hint": "Finds isolated hot or dead pixels that recur at the same coordinates across the input stack and repairs them before alignment. In stacks of five or more frames it also finds the small soft marks that a camera's JPEG processing makes of them. A small real spot on a smooth area can be mistaken for one. No calibration image is required.",
   "chk_reverse_order": "Reverse stack order (far-to-near sweep)",
   "chk_reverse_order_hint": "Reverse a far-to-near stack to use the near end as the OpenFocus A/B/C reference. For B, first arrange the frames in one continuous focus sweep. Reversing only changes the direction of that list.",
   "radio_no_fusion": "Alignment only (no fusion)",

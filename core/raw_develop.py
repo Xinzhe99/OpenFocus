@@ -295,16 +295,32 @@ def balanced_linear_kwargs(post_kwargs: Mapping[str, Any], balance, *, rawpy_mod
 def undo_linear_balance(rgb: np.ndarray, balance, *, bgr: bool, should_cancel=None) -> np.ndarray:
     """Divide ``balance`` out of balanced RGB codes, in place where possible, optionally giving BGR."""
     matrix = np.zeros((3, 4), np.float32)
+    inv = [0.0, 0.0, 0.0]
+    off = [0.0, 0.0, 0.0]
     for channel, factor in enumerate(balance):
         row = 2 - channel if bgr else channel
-        matrix[row, channel] = 1.0 / factor
+        inv[channel] = 1.0 / factor
+        matrix[row, channel] = inv[channel]
         # LibRaw cuts codes off below the point; aim for the middle of what each code stands for.
-        matrix[row, 3] = 0.0 if factor == 1 else 0.5 / factor
+        off[channel] = 0.0 if factor == 1 else 0.5 / factor
+        matrix[row, 3] = off[channel]
     out = rgb if rgb.flags.writeable else np.empty_like(rgb)
+    native = None
+    if rgb.dtype == np.uint16 and rgb.ndim == 3 and rgb.shape[2] == 3 and rgb.flags.c_contiguous:
+        try:
+            from core import _native
+        except ImportError:
+            _native = None
+        module = _native.load_native() if _native is not None else None
+        native = getattr(module, "of_raw_undo_linear_balance_u16", None)
     rows = max(1, (4 << 20) // max(1, rgb.shape[1] * 6))
     for start in range(0, rgb.shape[0], rows):
         _check_develop_cancel(should_cancel)
         band = rgb[start:start + rows]
+        if native is not None:
+            native(band, out[start:start + rows], inv[0], inv[1], inv[2],
+                   off[0], off[1], off[2], bgr)
+            continue
         restored = cv2.transform(band, matrix)
         if band.min() == 0:         # black stays black
             restored[(band == 0)[..., ::-1] if bgr else band == 0] = 0

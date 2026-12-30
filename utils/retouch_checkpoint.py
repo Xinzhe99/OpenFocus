@@ -420,7 +420,7 @@ def _validate_and_apply_operation(doc, op, limit, points_count, *, replay=None, 
             replay.set_color_tolerance(color_tol)
             replay.set_brush_brightness(brightness)
             replay.set_brush_auto_brightness(has_auto_gain)
-            replay.photo_gains.replayed = photo_gain
+            replay.photo_gains.replayed = {name: op[name] for name in ('photo_gain', 'auto_brightness_gain') if name in op}
             replay.set_source_offset(*source_offset) if source_offset is not None else replay.reset_source_offset()
             if clone_info is not None:
                 replay.set_clone_mode(clone_info[0])

@@ -817,7 +817,7 @@
   "chk_exposure_match_rgb": "RGB-Abgleich zwischen Bildern",
   "chk_exposure_match_rgb_hint": "Gleicht die Rot-, Grün- und Blaukanäle von Farbbildern separat an das Referenzbild an. Wirkt bei aktivem Belichtungsabgleich. Standardmäßig aus.",
   "chk_auto_defect_repair": "Automatische Pixeldefektkorrektur",
-  "chk_auto_defect_repair_hint": "Erkennt isolierte helle oder tote Pixel, die im Quellstapel an denselben Koordinaten wiederkehren, und korrigiert sie vor der Ausrichtung. Ein Kalibrierbild ist nicht erforderlich.",
+  "chk_auto_defect_repair_hint": "Erkennt isolierte helle oder tote Pixel, die im Quellstapel an denselben Koordinaten wiederkehren, und korrigiert sie vor der Ausrichtung. Ab fünf Bildern findet es auch die kleinen weichen Flecken, die die JPEG-Verarbeitung der Kamera daraus macht. Ein kleiner echter Punkt auf einer glatten Fläche kann damit verwechselt werden. Ein Kalibrierbild ist nicht erforderlich.",
   "chk_reverse_order": "Stack-Reihenfolge umkehren (Fern-nach-Nah)",
   "chk_reverse_order_hint": "Für von fern nach nah aufgenommene Stacks: kehrt die Bilder um, damit Basisreferenz, Prior des letzten Bildes und Tiefenkarten-Beschriftung von OpenFocus A/B/C am gewünschten Ende liegen. Andernfalls bleibt die Dateireihenfolge erhalten.",
   "radio_no_fusion": "Nur Ausrichtung (keine Fusion)",

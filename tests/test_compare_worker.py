@@ -52,6 +52,56 @@ def test_compare_uses_each_methods_base_setting_in_processing_order(reverse):
         assert abs(float(images[method].mean()) - target) < 3
 
 
+@pytest.mark.parametrize('surface', ['compare', 'depth map', 'preview render', 'streamed render', 'batch'])
+def test_photos_without_files_keep_the_calibration_of_their_stack(monkeypatch, qapp, surface):
+    """OpenFocus B judges camera-linear photos as they look, and only their stack still knows that they are linear."""
+    from types import SimpleNamespace
+    from core import depth_map
+    from core.multi_focus_fusion import MultiFocusFusion
+    from utils._linear_tones import linear_metadata
+    from utils.linear_dng import LinearDNGMetadata
+    metadata, seen = LinearDNGMetadata(color_matrix=((1., 0., 0.), (0., 1., 0.), (0., 0., 1.)), as_shot_neutral=(.5, 1., .7)), []
+    frames = [np.full((400, 480, 3), 3000 * (index + 1), np.uint16) for index in range(2)]
+    if surface == 'streamed render':
+        from core import _stream_worker_bridge as bridge
+        from core.registration import RegistrationCancelled
+        from ui.workers import RenderWorker
+
+        def stream(images, **_kwargs):
+            seen.append(linear_metadata(images[0]))
+            raise RegistrationCancelled()
+        monkeypatch.setattr(bridge, 'check_streaming_eligibility', lambda **_kwargs: True)
+        monkeypatch.setattr(bridge, 'stream_align_and_fuse', stream)
+        render = RenderWorker(frames, algorithm='openfocus_b', use_gpu=True, thread_count=1, linear_metadata=metadata)
+        worker = SimpleNamespace(run=lambda: pytest.raises(
+            RegistrationCancelled, bridge.try_stream_render_align_fuse, render, manual_cleanup=False))
+    elif surface == 'depth map':
+        from dialogs._depthmap_workers import DepthWorker
+        measure = depth_map.compute_focus_index
+        monkeypatch.setattr(depth_map, 'compute_focus_index', lambda images, *args, **kwargs: (
+            seen.append(linear_metadata(images[0])), measure(images, *args, **kwargs))[1])
+        worker = DepthWorker(frames, 'openfocus_b', False)
+        worker.linear_dng_metadata = metadata
+    else:
+        fuse = MultiFocusFusion.fuse
+        monkeypatch.setattr(MultiFocusFusion, 'fuse', lambda self, input_source, *args, **kwargs: (
+            seen.append(linear_metadata(input_source[0])), fuse(self, input_source, *args, **kwargs))[1])
+        if surface == 'batch':
+            from ui.workers._batch_workers import BatchWorker
+            batch = SimpleNamespace(_linear_dng_metadata=metadata, thread_count=1, is_cancelled=False)
+            worker = SimpleNamespace(run=lambda: BatchWorker._fuse_one_stack(
+                batch, MultiFocusFusion('openfocus_b', use_gpu=False), 'openfocus_b', frames, {}))
+        elif surface == 'compare':
+            worker = PreviewWorker(frames, ['openfocus_b'], {}, {'use_gpu': False, 'thread_count': 1}, None,
+                                   roi_only=False, linear_metadata=metadata)
+        else:
+            from ui.workers import RenderWorker
+            worker = RenderWorker(frames, algorithm='openfocus_b', preview=True, use_gpu=False, thread_count=1, linear_metadata=metadata)
+    worker.run()
+    assert seen == [metadata]
+    assert linear_metadata(frames[0]) is None, 'the calibration must not outlast the render'
+
+
 def _stack(height=80, width=112, dtype=np.uint8):
     return make_synthetic_stack(dtype=dtype, shape=(height, width), count=2, seed=319)
 

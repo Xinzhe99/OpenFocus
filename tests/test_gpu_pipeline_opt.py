@@ -12,6 +12,7 @@ import cv2
 import numpy as np
 import pytest
 
+from constants import FRAME_RAM_BUDGET_BYTES
 from core import openfocus_alignment, registration, resource_policy
 from core.multi_focus_fusion import MultiFocusFusion
 from core.render_preflight import estimate_render_memory
@@ -535,7 +536,9 @@ def test_preflight_8k_300_frames_no_false_ram_warning(monkeypatch):
 
     est_10 = estimate_render_memory([frame_8k] * 10, "openfocus_b", {}, register=True, alignment="ecc")
     est_300 = estimate_render_memory([frame_8k] * 300, "openfocus_b", {}, register=True, alignment="ecc")
-    assert not est_300.ram_short and est_300.fusion_ram == est_10.fusion_ram and est_300.registration_ram < _GIB
+    assert not est_300.ram_short and est_300.registration_ram < _GIB
+    # Only the contrast grids grow with the photo count, up to the shared RAM cap.
+    assert 0 <= est_300.fusion_ram - est_10.fusion_ram <= FRAME_RAM_BUDGET_BYTES
 
     for width in (1024, 7680):
         ecc, homography, both = (

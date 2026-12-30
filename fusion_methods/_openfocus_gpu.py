@@ -408,13 +408,9 @@ class Merge:
         host_budget = min(int(memory_budget_bytes()),
                           int(resource_policy.ram_ceiling(resource_policy.probe_resources())))
         from fusion_methods._gpu_ingest_helper import depth_passthrough_ingest, ingest_raw_upload_bytes
-        from fusion_methods._openfocus_gpu_dispatch import half_jpeg_depth_eligible
-        half_jpeg = half_resolution and half_jpeg_depth_eligible(frames, img_resize, preserve_detail)
-        depth_ingest = depth_passthrough_ingest(self.device_ingest, frames, img_resize, height, width, half_jpeg=half_jpeg)
+        depth_ingest = depth_passthrough_ingest(self.device_ingest, frames, img_resize, height, width)
         source_peak = max_src_bytes = 0
-        if half_jpeg:
-            source_peak, max_src_bytes = oh * ow * 6, oh * ow * 2
-        elif depth_ingest is not None and not getattr(depth_ingest, 'is_streaming', False):
+        if depth_ingest is not None and not getattr(depth_ingest, 'is_streaming', False):
             max_src_bytes, source_peak = ingest_raw_upload_bytes(frames)
         else:
             for frame in frames:
@@ -447,11 +443,11 @@ class Merge:
                 source_peak = max(source_peak, res + working)
 
         final_staging = max(pixels * 2 + oh * ow * 2, oh * ow * (2 + np.dtype(np.intp).itemsize))
-        host_staging = max(source_peak, final_staging + axes_bytes) + _WORKSPACE_RESERVE_BYTES
+        host_staging = max(source_peak, final_staging + axes_bytes) + _WORKSPACE_RESERVE_BYTES + getattr(getattr(self, 'background', None), 'host_bytes', 0)
         stream_ch = 1 if frames[0].ndim == 2 else int(frames[0].shape[2])
         is_stream = depth_ingest is not None
         fused_gray = is_stream and getattr(depth_ingest, 'interpolation', None) == 'lanczos' and all(getattr(f, 'dtype', None) in (np.uint8, np.uint16) for f in frames)
-        stream_extra = (0 if fused_gray else ((oh * ow * 4) if half_jpeg else (pixels * stream_ch * 6))) if is_stream else 0
+        stream_extra = (0 if fused_gray else pixels * stream_ch * 6) if is_stream else 0
         vram_need = (pixels * (24 if preserve_detail else 17) if half_resolution else pixels * 28) + max_src_bytes + axes_bytes + stream_extra + _WORKSPACE_RESERVE_BYTES
         if (host_staging > host_budget
                 or max(pixels * 8, max_src_bytes, max(height, width) * 64) > int(self.device.max_mem_alloc_size)):
@@ -494,7 +490,7 @@ class Merge:
                 engine._prefetch_slots, engine._ping_pong = prefetch_slots, ping_pong
                 engine._max_upload_bytes, engine._unified_memory, engine._decode_item_bytes = extra_host, unified, source_peak
                 kw = {'prefetch': prefetch_slots > 0, 'live_preview': live_preview,
-                      **({} if preserve_detail else {'preserve_detail': False}), **({} if half_resolution else {'half_resolution': False}), **({'half_jpeg': True} if half_jpeg else {})}
+                      **({} if preserve_detail else {'preserve_detail': False}), **({} if half_resolution else {'half_resolution': False})}
                 return engine.depth(frames, kernel_size, smoothing, feather, shape, len(frames), should_cancel, progress, **kw)
             except CallbackFailure as exc:
                 self._drain_queue()
@@ -1180,11 +1176,7 @@ class _GpuB:
             self._cbuf[key] = capacity, buf
         return buf
 
-    def _prepare_gray_input(self, frame, cancelled, height, width, half_jpeg=False, *, passthrough=False):
-        if half_jpeg:
-            from fusion_methods.openfocus_depth import _try_resolve_half_jpeg_gray
-            if (half := _try_resolve_half_jpeg_gray(frame, (height // 2, width // 2), cancelled)) is not None:
-                return 'half', half, 1, False
+    def _prepare_gray_input(self, frame, cancelled, height, width, *, passthrough=False):
         if passthrough:
             from fusion_methods._gpu_ingest_helper import prepare_depth_passthrough_raw
             return prepare_depth_passthrough_raw(frame, height, width, cancelled)
@@ -1235,15 +1227,14 @@ class _GpuB:
 
     def depth(self, frames, kernel_size, smoothing, feather, shape, count,
               should_cancel, progress_callback=None, *, prefetch=False, live_preview=None,
-              preserve_detail: bool = True, half_jpeg: bool = False, half_resolution: bool = True):
+              preserve_detail: bool = True, half_resolution: bool = True):
         prefetch_slots = getattr(self, '_prefetch_slots', 1 if prefetch else 0)
         ping_pong = bool(getattr(self, '_ping_pong', False))
         from fusion_methods.openfocus_depth import _build_guide_lut, _snap_lut
         from fusion_methods.openfocus_ab import _check_cancel
-
-        cancel = lambda: _check_cancel(should_cancel)
+        cancel, background = lambda: _check_cancel(should_cancel), getattr(self.gpu, 'background', None)
         height, width = int(shape[0]), int(shape[1])
-        preserve_detail, half_jpeg = preserve_detail and half_resolution, half_jpeg and half_resolution
+        preserve_detail = preserve_detail and half_resolution
         oh, ow = (height // 2, width // 2) if half_resolution else (height, width)
         m, m_bytes = oh * ow, oh * ow * 2
         radius = max(1, int(kernel_size or 17) // 2)
@@ -1275,13 +1266,13 @@ class _GpuB:
                 _alloc(m_bytes) for _ in range(7)
             )
             from fusion_methods._gpu_ingest_helper import depth_passthrough_ingest
-            stream_ingest = depth_passthrough_ingest(self.gpu.device_ingest, frames, self.img_resize, height, width, half_jpeg=half_jpeg)
+            stream_ingest = depth_passthrough_ingest(self.gpu.device_ingest, frames, self.img_resize, height, width)
             use_pt = stream_ingest is not None and not getattr(stream_ingest, 'is_streaming', False)
             stream_ch = 1 if frames[0].ndim == 2 else int(frames[0].shape[2])
             fused_gray = (stream_ingest is not None and getattr(stream_ingest, 'interpolation', None) == 'lanczos'
                           and all(getattr(f, 'dtype', None) in (np.uint8, np.uint16) for f in frames))
-            dev_work = _alloc(m * 4 if half_jpeg else height * width * stream_ch * 4) if (stream_ingest is not None and not fused_gray) else None
-            dev_codes = _alloc(height * width * stream_ch * 2) if (stream_ingest is not None and not half_jpeg and not fused_gray) else None
+            dev_work = _alloc(height * width * stream_ch * 4) if (stream_ingest is not None and not fused_gray) else None
+            dev_codes = _alloc(height * width * stream_ch * 2) if (stream_ingest is not None and not fused_gray) else None
             max_upload = int(getattr(self, '_max_upload_bytes', height * width * 2))
             decode_item_bytes = int(getattr(self, '_decode_item_bytes', max_upload))
             if ping_pong:
@@ -1289,7 +1280,7 @@ class _GpuB:
             if live_preview is not None:
                 reader = _PreviewPlaneReader(self.cl, self.ctx, self.q, self.kernels['sample_focus_plane'], (oh, ow), np.uint16)
             prepared_iter = _frame_prefetch._iter_prefetched(
-                frames, lambda _i, f, c: self._prepare_gray_input(f, c, height, width, half_jpeg, passthrough=use_pt),
+                frames, lambda _i, f, c: self._prepare_gray_input(f, c, height, width, passthrough=use_pt),
                 enabled=prefetch, should_cancel=should_cancel,
                 max_in_flight=max(1, max(1, int(prefetch_slots)) if prefetch else 0),
                 item_bytes=decode_item_bytes,
@@ -1309,7 +1300,7 @@ class _GpuB:
                 if stream_ingest is not None:
                     from fusion_methods._gpu_ingest_helper import stream_depth_ingest
                     upload, wait_upload = stream_depth_ingest(
-                        self, stream_ingest, prepared, gray_buf, dev_work, dev_codes, idx, height, width, oh, ow,
+                        self, stream_ingest, prepared, gray_buf, dev_work, dev_codes, idx, height, width,
                         slot=slot, uploader=uploader, wait_for=_event_wait_list(prev_slot_ev), cancel=cancel)
                 else:
                     upload, wait_upload = self._gray_into(
@@ -1317,7 +1308,7 @@ class _GpuB:
                         uploader=uploader, wait_for=_event_wait_list(prev_slot_ev), cancel=cancel,
                     )
                 cancel()
-                if prepared[0] == 'half' or not half_resolution:
+                if not half_resolution:
                     self.gpu.used = True
                     self.filt.run_buf(gray_buf, fine_buf, oh, ow, fine_r, wait_for=wait_upload)
                     cancel()
@@ -1338,6 +1329,7 @@ class _GpuB:
                     self.filt.run_buf(half_buf, fine_buf, oh, ow, fine_r)
                     cancel()
                     _enqueue_kernel(self.kernels['activity'], self.q, (m,), None, half_buf, fine_buf, act_raw_buf, np.int32(m), pad=True)
+                if background is not None: background.read(self.cl, self.q, gray_buf if prepared[0] == 'half' or not half_resolution else half_buf, idx)
                 self.filt.run_buf(act_raw_buf, act_buf, oh, ow, coarse_r)
                 code = idx * step
                 if idx == 0:

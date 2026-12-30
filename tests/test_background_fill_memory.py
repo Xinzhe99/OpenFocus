@@ -140,6 +140,27 @@ def test_admitted_peak_covers_many_frame_focus_and_protection(height, width, fra
     assert measures["peak"].shape == indices.shape == subject.shape
 
 
+@pytest.mark.parametrize("disk_backed", [False, True])
+def test_admitted_peak_covers_the_brightness_samples_of_a_deep_narrow_stack(disk_backed, tmp_path):
+    from core.frame_storage import scratch_directory
+
+    height, width, frame_count = 128, 1024, 600
+    frames = [np.random.default_rng(37).integers(60, 200, (height, width, 3), np.uint8)] * frame_count
+    # The samples of photos this small are as large as the gray stack, and stay in RAM when that is on disk.
+    assert bf._smooth.places_bytes(height // 2, width // 2) * frame_count == bf._gray_stack_bytes(height, width, frame_count)
+    with scratch_directory(separate=True, explicit_directory=str(tmp_path)), _measure_peak_alloc() as peak_box:
+        bf._build_gray_stack(frames, height, width, None, None, disk_backed, False, 1, 1, 1, "default",
+                             frames.__getitem__, lambda k, f: None, None, None, None)
+    assert peak_box[0] <= bf.background_working_set_bytes(
+        height, width, frame_count, disk_backed=disk_backed, use_gpu=False)
+
+
+@pytest.mark.parametrize("height,width", [(128, 130), (300, 201), (1023, 770), (4097, 6145)])
+def test_brightness_samples_take_the_memory_that_admission_counts(height, width):
+    sample = bf._smooth.places(np.zeros((height, width), np.float32))
+    assert sample.nbytes == bf._smooth.places_bytes(height, width)
+
+
 def test_working_set_accounts_for_repeated_stack_buffers_at_resource_boundary():
     # No image allocation is needed to reject a large stack. protect_missed_subject
     # streams in O(1) extra memory, while retained G plus one half-res stack E
@@ -187,10 +208,10 @@ def test_later_frame_scans_cooperate_with_cancellation(phase):
         elif phase == "background_curve":
             bf.background_curve(stack, ~subject, cancelled=cancelled)
         elif phase == "protect_visible_detail":
-            bf.protect_visible_detail(subject, stack, 0, frame_medians=[0.5] * 300,
+            bf.protect_visible_detail(subject, stack, 0, levels=[1.0] * 300,
                                       cancelled=cancelled)
         elif phase == "protect_focused_objects":
-            bf.protect_focused_objects(subject, stack, 0, stack[0], frame_medians=[0.5] * 300,
+            bf.protect_focused_objects(subject, stack, 0, stack[0], levels=[1.0] * 300,
                                        cancelled=cancelled)
         else:
             bf.recorded_range(300, lambda k: (np.repeat(stack[k, ..., None], 3, axis=2), None),

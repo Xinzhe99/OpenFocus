@@ -123,3 +123,44 @@ def test_mosaic_hdr_imports_without_scipy_special():
     proc = subprocess.run([sys.executable, "-c", script], cwd=PROJECT_ROOT,
                           capture_output=True, text=True, timeout=300)
     assert proc.returncode == 0, proc.stderr
+
+
+def test_hdr_exposure_weight_native_matches_numpy_with_partial_alpha():
+    from types import SimpleNamespace
+
+    import core.mosaic_hdr as hdr_mod
+
+    native = hdr_mod._hdr_exposure_weight_native()
+    if native is None:
+        pytest.skip("native HDR exposure-weight kernel unavailable")
+    rng = _rng()
+    height, width = 37, 53
+    image = rng.normal(0.25, 0.9, (height, width, 3)).astype(np.float32)
+    cov = rng.uniform(0.0, 1.0, (height, width)).astype(np.float32)
+    cov[::7, :] = 0.0
+    cov[:, ::11] = 0.0
+    cov[:4, :] = 0.0
+    spec = SimpleNamespace(contrast_weight=0.7, saturation_weight=0.5,
+                           exposure_weight=0.9, exposure_sigma=0.35,
+                           exposure_target=0.4)
+    want = hdr_mod._hdr_exposure_weight_numpy(image, cov, spec)
+    got = np.empty((height, width), dtype=np.float64)
+    acc = np.zeros((height, width), dtype=np.float64)
+    rc = native(np.ascontiguousarray(image, dtype=np.float32),
+                np.ascontiguousarray(cov, dtype=np.float32), got, acc,
+                spec.contrast_weight, spec.saturation_weight,
+                spec.exposure_weight, spec.exposure_sigma, spec.exposure_target)
+    assert rc == 0
+    np.testing.assert_allclose(got, want, rtol=1e-5, atol=1e-6)
+    np.testing.assert_allclose(acc, want, rtol=1e-5, atol=1e-6)
+    second = rng.normal(-0.1, 0.6, (height, width, 3)).astype(np.float32)
+    cov2 = np.where(cov > 0.0, 0.5, 0.0).astype(np.float32)
+    want2 = hdr_mod._hdr_exposure_weight_numpy(second, cov2, spec)
+    got2 = np.empty((height, width), dtype=np.float64)
+    rc2 = native(np.ascontiguousarray(second, dtype=np.float32),
+                 np.ascontiguousarray(cov2, dtype=np.float32), got2, acc,
+                 spec.contrast_weight, spec.saturation_weight,
+                 spec.exposure_weight, spec.exposure_sigma, spec.exposure_target)
+    assert rc2 == 0
+    np.testing.assert_allclose(got2, want2, rtol=1e-5, atol=1e-6)
+    np.testing.assert_allclose(acc, want + want2, rtol=1e-5, atol=1e-6)

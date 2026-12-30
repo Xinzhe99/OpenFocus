@@ -1,5 +1,7 @@
 """Behavioral coverage for the shared address bar and picker result semantics."""
 import os
+import shutil
+import subprocess
 import sys
 
 import pytest
@@ -439,8 +441,6 @@ def _install_fake_dbus(monkeypatch, bus_factory):
     ((2, {}), None),
 ])
 def test_portal_folder_selection_and_cancel(qapp, monkeypatch, tmp_path, response, expected):
-    import types
-
     def _make_bus(Message, Variant):
         class Bus:
             def isConnected(self):
@@ -461,7 +461,7 @@ def test_portal_folder_selection_and_cancel(qapp, monkeypatch, tmp_path, respons
                     return Message(args=[Variant(4)])
                 self.options = message.args[2]
                 self.callback(*response)
-                return Message(args=[types.SimpleNamespace(path=lambda: self.path)])
+                return Message(args=[self.path])
 
         return Bus()
 
@@ -471,10 +471,77 @@ def test_portal_folder_selection_and_cancel(qapp, monkeypatch, tmp_path, respons
             file_dialogs._portal_folder_paths(None, "Pick", str(tmp_path), True)
     else:
         assert file_dialogs._portal_folder_paths(None, "Pick", str(tmp_path), True) == expected
-    assert bus.options["directory"].variant() is True
-    assert bus.options["multiple"].variant() is True
-    assert bytes(bus.options["current_folder"].variant()).endswith(b"\0")
+    assert bus.options["directory"] is True
+    assert bus.options["multiple"] is True
+    assert bus.options["modal"] is True
+    assert bytes(bus.options["current_folder"]) == os.fsencode(str(tmp_path)) + b"\0"
     assert bus.disconnected
+
+
+_PRIVATE_PORTAL = """
+import subprocess
+import sys
+from PyQt6.QtCore import QMetaType, pyqtClassInfo, pyqtProperty, pyqtSlot, QObject
+from PyQt6.QtDBus import QDBusArgument, QDBusConnection, QDBusMessage, QDBusObjectPath
+from PyQt6.QtWidgets import QApplication
+from ui import file_dialogs
+
+app = QApplication([])
+portal_bus = QDBusConnection.connectToBus(QDBusConnection.BusType.SessionBus, "portal")
+
+@pyqtClassInfo("D-Bus Interface", "org.freedesktop.portal.FileChooser")
+class Portal(QObject):
+    @pyqtProperty("uint")
+    def version(self):
+        return 4
+
+    @pyqtSlot(str, str, "QVariantMap", QDBusMessage, result=QDBusObjectPath)
+    def OpenFile(self, window, title, options, message):
+        sender = message.service().lstrip(":").replace(".", "_")
+        path = f"/org/freedesktop/portal/desktop/request/{sender}/{options['handle_token']}"
+        code = QDBusArgument()
+        code.add(0, QMetaType.Type.UInt.value)
+        signal = QDBusMessage.createSignal(path, "org.freedesktop.portal.Request", "Response")
+        signal.setArguments([code, {"uris": ["file:///picked%20folder"]}])
+        portal_bus.send(signal)
+        return QDBusObjectPath(path)
+
+portal = Portal()
+flags = QDBusConnection.RegisterOption.ExportAllSlots | QDBusConnection.RegisterOption.ExportAllProperties
+assert portal_bus.registerObject("/org/freedesktop/portal/desktop", portal, flags)
+assert portal_bus.registerService("org.freedesktop.portal.Desktop")
+# Qt unwraps nested variants on receipt, so read the option types off the bus.
+monitor = subprocess.Popen(["dbus-monitor", "--session", "member='OpenFile'"], stdout=subprocess.PIPE, text=True)
+monitor.stdout.readline()
+print(file_dialogs._portal_folder_paths(None, "Pick", sys.argv[1], False))
+key = None
+for line in monitor.stdout:
+    if key:
+        print(key, " ".join(line.split()[:3]))
+        if key == "multiple":  # the last option in the sorted map
+            break
+        key = None
+    elif line.strip().strip('"').startswith('string "') and line.startswith(" " * 9):
+        key = line.split('"')[1]
+monitor.kill()
+"""
+
+
+@pytest.mark.skipif(not sys.platform.startswith("linux") or not all(map(shutil.which, ("dbus-run-session", "dbus-monitor"))),
+                    reason="needs a private D-Bus session")
+def test_portal_request_and_reply_on_a_real_bus(tmp_path):
+    root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    env = dict(os.environ, QT_QPA_PLATFORM="offscreen", PYTHONPATH=root)
+    result = subprocess.run(
+        ["dbus-run-session", "--", sys.executable, "-c", _PRIVATE_PORTAL, str(tmp_path)],
+        cwd=root, env=env, capture_output=True, text=True, timeout=60)
+    assert result.returncode == 0, result.stderr
+    picked, *options = result.stdout.splitlines()
+    assert picked == "['/picked folder']"
+    types = {key: value for key, _variant, value in (line.split(" ", 2) for line in options)}
+    assert {key: value.split()[0] for key, value in types.items()} == {
+        "current_folder": "array", "directory": "boolean", "handle_token": "string",
+        "modal": "boolean", "multiple": "boolean"}
 
 
 @pytest.mark.parametrize("version,connected,error", [

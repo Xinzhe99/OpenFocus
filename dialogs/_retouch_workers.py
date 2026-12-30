@@ -185,15 +185,15 @@ class _PhotoGainWorker(QThread):
     def __init__(self, photo_gains, index):
         super().__init__()
         configure_native_worker_stack(self)
-        self.photo_gains, self.index = photo_gains, index
+        self.photo_gains, self.index, self.error = photo_gains, index, None
 
     def run(self):
         try:
             self.photo_gains.gain(self.index, self.isInterruptionRequested)
-        except Exception:
-            # The stroke measures again and reports a photo that cannot be read.
+        except Exception as exc:
             if not self.isInterruptionRequested():
                 _logger.debug("photo brightness not measured", exc_info=True)
+                self.error = exc
 
 
 class _StandaloneRetouchWorker(QThread):
