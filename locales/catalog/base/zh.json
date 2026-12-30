@@ -831,7 +831,7 @@
   "chk_exposure_match_rgb": "帧间 RGB 均衡",
   "chk_exposure_match_rgb_hint": "将彩色帧的红、绿、蓝通道分别匹配到曝光参考帧。开启曝光匹配时生效。默认关闭。",
   "chk_auto_defect_repair": "自动坏点修复",
-  "chk_auto_defect_repair_hint": "查找源图像栈中反复出现在相同坐标的孤立亮点或暗点，并在配准前修复。无需校准图像。",
+  "chk_auto_defect_repair_hint": "查找源图像栈中反复出现在相同坐标的孤立亮点或暗点，并在配准前修复。图像栈不少于五帧时，还会查找相机 JPEG 处理把坏点扩散成的柔和小斑点。平滑区域上的真实小点也可能被误认为坏点。无需校准图像。",
   "chk_reverse_order": "反转帧序（远→近扫描的栈）",
   "chk_reverse_order_hint": "如果照片按从远到近拍摄，勾选后会从近到远处理，让 OpenFocus A/B/C 以近端为参考。使用 B 前请先按对焦距离排好照片。",
   "radio_no_fusion": "仅对齐（不融合）",

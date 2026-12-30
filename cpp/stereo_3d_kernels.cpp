@@ -306,6 +306,89 @@ int32_t of_heightfield_scatter_zbuf(const int32_t* px, const int32_t* py,
     return 0;
 }
 
+int32_t of_heightfield_shade_colors(const uint8_t* albedo_rgb, const float* nx,
+                                    const float* ny, const float* nz, int64_t n,
+                                    float lkx, float lky, float lkz,
+                                    float lfx, float lfy, float lfz,
+                                    float ambient, float key_intensity,
+                                    float fill_intensity, float spec_gain,
+                                    float hx, float hy, float hz, float shininess,
+                                    uint8_t* out_rgb, int32_t num_threads) {
+    if (n < 0) {
+        return -1;
+    }
+    if (n == 0) {
+        return 0;
+    }
+    if (albedo_rgb == nullptr || nx == nullptr || ny == nullptr || nz == nullptr ||
+        out_rgb == nullptr) {
+        return -1;
+    }
+    auto clampf = [](float v, float lo, float hi) noexcept {
+        return v < lo ? lo : (v > hi ? hi : v);
+    };
+    const bool has_spec = spec_gain > 1e-4f;
+    parallel_bands(n, 1024, num_threads, [&](int64_t v0, int64_t v1) {
+        for (int64_t i = v0; i < v1; ++i) {
+            const float x = nx[i];
+            const float y = ny[i];
+            const float z = nz[i];
+            const float ndotl_k = clampf(x * lkx + y * lky + z * lkz, 0.0f, 1.0f);
+            const float ndotl_f = clampf(x * lfx + y * lfy + z * lfz, 0.0f, 1.0f);
+            const float diff = ambient + key_intensity * ndotl_k +
+                               fill_intensity * ndotl_f;
+            float spec = 0.0f;
+            if (has_spec) {
+                const float ndoth = clampf(x * hx + y * hy + z * hz, 0.0f, 1.0f);
+                spec = std::pow(ndoth, shininess) * spec_gain;
+            }
+            const uint8_t* src = albedo_rgb + i * 3;
+            uint8_t* dst = out_rgb + i * 3;
+            for (int c = 0; c < 3; ++c) {
+                const float val = clampf(static_cast<float>(src[c]) * diff + spec,
+                                         0.0f, 255.0f);
+                dst[c] = static_cast<uint8_t>(val);
+            }
+        }
+    });
+    return 0;
+}
+
+int32_t of_heightfield_resolve_canvas(const uint64_t* zbuf_roi,
+                                      const uint8_t* shaded_rgb, int64_t n_verts,
+                                      uint8_t* canvas_rgb, int32_t canvas_w,
+                                      int32_t x0, int32_t y0, int32_t rw,
+                                      int32_t rh, int32_t num_threads) {
+    if (n_verts < 0 || rw < 0 || rh < 0 || canvas_w <= 0) {
+        return -1;
+    }
+    if (rw == 0 || rh == 0) {
+        return 0;
+    }
+    if (zbuf_roi == nullptr || shaded_rgb == nullptr || canvas_rgb == nullptr) {
+        return -1;
+    }
+    parallel_bands(rh, 32, num_threads, [&](int64_t r0, int64_t r1) {
+        for (int64_t ry = r0; ry < r1; ++ry) {
+            const uint64_t* zrow = zbuf_roi + ry * rw;
+            uint8_t* crow = canvas_rgb +
+                ((static_cast<int64_t>(y0) + ry) * canvas_w + x0) * 3;
+            for (int32_t rx = 0; rx < rw; ++rx) {
+                const uint64_t entry = zrow[rx];
+                if (entry != 0) {
+                    const int64_t idx = static_cast<int64_t>(entry & 0xFFFFFFFFULL);
+                    const uint8_t* sp = shaded_rgb + idx * 3;
+                    uint8_t* dp = crow + static_cast<int64_t>(rx) * 3;
+                    dp[0] = sp[0];
+                    dp[1] = sp[1];
+                    dp[2] = sp[2];
+                }
+            }
+        }
+    });
+    return 0;
+}
+
 int32_t of_zbuf_fill_holes(uint64_t* zbuf_roi, const uint8_t* inside_surface,
                            int32_t rh, int32_t rw, int32_t max_passes) {
     if (rh < 0 || rw < 0) {

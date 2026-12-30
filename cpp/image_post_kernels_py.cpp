@@ -466,6 +466,77 @@ int32_t of_background_composite_py(
     );
 }
 
+int32_t of_background_halo_blend_py(
+    ConstCpuArray bg,
+    ConstCpuArray est,
+    ConstCpuArray grain,
+    ConstCpuArray dist,
+    std::optional<ConstCpuArray> width_map,
+    double width_scalar,
+    ConstCpuArray lim3,
+    AnyCpuArray out,
+    int num_threads
+) {
+    if (bg.ndim() != 3 || bg.dtype() != nb::dtype<float>() || !is_c_contiguous(bg)
+        || bg.shape(2) != 3) {
+        throw std::invalid_argument("bg must be a C-contiguous float32 (H, W, 3) array");
+    }
+    const int64_t h = static_cast<int64_t>(bg.shape(0));
+    const int64_t w = static_cast<int64_t>(bg.shape(1));
+    if (h > std::numeric_limits<int32_t>::max() || w > std::numeric_limits<int32_t>::max()) {
+        throw std::invalid_argument("bg dimensions exceed int32 range");
+    }
+    auto check3 = [&](const ConstCpuArray& a, const char* name) {
+        if (a.ndim() != 3 || a.dtype() != nb::dtype<float>() || !is_c_contiguous(a)
+            || static_cast<int64_t>(a.shape(0)) != h
+            || static_cast<int64_t>(a.shape(1)) != w
+            || a.shape(2) != 3) {
+            throw std::invalid_argument(std::string(name) + " must match bg shape/dtype and be C-contiguous");
+        }
+    };
+    check3(est, "est");
+    check3(grain, "grain");
+    if (out.ndim() != 3 || out.dtype() != nb::dtype<float>() || !is_c_contiguous(out)
+        || static_cast<int64_t>(out.shape(0)) != h
+        || static_cast<int64_t>(out.shape(1)) != w
+        || out.shape(2) != 3) {
+        throw std::invalid_argument("out must match bg shape/dtype and be C-contiguous");
+    }
+    if (dist.ndim() != 2 || dist.dtype() != nb::dtype<float>() || !is_c_contiguous(dist)
+        || static_cast<int64_t>(dist.shape(0)) != h
+        || static_cast<int64_t>(dist.shape(1)) != w) {
+        throw std::invalid_argument("dist must be a C-contiguous float32 (H, W) array");
+    }
+    if (lim3.ndim() != 1 || lim3.dtype() != nb::dtype<float>() || !is_c_contiguous(lim3)
+        || lim3.shape(0) != 3) {
+        throw std::invalid_argument("lim3 must be a C-contiguous float32 (3,) array");
+    }
+    const float* width_ptr = nullptr;
+    if (width_map.has_value()) {
+        const auto& m = *width_map;
+        if (m.ndim() != 2 || m.dtype() != nb::dtype<float>() || !is_c_contiguous(m)
+            || static_cast<int64_t>(m.shape(0)) != h
+            || static_cast<int64_t>(m.shape(1)) != w) {
+            throw std::invalid_argument("width_map must be a C-contiguous float32 (H, W) array");
+        }
+        width_ptr = static_cast<const float*>(m.data());
+    }
+
+    const float* bg_ptr = static_cast<const float*>(bg.data());
+    const float* est_ptr = static_cast<const float*>(est.data());
+    const float* grain_ptr = static_cast<const float*>(grain.data());
+    const float* dist_ptr = static_cast<const float*>(dist.data());
+    const float* lim_ptr = static_cast<const float*>(lim3.data());
+    float* out_ptr = static_cast<float*>(out.data());
+    nb::gil_scoped_release release;
+    return openfocus::of_background_halo_blend(
+        bg_ptr, est_ptr, grain_ptr, dist_ptr, width_ptr,
+        static_cast<float>(width_scalar), lim_ptr, out_ptr,
+        static_cast<int32_t>(h), static_cast<int32_t>(w),
+        num_threads > 0 ? num_threads : 0
+    );
+}
+
 }  // namespace
 
 void register_image_post_kernels(nb::module_& m) {
@@ -519,6 +590,19 @@ void register_image_post_kernels(nb::module_& m) {
         nb::arg("out"),
         nb::arg("row_start") = 0,
         nb::arg("row_stop") = -1
+    );
+    m.def(
+        "of_background_halo_blend",
+        &of_background_halo_blend_py,
+        nb::arg("bg"),
+        nb::arg("est"),
+        nb::arg("grain"),
+        nb::arg("dist"),
+        nb::arg("width_map"),
+        nb::arg("width_scalar"),
+        nb::arg("lim3"),
+        nb::arg("out"),
+        nb::arg("num_threads") = 0
     );
 }
 

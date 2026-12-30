@@ -1453,3 +1453,43 @@ def test_retouch_cache_incremental_bytes_and_caps_none_masks(monkeypatch):
     assert c_doc._mask_cache_bytes == m8.nbytes
     c_doc._remember_mask(999, None)
     assert c_doc._mask_cache_bytes == 0
+
+
+@pytest.mark.parametrize("with_masks", [False, True])
+def test_retouch_source_index_map_native_matches_fallback(monkeypatch, with_masks):
+    import utils.retouch as retouch_mod
+
+    if retouch_mod._native_retouch_kernel("of_retouch_source_index_update") is None:
+        pytest.skip("native source index update kernel unavailable")
+    rng = np.random.default_rng(20261109)
+    frames = [rng.integers(0, 255, (96, 112, 3), dtype=np.uint8) for _ in range(4)]
+    result = rng.integers(0, 255, (96, 112, 3), dtype=np.uint8)
+
+    def build():
+        doc = _document(frames=[f.copy() for f in frames], result=result.copy())
+        if with_masks:
+            for frame in doc.frames:
+                frame.aligned = True
+            m_a = np.zeros((96, 112), dtype=bool)
+            m_a[4:84, 6:96] = True
+            m_b = np.zeros((96, 112), dtype=bool)
+            m_b[10:88, 16:100] = True
+            masks = {0: m_a, 1: m_b, 2: m_a, 3: m_b}
+            monkeypatch.setattr(doc, "mask_for", lambda i: masks.get(i))
+        return doc
+
+    native_doc = build()
+    native_idx, native_origin, native_valid = native_doc.source_index_map()
+
+    fallback_doc = build()
+    monkeypatch.setattr(retouch_mod, "_native_retouch_kernel", lambda name: None)
+    fallback_idx, fallback_origin, fallback_valid = fallback_doc.source_index_map()
+
+    assert native_origin == fallback_origin
+    np.testing.assert_array_equal(native_idx, fallback_idx)
+    if fallback_valid is None:
+        assert native_valid is None
+    else:
+        np.testing.assert_array_equal(native_valid, fallback_valid)
+    if with_masks:
+        assert fallback_valid is not None and not fallback_valid.all()

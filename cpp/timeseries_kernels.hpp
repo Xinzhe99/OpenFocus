@@ -109,4 +109,27 @@ int32_t of_timeseries_temporal_anomaly(
     int32_t num_threads = 0
 );
 
+/**
+ * Blend an annotation patch into a strided uint8 BGR ROI in-place, matching
+ * core/_timeseries_render.py::_burn_scale_bar and ::_draw_text bit-for-bit.
+ *
+ * `roi_bgr` is a strided (H, W, 3) view with row stride >= width * 3 elements.
+ * When `is_premul_u8` is true, `fg_or_premul` is contiguous (H, W, 3) uint8
+ * premultiplied color and `inv_alpha` is contiguous (H, W, 3) uint16.
+ * Otherwise `fg_or_premul` is contiguous (H, W, 3) uint16 premultiplied color
+ * and `inv_alpha` is contiguous (H, W, 1) uint16.
+ *
+ * Returns 0 on success, negative error code on invalid arguments.
+ */
+int32_t of_timeseries_blend_patch_u8(
+    uint8_t* roi_bgr,
+    int64_t roi_row_stride_elems,
+    const void* fg_or_premul,
+    const uint16_t* inv_alpha,
+    int32_t inv_alpha_channels,
+    int32_t height,
+    int32_t width,
+    bool is_premul_u8
+);
+
 }  // namespace openfocus

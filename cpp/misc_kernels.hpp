@@ -83,6 +83,12 @@ void median_filter_2d_nearest(const ArrayView& src, const ArrayView& dst, int64_
                               int num_threads);
 void maximum_filter_3x3_reflect(const ArrayView& src, const ArrayView& dst, int num_threads);
 
+// Generic 2-D convolution matching utils/ndimage.py::convolve_2d (flipped
+// kernel, double accumulation, nearest/reflect/mirror/constant borders).
+int32_t of_convolve_2d_cpp(const void* src, void* dst, int32_t height, int32_t width,
+                           int32_t elem_kind, const double* kernel, int32_t kh, int32_t kw,
+                           int32_t border_mode, int32_t num_threads = 0);
+
 // Compute a defocus- and exposure-invariant stack motion score in [0, 100] from
 // K contiguous grayscale uint8 thumbnails of shape (count, height, width).
 float stack_motion_score(const uint8_t* frames, int32_t count, int32_t height, int32_t width);

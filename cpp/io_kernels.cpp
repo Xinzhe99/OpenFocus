@@ -949,4 +949,108 @@ void mono_luma_full(
     }
 }
 
+namespace {
+
+template <typename T>
+void psd_build_layer_mask_typed(
+        const T* winner, int64_t sy, int64_t sx,
+        int64_t res_h, int64_t res_w, int64_t layer_idx, int64_t ox, int64_t oy,
+        std::uint8_t* out, int64_t fh, int64_t fw, int num_threads) {
+    const int64_t in_h = std::max<int64_t>(0, std::min(fh, res_h - oy));
+    const int64_t in_w = std::max<int64_t>(0, std::min(fw, res_w - ox));
+    const int64_t band = std::max<int64_t>(1, 65536 / std::max<int64_t>(1, fw));
+    auto run = [&](int64_t y0, int64_t y1) {
+        for (int64_t y = y0; y < y1; ++y) {
+            std::uint8_t* row = out + y * fw;
+            if (y >= in_h) {
+                std::fill(row, row + fw, std::uint8_t(0));
+                continue;
+            }
+            const T* src = winner + (oy + y) * sy + ox * sx;
+            if (sx == 1) {
+                for (int64_t x = 0; x < in_w; ++x) {
+                    row[x] = static_cast<int64_t>(src[x]) == layer_idx
+                            ? std::uint8_t(255) : std::uint8_t(0);
+                }
+            } else {
+                for (int64_t x = 0; x < in_w; ++x) {
+                    row[x] = static_cast<int64_t>(src[x * sx]) == layer_idx
+                            ? std::uint8_t(255) : std::uint8_t(0);
+                }
+            }
+            if (in_w < fw) {
+                std::fill(row + in_w, row + fw, std::uint8_t(0));
+            }
+        }
+    };
+    if (num_threads == 1 || fh * fw < 65536) {
+        run(0, fh);
+    } else {
+        openfocus::parallel_bands(fh, band, num_threads, run);
+    }
+}
+
+}  // namespace
+
+void psd_build_layer_mask(const ArrayView& winner_map, int32_t layer_idx,
+                          int32_t ox, int32_t oy, const ArrayView& out_mask,
+                          int num_threads) {
+    if (winner_map.ndim != 2 || out_mask.ndim != 2) {
+        throw std::invalid_argument("of_io_psd_build_layer_mask expects 2-D arrays");
+    }
+    if (ox < 0 || oy < 0) {
+        throw std::invalid_argument("of_io_psd_build_layer_mask requires non-negative offsets");
+    }
+    if (out_mask.itemsize != 1 || out_mask.is_float || out_mask.is_signed) {
+        throw std::invalid_argument("of_io_psd_build_layer_mask expects uint8 out_mask");
+    }
+    const int64_t res_h = winner_map.shape[0];
+    const int64_t res_w = winner_map.shape[1];
+    const int64_t fh = out_mask.shape[0];
+    const int64_t fw = out_mask.shape[1];
+    if (fw > 1 && out_mask.stride[1] != 1) {
+        throw std::invalid_argument("of_io_psd_build_layer_mask requires C-contiguous out_mask");
+    }
+    if (fh > 1 && out_mask.stride[0] != fw) {
+        throw std::invalid_argument("of_io_psd_build_layer_mask requires C-contiguous out_mask");
+    }
+    if (res_w > 1 && winner_map.stride[1] == 0) {
+        throw std::invalid_argument("of_io_psd_build_layer_mask requires non-zero winner column stride");
+    }
+    if (winner_map.is_float) {
+        throw std::invalid_argument("of_io_psd_build_layer_mask expects integer winner_map");
+    }
+    const bool u8 = winner_map.itemsize == 1 && !winner_map.is_signed;
+    const bool u16 = winner_map.itemsize == 2 && !winner_map.is_signed;
+    const bool i16 = winner_map.itemsize == 2 && winner_map.is_signed;
+    const bool i32 = winner_map.itemsize == 4 && winner_map.is_signed;
+    if (!(u8 || u16 || i16 || i32)) {
+        throw std::invalid_argument("of_io_psd_build_layer_mask unsupported winner_map dtype");
+    }
+    if (fh <= 0 || fw <= 0) {
+        return;
+    }
+    const int64_t layer = static_cast<int64_t>(layer_idx);
+    const int64_t sy = winner_map.stride[0];
+    const int64_t sx = winner_map.stride[1];
+    auto* out = static_cast<std::uint8_t*>(out_mask.data);
+    if (u8) {
+        psd_build_layer_mask_typed<std::uint8_t>(
+            static_cast<const std::uint8_t*>(winner_map.data), sy, sx,
+            res_h, res_w, layer, ox, oy, out, fh, fw, num_threads);
+    } else if (u16) {
+        psd_build_layer_mask_typed<std::uint16_t>(
+            static_cast<const std::uint16_t*>(winner_map.data), sy, sx,
+            res_h, res_w, layer, ox, oy, out, fh, fw, num_threads);
+    } else if (i16) {
+        psd_build_layer_mask_typed<std::int16_t>(
+            static_cast<const std::int16_t*>(winner_map.data), sy, sx,
+            res_h, res_w, layer, ox, oy, out, fh, fw, num_threads);
+    } else {
+        psd_build_layer_mask_typed<std::int32_t>(
+            static_cast<const std::int32_t*>(winner_map.data), sy, sx,
+            res_h, res_w, layer, ox, oy, out, fh, fw, num_threads);
+    }
+}
+
 }  // namespace openfocus::io
