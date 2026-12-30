@@ -167,3 +167,31 @@ def test_a_region_shows_the_photos_that_the_whole_picture_shows(slipping):
     whole, part = (PreviewWorker(slipping, ['openfocus_b'], values, shared, region, roi_only=only)._fuse('openfocus_b')[0]
                    for only in (False, True))
     np.testing.assert_array_equal(part, np.asarray(whole)[222:262, 220:260])
+
+
+def test_switches_native_matches_fallback(monkeypatch):
+    if settling._native is None or not hasattr(settling._native, 'of_b_settle_switches_f32'):
+        pytest.skip('native stack kernels unavailable')
+    grids, _, picks = _scene(moves=.1)
+    native = settling._switches(grids, picks, 0, COUNT)
+    monkeypatch.setattr(settling, '_native', None)
+    fallback = settling._switches(grids, picks, 0, COUNT)
+    np.testing.assert_allclose(native, fallback, atol=1e-5)
+
+
+def test_shared_photo_native_matches_fallback(monkeypatch):
+    if settling._native is None or not hasattr(settling._native, 'of_b_settle_shared_photo_f16'):
+        pytest.skip('native stack kernels unavailable')
+    grids, _, _ = _scene()
+    box = np.s_[60:180, 90:240]
+    area = settling._Area(grids, box, np.ones((120, 150), bool), 0, COUNT)
+    rng = np.random.default_rng(5)
+    shape = (120, 150)
+    present = rng.uniform(0, COUNT - 1, shape).astype(np.float32)
+    best = np.square(np.asarray(grids._medium, np.float32)).max(axis=0)[box].astype(np.float32)
+    active = rng.random(shape) < .6
+    cancel = lambda: None  # noqa: E731
+    native = settling._shared_photo(area, present, active, best, cancel)
+    monkeypatch.setattr(settling, '_native', None)
+    fallback = settling._shared_photo(area, present, active, best, cancel)
+    np.testing.assert_allclose(native, fallback, atol=1e-5)
