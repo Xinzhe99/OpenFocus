@@ -133,7 +133,8 @@ atomic sibling temp file replaced on success. The `--json` summary includes
 ### Native `inspect`
 
 `openfocus-native inspect [--json] <file.tif|dir> [file2.tif ...]` performs a
-header-only (`IFD0`) scan without decoding pixels, caps the expanded input at
+header-only (`IFD0`) scan (only RGB with four samples per pixel and no
+`ExtraSamples` tag is decoded, to check the fourth channel), caps the expanded input at
 65536 files, sorts directory entries naturally by filename, and preserves explicit
 file order. It supports TIFF files only; RAW, video, and mixed folder/file inputs
 are not part of this native subset.

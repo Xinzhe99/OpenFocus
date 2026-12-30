@@ -107,7 +107,7 @@ typedef void (*of_progress_fn)(
 );
 
 /* -------------------------------------------------------------------------- */
-/* Fast TIFF header inspection (zero pixel decoding)                          */
+/* Fast TIFF header inspection                                                */
 /* -------------------------------------------------------------------------- */
 
 typedef struct of_tiff_info_t {
@@ -135,12 +135,17 @@ typedef struct of_tiff_info_t {
 } of_tiff_info_t;
 
 /*
- * Parses IFD0 of a Classic TIFF or BigTIFF file without reading pixel data.
+ * Parses IFD0 of a Classic TIFF or BigTIFF file. Pixel data is read only for
+ * RGB with samples=4 and no ExtraSamples tag, to check the fourth channel.
  * Populates *out_info (including out_info->struct_size = sizeof(of_tiff_info_t)).
  * is_streamable is set for strip-based chunky RGB (photometric=2, samples=3) or
- * grayscale (photometric=1, samples=1) 8/16-bit unsigned TIFFs using
- * uncompressed or PackBits strips and Orientation 1..8; tiled, planar and
- * other layouts report is_streamable=0.
+ * grayscale (photometric=0 or 1, samples=1) 8/16-bit unsigned TIFFs using
+ * uncompressed or PackBits strips without a predictor, and Orientation 1..8.
+ * Without a PhotometricInterpretation tag, photometric is 0 (white is zero).
+ * RGB with samples=4 is accepted, and its fourth channel dropped, when that
+ * channel is not alpha: ExtraSamples=0, or no ExtraSamples tag and either every
+ * fourth sample at its maximum, or every fourth sample 0 and some R, G or B
+ * sample above 0. Tiled, planar and other layouts report is_streamable=0.
  */
 OF_API of_status_t of_inspect_tiff(const char* path, of_tiff_info_t* out_info);
 
@@ -250,9 +255,10 @@ OF_API of_status_t of_fuse_options_init_defaults(of_fuse_options_t* opts);
 
 /*
  * Fuses a stack of 2..65536 streamable RGB or grayscale 8-bit or 16-bit TIFF
- * frames using openfocus_core's bounded-memory streaming pipeline. Grayscale
- * input frames are expanded to R=G=B so the output buffer is always 3-channel
- * RGB. Optionally preceded by:
+ * frames using openfocus_core's bounded-memory streaming pipeline. Frames with
+ * photometric=0 or samples=4 are the exception: all of them are decoded into
+ * memory first. Grayscale input frames are expanded to R=G=B so the output
+ * buffer is always 3-channel RGB. Optionally preceded by:
  * - Pure-C++17 alignment (OF_ALIGN_ECC or OF_ALIGN_OPENFOCUS), anchored to
  *   the middle reference frame (num_frames / 2).
  * - Pure-C++17 exposure matching (OF_FUSE_FLAG_MATCH_EXPOSURE for scalar
@@ -551,10 +557,12 @@ OF_API void of_session_destroy(of_session_t* session);
 /*
  * Replaces the session's loaded TIFF stack with `count` file and/or directory
  * paths (directories are expanded to naturally sorted .tif/.tiff regular files).
- * Accepts streamable RGB and photometric=1 grayscale 8/16-bit TIFFs
- * (uncompressed or PackBits strips, Orientation 1..8); grayscale frames are
- * expanded to R=G=B for rendering and export. Validates and inspects TIFF
- * headers, caches metadata, cancels/joins any active render, and resets stale
+ * Accepts the layouts for which of_inspect_tiff() reports is_streamable; all
+ * frames must share oriented dimensions and bits per sample. Grayscale frames
+ * are expanded to R=G=B for rendering and export, and photometric=0 is
+ * inverted. Frames with photometric=0 or samples=4 are decoded here and kept in
+ * memory; others are read when needed. Validates and inspects TIFF headers,
+ * caches metadata, cancels/joins any active render, and resets stale
  * outputs and DisplayPyramid caches. Passing count == 0 clears the stack
  * cleanly (paths may be NULL when count == 0).
  */
@@ -568,9 +576,10 @@ OF_API of_status_t of_session_set_stack_paths(
  * Replaces the session's loaded TIFF stack with `count` explicit
  * (path, page) frames (additive since C ABI 1.10.0). `pages[i]` selects the
  * 0-based physical TIFF page (IFD chain index) of `paths[i]`; paths must be
- * regular TIFF files (no directory expansion) and pages must be >= 0. All
- * frames must share oriented dimensions and bits per sample. Passing
- * count == 0 clears the stack cleanly (paths/pages may be NULL).
+ * regular TIFF files (no directory expansion) and pages must be >= 0. Layouts
+ * and memory use are as for of_session_set_stack_paths(). All frames must share
+ * oriented dimensions and bits per sample. Passing count == 0 clears the stack
+ * cleanly (paths/pages may be NULL).
  */
 OF_API of_status_t of_session_set_stack_tiff_pages(
     of_session_t* session,
@@ -613,6 +622,7 @@ OF_API int32_t of_session_frame_count(const of_session_t* session);
  * Populates *out_info with cached TIFF header metadata for 0-based `frame_index`.
  * width/height are the logical oriented dimensions (5..8 swap the stored
  * header width/height); channels reports the stored samples per pixel.
+ * is_streamable is determined again as in of_inspect_tiff().
  * Returns OF_STATUS_INVALID_ARG if session/out_info is NULL or frame_index is out of range.
  */
 OF_API of_status_t of_session_frame_info(
