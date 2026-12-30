@@ -33,6 +33,10 @@ Format based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - **Automatic in Auto background uses the far-focus frame when the subject
   continues into the background** past the last sharp frame. The softest frame
   ended such subjects in an abrupt step from sharp to blurry.
+- **Downsampled JPEG stacks render with OpenFocus alignment.** Loading JPEG
+  photos below 100% could stop the render with "Alignment source identity
+  changed", although the files had not changed. Below 50%, alignment could also
+  read a larger picture than the one that was loaded.
 - **Aligned GPU renders on ARM computers**: the OpenCL Lanczos4 warp inside GPU
   fusion can now round like OpenCV's ARM builds, so it passes its check against
   OpenCV instead of sending aligned renders to the slower fallback.

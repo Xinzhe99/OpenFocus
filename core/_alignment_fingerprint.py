@@ -372,7 +372,9 @@ class SourceFingerprint:
 
     def _validate_file_descriptor(self, source, should_cancel):
         from core.openfocus_alignment import _can_use_file_digest
-        if not _can_use_file_digest(source, allow_mapped_tiff=True) or not self._matches_descriptor(source):
+        # The context records the load scale, so it and the file bytes identify a downsampled frame.
+        if (not _can_use_file_digest(source, allow_mapped_tiff=True, allow_scaled=bool(self.context))
+                or not self._matches_descriptor(source)):
             raise ValueError('Alignment source identity changed')
         source.validate_source()
         self._validate_file_digest(should_cancel, source)
@@ -422,14 +424,18 @@ class SourceFingerprint:
             self._validate_file_digest(should_cancel)
             resource_policy.require_memory(math.prod(self.shape[:2]) * 32 + self.file_stamp[0] * 2)
             gray = len(self.shape) == 2
-            has_linear = False
+            has_linear, scale = False, 1.0
             if self.context:
                 import json
                 try:
-                    has_linear = bool(json.loads(self.context).get('linear_metadata'))
+                    context = json.loads(self.context)
+                    has_linear, scale = bool(context.get('linear_metadata')), float(context.get('scale') or 1.0)
                 except (ValueError, TypeError, AttributeError):
-                    has_linear = False
-            if has_linear:
+                    has_linear, scale = False, 1.0
+            if scale != 1.0:
+                from core.source_frames import resolve_frame, scan_source
+                disk_pixels = resolve_frame(scan_source(self.path, scale=scale)[self.page], should_cancel=should_cancel)
+            elif has_linear:
                 from utils.linear_dng import load_linear_raw
                 disk_pixels, _ = load_linear_raw(self.path)
             elif os.path.splitext(self.path)[1].lower() in ('.tif', '.tiff'):
