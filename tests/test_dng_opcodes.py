@@ -148,6 +148,75 @@ def test_truncated_opcode_list_is_rejected_before_libraw(tmp_path, monkeypatch):
         linear_dng.load_linear_raw(path)
 
 
+def _require_native_gain_kernel():
+    from core import _native
+    available = _native.native_available()
+    if available and _native.misc_kernel('of_dng_apply_gain_strip_u16') is None:
+        pytest.fail('native module is available but of_dng_apply_gain_strip_u16 is missing')
+    if not available:
+        pytest.skip('native extension unavailable')
+    return _native
+
+
+def _native_vs_fallback(monkeypatch, image, gain_maps, **kwargs):
+    native_mod = _require_native_gain_kernel()
+    native = apply_gain_maps_bgr_u16(image.copy(), gain_maps, **kwargs)
+    original = native_mod.misc_kernel
+    monkeypatch.setattr(
+        native_mod, 'misc_kernel',
+        lambda name: None if name == 'of_dng_apply_gain_strip_u16' else original(name))
+    fallback = apply_gain_maps_bgr_u16(image.copy(), gain_maps, **kwargs)
+    monkeypatch.setattr(native_mod, 'misc_kernel', original)
+    np.testing.assert_array_equal(native, fallback)
+    return native
+
+
+@pytest.mark.parametrize('orientation', [1, 6])
+def test_native_gain_strip_matches_fallback_cfa_average(monkeypatch, orientation):
+    h, w = 16, 16
+    rng = np.random.default_rng(1234 + orientation)
+    image = rng.integers(0, 60000, size=(h, w, 3), dtype=np.uint16)
+    cfa = np.array([[0, 1], [1, 2]], np.uint8)
+    maps = []
+    for top in (0, 1):
+        for left in (0, 1):
+            gains = np.array(
+                [[[[1.25 + 0.5 * top]], [[1.75 + 0.25 * left]]],
+                 [[[2.5 - 0.5 * left]], [[1.5 + 0.5 * top]]]],
+                np.float32).reshape(2, 2, 1)
+            maps.append(parse_gain_map(_gain_payload(
+                top=top, left=left, bottom=h, right=w, plane=0, planes=1,
+                row_pitch=2, col_pitch=2, map_points_v=2, map_points_h=2,
+                spacing_v=0.75, spacing_h=0.75, origin_v=0.1, origin_h=0.1,
+                map_planes=1, gains=gains)))
+    result = _native_vs_fallback(
+        monkeypatch, image, tuple(maps),
+        active_area=(0, 0, h, w), cfa_pattern=cfa, orientation=orientation)
+    assert result.dtype == np.uint16 and result.shape == image.shape
+
+
+@pytest.mark.parametrize('orientation', [1, 6])
+def test_native_gain_strip_matches_fallback_linear_multiply(monkeypatch, orientation):
+    h, w = 16, 16
+    rng = np.random.default_rng(4321 + orientation)
+    image = rng.integers(0, 60000, size=(h, w, 3), dtype=np.uint16)
+    maps = []
+    for color in (0, 1, 2):
+        gains = np.array(
+            [[[[1.5 + 0.2 * color]], [[2.0 + 0.1 * color]]],
+             [[[0.75 + 0.25 * color]], [[1.25 + 0.15 * color]]]],
+            np.float32).reshape(2, 2, 1)
+        maps.append(parse_gain_map(_gain_payload(
+            top=0, left=0, bottom=h, right=w, plane=color, planes=1,
+            row_pitch=1, col_pitch=1, map_points_v=2, map_points_h=2,
+            spacing_v=0.6, spacing_h=0.6, origin_v=0.2, origin_h=0.2,
+            map_planes=1, gains=gains)))
+    result = _native_vs_fallback(
+        monkeypatch, image, tuple(maps),
+        active_area=(0, 0, h, w), orientation=orientation)
+    assert result.dtype == np.uint16 and result.shape == image.shape
+
+
 def test_empty_and_optional_opcodes_are_accepted(tmp_path):
     pixels = (np.arange(8 * 8 * 3, dtype=np.uint16).reshape(8, 8, 3) * 10).astype(np.uint16)
     empty = _opcode_bytes()

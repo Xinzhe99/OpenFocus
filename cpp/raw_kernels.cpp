@@ -584,4 +584,180 @@ void of_raw_undo_linear_balance_u16_cpp(
     );
 }
 
+namespace {
+
+void dng_build_axis(
+    const double* coords,
+    int32_t len,
+    double start,
+    double end,
+    double origin,
+    double spacing,
+    int32_t pts,
+    std::vector<uint8_t>& mask,
+    std::vector<int32_t>& low,
+    std::vector<int32_t>& high,
+    std::vector<float>& frac
+) {
+    mask.assign(len, 0);
+    low.assign(len, 0);
+    high.assign(len, 0);
+    frac.assign(len, 0.0f);
+    const double span = end - start;
+    for (int32_t i = 0; i < len; ++i) {
+        const double c = coords[i];
+        if (c >= start - 1e-6 && c < end - 1e-6) {
+            mask[i] = 1;
+        }
+        double u = (c - start) / span;
+        if (u < 0.0) u = 0.0;
+        if (u > 1.0) u = 1.0;
+        if (pts > 1) {
+            double grid = (u - origin) / spacing;
+            if (grid < 0.0) grid = 0.0;
+            const double maxg = static_cast<double>(pts - 1);
+            if (grid > maxg) grid = maxg;
+            const int32_t lo = static_cast<int32_t>(std::floor(grid));
+            int32_t hi = lo + 1;
+            if (hi > pts - 1) hi = pts - 1;
+            low[i] = lo;
+            high[i] = hi;
+            frac[i] = static_cast<float>(grid - static_cast<double>(lo));
+        } else {
+            low[i] = 0;
+            high[i] = 0;
+            frac[i] = 0.0f;
+        }
+    }
+}
+
+struct DngMapAxes {
+    std::vector<uint8_t> row_mask;
+    std::vector<int32_t> row_low;
+    std::vector<int32_t> row_high;
+    std::vector<float> row_frac;
+    std::vector<uint8_t> col_mask;
+    std::vector<int32_t> col_low;
+    std::vector<int32_t> col_high;
+    std::vector<float> col_frac;
+};
+
+}  // namespace
+
+int32_t of_dng_apply_gain_strip_u16_cpp(
+    uint16_t* strip_bgr,
+    int32_t strip_h,
+    int32_t width,
+    int32_t channel_index,
+    bool is_multiply,
+    const double* row_axis,
+    const double* col_axis,
+    bool swap_coords,
+    const float* gains_flat,
+    const int32_t* gm_offsets,
+    const int32_t* gm_dims,
+    const double* gm_params,
+    int32_t n_maps,
+    int32_t num_threads
+) {
+    if (strip_h < 0 || width < 0 || n_maps < 0) {
+        throw std::invalid_argument("Invalid dimensions for of_dng_apply_gain_strip_u16");
+    }
+    if (strip_h == 0 || width == 0 || n_maps == 0) {
+        return 0;
+    }
+    if (strip_bgr == nullptr || row_axis == nullptr || col_axis == nullptr
+            || gains_flat == nullptr || gm_offsets == nullptr
+            || gm_dims == nullptr || gm_params == nullptr) {
+        throw std::invalid_argument("null pointer passed to of_dng_apply_gain_strip_u16");
+    }
+    std::vector<DngMapAxes> axes(static_cast<size_t>(n_maps));
+    for (int32_t k = 0; k < n_maps; ++k) {
+        const int32_t* d = gm_dims + static_cast<size_t>(k) * 6;
+        const double* p = gm_params + static_cast<size_t>(k) * 4;
+        const int32_t top = d[0];
+        const int32_t bottom = d[1];
+        const int32_t left = d[2];
+        const int32_t right = d[3];
+        const int32_t pv = d[4];
+        const int32_t ph = d[5];
+        const double orig_v = p[0];
+        const double space_v = p[1];
+        const double orig_h = p[2];
+        const double space_h = p[3];
+        DngMapAxes& a = axes[static_cast<size_t>(k)];
+        if (!swap_coords) {
+            dng_build_axis(row_axis, strip_h, static_cast<double>(top), static_cast<double>(bottom),
+                           orig_v, space_v, pv, a.row_mask, a.row_low, a.row_high, a.row_frac);
+            dng_build_axis(col_axis, width, static_cast<double>(left), static_cast<double>(right),
+                           orig_h, space_h, ph, a.col_mask, a.col_low, a.col_high, a.col_frac);
+        } else {
+            dng_build_axis(row_axis, strip_h, static_cast<double>(left), static_cast<double>(right),
+                           orig_h, space_h, ph, a.row_mask, a.row_low, a.row_high, a.row_frac);
+            dng_build_axis(col_axis, width, static_cast<double>(top), static_cast<double>(bottom),
+                           orig_v, space_v, pv, a.col_mask, a.col_low, a.col_high, a.col_frac);
+        }
+    }
+    const int64_t cols = width;
+    const int64_t band = std::max<int64_t>(
+        1, std::min<int64_t>(64, (262144 + cols - 1) / std::max<int64_t>(1, cols)));
+    openfocus::parallel_bands(
+        strip_h,
+        band,
+        num_threads,
+        [&](int64_t r0, int64_t r1) {
+            for (int64_t r = r0; r < r1; ++r) {
+                for (int64_t c = 0; c < cols; ++c) {
+                    float gain = is_multiply ? 1.0f : 0.0f;
+                    int32_t cnt = 0;
+                    for (int32_t k = 0; k < n_maps; ++k) {
+                        const DngMapAxes& a = axes[static_cast<size_t>(k)];
+                        const int32_t y0 = swap_coords ? a.col_low[static_cast<size_t>(c)]
+                                                       : a.row_low[static_cast<size_t>(r)];
+                        const int32_t y1 = swap_coords ? a.col_high[static_cast<size_t>(c)]
+                                                       : a.row_high[static_cast<size_t>(r)];
+                        const float fy = swap_coords ? a.col_frac[static_cast<size_t>(c)]
+                                                     : a.row_frac[static_cast<size_t>(r)];
+                        const uint8_t my = swap_coords ? a.col_mask[static_cast<size_t>(c)]
+                                                       : a.row_mask[static_cast<size_t>(r)];
+                        const int32_t x0 = swap_coords ? a.row_low[static_cast<size_t>(r)]
+                                                       : a.col_low[static_cast<size_t>(c)];
+                        const int32_t x1 = swap_coords ? a.row_high[static_cast<size_t>(r)]
+                                                       : a.col_high[static_cast<size_t>(c)];
+                        const float fx = swap_coords ? a.row_frac[static_cast<size_t>(r)]
+                                                     : a.col_frac[static_cast<size_t>(c)];
+                        const uint8_t mx = swap_coords ? a.row_mask[static_cast<size_t>(r)]
+                                                       : a.col_mask[static_cast<size_t>(c)];
+                        if (!(my && mx)) {
+                            continue;
+                        }
+                        const float* g = gains_flat + static_cast<size_t>(gm_offsets[k]);
+                        const int32_t ph = gm_dims[static_cast<size_t>(k) * 6 + 5];
+                        const float w0y = 1.0f - fy;
+                        const float w0x = 1.0f - fx;
+                        const float v0 = g[static_cast<size_t>(y0) * ph + x0] * w0y
+                                       + g[static_cast<size_t>(y1) * ph + x0] * fy;
+                        const float v1 = g[static_cast<size_t>(y0) * ph + x1] * w0y
+                                       + g[static_cast<size_t>(y1) * ph + x1] * fy;
+                        const float val = v0 * w0x + v1 * fx;
+                        if (is_multiply) {
+                            gain = gain * val;
+                        } else {
+                            gain += val;
+                            ++cnt;
+                        }
+                    }
+                    if (!is_multiply) {
+                        gain = (cnt > 0) ? (gain / static_cast<float>(cnt)) : 1.0f;
+                    }
+                    const int64_t idx = (r * cols + c) * 3 + channel_index;
+                    const float scaled = std::nearbyintf(static_cast<float>(strip_bgr[idx]) * gain);
+                    strip_bgr[idx] = clamp_u16(scaled);
+                }
+            }
+        }
+    );
+    return 0;
+}
+
 }
