@@ -24,6 +24,12 @@ Format based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - **"A job is still running" appears only for work that quitting would lose.** The
   decoder of the photo on screen stays ready while idle and counted as a job, so
   quitting and restarting for an update could warn although nothing was running.
+- **Smoother blurry areas in OpenFocus B.** Where distant photos meet in an
+  out-of-focus area, they now blend over a wider distance, and coarse structure
+  changes photo over a longer distance than fine structure, so contour lines and
+  rings become weaker or go away. Near surfaces that a farther photo shows through
+  return to their near photo when the files record their focus positions. Rendering
+  takes longer and needs more memory. The live preview does not show these steps.
 - **Automatic defect repair also finds soft marks** in stacks of five or more
   frames. A camera's JPEG processing spreads a hot pixel into a small soft mark,
   and alignment turned these marks into rows of dots. The option remains off by
