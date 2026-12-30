@@ -900,6 +900,55 @@ void of_u16_bgr_rev_to_display_u8_py(ConstAnyCpuArray src, AnyCpuArray dst,
     openfocus::misc::u16_bgr_rev_to_display_u8(sv, dv, start, stop);
 }
 
+void of_convolve_2d_py(ConstAnyCpuArray src, ConstAnyCpuArray kernel, AnyCpuArray dst,
+                       int32_t border_mode, int32_t num_threads) {
+    const auto sv = make_array_view(src);
+    const auto kv = make_array_view(kernel);
+    const auto dv = make_array_view(dst);
+    if (sv.ndim != 2 || kv.ndim != 2 || dv.ndim != 2) {
+        throw std::invalid_argument("of_convolve_2d expects 2-D source, kernel, and destination");
+    }
+    if (sv.shape[0] != dv.shape[0] || sv.shape[1] != dv.shape[1]
+            || sv.itemsize != dv.itemsize || sv.is_float != dv.is_float
+            || sv.is_signed != dv.is_signed) {
+        throw std::invalid_argument("of_convolve_2d buffers must share one shape and dtype");
+    }
+    int32_t elem_kind = -1;
+    if (!sv.is_float && !sv.is_signed && sv.itemsize == 1) {
+        elem_kind = 0;
+    } else if (!sv.is_float && !sv.is_signed && sv.itemsize == 2) {
+        elem_kind = 1;
+    } else if (sv.is_float && sv.itemsize == 4) {
+        elem_kind = 2;
+    } else if (sv.is_float && sv.itemsize == 8) {
+        elem_kind = 3;
+    } else {
+        throw std::invalid_argument("of_convolve_2d supports uint8, uint16, float32, and float64");
+    }
+    if (kv.itemsize != 8 || !kv.is_float) {
+        throw std::invalid_argument("of_convolve_2d kernel must be float64");
+    }
+    const bool src_contig = sv.shape[0] == 0 || sv.shape[1] == 0
+        || ((sv.shape[1] <= 1 || sv.stride[1] == 1) && (sv.shape[0] <= 1 || sv.stride[0] == sv.shape[1]));
+    const bool dst_contig = dv.shape[0] == 0 || dv.shape[1] == 0
+        || ((dv.shape[1] <= 1 || dv.stride[1] == 1) && (dv.shape[0] <= 1 || dv.stride[0] == dv.shape[1]));
+    const bool kernel_contig = kv.shape[0] == 0 || kv.shape[1] == 0
+        || ((kv.shape[1] <= 1 || kv.stride[1] == 1) && (kv.shape[0] <= 1 || kv.stride[0] == kv.shape[1]));
+    if (!src_contig || !dst_contig || !kernel_contig) {
+        throw std::invalid_argument("of_convolve_2d requires C-contiguous buffers");
+    }
+    const int32_t rc = [&]() {
+        nb::gil_scoped_release release;
+        return openfocus::misc::of_convolve_2d_cpp(
+            sv.data, dv.data, static_cast<int32_t>(sv.shape[0]), static_cast<int32_t>(sv.shape[1]),
+            elem_kind, static_cast<const double*>(kv.data), static_cast<int32_t>(kv.shape[0]),
+            static_cast<int32_t>(kv.shape[1]), border_mode, num_threads);
+    }();
+    if (rc != 0) {
+        throw std::invalid_argument("of_convolve_2d rejected its arguments");
+    }
+}
+
 }  // namespace
 
 namespace openfocus {
@@ -1007,6 +1056,9 @@ void register_misc_bindings(nb::module_& m) {
           nb::arg("src"), nb::arg("dst"), nb::arg("ksize"), nb::arg("num_threads") = 0);
     m.def("of_maximum_filter_3x3_reflect", &of_maximum_filter_3x3_reflect_py,
           nb::arg("src"), nb::arg("dst"), nb::arg("num_threads") = 0);
+    m.def("of_convolve_2d", &of_convolve_2d_py,
+          nb::arg("src"), nb::arg("kernel"), nb::arg("dst"),
+          nb::arg("border_mode"), nb::arg("num_threads") = 0);
     m.def("of_dct_copy_selected_blocks", &of_dct_copy_selected_blocks_py);
     m.def("of_smf_pack_rgb_window", &of_smf_pack_rgb_window_py);
     m.def("of_smf_pack_rgb_indexed", &of_smf_pack_rgb_indexed_py);
