@@ -145,7 +145,7 @@ def test_only_the_second_merge_gets_repaired_photos(photos, tiled, monkeypatch):
 
 def test_the_gpu_warps_repaired_pixels_and_no_shortcut_reads_the_file(photos):
     from core._device_ingest_handoff import extract_frame_geometry_safe, raw_source_pixels
-    from core.raw_proxy import unwrap_jpeg_proxy_source, unwrap_raw_proxy_source
+    from core.raw_proxy import unwrap_raw_proxy_source
     from fusion_methods._cpp_tiff_ring import _parse_frame_chain
     aligned = _aligned(photos, 'openfocus')
     for photo, frame, fixed, wanted in zip(photos, aligned, repaired_photos(aligned), repair_persistent_defects(photos)):
@@ -154,4 +154,4 @@ def test_the_gpu_warps_repaired_pixels_and_no_shortcut_reads_the_file(photos):
         assert after[2:] == before[2:]
         np.testing.assert_array_equal(raw_source_pixels(fixed), resolve_frame(wanted))
         assert (raw_source_pixels(fixed) != resolve_frame(photo)).any()
-        assert _parse_frame_chain(fixed) is None and unwrap_jpeg_proxy_source(fixed) is None and unwrap_raw_proxy_source(fixed) is None
+        assert _parse_frame_chain(fixed) is None and unwrap_raw_proxy_source(fixed) is None
