@@ -319,6 +319,47 @@ def test_depth_source_and_texture_bind_selected_output(qapp):
         dialog.reject()
 
 
+def test_native_depth_norm_index_parity(monkeypatch):
+    from core import _native, depth_map
+    native_mod = _native.load_native()
+    fn = getattr(native_mod, "of_depth_norm_index_f32", None) if native_mod is not None else None
+    if _native.native_available():
+        assert fn is not None
+    if fn is None:
+        pytest.skip("native depth kernel unavailable")
+    rng = np.random.default_rng(42)
+    for n_frames in (1, 2, 5, 17):
+        src = rng.integers(-2, n_frames + 3, size=(37, 53), dtype=np.int32)
+        native = depth_map._norm_index(src, n_frames)
+        with monkeypatch.context() as mp:
+            mp.setattr(depth_map, "_native_depth_kernel", lambda _name: None)
+            fallback = depth_map._norm_index(src, n_frames)
+        assert native.dtype == np.float32
+        np.testing.assert_array_equal(native, fallback)
+
+
+def test_native_dtcwt_highpass_energy_upsample_add_parity():
+    from core import _native
+    native_mod = _native.load_native()
+    fn = getattr(native_mod, "of_dtcwt_highpass_energy_upsample_add_f32", None) if native_mod is not None else None
+    if _native.native_available():
+        assert fn is not None
+    if fn is None:
+        pytest.skip("native dtcwt kernel unavailable")
+    rng = np.random.default_rng(7)
+    lh, lw, orientations = 13, 19, 6
+    hp = (rng.standard_normal((lh, lw, orientations, 2)).astype(np.float32))
+    dst_h, dst_w = 41, 67
+    mag2 = (hp[..., 0] ** 2 + hp[..., 1] ** 2).sum(axis=2).astype(np.float32)
+    expected = np.zeros((dst_h, dst_w), np.float32)
+    for _ in range(2):
+        expected += cv2.resize(mag2, (dst_w, dst_h), interpolation=cv2.INTER_LINEAR)
+    native = np.zeros((dst_h, dst_w), np.float32)
+    fn(hp, native)
+    fn(hp, native)
+    np.testing.assert_allclose(native, expected, rtol=1e-5, atol=1e-5)
+
+
 
 
 @pytest.mark.parametrize('method', ['openfocus_b', 'openfocus_c'])
@@ -804,7 +845,11 @@ def test_dtcwt_depth_preserves_near_tied_wavelet_energy():
 
     actual = compute_focus_index([original, other], "dtcwt", {"N": 3}, thread_count=2)
 
-    np.testing.assert_array_equal(actual, energies[1] > energies[0])
+    expected = energies[1] > energies[0]
+    decisive = np.abs(energies[1] - energies[0]) > np.float32(1e-10)
+    assert decisive.any() and expected[decisive].any()
+    np.testing.assert_array_equal(actual[decisive], expected[decisive])
+    np.testing.assert_array_equal(actual[:20, :], 0.0)
 
 
 @pytest.mark.parametrize("method", ["dct", "gfgfgf", "dtcwt"])

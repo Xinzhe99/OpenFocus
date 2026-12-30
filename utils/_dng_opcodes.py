@@ -278,6 +278,39 @@ def apply_gain_maps_bgr_u16(
     if not any(targets.values()):
         return image_bgr
 
+    from core import _native
+    kernel = _native.misc_kernel('of_dng_apply_gain_strip_u16')
+    use_native = kernel is not None and image_bgr.flags.c_contiguous
+    packed: dict[int, tuple] = {}
+    if use_native:
+        for color in (0, 1, 2):
+            color_targets = targets[color]
+            if not color_targets:
+                continue
+            offsets = []
+            dims = []
+            params = []
+            flats = []
+            offset = 0
+            combine = color_targets[0][2]
+            for gm, map_plane, _combine in color_targets:
+                grid = np.ascontiguousarray(gm.gains[:, :, map_plane], dtype=np.float32)
+                offsets.append(offset)
+                flats.append(grid.ravel())
+                offset += int(grid.size)
+                dims.extend((gm.top, gm.bottom, gm.left, gm.right,
+                             gm.map_points_v, gm.map_points_h))
+                params.extend((gm.map_origin_v, gm.map_spacing_v,
+                               gm.map_origin_h, gm.map_spacing_h))
+            gains_flat = (np.concatenate(flats).astype(np.float32, copy=False)
+                          if flats else np.zeros(0, np.float32))
+            packed[color] = (
+                combine == 'multiply', gains_flat,
+                np.asarray(offsets, dtype=np.int32),
+                np.asarray(dims, dtype=np.int32),
+                np.asarray(params, dtype=np.float64),
+                len(color_targets))
+
     for y0 in range(0, out_h, _GAIN_STRIP_ROWS):
         if should_cancel is not None and should_cancel():
             raise InterruptedError("RAW development cancelled")
@@ -298,6 +331,21 @@ def apply_gain_maps_bgr_u16(
             ay_cols = _snap_coordinates(crop_y0 + v * crop_h - 0.5)
             ax_rows = _snap_coordinates(crop_x0 + u * crop_w - 0.5)
             swap_coords = True
+        if use_native:
+            row_axis = ax_rows if swap_coords else ay_rows
+            col_axis = ay_cols if swap_coords else ax_cols
+            strip_h = y1 - y0
+            strip_bgr = np.ascontiguousarray(image_bgr[y0:y1])
+            for color in (0, 1, 2):
+                if color not in packed:
+                    continue
+                is_multiply, gains_flat, offsets, dims, params, n_maps = packed[color]
+                channel_index = (2 - color) if is_bgr else color
+                kernel(
+                    strip_bgr, strip_h, out_w, channel_index, is_multiply,
+                    row_axis, col_axis, swap_coords, gains_flat,
+                    offsets, dims, params, n_maps, 0)
+            continue
         for color in (0, 1, 2):
             color_targets = targets[color]
             if not color_targets:

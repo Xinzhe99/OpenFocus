@@ -73,6 +73,13 @@ void max3x3_update_rows(const ArrayView& mag, ArrayView& best_act, ArrayView& be
 void max3x3_update(const ArrayView& mag, ArrayView& best_act, ArrayView& best_idx,
                    int64_t frame_idx, bool is_first);
 
+void highpass_energy_upsample_add_f32(const float* hp_re_im, int32_t lh, int32_t lw,
+                                      int32_t orientations, float* acc, int32_t dst_h,
+                                      int32_t dst_w, int32_t num_threads = 0);
+
+void depth_norm_index_f32(const int32_t* argmax_map, int64_t count, int32_t n_frames, float* out,
+                          int32_t num_threads = 0);
+
 void scan_count_decisions(const ArrayView& decisions, ArrayView& counts_row);
 
 void scatter_hp(const ArrayView& decisions, int64_t frame_idx, ComplexPlane packed,
