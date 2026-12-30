@@ -749,4 +749,68 @@ void accumulate_max_f32(const LpView& act, const LpView& sum_act, const LpView& 
     }
 }
 
+// --------------------------------------------------------------------------
+// of_lp_pyramid_weight_u8: fused pyramid detail weight from fine/up BGR u8.
+// --------------------------------------------------------------------------
+
+void pyramid_weight_u8(const LpView& fine_u8, const LpView& up_u8, const LpView& out_w_u8,
+                       int num_threads) {
+    if (fine_u8.ndim != 3 || up_u8.ndim != 3 || out_w_u8.ndim != 2) {
+        throw std::invalid_argument("pyramid_weight_u8 expects (H, W, 3) and (H, W) views");
+    }
+    require_kind<kU8>(fine_u8, "fine_u8");
+    require_kind<kU8>(up_u8, "up_u8");
+    require_kind<kU8>(out_w_u8, "out_w_u8");
+    const int64_t h = fine_u8.shape[0];
+    const int64_t w = fine_u8.shape[1];
+    if (fine_u8.shape[2] != 3 || up_u8.shape[0] != h || up_u8.shape[1] != w ||
+        up_u8.shape[2] != 3 || out_w_u8.shape[0] != h || out_w_u8.shape[1] != w) {
+        throw std::invalid_argument("pyramid_weight_u8 shape mismatch");
+    }
+    if (h <= 0 || w <= 0) {
+        return;
+    }
+    const auto* fbase = static_cast<const std::uint8_t*>(fine_u8.data);
+    const auto* ubase = static_cast<const std::uint8_t*>(up_u8.data);
+    auto* obase = static_cast<std::uint8_t*>(out_w_u8.data);
+    const float sqrt_scale = 255.0f / std::sqrt(3.0f);
+    auto run_rows = [&](int64_t y0, int64_t y1) {
+        for (int64_t y = y0; y < y1; ++y) {
+            std::uint8_t* orow = obase + y * w;
+            if (h > 2 && (y == 0 || y == h - 1)) {
+                std::fill(orow, orow + w, std::uint8_t{0});
+                continue;
+            }
+            const std::uint8_t* frow = fbase + y * w * 3;
+            const std::uint8_t* urow = ubase + y * w * 3;
+            for (int64_t x = 0; x < w; ++x) {
+                if (w > 2 && (x == 0 || x == w - 1)) {
+                    orow[x] = 0;
+                    continue;
+                }
+                const int64_t i = x * 3;
+                const float d0 = static_cast<float>(std::abs(int(frow[i]) - int(urow[i])));
+                const float d1 = static_cast<float>(std::abs(int(frow[i + 1]) - int(urow[i + 1])));
+                const float d2 = static_cast<float>(std::abs(int(frow[i + 2]) - int(urow[i + 2])));
+                const float d = (d0 + d1) + d2;
+                const float u0 = static_cast<float>(urow[i]);
+                const float u1 = static_cast<float>(urow[i + 1]);
+                const float u2 = static_cast<float>(urow[i + 2]);
+                float den = (u0 + u1) + u2;
+                den *= (1.0f / 3.0f);
+                den += 25.5f;
+                float val = std::sqrt(d / den) * sqrt_scale;
+                val = std::clamp(val, 0.0f, 255.0f);
+                orow[x] = static_cast<std::uint8_t>(val);
+            }
+        }
+    };
+    const int64_t total = h * w;
+    if (num_threads != 1 && total >= 65536) {
+        openfocus::parallel_bands(h, 64, num_threads, run_rows);
+    } else {
+        run_rows(0, h);
+    }
+}
+
 }  // namespace openfocus::lp

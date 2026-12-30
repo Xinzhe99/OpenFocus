@@ -69,7 +69,8 @@ def _resolve_fast_live_preview_engine(method: str) -> str | None:
 _LP_KERNEL_NAMES = ('update_max', 'merge_max', 'argmax_u8_chunk',
                     'gather_indexed_band', 'gather_continuous_band',
                     'gather_normalized_detail_band', 'detail_top2_u16',
-                    'weber_contrast_f32', 'accumulate_max_f32')
+                    'weber_contrast_f32', 'accumulate_max_f32',
+                    'pyramid_weight_u8')
 _NATIVE_KERNEL_NAMES = tuple(f'of_lp_{name}' for name in _LP_KERNEL_NAMES)
 _NATIVE_LOCK = threading.Lock()
 _NATIVE_STATE = 0  # 0 untried, 1 available, 2 unavailable
@@ -1396,9 +1397,11 @@ class LivePreviewSession:
 
         def _build_chunk(rng: tuple[int, int]) -> None:
             up_bufs = [np.empty((lh, lw, 3), dtype=np.uint8) for lh, lw in level_shapes[:-1]]
-            diff_bufs = [np.empty((lh, lw, 3), dtype=np.uint8) for lh, lw in level_shapes[:-1]]
-            sum_bufs = [np.empty((lh, lw), dtype=np.float32) for lh, lw in level_shapes[:-1]]
-            den_bufs = [np.empty((lh, lw), dtype=np.float32) for lh, lw in level_shapes[:-1]]
+            weight_kernel = _LP_KERNELS.get('pyramid_weight_u8') if _ensure_native() else None
+            if weight_kernel is None:
+                diff_bufs = [np.empty((lh, lw, 3), dtype=np.uint8) for lh, lw in level_shapes[:-1]]
+                sum_bufs = [np.empty((lh, lw), dtype=np.float32) for lh, lw in level_shapes[:-1]]
+                den_bufs = [np.empty((lh, lw), dtype=np.float32) for lh, lw in level_shapes[:-1]]
             for i in range(rng[0], rng[1]):
                 _check_cancel(cancel_check)
                 fine_u8 = proxy_bgr[i]
@@ -1408,25 +1411,29 @@ class LivePreviewSession:
                     coarse_u8 = gauss_levels[lvl][i]
                     if not (lvl == 0 and reuse_draft):
                         cv2.resize(fine_u8, (cw, ch), dst=coarse_u8, interpolation=cv2.INTER_AREA)
-                    up_u8, diff_u8, sum_f, den_f = up_bufs[lvl], diff_bufs[lvl], sum_bufs[lvl], den_bufs[lvl]
+                    up_u8 = up_bufs[lvl]
                     cv2.resize(coarse_u8, (lw, lh), dst=up_u8, interpolation=cv2.INTER_LINEAR)
-                    cv2.absdiff(fine_u8, up_u8, dst=diff_u8)
-                    np.add(diff_u8[:, :, 0], diff_u8[:, :, 1], out=sum_f, casting="unsafe")
-                    sum_f += diff_u8[:, :, 2]
-                    np.add(up_u8[:, :, 0], up_u8[:, :, 1], out=den_f, casting="unsafe")
-                    den_f += up_u8[:, :, 2]
-                    den_f *= np.float32(1.0 / 3.0)
-                    den_f += np.float32(25.5)
-                    np.divide(sum_f, den_f, out=sum_f)
-                    np.sqrt(sum_f, out=sum_f)
-                    sum_f *= sqrt_scale
-                    np.clip(sum_f, 0.0, 255.0, out=sum_f)
                     w_u8 = weight_levels[lvl][i]
-                    w_u8[...] = sum_f.astype(np.uint8)
-                    if lh > 2:
-                        w_u8[0, :] = w_u8[-1, :] = 0
-                    if lw > 2:
-                        w_u8[:, 0] = w_u8[:, -1] = 0
+                    if weight_kernel is not None:
+                        weight_kernel(fine_u8, up_u8, w_u8, num_threads=1)
+                    else:
+                        diff_u8, sum_f, den_f = diff_bufs[lvl], sum_bufs[lvl], den_bufs[lvl]
+                        cv2.absdiff(fine_u8, up_u8, dst=diff_u8)
+                        np.add(diff_u8[:, :, 0], diff_u8[:, :, 1], out=sum_f, casting="unsafe")
+                        sum_f += diff_u8[:, :, 2]
+                        np.add(up_u8[:, :, 0], up_u8[:, :, 1], out=den_f, casting="unsafe")
+                        den_f += up_u8[:, :, 2]
+                        den_f *= np.float32(1.0 / 3.0)
+                        den_f += np.float32(25.5)
+                        np.divide(sum_f, den_f, out=sum_f)
+                        np.sqrt(sum_f, out=sum_f)
+                        sum_f *= sqrt_scale
+                        np.clip(sum_f, 0.0, 255.0, out=sum_f)
+                        w_u8[...] = sum_f.astype(np.uint8)
+                        if lh > 2:
+                            w_u8[0, :] = w_u8[-1, :] = 0
+                        if lw > 2:
+                            w_u8[:, 0] = w_u8[:, -1] = 0
                     fine_u8 = coarse_u8
             _check_cancel(cancel_check)
         try:

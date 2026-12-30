@@ -146,6 +146,13 @@ void of_lp_accumulate_max_f32_py(ConstAnyCpuArray act, AnyCpuArray sum_act, AnyC
     lp::accumulate_max_f32(av, sv, bv, iv, frame_idx, num_threads);
 }
 
+void of_lp_pyramid_weight_u8_py(ConstAnyCpuArray fine_u8, ConstAnyCpuArray up_u8,
+                                AnyCpuArray out_w_u8, int num_threads) {
+    const lp::LpView fv = make_lp_view(fine_u8), uv = make_lp_view(up_u8), ov = make_lp_view(out_w_u8);
+    nb::gil_scoped_release release;
+    lp::pyramid_weight_u8(fv, uv, ov, num_threads);
+}
+
 }  // namespace
 
 void register_live_preview_kernels(nb::module_& m) {
@@ -168,6 +175,9 @@ void register_live_preview_kernels(nb::module_& m) {
     m.def("of_lp_accumulate_max_f32", &of_lp_accumulate_max_f32_py,
           nb::arg("act"), nb::arg("sum_act"), nb::arg("best_act"), nb::arg("best_idx"),
           nb::arg("frame_idx"), nb::arg("num_threads") = 0);
+    m.def("of_lp_pyramid_weight_u8", &of_lp_pyramid_weight_u8_py,
+          nb::arg("fine_u8"), nb::arg("up_u8"), nb::arg("out_w_u8"),
+          nb::arg("num_threads") = 0);
 }
 
 }  // namespace openfocus
