@@ -103,6 +103,16 @@ photo are then raised or lowered to their rim as a whole, because the depth woul
 otherwise cross every photo between and leave a ring for each. An area stays as it
 is when any photo on its side holds detail that the surrounding photo would blur.
 
+A focused object is blurred in every other photo and spills over the background
+beside it. Where that background is smooth, the spill can be its strongest contrast,
+and the photo that shows it would leave a ring around the object
+(`fusion_methods/_openfocus_spill.py`). B measures how fast the blur of focused
+objects grows from photo to photo, which gives the photos at each place that no
+object's blur has reached. A place that chose another one takes the photo of the
+clean background around it, unless it has clear contrast of its own. Trails of hot
+pixels and dust are too faint to count as objects. The rule needs no focus positions.
+A narrow rim right against an object can remain.
+
 When the camera moved during the stack, each photo shows a different part of the
 background, and every change of photo in a blurry area leaves an edge or a blob
 (`fusion_methods/_openfocus_settle.py`). B measures how much brightness changes

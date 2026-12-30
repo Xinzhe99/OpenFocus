@@ -57,6 +57,11 @@ Format based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   the JPEG files among them, were measured in full color and the others from a
   gray thumbnail, so in strongly colored scenes some were merged much too dark
   or too bright.
+- **OpenFocus B leaves fewer wide rings around subjects.** In a smooth background,
+  it could choose the photo in which the subject's own blur had spread over the
+  place beside it. Such places now use the photo of the clean background around
+  them. A narrow rim right at the edge can remain. The standalone C++ renderer
+  does not have this.
 - **Auto background keeps smooth subjects and blurry near foreground** as they
   were stacked, instead of painting the background photo over them.
 - **Automatic in Auto background uses the far-focus frame when the subject

@@ -39,6 +39,7 @@ _ISLAND_DEPTH = 1.5         # photos an enclosed area must differ by
 _ISLAND_DETAIL = 3.0        # fine contrast over the typical photo that counts as real detail
 _ISLAND_LOSS = 4.0          # fine contrast given up that noise alone never explains
 _ISLAND_GAIN = 1.2          # medium contrast the surrounding photo must add
+_SURFACE_LEVEL, _SURFACE_RATIO = (0.35 * _LEVEL) ** 2, 5.0   # medium contrast, also over the typical photo, of a plain surface in focus
 _MIN_ALPHA = 0.004
 _BAND = 64
 
@@ -328,11 +329,12 @@ class BackgroundPick:
         near_sigma, far_sigma = self._sigma(_PICK_BLEND), self._sigma(_FILL_BLEND)
         near_trust, far_trust = _blur(trust, near_sigma), _blur(trust, far_sigma)
         share = near_trust / (near_trust + np.float32(.1) * far_trust + np.float32(1e-6))
+        surface = np.where((best > _SURFACE_LEVEL) & (best > _SURFACE_RATIO * (typical_medium + floor / 4)), winner, np.float32(-1))
         winner *= trust
         pick = share * (_blur(winner, near_sigma) / near_trust) + (1 - share) * (_blur(winner, far_sigma) / far_trust)
         if len(self._evidence) >= 4:
             self._evidence.pop(next(iter(self._evidence)))
-        self._evidence[key] = region, pick, top, contrast, best
+        self._evidence[key] = region, pick, top, contrast, best, surface
         return self._evidence[key]
 
     def _medium_at(self, picks, start, stop):
@@ -346,13 +348,15 @@ class BackgroundPick:
     def decide(self, current, start=0, stop=None, cancel=lambda: None):
         """Return ``(weight, pick)`` grids for the picks ``current``, counted from ``start``."""
         from fusion_methods._openfocus_settle import settle
+        from fusion_methods._openfocus_spill import clean_picks
         stop = self.count if stop is None else stop
-        region, pick, top, contrast, best = self._gather(start, stop, cancel)
+        region, pick, top, contrast, best, surface = self._gather(start, stop, cancel)
         floor = np.float32(_MEDIUM_FLOOR)
         gain = (self._medium_at(pick, start, stop) + floor) / (self._medium_at(current, start, stop) + floor)
         # A shift of about one photo stays out unless it clearly gains contrast.
         use = np.maximum(_ramp(gain, 1.1, 1.4), _ramp(np.abs(pick - current), 1., 2.)) * _ramp(gain, .9, 1.1)
         target = current + _blur(use, self._sigma(_PICK_BLEND)) * (pick - current)
+        target = clean_picks(self, current, target, region, contrast, surface, start, stop, cancel)
         weight, sigma = region + np.float32(1e-4), self._sigma(_FINAL_BLEND)
         target = np.clip(_blur(target * weight, sigma) / _blur(weight, sigma), 0, stop - start - 1)
         weight, target = self._fill_islands(current, region, target, top, contrast, start, stop, cancel)
