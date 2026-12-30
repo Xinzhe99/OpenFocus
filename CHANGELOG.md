@@ -21,6 +21,10 @@ Format based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   default.
 
 ### Fixed
+- **Folder choosers work again on Linux desktops with a strict portal.** Current
+  versions of xdg-desktop-portal refused the request ("Expected type 'b' for
+  option 'modal', got 'v'"). The reply was also misread, so choosing a folder
+  this way could not succeed.
 - **Source Brush paints at the brightness of the merged picture** when the render
   matched the brightness of its photos. Painting the photo that the picture
   already shows left a darker or brighter area.
