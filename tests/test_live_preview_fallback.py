@@ -224,3 +224,70 @@ def test_live_preview_helpers_keep_native_absent_fallback(monkeypatch):
         lp._gather_color_indexed(stack, indices),
         stack[np.clip(indices, 0, 2), np.arange(5)[:, None], np.arange(6)[None, :]],
     )
+
+
+@pytest.mark.parametrize("num_threads", [1, 0])
+def test_weber_contrast_f32_native_matches_reference(monkeypatch, num_threads):
+    rng = _rng(31)
+    shape = (260, 260) if num_threads == 0 else (37, 41)
+    gray = rng.integers(0, 256, shape, dtype=np.uint8).astype(np.float32)
+    fine = rng.integers(0, 256, shape, dtype=np.uint8).astype(np.float32)
+    gray[:4] = fine[:4]  # zero-numerator tie case
+    expected = np.abs(gray - fine) / (np.maximum(gray, fine) + np.float32(25.5))
+
+    _native_mode(monkeypatch, True)
+    out = np.empty(shape, dtype=np.float32)
+    lp._LP_KERNELS["weber_contrast_f32"](gray, fine, out, num_threads=num_threads)
+    np.testing.assert_array_equal(out, expected)
+
+
+@pytest.mark.parametrize("num_threads", [1, 0])
+def test_accumulate_max_f32_native_matches_reference(monkeypatch, num_threads):
+    rng = _rng(37)
+    shape = (260, 260) if num_threads == 0 else (33, 39)
+    act = rng.standard_normal(shape, dtype=np.float32)
+    sum_start = rng.standard_normal(shape, dtype=np.float32)
+    best_start = rng.standard_normal(shape, dtype=np.float32)
+    idx_start = rng.integers(-30000, 30000, shape, dtype=np.int16)
+    # Equal values must not replace the incumbent best/index.
+    act[:5] = best_start[:5]
+    exp_sum = sum_start + act
+    take = act > best_start
+    exp_best = np.where(take, act, best_start)
+    exp_idx = np.where(take, np.int16(123), idx_start)
+
+    _native_mode(monkeypatch, True)
+    sum_act, best_act, best_idx = sum_start.copy(), best_start.copy(), idx_start.copy()
+    lp._LP_KERNELS["accumulate_max_f32"](
+        act, sum_act, best_act, best_idx, 123, num_threads=num_threads
+    )
+    np.testing.assert_array_equal(sum_act, exp_sum)
+    np.testing.assert_array_equal(best_act, exp_best)
+    np.testing.assert_array_equal(best_idx, exp_idx)
+
+
+def _run_b_compute_activity(monkeypatch, enabled: bool, g_sub: np.ndarray, radius: int = 8):
+    _native_mode(monkeypatch, enabled)
+    workers = 4
+    session = object.__new__(lp.LivePreviewSession)
+    session._lock = threading.RLock()
+    session._closed = False
+    session._compute_workers = workers
+    with ThreadPoolExecutor(max_workers=workers) as pool:
+        session._pool = pool
+        return session._b_compute_activity(
+            g_sub, radius, None, subsample_conf=True, contiguous_slice=False
+        )
+
+
+@pytest.mark.parametrize("case_name", ["small", "subsample_conf"])
+def test_b_compute_activity_native_matches_fallback(monkeypatch, case_name):
+    rng = _rng(41)
+    shape = (7, 70, 67) if case_name == "subsample_conf" else (5, 23, 29)
+    g_sub = rng.integers(0, 256, shape, dtype=np.uint8).astype(np.float32)
+    g_sub[2:4, :4] = g_sub[0, :4]
+    native = _run_b_compute_activity(monkeypatch, True, g_sub)
+    fallback = _run_b_compute_activity(monkeypatch, False, g_sub)
+    for got, ref in zip(native, fallback):
+        assert got.dtype == ref.dtype
+        np.testing.assert_array_equal(got, ref)
