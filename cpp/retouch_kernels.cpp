@@ -444,4 +444,205 @@ int32_t of_retouch_color_similarity_mask(
     }
 }
 
+namespace {
+
+inline int32_t reflect_101(int32_t i, int32_t n) {
+    if (n <= 1) {
+        return 0;
+    }
+    while (i < 0 || i >= n) {
+        if (i < 0) {
+            i = -i;
+        } else {
+            i = 2 * (n - 1) - i;
+        }
+    }
+    return i;
+}
+
+}  // namespace
+
+int32_t of_retouch_source_index_update(
+    const float* src_bgr,
+    const float* base_bgr,
+    int64_t base_row_stride_elems,
+    const uint8_t* valid_mask,
+    float* best_score,
+    int64_t score_row_stride,
+    void* best_idx,
+    int64_t idx_row_stride,
+    bool idx_u16,
+    uint8_t* any_valid,
+    int64_t any_row_stride,
+    int32_t height,
+    int32_t width,
+    int32_t frame_idx,
+    int32_t num_threads
+) {
+    if (src_bgr == nullptr || base_bgr == nullptr || best_score == nullptr
+        || best_idx == nullptr || any_valid == nullptr) {
+        return -1;
+    }
+    if (height <= 0 || width <= 0) {
+        return 0;
+    }
+    const int64_t w64 = static_cast<int64_t>(width);
+    const int64_t h64 = static_cast<int64_t>(height);
+    const int64_t src_row_stride = w64 * 3;
+    if (base_row_stride_elems < src_row_stride) {
+        return -2;
+    }
+    if (score_row_stride < w64 || idx_row_stride < w64 || any_row_stride < w64) {
+        return -3;
+    }
+    const size_t npix = static_cast<size_t>(h64) * static_cast<size_t>(w64);
+    std::vector<float> diff_raw(npix);
+    std::vector<float> gray(npix);
+    std::vector<float> abs_lap(npix);
+
+    const int64_t band = 64;
+    auto run_initial = [&](int64_t y0, int64_t y1) {
+        for (int64_t y = y0; y < y1; ++y) {
+            const float* srow = src_bgr + y * src_row_stride;
+            const float* brow = base_bgr + y * base_row_stride_elems;
+            const size_t row = static_cast<size_t>(y) * static_cast<size_t>(width);
+            for (int32_t x = 0; x < width; ++x) {
+                const int64_t idx = static_cast<int64_t>(x) * 3;
+                const float sb = srow[idx + 0];
+                const float sg = srow[idx + 1];
+                const float sr = srow[idx + 2];
+                const float bb = brow[idx + 0];
+                const float bg = brow[idx + 1];
+                const float br = brow[idx + 2];
+                const size_t p = row + static_cast<size_t>(x);
+                diff_raw[p] = (std::fabs(sb - bb) + std::fabs(sg - bg) + std::fabs(sr - br)) / 3.0f;
+                gray[p] = 0.114f * sb + 0.587f * sg + 0.299f * sr;
+            }
+        }
+    };
+    if (h64 * w64 >= 16384) {
+        parallel_bands(height, band, num_threads, run_initial);
+    } else {
+        run_initial(0, height);
+    }
+
+    auto run_lap = [&](int64_t y0, int64_t y1) {
+        for (int64_t y = y0; y < y1; ++y) {
+            const int32_t ym2 = reflect_101(static_cast<int32_t>(y) - 2, height);
+            const int32_t ym1 = reflect_101(static_cast<int32_t>(y) - 1, height);
+            const int32_t yp1 = reflect_101(static_cast<int32_t>(y) + 1, height);
+            const int32_t yp2 = reflect_101(static_cast<int32_t>(y) + 2, height);
+            (void)ym2;
+            (void)yp2;
+            const size_t row = static_cast<size_t>(y) * static_cast<size_t>(width);
+            const size_t row_m1 = static_cast<size_t>(ym1) * static_cast<size_t>(width);
+            const size_t row_p1 = static_cast<size_t>(yp1) * static_cast<size_t>(width);
+            for (int32_t x = 0; x < width; ++x) {
+                const int32_t xm1 = reflect_101(x - 1, width);
+                const int32_t xp1 = reflect_101(x + 1, width);
+                const float center = gray[row + static_cast<size_t>(x)];
+                // OpenCV cv2.Laplacian(src, CV_32F, ksize=3) uses 2nd-order Sobel sum: [2,0,2; 0,-8,0; 2,0,2].
+                const float lap = 2.0f * (
+                    gray[row_m1 + static_cast<size_t>(xm1)]
+                    + gray[row_m1 + static_cast<size_t>(xp1)]
+                    + gray[row_p1 + static_cast<size_t>(xm1)]
+                    + gray[row_p1 + static_cast<size_t>(xp1)])
+                    - 8.0f * center;
+                abs_lap[row + static_cast<size_t>(x)] = std::fabs(lap);
+            }
+        }
+    };
+    if (h64 * w64 >= 16384) {
+        parallel_bands(height, band, num_threads, run_lap);
+    } else {
+        run_lap(0, height);
+    }
+
+    std::vector<int32_t> xm2(w64), xm1(w64), xp1(w64), xp2(w64);
+    for (int32_t x = 0; x < width; ++x) {
+        xm2[static_cast<size_t>(x)] = reflect_101(x - 2, width);
+        xm1[static_cast<size_t>(x)] = reflect_101(x - 1, width);
+        xp1[static_cast<size_t>(x)] = reflect_101(x + 1, width);
+        xp2[static_cast<size_t>(x)] = reflect_101(x + 2, width);
+    }
+    auto run_hblur = [&](int64_t y0, int64_t y1) {
+        std::vector<float> tmp_d(static_cast<size_t>(width));
+        std::vector<float> tmp_s(static_cast<size_t>(width));
+        for (int64_t y = y0; y < y1; ++y) {
+            const size_t row = static_cast<size_t>(y) * static_cast<size_t>(width);
+            float* drow = diff_raw.data() + row;
+            float* srow = abs_lap.data() + row;
+            for (int32_t x = 0; x < width; ++x) {
+                const int32_t i0 = xm2[static_cast<size_t>(x)];
+                const int32_t i1 = xm1[static_cast<size_t>(x)];
+                const int32_t i2 = xp1[static_cast<size_t>(x)];
+                const int32_t i3 = xp2[static_cast<size_t>(x)];
+                tmp_d[static_cast<size_t>(x)] = 0.0625f * drow[i0] + 0.25f * drow[i1]
+                    + 0.375f * drow[x] + 0.25f * drow[i2] + 0.0625f * drow[i3];
+                tmp_s[static_cast<size_t>(x)] = 0.0625f * srow[i0] + 0.25f * srow[i1]
+                    + 0.375f * srow[x] + 0.25f * srow[i2] + 0.0625f * srow[i3];
+            }
+            for (int32_t x = 0; x < width; ++x) {
+                drow[x] = tmp_d[static_cast<size_t>(x)];
+                srow[x] = tmp_s[static_cast<size_t>(x)];
+            }
+        }
+    };
+    if (h64 * w64 >= 16384) {
+        parallel_bands(height, band, num_threads, run_hblur);
+    } else {
+        run_hblur(0, height);
+    }
+
+    auto run_update = [&](int64_t y0, int64_t y1) {
+        for (int64_t y = y0; y < y1; ++y) {
+            const int32_t ym2 = reflect_101(static_cast<int32_t>(y) - 2, height);
+            const int32_t ym1 = reflect_101(static_cast<int32_t>(y) - 1, height);
+            const int32_t yp1 = reflect_101(static_cast<int32_t>(y) + 1, height);
+            const int32_t yp2 = reflect_101(static_cast<int32_t>(y) + 2, height);
+            const size_t width_sz = static_cast<size_t>(width);
+            const float* dm2 = diff_raw.data() + static_cast<size_t>(ym2) * width_sz;
+            const float* dm1 = diff_raw.data() + static_cast<size_t>(ym1) * width_sz;
+            const float* dc = diff_raw.data() + static_cast<size_t>(y) * width_sz;
+            const float* dp1 = diff_raw.data() + static_cast<size_t>(yp1) * width_sz;
+            const float* dp2 = diff_raw.data() + static_cast<size_t>(yp2) * width_sz;
+            const float* sm2 = abs_lap.data() + static_cast<size_t>(ym2) * width_sz;
+            const float* sm1 = abs_lap.data() + static_cast<size_t>(ym1) * width_sz;
+            const float* sc = abs_lap.data() + static_cast<size_t>(y) * width_sz;
+            const float* sp1 = abs_lap.data() + static_cast<size_t>(yp1) * width_sz;
+            const float* sp2 = abs_lap.data() + static_cast<size_t>(yp2) * width_sz;
+            float* score_row = best_score + y * score_row_stride;
+            uint8_t* idx_row_u8 = static_cast<uint8_t*>(best_idx) + y * idx_row_stride;
+            uint16_t* idx_row_u16 = static_cast<uint16_t*>(best_idx) + y * idx_row_stride;
+            uint8_t* valid_row = any_valid + y * any_row_stride;
+            const uint8_t* mask_row = valid_mask ? valid_mask + y * width_sz : nullptr;
+            for (int32_t x = 0; x < width; ++x) {
+                const float diff = 0.0625f * dm2[x] + 0.25f * dm1[x]
+                    + 0.375f * dc[x] + 0.25f * dp1[x] + 0.0625f * dp2[x];
+                const float sharp = 0.0625f * sm2[x] + 0.25f * sm1[x]
+                    + 0.375f * sc[x] + 0.25f * sp1[x] + 0.0625f * sp2[x];
+                if (mask_row != nullptr && mask_row[x] == 0) {
+                    continue;
+                }
+                valid_row[x] = 1;
+                const float score = diff - 1e-4f * sharp;
+                if (score < score_row[x]) {
+                    score_row[x] = score;
+                    if (idx_u16) {
+                        idx_row_u16[x] = static_cast<uint16_t>(frame_idx);
+                    } else {
+                        idx_row_u8[x] = static_cast<uint8_t>(frame_idx);
+                    }
+                }
+            }
+        }
+    };
+    if (h64 * w64 >= 16384) {
+        parallel_bands(height, band, num_threads, run_update);
+    } else {
+        run_update(0, height);
+    }
+    return 0;
+}
+
 }  // namespace openfocus

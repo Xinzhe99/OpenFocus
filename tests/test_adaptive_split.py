@@ -343,7 +343,6 @@ def test_batch_dialog_adaptive_default_order_async_preview_and_simplified_ui(qap
             assert not dialog.chk_grouping.isVisible()
             assert not dialog.group_controls.isVisible()
             assert not dialog.flat_field_group.isVisible()
-            assert not dialog.sensor_cleanup.isVisible()
 
         # Options tab exposes the clean reorganized controls.
         options_idx = next(i for i in range(tabs.count()) if tabs.tabText(i) == trans.t("batch_section_options"))
@@ -352,6 +351,7 @@ def test_batch_dialog_adaptive_default_order_async_preview_and_simplified_ui(qap
         assert dialog.chk_reverse_order.isVisible()
         assert dialog.chk_exposure_match.isVisible()
         assert dialog.chk_base_correct.isVisible()
+        assert dialog.sensor_cleanup.isVisible()
         assert dialog.chk_sharpen_output.isVisible()
         assert dialog.sharpen_strength_spin.isVisible()
         assert dialog.get_processing_settings()["reg_scale_percent"] == 100

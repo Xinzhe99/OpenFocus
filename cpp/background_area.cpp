@@ -326,6 +326,64 @@ void guided_filter_color_cpp(const float* I_rgb, const float* p, float* out,
     });
 }
 
+void background_reduce_energy_f32_cpp(const float* energy, int32_t frames, int32_t height,
+                                      int32_t width, int32_t y_start, int32_t y_stop,
+                                      float* peak, float* median, void* indices,
+                                      bool indices_u16, int32_t num_threads) {
+    if (frames <= 0 || height <= 0 || width <= 0) {
+        return;
+    }
+    if (!indices_u16 && frames > 256) {
+        throw std::invalid_argument("frame index map uint8 cannot hold more than 256 frames");
+    }
+    if (indices_u16 && frames > 65536) {
+        throw std::invalid_argument("frame index map uint16 cannot hold more than 65536 frames");
+    }
+    const int32_t y0 = std::max<int32_t>(0, y_start);
+    const int32_t y1 = std::min<int32_t>(height, y_stop < 0 ? height : y_stop);
+    if (y0 >= y1) {
+        return;
+    }
+    const size_t plane = static_cast<size_t>(height) * static_cast<size_t>(width);
+    const size_t row_elems = static_cast<size_t>(width);
+    const int32_t rows = y1 - y0;
+    parallel_bands(rows, 32, num_threads, [&](int64_t r_start, int64_t r_stop) {
+        std::vector<float> vals(static_cast<size_t>(frames));
+        for (int64_t r = r_start; r < r_stop; ++r) {
+            const int32_t y = y0 + static_cast<int32_t>(r);
+            const size_t base = static_cast<size_t>(y) * row_elems;
+            for (int32_t x = 0; x < width; ++x) {
+                const size_t pix = base + static_cast<size_t>(x);
+                float best_val = energy[pix];
+                int32_t best_idx = 0;
+                vals[0] = best_val;
+                for (int32_t f = 1; f < frames; ++f) {
+                    const float v = energy[static_cast<size_t>(f) * plane + pix];
+                    vals[static_cast<size_t>(f)] = v;
+                    if (v > best_val) {
+                        best_val = v;
+                        best_idx = f;
+                    }
+                }
+                const int32_t mid = frames / 2;
+                std::nth_element(vals.begin(), vals.begin() + mid, vals.end());
+                float med = vals[static_cast<size_t>(mid)];
+                if ((frames & 1) == 0) {
+                    const float lower = *std::max_element(vals.begin(), vals.begin() + mid);
+                    med = 0.5f * (lower + med);
+                }
+                peak[pix] = best_val;
+                median[pix] = med;
+                if (indices_u16) {
+                    static_cast<uint16_t*>(indices)[pix] = static_cast<uint16_t>(best_idx);
+                } else {
+                    static_cast<uint8_t*>(indices)[pix] = static_cast<uint8_t>(best_idx);
+                }
+            }
+        }
+    });
+}
+
 void background_area4(const uint16_t* image, const bool* mask, const float* gains,
                       int64_t height, int64_t width, float* small, float* coverage, int threads) {
     if (height % 4 || width % 4) {

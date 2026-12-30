@@ -399,6 +399,7 @@ def test_batch_stream_bridge_resolves_tiling_against_threshold(method, monkeypat
     worker = SimpleNamespace(
         use_gpu=True,
         exposure_match=False,
+        exposure_match_rgb=False,
         exposure_reference_index=None,
         registration_parameters=resolve_registration_parameters("openfocus"),
         thread_count=1,
