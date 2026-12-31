@@ -53,6 +53,9 @@ Format based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   frames. A camera's JPEG processing spreads a hot pixel into a small soft mark,
   and alignment turned these marks into rows of dots. The option remains off by
   default.
+- **RAW stacks align faster on processors with more than eight cores.** Alignment
+  prepared at most four RAW photos at once; now it uses half of the cores if there
+  is enough memory. The result is the same.
 
 ### Fixed
 - **OpenFocus B judges large JPEG stacks from the full-size photos.** It used

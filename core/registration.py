@@ -521,6 +521,11 @@ def _worker_count(thread_count):
         return min(8, os.cpu_count() or 1)
 
 
+def raw_worker_limit():
+    """Most RAW photos unpacked for alignment at once, each on a core of its own. Memory may allow fewer."""
+    return max(4, (os.cpu_count() or 1) // 2)
+
+
 def _cap_raw_workers(images, max_workers, downscale_width, roi, *, is_luma):
     from core.raw_proxy import estimate_raw_proxy_decode_bytes, is_raw_proxy_candidate
     has_raw = any(
@@ -528,7 +533,7 @@ def _cap_raw_workers(images, max_workers, downscale_width, roi, *, is_luma):
         or (is_luma and getattr(img, 'linear_metadata', None) is not None)
         for img in images
     )
-    workers = min(4, max_workers) if has_raw else max_workers
+    workers = min(raw_worker_limit(), max_workers) if has_raw else max_workers
     if workers > 1 and has_raw:
         from core import resource_policy
         snap = resource_policy.probe_memory()

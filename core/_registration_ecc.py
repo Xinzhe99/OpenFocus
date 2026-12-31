@@ -104,7 +104,7 @@ def _plan_deferred_ecc(images, downscale_width, accelerate_ecc, preference, thre
                          (ram - gray_bytes - prepare_bytes) // gray_bytes))
     if not jpeg_inputs and any(getattr(_unrepaired(f), 'raw_sensor_shape', ()) or getattr(f, 'linear_metadata', None) is not None
                                for f in images):
-        workers = min(4, workers)
+        workers = min(_reg.raw_worker_limit(), workers)
     task_bytes = ram - (workers + 1) * gray_bytes
     log_action('registration_plan', method='ecc', frames=len(images), shape=images[0].shape,
                workers=workers, native_threads=1, ram_budget=ram, vram_budget=0,
