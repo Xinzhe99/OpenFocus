@@ -295,3 +295,90 @@ def test_later_alignments_do_not_measure_photos_from_the_gpu(tmp_path, rounding,
         assert frame.cached_pixels() is None and np.array_equal(resolve_frame(frame), expected)
     with render_scope([]), gpu.developing_for(frames):
         assert np.array_equal(resolve_frame(frames[0]), exact[0])       # LibRaw's is as good
+
+
+@pytest.fixture
+def spare(monkeypatch):
+    """Spare RAM as the store reads it; tests change ``spare.bytes``."""
+    from core import resource_policy
+    monkeypatch.setattr(gpu, '_LEFT_FREE', 0)
+    found = SimpleNamespace(bytes=1 << 40)
+    monkeypatch.setattr(resource_policy, 'ram_budget', lambda _snapshot: found.bytes)
+    return found
+
+
+def _picture(value=0):
+    return np.full((10, 10, 3), value, np.uint16)       # 600 bytes
+
+
+def test_the_next_pass_reads_the_photos_kept_by_the_first(tmp_path, rounding, spare, monkeypatch):
+    from core.frame_resolution_cache import ScopedCache
+    from core.source_frames import SOURCE_CACHE, resolve_frame, scan_source
+    monkeypatch.setattr(ScopedCache, 'put', lambda *_args, **_options: None)       # no room in the caches
+    monkeypatch.setattr(SOURCE_CACHE, 'put', lambda *_args, **_options: None)
+    frames = [scan_source(str(_photo(tmp_path, f'{index}.dng')))[0] for index in range(3)]
+    with render_scope([]):
+        with gpu.developing_for(frames):
+            first = [resolve_frame(frame) for frame in frames]
+            assert len(rounding) == 3 and not any(picture.flags.writeable for picture in first)
+            with gpu.developing_for(frames):            # a fusion within the fusion shares them
+                assert all(resolve_frame(frame) is picture for frame, picture in zip(frames, first))
+            assert len(rounding) == 3 and gpu.developed_photos().kept_bytes == sum(picture.nbytes for picture in first)
+            kept = gpu.developed_photos()
+        assert gpu.developed_photos() is None and current().developed_photos is None and kept.kept_bytes == 0
+        exact = resolve_frame(frames[0])                # after the fusion, LibRaw's
+        assert len(rounding) == 3 and not np.array_equal(exact, first[0])
+
+
+def test_kept_photos_fill_only_a_part_of_the_spare_memory(spare):
+    store = gpu.DevelopedPhotos()
+    spare.bytes = 3 * 1300
+    assert [store.offer(index, _picture(index)) for index in range(3)] == [True, True, False]
+    assert store.kept_bytes == 1200 and store.get(1).max() == 1 and store.get(2) is None
+    assert store.release_last() and store.get(1) is None and store.get(0) is not None
+    spare.bytes = 1300 + 599                    # another program took the rest
+    assert not store.offer(3, _picture())
+    store.close()
+    spare.bytes = 1 << 40
+    assert store.kept_bytes == 0 and not store.release_last() and not store.offer(4, _picture())
+
+
+def test_kept_photos_leave_memory_for_the_fusion(spare, monkeypatch):
+    monkeypatch.setattr(gpu, '_LEFT_FREE', 5000)
+    for room, kept in ((5599, False), (5600, True)):
+        spare.bytes = room
+        assert gpu.DevelopedPhotos().offer(0, _picture()) is kept
+    monkeypatch.setattr('core.resource_policy.probe_memory', lambda: SimpleNamespace(ram_known=False))
+    assert not gpu.DevelopedPhotos().offer(0, _picture())
+
+
+def test_only_whole_pictures_in_memory_are_kept(tmp_path, spare):
+    store, picture = gpu.DevelopedPhotos(), _picture()
+    mapped = np.memmap(tmp_path / 'a.bin', np.uint16, 'w+', shape=(10, 10, 3))
+    for other in (mapped, mapped[..., ::-1], picture[:5], np.frombuffer(bytearray(600), np.uint16)):
+        assert not store.offer('other', other) and other.flags.writeable
+    assert store.offer('reversed', picture[..., ::-1])
+
+
+def test_kept_photos_are_given_back_before_an_admission_fails(spare):
+    from core.raw_sessions import admit_releasing_kept
+    from core.resource_policy import ResourceLimitError
+    with render_scope([]), gpu.developing_for([None]):
+        store = gpu.developed_photos()
+        for index in range(3):
+            assert store.offer(index, _picture())
+
+        def admit(limit):
+            if store.kept_bytes > limit:
+                raise ResourceLimitError('short of memory')
+            return store.kept_bytes
+
+        assert admit_releasing_kept(lambda: admit(700)) == 600 and store.get(0) is not None
+        with pytest.raises(ResourceLimitError):
+            admit_releasing_kept(lambda: admit(-1))
+        assert store.kept_bytes == 0
+
+
+def test_nothing_is_kept_without_the_gpu():
+    with render_scope([]), gpu.developing_for([]):
+        assert gpu.developed_photos() is None and current().developed_photos is None

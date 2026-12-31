@@ -28,6 +28,7 @@ Format based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   photos between the passes of a render. The first photo of each camera is
   developed by LibRaw as well, and LibRaw stays in charge unless both pictures
   agree. Single pixels can differ by a trace from earlier versions.
+  With plenty of free memory, developed photos stay there for the next pass too.
   `OPENFOCUS_GPU_RAW=0` turns it off. Aligning photos on the GPU is faster too,
   and RAW stacks open faster on processors with many cores.
 - **Faster OpenFocus B renders with "Keep detail at edges"**: the merge with

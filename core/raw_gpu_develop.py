@@ -10,6 +10,7 @@ directions for each pixel, and a tie can fall to the other side.
 """
 from __future__ import annotations
 
+from collections import OrderedDict
 from contextlib import contextmanager
 from functools import partial
 import os
@@ -24,6 +25,9 @@ logger = get_logger(__name__)
 _DIFFERENT, _VISIBLE = 1e-3, 1e-4   # most of the pixels that may differ by more than 16-bit rounding, and by over one 8-bit level
 _ZEROS = 1e-5                       # and most samples of 0, which LibRaw takes for missing ones with some cameras
 _BLACK = 16                         # codes by which black levels may differ and still share a comparison
+
+_KEPT_SHARE = 3                     # part of the spare RAM that developed pictures may fill between passes
+_LEFT_FREE = 8 << 30                # and the bytes of it that they leave for the steps of the fusion
 
 _lock = Lock()
 _engine = _failed = None
@@ -45,6 +49,67 @@ def enabled():
     from core.frame_resolution_cache import current
     return (_failed is None and bool(getattr(current(), 'develop_on_gpu', False))
             and os.environ.get('OPENFOCUS_GPU_RAW', '').strip() != '0')
+
+
+class DevelopedPhotos:
+    """Pictures developed on the GPU that one fusion keeps for its next pass, from spare RAM only.
+
+    They are read-only. A memory admission that would fail gives them back first, because
+    developing one again takes less time than unpacking a file.
+    """
+
+    def __init__(self):
+        self._pictures, self._lock = OrderedDict(), Lock()
+        self._bytes, self._cap, self._closed = 0, None, False
+
+    @property
+    def kept_bytes(self):
+        with self._lock:
+            return self._bytes
+
+    def get(self, key):
+        with self._lock:
+            return self._pictures.get(key)
+
+    def offer(self, key, picture):
+        """Keep ``picture`` if there is room; it must own its memory and is read-only from then on."""
+        from core.resource_policy import probe_memory, ram_budget
+        owner = picture if picture.base is None else picture.base
+        if type(owner) is not np.ndarray or not owner.flags.owndata or owner.nbytes > picture.nbytes:
+            return False                # mapped from a file, lent by someone else, or a part of more
+        spare = ram_budget(snapshot) if (snapshot := probe_memory()).ram_known else 0
+        with self._lock:
+            if self._cap is None:
+                self._cap = max(0, min(spare // _KEPT_SHARE, spare - _LEFT_FREE))
+            # Pictures kept so far lower the reading; when it falls further, something else needs the memory.
+            if (self._closed or key in self._pictures or self._bytes + picture.nbytes > self._cap
+                    or spare < max(self._cap, _LEFT_FREE) + picture.nbytes):
+                return False
+            picture.flags.writeable = False
+            self._pictures[key] = picture
+            self._bytes += picture.nbytes
+        return True
+
+    def release_last(self):
+        """Forget the picture kept last, which the next pass needs last; ``False`` if there is none."""
+        with self._lock:
+            if not self._pictures:
+                return False
+            _key, picture = self._pictures.popitem(last=True)
+            self._bytes -= picture.nbytes
+        return True
+
+    def close(self):
+        with self._lock:
+            self._closed = True
+            self._pictures.clear()
+            self._bytes = 0
+
+
+def developed_photos():
+    """The pictures that the fusion now running keeps, or ``None`` when it does not develop on the GPU."""
+    from core.frame_resolution_cache import current
+    return getattr(current(), 'developed_photos', None) if enabled() else None
 
 
 def _needs_exact_pixels(frame):
@@ -72,9 +137,16 @@ def developing_for(frames):
         return
     before = scope.develop_on_gpu
     scope.develop_on_gpu = len(frames) > 0 and not any(map(_needs_exact_pixels, frames))
+    if scope.develop_on_gpu and scope.developed_photos is None:
+        scope.developed_photos = kept = DevelopedPhotos()
+    else:
+        kept = None                     # an outer fusion keeps them
     try:
         yield
     finally:
+        if kept is not None:
+            scope.developed_photos = None
+            kept.close()
         developed, scope.develop_on_gpu = scope.develop_on_gpu, before
         if developed and not before:
             release()

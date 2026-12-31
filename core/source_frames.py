@@ -676,6 +676,12 @@ class SourceFrame(_FrameViewMixin):
         from core.raw_gpu_develop import enabled
         return enabled() and is_raw_source(self.path)
 
+    def _developed_photos(self):
+        """Pictures that the running fusion keeps for its next pass, if it develops this photo on the GPU."""
+        from core.image_loader import is_raw_source
+        from core.raw_gpu_develop import developed_photos
+        return developed_photos() if is_raw_source(self.path) else None
+
     def _source_cache_get(self):
         key = self._source_cache_key()
         if (hit := SOURCE_CACHE.get(key)) is None and self._develops_on_gpu():
@@ -708,11 +714,16 @@ class SourceFrame(_FrameViewMixin):
         if key is not None:
             key = ('gpu', key) if self._develops_on_gpu() else key
             SOURCE_CACHE.make_room(self.nbytes)
+        if (kept := self._developed_photos()) is not None and (image := kept.get(self._source_cache_key())) is not None:
+            _check_resolution_cancel(should_cancel)
+            return image
         decoded = _decoded_here.get()
         if decoded is not None and (image := decoded.get(self._source_cache_key())) is not None:
             return image
         with _admit_source_decode(frame_resolution_bytes(self), should_cancel):
             image = self._decode(key, cache if store_result else None, should_cancel)
+        if kept is not None:
+            kept.offer(self._source_cache_key(), image)
         if decoded is not None:
             decoded[self._source_cache_key()] = image
         return image

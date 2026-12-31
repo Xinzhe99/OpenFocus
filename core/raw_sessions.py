@@ -315,6 +315,11 @@ def admit_releasing_kept(admit: Callable[[], _T]) -> _T:
         try:
             return admit()
         except ResourceLimitError:
+            from core import frame_resolution_cache
+
+            developed = getattr(frame_resolution_cache.current(), 'developed_photos', None)
+            if developed is not None and developed.release_last():
+                continue
             sessions = active_sessions(create=False)
             if sessions is None or not sessions.release_last():
                 raise

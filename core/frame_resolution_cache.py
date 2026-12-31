@@ -416,6 +416,7 @@ class ScopedCache:
         self._source_digests, self._file_digests, self._lock = {}, {}, threading.RLock()
         self._raw_sessions = None
         self.develop_on_gpu = False     # during a fusion that may (core/raw_gpu_develop.py)
+        self.developed_photos = None    # what that fusion keeps of them
 
     @property
     def enabled(self): return self._cache is not None
