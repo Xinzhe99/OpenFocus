@@ -530,6 +530,96 @@ class _AllocationReached(Exception):
     """Raised by the fake buffer factory once the workspace is admitted."""
 
 
+def _photos_to_match(tmp_path, dtype=np.uint16, count=3, repaired=False):
+    """Aligned photos of different brightness on disk, whose exposure gains are measured while they are read."""
+    from core.openfocus_alignment import AlignmentTransform, SourceFingerprint, _pixel_digest
+    from core.source_frames import match_exposure_frames, process_frame, resolve_frame, scan_source
+    from utils import fixed_marks
+
+    rng, frames = np.random.default_rng(17), []
+    scene = cv2.GaussianBlur(rng.random((280, 300, 3)).astype(np.float32), (0, 0), 1.5)
+    scene = (scene - scene.min()) / (scene.max() - scene.min())
+    for index in range(count):
+        path = str(tmp_path / f'{index}.png')
+        assert cv2.imwrite(path, (scene * (.9 - .12 * index) * np.iinfo(dtype).max).astype(dtype))
+        source = scan_source(path)[0]
+        photo = source
+        if repaired:
+            marks, bad = np.array([300 * 140 + 150]), np.zeros((280, 300), np.uint8)
+            bad.ravel()[marks] = 1
+            photo = process_frame(source, partial(fixed_marks._repair_and_fill, repair=None, marks=marks, bad=bad, should_cancel=None),
+                                  store_source=False)
+        f8 = (150 + 1.5 * index, 140 - .8 * index, 150, 140, .4 * index, 1.01, 1.01, 1.)
+        fingerprint = SourceFingerprint(source.shape, source.dtype.str, _pixel_digest(np.array(resolve_frame(photo)), None))
+        transform = AlignmentTransform(1, f8, f8, fingerprint, 0)
+        frames.append(process_frame(photo, partial(apply_alignment, transform=transform, interpolation='lanczos'), store_source=False))
+    return match_exposure_frames(frames, target=110., store_source=False)
+
+
+def _device_chain():
+    from types import SimpleNamespace
+
+    import pyopencl
+    return SimpleNamespace(device=pyopencl.get_platforms()[0].get_devices(pyopencl.device_type.GPU)[0])
+
+
+@pytest.mark.parametrize('dtype', [np.uint8, np.uint16])
+@pytest.mark.parametrize('repaired', [False, True])
+def test_a_gain_that_is_still_open_is_measured_on_the_raw_pixels(dtype, repaired, tmp_path):
+    from core._device_ingest_handoff import build_device_ingest_plan, raw_source_pixels, raw_source_pixels_band
+    from core.source_frames import resolve_frame
+
+    frames = _photos_to_match(tmp_path, dtype, repaired=repaired)
+    assert not build_device_ingest_plan(_device_chain(), frames).passthrough            # unless the caller reads before it asks
+    assert [frame.processor.gain for frame in frames[1:]] == [None, None]
+    plan = build_device_ingest_plan(_device_chain(), frames, measure_gains=True)
+    assert plan.passthrough is _EXACT_LANCZOS
+    if not plan.passthrough:
+        return
+    with pytest.raises(RuntimeError):
+        plan.gain(1)
+    raw_source_pixels(frames[1])
+    raw_source_pixels_band(frames[2], 40, 120)
+    usual = _photos_to_match(tmp_path, dtype, repaired=repaired)
+    for index in (1, 2):
+        resolve_frame(usual[index])
+        assert plan.gain(index) == pytest.approx(usual[index].processor.gain, rel=1e-3)
+    assert plan.gain(1) < .98 * plan.gain(2)
+
+
+def test_a_gain_stays_open_only_where_the_raw_pixels_settle_it(tmp_path):
+    from core._device_ingest_handoff import _open_gain
+    from core.source_frames import crop_frame, exposure_frames, process_frame, resolve_frame
+
+    frames = _photos_to_match(tmp_path)
+    assert _open_gain(frames[1]) is frames[1].processor and _open_gain(frames[0]) is None     # the reference has gain 1
+    plain = frames[1].source
+    others = [plain, crop_frame(frames[1], 0, 0, 200, 200, channels=3, store_source=False), process_frame(frames[1], np.copy),
+              exposure_frames([frames[1]], [1.1])[0], process_frame(resolve_frame(plain), frames[1].processor)]
+    assert [_open_gain(frame) for frame in others] == [None] * len(others)
+
+
+@pytest.mark.parametrize('algorithm', ['openfocus_a', 'openfocus_b', 'openfocus_c', 'guided_filter', 'dct', 'dtcwt', 'gfgfgf'])
+@pytest.mark.parametrize('repaired', [False, True])
+def test_photos_with_open_gains_are_aligned_on_the_gpu(algorithm, repaired, tmp_path, monkeypatch):
+    from core.multi_focus_fusion import MultiFocusFusion
+    from core.resource_policy import ResourceLimitError
+    from core.source_frames import resolve_frame
+
+    _roomy_probe(monkeypatch)
+    lanczos = _count_lanczos_ingest(monkeypatch)
+    options = dict(algorithm=algorithm, base_frame='none', sort_mode='off', tile_enabled=False, exposure_match=False)
+    try:
+        actual = MultiFocusFusion(**options, use_gpu=True).fuse(_photos_to_match(tmp_path, repaired=repaired), thread_count=1)
+        expected = MultiFocusFusion(**options, use_gpu=False).fuse(
+            [np.array(resolve_frame(frame)) for frame in _photos_to_match(tmp_path, repaired=repaired)], thread_count=1)
+    except (ResourceLimitError, MemoryError) as exc:
+        pytest.skip(f'not enough memory for the zero-copy render: {exc}')
+    _assert_device_lanczos(lanczos, 3, at_least=True, label=f'{algorithm}: ')
+    difference = np.abs(actual.astype(np.float32) - expected)
+    assert difference.mean() < 257 * .1 and np.percentile(difference, 99.9) < 257 * 4
+
+
 def _stub_frame(height, width, channels=3, dtype=np.uint8):
     class _HeaderStub:
         shape = (height, width, channels)

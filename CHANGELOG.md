@@ -30,6 +30,22 @@ Format based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   agree. Single pixels can differ by a trace from earlier versions.
   `OPENFOCUS_GPU_RAW=0` turns it off. Aligning photos on the GPU is faster too,
   and RAW stacks open faster on processors with many cores.
+- **Faster OpenFocus B renders with "Keep detail at edges"**: the merge with
+  OpenFocus C for the edges now runs in the same pass over the photos as the merge
+  with B, and the search for hot pixels runs while the depth is worked out. RAW
+  photos are aligned on more processor cores and checked against LibRaw once per
+  camera even if their black levels vary a little. The pictures are the same.
+  Renders need more memory; when it is short, the steps run one after the other as
+  before.
+- **Faster renders with automatic defect repair, and of RAW stacks on a GPU**: ECC
+  alignment measures repaired photos on the same reduced copies as unrepaired ones,
+  so the repair no longer changes the alignment or decodes every photo in full for
+  it. The two searches for bad pixels read their sample photos once, on more
+  processor cores. RAW photos whose exposure is matched are aligned on the GPU on
+  their way into the merge; the gain is measured on a reduced copy, and single
+  pixels in blurry areas can differ from earlier versions. "Keep detail at edges"
+  works on several rows of tiles at once. The render details now name the GPU when
+  it aligned the photos this way.
 - **Quitting after an export no longer warns about unsaved work.** Exporting a
   result now counts as saving that stack, unless you changed its frames, masks or
   labels afterwards. Without a named project, OpenFocus now also asks about a stack

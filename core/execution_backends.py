@@ -118,10 +118,11 @@ def plan_classical_device_route(
         *, algorithm: str, use_gpu: bool, tiling: bool, mask_regions, img_resize, height: int, width: int,
         min_pixels: int, count: int, base_frame: str, base_sigma: float, base_scale: int, sharpen_strength: int,
         source_all_uint8: bool, input_source, exposure_gains, exposure_match: bool, exposure_match_rgb: bool,
-        reuse_only: bool, streaming_ingest=None,
+        reuse_only: bool, streaming_ingest=None, measure_gains: bool = False,
         ensure_gpu_available=None) -> tuple[object | None, object | None, ExecutionRoute]:
     """Plan device ingest/epilogue for a classical fusion and report the route.
 
+    With ``measure_gains``, photos whose exposure gain is still open may be aligned on the device too.
     Returns ``(device_ingest, device_epilogue_plan, route)``; either plan is
     ``None`` when the classical OpenCL device path does not apply.
     """
@@ -155,7 +156,7 @@ def plan_classical_device_route(
         else:
             from core._device_ingest_handoff import build_device_ingest_plan
             device_ingest = (streaming_ingest if streaming_ingest is not None
-                             else build_device_ingest_plan(chain, input_source, exposure_gains))
+                             else build_device_ingest_plan(chain, input_source, exposure_gains, measure_gains=measure_gains))
             if algorithm in OPENFOCUS_EPILOGUE_ALGORITHMS:
                 device_epilogue_plan = DeviceEpiloguePlan(
                     base_frame_index=None if base_frame == 'none' else (count - 1 if base_frame == 'last' else 0),
@@ -176,7 +177,7 @@ def plan_classical_device_route(
         exposure_mode = 'streaming_rgb'
     elif streaming_ingest is not None and getattr(streaming_ingest, 'handles_exposure', False):
         exposure_mode = 'streaming_luma'
-    elif device_ingest is not None and getattr(device_ingest, 'passthrough', False) and exposure_gains is not None:
+    elif device_ingest is not None and getattr(device_ingest, 'passthrough', False):
         exposure_mode = 'deferred_device'
     else:
         exposure_mode = 'host_baked'
@@ -190,6 +191,26 @@ def plan_classical_device_route(
     return device_ingest, device_epilogue_plan, route
 
 
+def device_warps(ingest, frames):
+    """Name of the device that aligned ``frames`` on their way into the fusion, and the same by alignment method."""
+    if ingest is None:
+        return None, {}
+    from core.source_frames import ProcessedFrame, _match_alignment_processor
+    from fusion_methods._openfocus_gpu import opencl_device_name
+    from fusion_methods._openfocus_gpu_post import DeviceIngestPlan
+
+    if type(ingest) is not DeviceIngestPlan or not ingest.passthrough or ingest.chain.frame_uploads < len(frames):
+        return None, {}
+    device, methods = opencl_device_name(ingest.chain.device), {}
+    for frame in frames:
+        while isinstance(frame, ProcessedFrame):
+            if (matched := _match_alignment_processor(frame.processor)) is not None:
+                methods[matched[1].method if matched[0] == 'perspective' else 'openfocus'] = device
+            frame = frame.source
+    methods.pop('', None)
+    return device, methods
+
+
 __all__ = ['BACKEND_CLASSICAL_CPU', 'BACKEND_CLASSICAL_OPENCL', 'BACKEND_NEURAL', 'CLASSICAL_OPENCL_ALGORITHMS',
-           'OPENFOCUS_EPILOGUE_ALGORITHMS', 'BackendInventory', 'ExecutionRoute', 'backend_family_for',
+           'OPENFOCUS_EPILOGUE_ALGORITHMS', 'BackendInventory', 'ExecutionRoute', 'backend_family_for', 'device_warps',
            'inspect_backends', 'plan_classical_device_route']

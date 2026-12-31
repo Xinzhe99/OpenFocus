@@ -17,6 +17,9 @@ dst->src); ``'perspective'`` processors carry ``PerspectiveWarp.matrix`` (src->d
 inverted with ``cv2.invert``.  Passthrough requires *every* frame to qualify;
 any failure drops the stack to ``passthrough=False``.  L5a is the no-crop case:
 a non-identity transform must leave ``valid_bounds`` full-frame.
+
+An exposure gain that is still to be measured on the aligned photo does not stand
+in the way: whoever reads the raw pixels settles it from a reduced, aligned copy.
 """
 from __future__ import annotations
 
@@ -29,6 +32,44 @@ import numpy as np
 from fusion_methods._openfocus_gpu_post import DeviceIngestPlan
 
 _PASSTHROUGH_INTERPOLATION = ('lanczos', 'linear', 'cubic', 'bicubic')
+_GAIN_REDUCTION = 4         # a mean from every 4x4 pixels is within 0.01% of the mean of the whole aligned photo
+
+
+def _open_gain(frame):
+    """The exposure step of ``frame`` when its gain is to be measured on the aligned photo, else ``None``.
+
+    Only where it is the last step, so that the aligned photo is all it depends on.
+    """
+    from core.source_frames import ProcessedFrame, RepairedFrame, SourceFrame, _ExposureGain
+
+    if type(frame) is not ProcessedFrame or type(frame.processor) is not _ExposureGain:
+        return None
+    step, node = frame.processor, frame.source
+    if step.gain is not None or step.target is None or step.normalize:
+        return None
+    while type(node) in (ProcessedFrame, RepairedFrame):
+        if type(node.processor) is _ExposureGain:
+            return None
+        node = node.source
+    return step if type(node) is SourceFrame else None      # pixels kept from before are read as they are
+
+
+def _settle_gain(frame, found, pixels, should_cancel):
+    """Measure the open exposure gain of ``frame`` on its raw ``pixels``, over the part that the alignment keeps."""
+    if found is None or (step := _open_gain(frame)) is None:
+        return
+    from utils.image_utils import _exposure_gain_for_means, _exposure_mean
+
+    height, width = frame.shape[:2]
+    size = max(1, min(_GAIN_REDUCTION, min(height, width) // 64))
+    rows, columns = pixels.shape[0] // size, pixels.shape[1] // size
+    small = cv2.resize(np.asarray(pixels)[:rows * size, :columns * size], (columns, rows), interpolation=cv2.INTER_AREA)
+    middle = (size - 1) / 2
+    enlarge = np.array([[size, 0, middle], [0, size, middle], [0, 0, 1]], np.float64)
+    aligned = cv2.warpPerspective(small, np.linalg.inv(enlarge) @ found[1] @ enlarge, (width // size, height // size),
+                                  flags=cv2.INTER_LINEAR | cv2.WARP_INVERSE_MAP)
+    mean = _exposure_mean(aligned, should_cancel, normalize_uint16=True, match_rgb=isinstance(step.target, tuple))
+    step.gain = _exposure_gain_for_means(mean, step.target)
 
 
 def _processor_gain(frame):
@@ -91,13 +132,14 @@ def extract_frame_geometry(frame):
     ``(left, top)`` inset, which is then composed into the inverse as
     ``inverse @ T_offset`` (dst -> crop canvas -> pre-crop aligned canvas).
     Returns ``None`` on an unknown processor, a non-integer dtype or more than
-    four channels.
+    four channels.  A photo whose hot pixels are repaired counts as raw.
     """
     from core.source_frames import (_crop_pixels, _match_alignment_processor, _ExposureGain,
                                     ProcessedFrame, RepairedFrame)
+    from utils.fixed_marks import is_sensor_repair
 
     raw, interpolation, inverse, aligned, crop_offset = frame, 'lanczos', np.eye(3), False, (0, 0)
-    while isinstance(raw, ProcessedFrame) and not isinstance(raw, RepairedFrame):
+    while isinstance(raw, ProcessedFrame) and not isinstance(raw, RepairedFrame) and not is_sensor_repair(raw.processor):
         matched = _match_alignment_processor(raw.processor)
         if matched is not None and matched[0] == 'alignment':
             if aligned:
@@ -154,12 +196,13 @@ def extract_frame_geometry_safe(frame):
     return raw, inverse, interpolation, aligned, (0, 0, dst_w, dst_h) if cropped else None
 
 
-def build_device_ingest_plan(chain, frames, gains=None):
+def build_device_ingest_plan(chain, frames, gains=None, *, measure_gains=False):
     """Build the ingest plan for ``frames``, enabling passthrough when possible.
 
     Returns ``DeviceIngestPlan(chain=chain)`` (identical to the old empty plan)
     unless every frame qualifies for the GPU-resident Lanczos4 passthrough, in
     which case the matrices, gains and ``passthrough=True`` are filled in.
+    With ``measure_gains``, a gain may also be open until the photo is read.
     """
     frames = list(frames)
     empty = DeviceIngestPlan(chain=chain)
@@ -195,7 +238,9 @@ def build_device_ingest_plan(chain, frames, gains=None):
         has_exp, proc_gain = _processor_gain(frame)
         gain = gains[index] if gains is not None and index < len(gains) else proc_gain
         if has_exp and gain is None:
-            return empty  # an exposure processor without a known gain cannot be device-applied
+            gain = _open_gain(frame) if measure_gains else None
+            if gain is None:
+                return empty  # an exposure processor without a known gain cannot be device-applied
         exposure_gains.append(gain)
     has_exposure = any(g is not None and g != 1.0 for g in exposure_gains)
     if not aligned and not has_exposure:
@@ -239,6 +284,7 @@ def raw_source_pixels_band(frame, src_y0: int, src_y1: int, should_cancel=None):
     found = extract_frame_geometry(frame) if isinstance(frame, ProcessedFrame) else None
     raw = found[0] if found is not None else frame
     pixels = resolve_frame(raw, should_cancel=should_cancel)
+    _settle_gain(frame, found, pixels, should_cancel)
     sliced = pixels[src_y0:src_y1]
     if is_direct_rgb_tiff(raw) or isinstance(getattr(pixels, 'base', None), np.memmap):
         return sliced
@@ -252,7 +298,9 @@ def raw_source_pixels(frame, should_cancel=None):
     from core.source_frames import ProcessedFrame, resolve_frame
 
     found = extract_frame_geometry(frame) if isinstance(frame, ProcessedFrame) else None
-    return resolve_frame(found[0] if found is not None else frame, should_cancel=should_cancel)
+    pixels = resolve_frame(found[0] if found is not None else frame, should_cancel=should_cancel)
+    _settle_gain(frame, found, pixels, should_cancel)
+    return pixels
 
 
 def passthrough_source_bytes(frame) -> int:

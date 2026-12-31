@@ -531,9 +531,15 @@ class DeviceIngestPlan:
         return self.matrices[min(index, len(self.matrices) - 1)]
 
     def gain(self, index: int):
+        """The photo's gain. One that was open when the plan was made is known once the raw pixels are read."""
         if not self.exposure_gains:
             return None
-        return self.exposure_gains[min(index, len(self.exposure_gains) - 1)]
+        gain = self.exposure_gains[min(index, len(self.exposure_gains) - 1)]
+        if hasattr(gain, 'target'):
+            if gain.gain is None:
+                raise RuntimeError(f'Photo {index + 1} was not read before its exposure gain was needed')
+            return gain.gain
+        return gain
 
     def dst_shape(self, height: int, width: int) -> tuple:
         if self.crop_rect is None:

@@ -14,7 +14,7 @@ from constants import FRAME_RAM_BUDGET_BYTES, TILE_BLOCK_SIZE, TILE_OVERLAP, TIL
 from core import exposure_proxy, frame_resolution_cache as _frc, frame_storage as _fs, image_loader, raw_proxy, resource_policy as policy, source_frames
 from core.algorithm_adapters import _stack_footprint_exceeds as _stack_footprint_exceeds
 from core.algorithms import FUSION_DEFAULT, _NEURAL_TILE_RUNNERS, fusion_family_ids, get_fusion, native_u16_fusion_ids, resolve_fusion_parameters, resolve_runner
-from core.execution_backends import plan_classical_device_route
+from core.execution_backends import device_warps, plan_classical_device_route
 from core.frame_storage import capture_scratch, create_frame, create_transient_frame, is_mapped_frame, run_with_scratch, store_frame
 from core.registration import RegistrationCancelled, _check_cancel, carry_warp_accelerator
 from core.render_context import FusionDetails
@@ -480,6 +480,8 @@ class MultiFocusFusion:
                 self.registration_warp_devices = warp.devices_by_method
                 _profile().set('ecc_warp', device=self.ecc_warp_device, accelerated=warp.gpu_warps, cpu=warp.cpu_warps)
                 log_action('deferred_ecc_warp', device=self.ecc_warp_device, accelerated=warp.gpu_warps, cpu=warp.cpu_warps)
+            elif self.ecc_warp_device and align_timer.warps >= len(input_source):     # the merge went on without the GPU
+                self.ecc_warp_device = 'CPU / ' + self.ecc_warp_device
             cpu_fallback = False
             if self.descriptor.neural:
                 self._actual_device = neural_runtime.actual_device_report()
@@ -904,6 +906,7 @@ class MultiFocusFusion:
             source_all_uint8=source_all_uint8, input_source=input_source, exposure_gains=exposure_gains_,
             exposure_match=self.exposure_match, exposure_match_rgb=self.exposure_match_rgb,
             reuse_only=reuse_only, streaming_ingest=streaming_ingest,
+            measure_gains=not self.retain_aligned_pixels,       # kept photos are aligned on the host
             ensure_gpu_available=ensure_openfocus_gpu_available)
         if device_ingest is not None:
             kwargs['device_ingest'] = device_ingest
@@ -977,6 +980,7 @@ class MultiFocusFusion:
         self.fusion_details = FusionDetails(self.algorithm, (width, height), tuple(parameters.items()), tuple(options),
                                             self._tile_grid, tile_request=(self.tile_block_size, self.tile_overlap) if self._tile_grid else None,
                                             exposure_gains=tuple(exposure_gains_) if exposure_gains_ and self.exposure_match else None)
+        self.ecc_warp_device, self.registration_warp_devices = device_warps(device_ingest, input_source)
         if device_epilogue_plan is not None:
             chain = device_epilogue_plan.chain
             self.device_transfer_counts = {

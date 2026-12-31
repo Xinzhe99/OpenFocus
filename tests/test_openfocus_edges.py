@@ -221,3 +221,31 @@ def test_memory_is_counted():
     values = resolve_fusion_parameters('openfocus_b')
     without, with_step = (sum(resolve_runner(estimate)(4000, 5000, {**values, 'edge_detail': on}, 40)) for on in (False, True))
     assert with_step > without
+
+
+def test_rows_of_tiles_worked_on_together_change_nothing(pictures, monkeypatch):
+    _, blurry, other = pictures
+    monkeypatch.setattr(edges, '_TILE', 128)
+    results = []
+    for ahead, workers in ((1, 1), (3, 4), (9, 12)):
+        monkeypatch.setattr(edges, '_ROWS_AHEAD', ahead)
+        results.append(edges.add_edge_detail(blurry.copy(), other, workers=workers))
+    assert (results[0] != blurry).any()
+    for result in results[1:]:
+        np.testing.assert_array_equal(result, results[0])
+
+
+def test_canceling_between_rows_drops_the_tiles_already_begun(pictures, monkeypatch):
+    _, blurry, other = pictures
+    monkeypatch.setattr(edges, '_TILE', 128)
+    worked, real, asked = [], edges._added, []
+
+    def cancel():
+        asked.append(True)
+        if len(asked) > 10:
+            raise RegistrationCancelled
+
+    monkeypatch.setattr(edges, '_added', lambda *arguments: worked.append(True) or real(*arguments))
+    with pytest.raises(RegistrationCancelled):
+        edges.add_edge_detail(blurry.copy(), other, cancel=cancel, workers=2)
+    assert len(worked) < 25                             # of 48

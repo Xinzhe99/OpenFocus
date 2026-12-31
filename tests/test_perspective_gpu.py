@@ -124,6 +124,13 @@ def _stack(tmp_path):
     return str(stack)
 
 
+@pytest.fixture
+def host_photos(monkeypatch):
+    """Aligned photos come back to the host, through the warps that these tests are about, not straight into the fusion."""
+    from core import _device_ingest_handoff
+    monkeypatch.setattr(_device_ingest_handoff, '_open_gain', lambda frame: None)
+
+
 def _deferred_frames(tmp_path, method='ecc'):
     registration = ImageRegistration(method=method, downscale_width=320, defer_warps=True)
     return registration.process(_stack(tmp_path), output_path=None, thread_count=2)
@@ -425,7 +432,7 @@ def test_host_block_repair_reproduces_opencv_inside_regions(monkeypatch, reverse
 
 
 @pytest.mark.parametrize('method', ['ecc', 'homography'])
-def test_fusion_reports_where_the_deferred_warps_of_each_alignment_ran(tmp_path, monkeypatch, method):
+def test_fusion_reports_where_the_deferred_warps_of_each_alignment_ran(tmp_path, monkeypatch, host_photos, method):
     frames = _deferred_frames(tmp_path, method)
     monkeypatch.setattr(gpu, 'ExactPerspectiveGpu', lambda: _Recorder(declines=_NEVER))
     reference = _fusion(use_gpu=True)
@@ -648,7 +655,7 @@ def test_gpu_eager_registration_keeps_warped_frames_bit_exact(tmp_path, warp_gpu
 
 
 @pytest.mark.parametrize('tile_enabled', [False, True])
-def test_gpu_warps_keep_fusion_outputs_bit_exact_whole_and_tiled(tmp_path, monkeypatch, warp_gpu,
+def test_gpu_warps_keep_fusion_outputs_bit_exact_whole_and_tiled(tmp_path, monkeypatch, warp_gpu, host_photos,
                                                                  tile_enabled):
     frames = _deferred_frames(tmp_path)
     from fusion_methods._openfocus_gpu import opencl_device_name
@@ -788,7 +795,7 @@ def _openfocus_fusion(tile_enabled):
 
 @pytest.mark.parametrize('tile_enabled', [False, True])
 def test_openfocus_alignment_warps_ask_the_shared_accelerator_and_stay_bit_exact(
-        tmp_path, monkeypatch, tile_enabled):
+        tmp_path, monkeypatch, host_photos, tile_enabled):
     frames = _deferred_frames(tmp_path, 'openfocus')
     built = []
     monkeypatch.setattr(gpu, 'ExactPerspectiveGpu', lambda: built.append(1))
@@ -813,7 +820,7 @@ def test_openfocus_alignment_warps_ask_the_shared_accelerator_and_stay_bit_exact
 
 
 @pytest.mark.parametrize('tile_enabled', [False, True])
-def test_gpu_openfocus_warps_keep_fusion_outputs_bit_exact(tmp_path, monkeypatch, warp_gpu,
+def test_gpu_openfocus_warps_keep_fusion_outputs_bit_exact(tmp_path, monkeypatch, warp_gpu, host_photos,
                                                            tile_enabled):
     frames = _deferred_frames(tmp_path, 'openfocus')
     from fusion_methods._openfocus_gpu import opencl_device_name
@@ -880,3 +887,19 @@ def test_inverse_map_entry_is_proved_on_its_first_use_only(warp_gpu, monkeypatch
         assert checks == [False, True]
     finally:
         backend.close()
+
+
+@pytest.mark.parametrize('method', ['ecc', 'openfocus'])
+def test_photos_aligned_on_their_way_into_the_fusion_are_reported(tmp_path, warp_gpu, method):
+    from fusion_methods._openfocus_gpu import opencl_device_name
+    from fusion_methods._openfocus_gpu_lanczos import supports_exact_lanczos
+    if not supports_exact_lanczos(warp_gpu[1]):
+        pytest.skip('this device leaves the alignment to the host')
+    frames, device = _deferred_frames(tmp_path, method), opencl_device_name(warp_gpu[1])
+    fusion = _fusion('openfocus_b', use_gpu=True)
+    fusion.fuse(frames)
+    assert (fusion.last_route.ingest_mode, fusion.last_route.exposure_mode) == ('deferred_passthrough', 'deferred_device')
+    assert fusion.ecc_warp_device == device and fusion.registration_warp_devices == {method: device}
+    cpu = _fusion('openfocus_b', use_gpu=False)
+    cpu.fuse(frames)
+    assert cpu.ecc_warp_device is None and cpu.registration_warp_devices == {}

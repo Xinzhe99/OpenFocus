@@ -17,7 +17,9 @@ out in tiles and does not depend on how it is divided.
 """
 from __future__ import annotations
 
+from collections import deque
 from concurrent.futures import ThreadPoolExecutor
+from itertools import chain
 import os
 
 import cv2
@@ -30,7 +32,8 @@ _REACH, _SOFT = 9, 3.           # how far around such a place all scales may cha
 _TILE = 640
 _PAD = 128                      # more than all blurs of a place add up to
 _MIN_SIDE = 64
-_AT_ONCE = 8                    # tiles worked on together
+_AT_ONCE = 12                   # tiles worked on together
+_ROWS_AHEAD = 3                 # rows of tiles begun before the first of them is written
 _TILE_BYTES = 210               # most that a tile needs per pixel, with its surroundings
 
 _MORE = (1.05, 1.35)            # strength over B's from which C's detail starts to count, and fully does
@@ -53,7 +56,8 @@ def _ramp(value, limits):
 
 
 def _gray(image):
-    return image if image.ndim == 2 else image.mean(axis=2)
+    """Mean of the colors, which OpenCV works out about ten times faster than NumPy."""
+    return image if image.ndim == 2 else cv2.transform(image, np.full((1, image.shape[2]), 1 / image.shape[2], np.float32))
 
 
 def _strength(detail, sigma):
@@ -111,7 +115,7 @@ def _added(merged, sharp, limits):
                 return None
             near = _ramp(_blur(cv2.dilate(both, np.ones((_REACH, _REACH), np.uint8)), _SOFT), _NEAR)
     veil = np.float32(_VEIL) * (merged + np.float32(_DARK)) / (sharp + np.float32(_DARK))
-    near *= np.minimum(1, veil if veil.ndim == 2 else veil.min(axis=2))
+    near *= np.minimum(1, np.minimum.reduce(cv2.split(veil)))
     total = None
     for sigma, share, difference in zip(_SCALES, shares, differences):
         share = _blur(share * near, sigma)
@@ -165,10 +169,9 @@ def add_edge_detail(output, sharp, tones=None, cancel=lambda: None, workers=None
                 added = tones.stored(before + added) - tones.stored(before)
             return place, added
 
-        # Tiles read their surroundings, so a tile is written once no other one needs what was there.
-        places = [(top, left) for top in range(0, height, _TILE) for left in range(0, width, _TILE)]
-        columns = len(range(0, width, _TILE))
-        held = []
+        # Tiles read their surroundings, so a row is written once the row below it is worked out.
+        rows = [[(top, left) for left in range(0, width, _TILE)] for top in range(0, height, _TILE)]
+        held, begun = [], deque()
 
         def write(tiles):
             for place, added in filter(None, tiles):
@@ -178,9 +181,15 @@ def add_edge_detail(output, sharp, tones=None, cancel=lambda: None, workers=None
                 changed = added.reshape(target.shape) != 0
                 target[changed] = value.astype(output.dtype)[changed]
 
-        for start in range(0, len(places), columns):
-            done = list(pool.map(work, places[start:start + columns]))
-            write(held)
-            held = done
+        try:
+            for index in range(len(rows)):
+                while len(begun) < min(_ROWS_AHEAD, len(rows) - index):     # no thread waits for the end of a row
+                    begun.append([pool.submit(work, place) for place in rows[index + len(begun)]])
+                done = [tile.result() for tile in begun.popleft()]
+                write(held)
+                held = done
+        finally:
+            for tile in chain.from_iterable(begun):
+                tile.cancel()
         write(held)
     return output
