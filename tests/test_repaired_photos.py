@@ -1,14 +1,21 @@
 """Copies of aligned photos with the hot pixels repaired before the alignment, for OpenFocus B's edge detail."""
+from dataclasses import replace
+
 import cv2
 import numpy as np
 import pytest
 import tifffile
 
 from core import frame_resolution_cache
+from core._registration_perspective import _DescriptorSource
 from core.frame_transport import FrameDecoder, FrameEncoder
 from core.multi_focus_fusion import MultiFocusFusion
+from core.openfocus_alignment import apply_alignment_region
 from core.registration import ImageRegistration
-from core.source_frames import PreparedFrame, materialize_for_repeated_access, process_frame, resolve_frame, scan_source
+from core.source_frames import (
+    PreparedFrame, crop_frame, materialize_for_repeated_access, process_frame, resolve_frame, scan_source, transform_frame,
+)
+from core.stack_align_crop import align_and_crop_stack
 from fusion_methods import openfocus_bc
 from tests.test_fixed_marks import HEIGHT, SPOTS, WIDTH, _stack
 from utils._repaired_photos import repaired_photos
@@ -104,6 +111,24 @@ def test_a_changed_file_is_still_noticed(photos):
         stream.write(b'more')
     with pytest.raises((OSError, ValueError)):
         resolve_frame(result[2])
+
+
+@pytest.mark.parametrize('turned', [False, True])
+def test_align_and_crop_takes_repaired_photos(photos, turned):
+    photos = [transform_frame(photo, 'flip', code=1) for photo in photos] if turned else photos
+    aligned = align_and_crop_stack(photos, defer_warps=True)
+    assert {frame.processor.func for frame in aligned} == {apply_alignment_region}
+    result = repaired_photos(aligned)
+    assert result is not aligned
+    for frame, fixed, clean in zip(aligned, result, repair_persistent_defects(photos)):
+        left, top = (frame.processor.keywords[key] for key in ('x', 'y'))
+        wanted = apply_alignment_region(resolve_frame(clean), replace(frame.processor.keywords['transform'], source=_DescriptorSource(clean)),
+                                        left, top, frame.shape[1], frame.shape[0], interpolation=frame.processor.keywords['interpolation'],
+                                        canvas_shape=frame.processor.keywords['canvas_shape'])
+        np.testing.assert_array_equal(resolve_frame(fixed), wanted)
+        np.testing.assert_array_equal(resolve_frame(crop_frame(fixed, 5, 3, 40, 30)), wanted[3:33, 5:45])
+        assert (resolve_frame(frame) != wanted).any()
+    assert MultiFocusFusion('openfocus_b', use_gpu=False, fusion_parameters={'edge_detail': True}).fuse(aligned).shape == aligned[0].shape
 
 
 def test_edge_detail_draws_no_rows_of_hot_pixels(photos):

@@ -10,6 +10,7 @@ from dataclasses import fields, replace
 from functools import partial
 
 from core._registration_perspective import _DescriptorSource
+from core.openfocus_alignment import apply_alignment_region
 from core.source_frames import (
     PreparedFrame, ProcessedFrame, RepairedFrame, RetainedFrame, SourceFrame, _match_alignment_processor,
 )
@@ -23,10 +24,13 @@ def _for_repaired(processor, photo):
 
     A repair moves nothing, so the alignment still holds. The file is checked when it is decoded.
     """
-    matched = _match_alignment_processor(processor)
-    if matched is None:
+    if isinstance(processor, partial) and processor.func is apply_alignment_region:     # Align & Crop
+        warp = processor.keywords['transform']
+    elif (matched := _match_alignment_processor(processor)) is not None:
+        warp = matched[1]
+    else:
         return processor
-    warp = replace(matched[1], source=_DescriptorSource(photo))
+    warp = replace(warp, source=_DescriptorSource(photo))
     if isinstance(processor, partial):
         return partial(processor.func, *processor.args, **{**processor.keywords, 'transform': warp})
     return warp
