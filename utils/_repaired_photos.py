@@ -6,8 +6,11 @@ repaired picture; the photos themselves stay as they are.
 """
 from __future__ import annotations
 
+from concurrent.futures import ThreadPoolExecutor
+from contextvars import copy_context
 from dataclasses import fields, replace
 from functools import partial
+from threading import Event
 
 from core._registration_perspective import _DescriptorSource
 from core.openfocus_alignment import apply_alignment_region
@@ -36,11 +39,45 @@ def _for_repaired(processor, photo):
     return warp
 
 
-def repaired_photos(frames, should_cancel=None):
+class RepairSearch:
+    """:func:`repaired_photos` in the background, while a render still works on something else.
+
+    The search only reads the files, so it gives the same result at any time. Close it before
+    the render ends, also after an error: it stops the search and waits for its threads.
+    """
+
+    def __init__(self, frames, should_cancel=None):
+        self._stop, self._frames, self._should_cancel = Event(), frames, should_cancel
+        self._pool = ThreadPoolExecutor(1, thread_name_prefix='openfocus-repair')
+        self._found = self._pool.submit(copy_context().run, partial(repaired_photos, frames, self._stopped, strict=True))
+
+    def _stopped(self):
+        return self._stop.is_set() or (self._should_cancel is not None and self._should_cancel())
+
+    def result(self):
+        """The repaired photos. Looks again if memory was short beside the other work."""
+        from core.resource_policy import ResourceLimitError
+        try:
+            return self._found.result()
+        except (ResourceLimitError, MemoryError):
+            return repaired_photos(self._frames, self._should_cancel)
+
+    def close(self):
+        self._stop.set()
+        self._pool.shutdown(wait=True, cancel_futures=True)
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *_exc):
+        self.close()
+
+
+def repaired_photos(frames, should_cancel=None, *, strict=False):
     """The photos with their hot and dead pixels repaired before alignment and all other steps.
 
     ``frames`` itself when there is nothing to repair, when that is done already, or when the
-    photos do not lead back to their files.
+    photos do not lead back to their files. Also when memory is short, unless ``strict``.
     """
     from core.resource_policy import ResourceLimitError
     from utils.fixed_marks import is_sensor_repair
@@ -66,6 +103,8 @@ def repaired_photos(frames, should_cancel=None):
     try:
         repaired = repair_persistent_defects(photos, should_cancel)
     except ResourceLimitError as exc:
+        if strict:
+            raise
         logger.warning('Not enough memory to look for hot pixels: %s', exc)
         return frames
     if repaired is photos:

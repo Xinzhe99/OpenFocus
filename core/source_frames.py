@@ -101,6 +101,7 @@ SOURCE_CACHE = FrameCache()
 PREVIEW_CACHE = FrameCache(64 * 1024 * 1024)
 _retain_decoded_sources = ContextVar('retain_decoded_sources', default=True)
 _store_resolved_frame = ContextVar('_store_resolved_frame', default=True)
+_decoded_here: ContextVar[dict | None] = ContextVar('source_decoded_here', default=None)
 _area_resizer = ContextVar('source_area_resizer', default=None)
 _tiff_workers = ContextVar('source_tiff_workers', default=None)
 _raw_develop_settings: ContextVar[object] = ContextVar('source_raw_develop_settings', default=None)
@@ -191,6 +192,11 @@ def without_source_cache_growth():
 
 
 def without_storing_resolved_frames(): return _contextvar_scope(_store_resolved_frame, False)
+
+
+def decoding_each_source_once():
+    """While this is active, a photo that is resolved twice, such as with and without a repair, is decoded once."""
+    return _contextvar_scope(_decoded_here, {})
 
 
 _decode_condition = threading.Condition()
@@ -689,8 +695,14 @@ class SourceFrame(_FrameViewMixin):
         key = self._source_cache_key() if (_retain_decoded_sources.get() and store_result and not getattr(cache, 'read_only', False)) else None
         if key is not None:
             SOURCE_CACHE.make_room(self.nbytes)
+        decoded = _decoded_here.get()
+        if decoded is not None and (image := decoded.get(self._source_cache_key())) is not None:
+            return image
         with _admit_source_decode(frame_resolution_bytes(self), should_cancel):
-            return self._decode(key, cache if store_result else None, should_cancel)
+            image = self._decode(key, cache if store_result else None, should_cancel)
+        if decoded is not None:
+            decoded[self._source_cache_key()] = image
+        return image
 
     def _mapped_jpeg_pixels(self, should_cancel):
         from core import frame_resolution_cache
