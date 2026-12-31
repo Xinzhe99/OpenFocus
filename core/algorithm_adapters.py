@@ -69,7 +69,15 @@ def openfocus_b_resources(height, width, parameters, frames):
         # After the merge: the picture of OpenFocus C, and either that merge or the tiles that compare the two.
         from fusion_methods._openfocus_edges import estimate
         edges = height * width * 24 + max(sum(openfocus_c_resources(height, width, parameters, frames)), estimate(height, width))
-    return fixed + (0 if background is None else background.nbytes), max(height * width * 8, half_planes, edges)
+    blending = 0
+    if background is not None:
+        from fusion_methods._openfocus_blend import WideBlend
+        from fusion_methods._openfocus_surfaces import FrontSurfaces
+        background.surfaces = FrontSurfaces.for_stack(int(frames), (height // 2, width // 2), False)
+        background.blend = WideBlend.for_stack(int(frames), (height // 2, width // 2))
+        # Result and depth, a second depth to merge with, and the smooth part that the merge shows.
+        blending = height * width * 18
+    return fixed + (0 if background is None else background.nbytes), max(height * width * 8, half_planes, edges, blending)
 
 
 def openfocus_c_resources(height, width, parameters, frames):

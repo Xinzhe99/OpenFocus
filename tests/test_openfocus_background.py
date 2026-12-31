@@ -320,9 +320,14 @@ def test_memory_is_bounded_and_counted():
     from core.algorithm_adapters import openfocus_b_resources
     pick = background.BackgroundPick.for_stack(131, (1944, 2592))
     assert pick.nbytes < 60 * 1024 ** 2
-    # Past the shared RAM cap the grids spill to disk.
+    # The blend and the front-surface repair add their own grids; past the shared RAM cap all of them spill to disk.
     from constants import FRAME_RAM_BUDGET_BYTES
-    fixed = [openfocus_b_resources(3888, 5184, {}, count)[0] for count in (2, 131, 100_000)]
+    from fusion_methods import _openfocus_blend, _openfocus_surfaces
+    fixed = [openfocus_b_resources(3888, 5184, {}, count)[0] for count in (2, 12, 131)]
+    pick = background.BackgroundPick.for_stack(12, (1944, 2592))
+    pick.blend = _openfocus_blend.WideBlend.for_stack(12, (1944, 2592))
+    pick.surfaces = _openfocus_surfaces.FrontSurfaces.for_stack(12, (1944, 2592), False)
+    assert pick.nbytes < 12 * 10 * 1024 ** 2
     assert fixed[1] - fixed[0] == pick.nbytes and fixed[2] - fixed[0] == FRAME_RAM_BUDGET_BYTES
 
 

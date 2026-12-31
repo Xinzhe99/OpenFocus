@@ -115,6 +115,8 @@ def _codes_to_depth(codes, step, cancel):
 def _finish_depth_output(depth_codes, step, cancel, gpu, device_callback, return_codes, background=None):
     if background is not None:
         depth_codes = background.apply(depth_codes, step, cancel)
+        if background.surfaces is not None:
+            depth_codes = background.surfaces.repair(depth_codes, step, cancel)
     if device_callback is not None:
         cancel()
         from fusion_methods._openfocus_gpu import device_status
@@ -606,11 +608,14 @@ def _activity_frames(frames, img_resize, kernel_size, thread_count, should_cance
 def depth_map(frames, img_resize, kernel_size, smoothing, should_cancel,
               progress_callback=None, thread_count=1, *, return_codes=False,
               half_resolution=False, preserve_detail=False, feather: int = 0,
-              use_gpu=True, device_callback=None, _gpu=None, _live_preview=None, _background=False, _files=None):
+              use_gpu=True, device_callback=None, _gpu=None, _live_preview=None, _background=False,
+              _blend=None, _files=None):
     """Estimate depth with the specified integer feather, defaulting to F0.
 
-    ``_background`` settles out-of-focus areas on one photo (OpenFocus B). ``_files`` are
-    the frames that know whether the photos are camera-linear, by default ``frames``.
+    ``_background`` settles out-of-focus areas on one photo and keeps near surfaces in
+    front (OpenFocus B). A list in ``_blend`` receives the grids for blending the merge.
+    ``_files`` are the frames that know the focus direction and whether the photos are
+    camera-linear, by default ``frames``.
     """
     _validate_feather(feather)
     from fusion_methods.openfocus_ab import _check_cancel
@@ -638,10 +643,24 @@ def depth_map(frames, img_resize, kernel_size, smoothing, should_cancel,
         plane = (max(1, shape[0] // 2), max(1, shape[1] // 2)) if half_resolution else shape
         background = BackgroundPick.for_stack(len(frames), plane)
         if background is not None:
+            from core.focus_order import FocusProbeCancelled, frames_near_last
+            from core.registration import RegistrationCancelled
+            from fusion_methods._openfocus_blend import WideBlend
+            from fusion_methods._openfocus_surfaces import FrontSurfaces, whole_extent
             from utils._linear_tones import gray_look, linear_metadata
             files = frames if _files is None else _files
             if frames[0].dtype != np.uint8 and linear_metadata(files[0]) is not None:
                 background.look = gray_look()
+            try:
+                near_last = frames_near_last(files, cancelled=should_cancel)
+            except FocusProbeCancelled as exc:
+                raise RegistrationCancelled() from exc
+            background.surfaces = FrontSurfaces.for_stack(
+                len(frames), plane, near_last,
+                whole_extent(files) * max(plane) / max(files[0].shape[:2]))
+            if _blend is not None:
+                background.blend = WideBlend.for_stack(len(frames), plane)
+                _blend.append(background.blend)
 
     if gpu is not None:
         import inspect
