@@ -616,7 +616,7 @@ def _read_raw(path: str, scale_factor: float = 1.0, *, settings=None, should_can
     profile, cfg = current_profile(), (settings.normalized() if isinstance(settings, RawDevelopSettings) else load_raw_develop_settings())
     try:
         # Inside a render, alignment may already have unpacked this file.
-        with open_unpacked_raw(path, cfg, rawpy_module=rawpy, should_cancel=should_cancel) as (raw, opened_path, unpacked, _retain):
+        with open_unpacked_raw(path, cfg, rawpy_module=rawpy, should_cancel=should_cancel) as (raw, opened_path, unpacked, retain):
             (sh, sw), (w, h) = raw_sensor_shape(raw.sizes), _raw_oriented_size(raw.sizes)
             out_scale = scale_factor if 0 < scale_factor < 1 else 1
             require_memory(raw_decode_bytes(sw, sh, max(1, int(w * out_scale)) * max(1, int(h * out_scale)) * 6, os.path.getsize(opened_path)))
@@ -628,6 +628,11 @@ def _read_raw(path: str, scale_factor: float = 1.0, *, settings=None, should_can
             half_size = _raw_half_size(raw, scale_factor)
             cam_wb = getattr(raw, "camera_whitebalance", None) if cfg.wb_mode == "custom" else None
             post_kwargs = build_rawpy_postprocess_kwargs(cfg, bps=16, half_size=half_size, camera_wb=cam_wb, rawpy_module=rawpy)
+            if select_pixels is None and not half_size and opened_path == path:
+                from core.raw_gpu_develop import develop_display
+                bgr = develop_display(raw, path, post_kwargs, retain, rawpy_module=rawpy, should_cancel=should_cancel)
+                if bgr is not None:
+                    return _downscale_page(bgr, scale_factor)
             with profile.stage('raw.postprocess'):
                 rgb = raw.postprocess(**post_kwargs)
         _check_develop_cancel(should_cancel)
@@ -1352,7 +1357,7 @@ class ImageStackLoader:
     def load_linear_raw_stack(self, filepaths, scale_factor=1.0, *, thread_count=0,
                               resource_preference=RESOURCE_PREFERENCE_DEFAULT, expected_metadata=None):
         import inspect as py_inspect
-        from core.resource_policy import Workload, plan_execution
+        from core.resource_policy import Workload, plan_execution, probe_memory
         from core.source_frames import scan_source
         from locales import trans
         from utils.logging_setup import log_operation
@@ -1430,8 +1435,10 @@ class ImageStackLoader:
             if (err := accept(0, paths[0], lambda: inspect_one(paths[0]))) is not None:
                 return err
         else:
+            # LibRaw unpacks each photo for its levels, on one core.
+            tasks = max(4, (os.cpu_count() or 1) // 2) if probe_memory().available_ram >= 8 * 1024 ** 3 else 4
             plan = plan_execution(Workload(algorithm='source_manifest', frames=len(paths), fixed_bytes=0,
-                                           per_worker_bytes=64 * 1024 * 1024, outer_tasks=min(4, len(paths))),
+                                           per_worker_bytes=64 * 1024 * 1024, outer_tasks=min(tasks, len(paths))),
                                   preference=resource_preference, user_threads=thread_count)
             try:
                 with log_operation('linear_source_manifest', count=len(paths), workers=plan.workers):

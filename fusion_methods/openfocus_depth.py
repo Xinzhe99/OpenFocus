@@ -236,7 +236,7 @@ def _fast_depth_map_half_native(
     if n_threads >= 2 and count >= 2 and warp is None and not _frame_prefetch._row_parallel_warp(frames):
         slots = _frame_prefetch.prefetch_window(
             host_budget, fixed_host, per_frame_bytes, count,
-            max_slots=min(4, max(2, n_threads // 4)), thread_count=thread_count,
+            max_slots=8 if n_threads >= 20 else min(4, max(2, n_threads // 4)), thread_count=thread_count,
         )
     prep_threads = max(1, n_threads // max(1, min(slots, 4))) if slots > 0 else n_threads
 
@@ -262,7 +262,7 @@ def _fast_depth_map_half_native(
             return h_out, d_out
 
         prepared_stream = _frame_prefetch._iter_prefetched_pool(
-            frames, _prepare_depth_item, slots=slots, max_workers=min(slots, 4),
+            frames, _prepare_depth_item, slots=slots, max_workers=slots,
             should_cancel=should_cancel, item_bytes=per_frame_bytes,
         )
         try:

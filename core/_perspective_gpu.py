@@ -304,6 +304,17 @@ def warm_programs():
             backend.close()
     return False
 
+def ready_array(shape, dtype):
+    """An array whose memory the system has already handed out.
+
+    A device that writes into untouched memory waits for every page, which takes
+    several times as long as the transfer. Callers do this before they take a queue.
+    """
+    result = np.empty(shape, dtype)
+    result.reshape(-1).view(np.uint8)[::4096] = 0
+    return result
+
+
 class ExactPerspectiveGpu:
     """One scope's device buffers and dispatch counts."""
 
@@ -394,6 +405,13 @@ class ExactPerspectiveGpu:
                 and np.any(np.abs((32 * (inverse[:2, 2] + inverse[0, 0] * np.array((x0, y0)))
                                    / inverse[2, 2]) % 1 - .5) <= tolerance)):
             return None
+        if destination is None and self.gpu_warps:      # the first warp may still be declined
+            from core.resource_policy import ResourceLimitError, require_memory
+            try:
+                require_memory(rh * rw * channels * image.dtype.itemsize)
+                destination = ready_array((rh, rw) if image.ndim == 2 else (rh, rw, channels), image.dtype)
+            except (MemoryError, ResourceLimitError):
+                pass            # the plan below decides what still fits
         with _queue_lock:
             _check_cancel(should_cancel)
             if self._disabled:

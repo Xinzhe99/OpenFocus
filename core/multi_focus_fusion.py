@@ -446,14 +446,14 @@ class MultiFocusFusion:
     def fuse(self, input_source: Union[str, List[np.ndarray]], img_resize: Optional[Tuple[int, int]] = None,
              should_cancel=None, progress_callback=None, *, cpu_fallback_callback=None, **kwargs) -> np.ndarray:
         """Fuse under one cancellable lease, including preparation and publication."""
+        from core.raw_gpu_develop import developing_for
         from core.registration import deferred_alignment_timer, deferred_ecc_warp_accelerator
         from utils.logging_setup import image_result_details, log_operation
-        self.fusion_details, self.device_transfer_counts = None, {}
-        inference = nullcontext()
+        self.fusion_details, self.device_transfer_counts, inference = None, {}, nullcontext()
         if self.descriptor.neural:
             from fusion_methods import neural_runtime
             inference = neural_runtime.inference_job(on_cpu_fallback=cpu_fallback_callback)
-        with policy.heavy_job(should_cancel), inference, _fs.scratch_directory(), log_operation(
+        with policy.heavy_job(should_cancel), inference, _fs.scratch_directory(), developing_for(input_source if self.use_gpu else ()), log_operation(
                 'fusion', method=self.algorithm, checkpoint=kwargs.get('model_path') or self.descriptor.weights,
                 use_gpu=self.use_gpu, tile_enabled=self.tile_enabled) as operation:
             self._actual_device = self.ecc_warp_device = None

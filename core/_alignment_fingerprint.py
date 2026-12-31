@@ -70,7 +70,8 @@ def _plan_alignment_workers(sources, est_h, est_w, decode_peak, needed, host_bud
     fast_prepare = use_jpeg_proxy or use_proxy_dims or (not compute_digest and all(
         getattr(f, '_direct_tiff_hint', None) is not None or getattr(f, '_rgb_tiff_offset', None) is not None
         for f in sources))
-    prefetch_cap = 8 if use_jpeg_proxy else (4 if fast_prepare else 16)
+    many_cores = int(getattr(snapshot, 'logical_cpus', 0) or 0) >= 20
+    prefetch_cap = 8 if use_jpeg_proxy else ((6 if use_raw_proxy and many_cores else 4) if fast_prepare else 16)
     prefetch_workers = max(0, min(prefetch_cap, len(sources) - 1,
                                   max(1, align_workers // 2 if align_workers <= 4 else (align_workers * 3) // 4),
                                   (host_budget - needed - cache_growth) // per_prefetch))
