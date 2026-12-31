@@ -207,6 +207,7 @@ _decode_draining = False
 @contextmanager
 def _admit_source_decode(required, should_cancel=None):
     """Reclaim cached pixels or drain other native decodes under pressure."""
+    from core.raw_sessions import admit_releasing_kept
     from core.resource_policy import ResourceLimitError, probe_memory, require_memory
     global _active_decodes, _decode_draining
     with _decode_condition:
@@ -220,7 +221,7 @@ def _admit_source_decode(required, should_cancel=None):
             except ResourceLimitError:
                 SOURCE_CACHE.clear()
                 try:
-                    require_memory(required, snapshot=probe_memory())
+                    admit_releasing_kept(lambda: require_memory(required, snapshot=probe_memory()))
                 except ResourceLimitError:
                     if not _active_decodes:
                         raise

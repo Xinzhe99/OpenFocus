@@ -85,6 +85,12 @@ class ScaleMerge:
         self._sums = self._least = self._most = self._direct = self._mean = self._square = self._edges = None
         self._gentlest = self._steepest = None
 
+    def close(self):
+        """Stop the GPU and give its memory back; photos added later are refused."""
+        self._use_gpu = False
+        if self._device is not None:
+            self._device.close()
+
     def _prepare(self, channels):
         with self._lock:
             if self._use_gpu:

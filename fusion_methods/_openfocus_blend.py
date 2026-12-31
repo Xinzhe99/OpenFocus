@@ -392,6 +392,10 @@ class BlendPlan:
         """Finish the work of the GPU, once all photos are added."""
         self._scales.collect()
 
+    def close(self):
+        """Stop the GPU when a merge ends early; nothing is left to stop after :meth:`collect`."""
+        self._scales.close()
+
     def add(self, index, pixels, scale, first_row=0, warp=None):
         """Collect one photo. ``pixels`` start at row ``first_row``; with ``warp`` set they are not aligned yet.
 

@@ -379,6 +379,22 @@ def test_kept_photos_are_given_back_before_an_admission_fails(spare):
         assert store.kept_bytes == 0
 
 
+def test_decoding_a_photo_takes_back_the_memory_of_kept_ones(spare, monkeypatch):
+    from core import resource_policy, source_frames
+    with render_scope([]), gpu.developing_for([None]):
+        store = gpu.developed_photos()
+        for index in range(3):
+            assert store.offer(index, _picture())
+
+        def require(_bytes, snapshot=None, **_options):
+            if store.kept_bytes > 600:
+                raise resource_policy.ResourceLimitError('short of memory')
+
+        monkeypatch.setattr(resource_policy, 'require_memory', require)
+        with source_frames._admit_source_decode(1000):
+            assert store.kept_bytes == 600 and store.get(0) is not None
+
+
 def test_nothing_is_kept_without_the_gpu():
     with render_scope([]), gpu.developing_for([]):
         assert gpu.developed_photos() is None and current().developed_photos is None

@@ -266,15 +266,28 @@ def test_gpu_render_matches_the_cpu(frames, monkeypatch):
                                np.asarray(expected, int), atol=1)
 
 
-@pytest.mark.parametrize('stage', ('add', 'collect'))
-@pytest.mark.parametrize('edges', (False, True))
-def test_a_merge_whose_gpu_fails_while_blending_starts_over(frames, monkeypatch, stage, edges):
+@pytest.fixture
+def blending_gpu(frames, monkeypatch):
+    """Skip unless the device has room for this merge and its blending."""
     from fusion_methods import _openfocus_scales_gpu as device
     from fusion_methods._openfocus_gpu import GpuError, Merge
     try:
-        Merge(WIDTH, 3)
-    except GpuError:
-        pytest.skip('no OpenCL GPU')
+        merge = Merge(WIDTH, 3)
+        resident = merge.begin_merge(_codes(), frames[0].shape, None)
+        merge.end_merge()
+        shapes = [(HEIGHT // 2 >> scale, WIDTH // 2 >> scale) for scale in range(4)]       # no cell is smaller than this
+        device.DeviceSums(shapes, (3,)).close()
+    except GpuError as exc:
+        pytest.skip(f'no OpenCL GPU with room for blending: {exc}')
+    if not resident:
+        pytest.skip('no room for the merge on the GPU')
+    return device
+
+
+@pytest.mark.parametrize('stage', ('add', 'collect'))
+@pytest.mark.parametrize('edges', (False, True))
+def test_a_merge_whose_gpu_fails_while_blending_starts_over(frames, blending_gpu, monkeypatch, stage, edges):
+    device = blending_gpu
     _depth(monkeypatch, _codes())
     options = dict(edge_detail=edges)
     expected = np.asarray(openfocus_bc.openfocus_b_impl(frames, use_gpu=False, **options), int)
@@ -290,6 +303,21 @@ def test_a_merge_whose_gpu_fails_while_blending_starts_over(frames, monkeypatch,
     result = np.asarray(openfocus_bc.openfocus_b_impl(frames, use_gpu=True, **options), int)
     assert len(calls) >= (2 if stage == 'add' else 1)
     np.testing.assert_allclose(result, expected, atol=1)
+
+
+def test_cancelling_a_merge_stops_the_blending_on_the_gpu(frames, blending_gpu, monkeypatch):
+    from core.registration import RegistrationCancelled
+    _depth(monkeypatch, _codes())
+    made, real = [], blending_gpu.DeviceSums.add
+
+    def add(self, *arguments):
+        real(self, *arguments)
+        made.append(self)
+
+    monkeypatch.setattr(blending_gpu.DeviceSums, 'add', add)
+    with pytest.raises(RegistrationCancelled):
+        openfocus_bc.openfocus_b_impl(frames, use_gpu=True, should_cancel=lambda: bool(made))
+    assert made and all(sums._held is None and not sums._waiting for sums in made)
 
 
 def test_tiles_give_the_same_picture(frames, monkeypatch):

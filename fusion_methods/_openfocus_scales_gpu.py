@@ -7,6 +7,7 @@ whole numbers here as well, so the order of the photos does not change the resul
 from __future__ import annotations
 
 from collections import deque
+from dataclasses import replace
 from threading import Lock
 
 import cv2
@@ -159,12 +160,11 @@ class DeviceSums:
             raise BlendGpuError('pyopencl is not installed') from exc
         from fusion_methods._openfocus_gpu import _build_cached_program, _device, _get_shared_context
         self.shapes, self.channels, self.count = shapes, channels, int(np.prod(channels, dtype=int))
-        device = _device(cl)
-        if device is None:
-            raise BlendGpuError('no OpenCL GPU for blending')
         self._cl, self._lock, self._held, self._waiting = cl, Lock(), {}, deque()
-        self._check_room(device)
         try:
+            if (device := _device(cl)) is None:
+                raise BlendGpuError('no OpenCL GPU for blending')
+            self._check_room(device)
             self._context = _get_shared_context(cl, device)
             program = _build_cached_program(cl, device, self._context, _SOURCE, options=[])
             self._kernels = {name: cl.Kernel(program, name)
@@ -175,8 +175,10 @@ class DeviceSums:
                                       hostbuf=cv2.getGaussianKernel(13, _MEET, cv2.CV_32F))
             for name, _shape, kind, first in self._grids():
                 cl.enqueue_fill_buffer(self._queue, self._buffer(name, self._bytes(name)), np.array(first, kind), 0, self._bytes(name))
-        except Exception as exc:
+        except BaseException as exc:
             self.close()
+            if isinstance(exc, BlendGpuError) or not isinstance(exc, Exception):
+                raise
             raise BlendGpuError(f'blending: {exc}') from exc
 
     def _grids(self):
@@ -197,11 +199,13 @@ class DeviceSums:
         # The sums, and what one photo needs: its cells, shares, levels and blurred copies.
         need = sum(self._bytes(name) for name, *_ in self._grids()) + cells * (16 * self.count + 16)
         if device.host_unified_memory:
-            free = policy.ram_ceiling(policy.probe_memory())
+            free = budget = policy.ram_ceiling(policy.probe_memory())
+        elif (memory := _free_vram(device)) is None:
+            free = budget = 0
         else:
-            memory = _free_vram(device)
-            free = memory[0] if memory is not None else 0
-        if need * _SHARE > free or cells * 4 * self.count > int(device.max_mem_alloc_size):
+            free = memory[0]
+            budget = policy.vram_budget(replace(policy.probe_resources(), free_vram=free, total_vram=memory[1]))
+        if need > budget or need * _SHARE > free or cells * 4 * self.count > int(device.max_mem_alloc_size):
             raise BlendGpuError(f'blending needs {need >> 20} MiB of device memory')
 
     def _buffer(self, name, size):

@@ -850,7 +850,11 @@ def openfocus_b_impl(input_source, img_resize=None, kernel_size: int = 17, threa
         except BlendGpuError as exc:
             return exc
         finally:
-            prepared_iter.close()
+            try:
+                prepared_iter.close()       # waits for the photos in work
+            finally:
+                if plan is not None:
+                    plan.close()
         return None
 
     resident, failure, sharp = False, None, None

@@ -1,4 +1,6 @@
 """OpenFocus B merges the smooth parts of the photos at several scales."""
+from types import SimpleNamespace
+
 import cv2
 import numpy as np
 import pytest
@@ -99,7 +101,7 @@ def test_reading_only_the_cells_around_a_photo_changes_nothing():
 def gpu():
     from fusion_methods._openfocus_scales_gpu import BlendGpuError, DeviceSums
     try:
-        DeviceSums([(8, 8), (4, 4), (2, 2), (1, 1)], (3,)).close()
+        DeviceSums([(120, 160), (60, 80), (30, 40), (15, 20)], (4,)).close()
     except BlendGpuError as exc:
         pytest.skip(f'no OpenCL GPU for blending: {exc}')
 
@@ -122,6 +124,55 @@ def test_the_gpu_treats_the_borders_of_small_pictures_alike(gpu, grid):
     codes = np.repeat(np.repeat(codes, 2 * CELL, axis=0), 2 * CELL, axis=1)
     photos = [np.random.default_rng(index).integers(0, 256, (*codes.shape, 3), np.uint8) for index in range(2)]
     np.testing.assert_allclose(_merge(photos, codes, use_gpu=True), _merge(photos, codes), atol=.01)
+
+
+@pytest.mark.parametrize('broken', ('_device', '_free_vram', 'probe_memory'))
+def test_a_device_that_fails_at_the_start_leaves_the_merge_to_the_processor(monkeypatch, broken):
+    pytest.importorskip('pyopencl')
+    from core import resource_policy
+    from fusion_methods import _openfocus_gpu as merge_gpu
+
+    def fail(*_arguments):
+        raise RuntimeError('the driver gave up')
+
+    found = SimpleNamespace(host_unified_memory=broken == 'probe_memory', max_mem_alloc_size=1 << 40)
+    monkeypatch.setattr(merge_gpu, '_device', lambda _cl: found)
+    monkeypatch.setattr(resource_policy if broken == 'probe_memory' else merge_gpu, broken, fail)
+    merge = scales.ScaleMerge((120, 160), CELL, _seam(), STEP)
+    merge.reset(use_gpu=True)
+    merge._prepare((3,))
+    assert merge._device is None and merge._sums is not None
+
+
+def test_the_reserve_of_a_separate_graphics_card_stays_free(monkeypatch):
+    from fusion_methods import _openfocus_gpu as merge_gpu
+    from fusion_methods._openfocus_scales_gpu import BlendGpuError, DeviceSums
+    card, free = SimpleNamespace(host_unified_memory=False, max_mem_alloc_size=1 << 40), [0]
+    monkeypatch.setattr(merge_gpu, '_free_vram', lambda _device: (free[0] << 20, 8 << 30))
+    sums = DeviceSums.__new__(DeviceSums)
+    sums.shapes, sums.channels, sums.count = [(1200, 1600), (600, 800), (300, 400), (150, 200)], (3,), 3
+    free[0] = 6000
+    sums._check_room(card)
+    free[0] = 1300              # more than four times the need, but little above the reserve
+    with pytest.raises(BlendGpuError):
+        sums._check_room(card)
+
+
+def test_closing_waits_for_the_gpu_and_refuses_more_photos(gpu):
+    from fusion_methods._openfocus_scales_gpu import BlendGpuError
+    box = slice(0, 120), slice(0, 160)
+    merge = scales.ScaleMerge((120, 160), CELL, _seam(), STEP)
+    merge.reset(use_gpu=True)
+    cells = blending.cell_means(_photos()[0], 256, CELL, box)
+    merge.add(0, cells, [box], box)
+    waiting = [event for events in merge._device._waiting for event in events]
+    merge.close()
+    assert waiting and all(event.command_execution_status == 0 for event in waiting) and merge._device._held is None
+    with pytest.raises(BlendGpuError):
+        merge.add(1, cells, [box], box)
+    merge.reset()
+    merge.add(1, cells, [box], box)
+    assert np.isfinite(merge.result()).all()
 
 
 def test_without_room_on_the_gpu_the_processor_merges(monkeypatch):
