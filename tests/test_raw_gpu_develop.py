@@ -144,6 +144,15 @@ def test_first_photo_of_a_camera_decides(tmp_path, monkeypatch, error, trusted):
     assert _develop(_photo(tmp_path), calls) is None        # outside a render
 
 
+def test_photos_whose_black_levels_differ_a_little_share_a_comparison():
+    first = gpu._known_black(('camera',), np.array([254, 255, 255, 254]))
+    for near in ([256, 255, 254, 253], [270, 255, 255, 254]):
+        assert gpu._known_black(('camera',), np.array(near)) is first
+    for other in ([271, 255, 255, 254], [0, 255, 255, 254]):       # far away, and a level of 0 has a meaning of its own
+        assert gpu._known_black(('camera',), np.array(other)) is not first
+    assert gpu._known_black(('other',), np.array([254, 255, 255, 254])) is not first
+
+
 def test_device_trouble_leaves_the_rest_to_libraw(tmp_path, monkeypatch):
     device, calls = _Engine(fails=True), []
     monkeypatch.setattr(gpu, '_engine', device)

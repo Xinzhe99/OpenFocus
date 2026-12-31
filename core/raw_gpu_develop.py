@@ -23,10 +23,11 @@ logger = get_logger(__name__)
 
 _DIFFERENT, _VISIBLE = 1e-3, 1e-4   # most of the pixels that may differ by more than 16-bit rounding, and by over one 8-bit level
 _ZEROS = 1e-5                       # and most samples of 0, which LibRaw takes for missing ones with some cameras
+_BLACK = 16                         # codes by which black levels may differ and still share a comparison
 
 _lock = Lock()
 _engine = _failed = None
-_verdicts, _checks = {}, {}
+_verdicts, _checks, _blacks = {}, {}, {}
 
 
 def reset():
@@ -36,6 +37,7 @@ def reset():
         _engine = _failed = None
         _verdicts.clear()
         _checks.clear()
+        _blacks.clear()
 
 
 def enabled():
@@ -204,6 +206,22 @@ def _display_recipe(raw, path, post_kwargs, rawpy_module):
     return mosaic, Recipe(color, black, scale, camera, np.ascontiguousarray(np.broadcast_to(curve, (3, 65536))), camera, flip)
 
 
+def _known_black(camera, black):
+    """The black levels that stand for ``black`` in comparisons with LibRaw.
+
+    Some cameras measure them for every photo, and they then vary by a code or two within a
+    stack. Each photo is developed with its own; they are only subtracted, so a comparison
+    holds for its neighbors.
+    """
+    black = np.asarray(black, np.int64)
+    with _lock:
+        for known in (levels := _blacks.setdefault(camera, [])):
+            if known.shape == black.shape and np.abs(known - black).max() <= _BLACK and np.array_equal(known == 0, black == 0):
+                return known
+        levels.append(black)
+    return black
+
+
 def _develop(kind, path, recipe, reference, retain, should_cancel):
     from core.raw_develop import _check_develop_cancel
     from core.resource_policy import ResourceLimitError, require_memory
@@ -215,7 +233,8 @@ def _develop(kind, path, recipe, reference, retain, should_cancel):
     cancel = lambda: _check_develop_cancel(should_cancel)  # noqa: E731
     # The camera matrix stands for the camera.
     key = (kind, os.path.splitext(os.fspath(path))[1].lower(), mosaic.shape, recipe.flip, recipe.color.tobytes(),
-           recipe.black.tobytes(), recipe.camera.tobytes())
+           recipe.camera.tobytes())
+    key += (_known_black(key, recipe.black).tobytes(),)
 
     def picture():
         try:
