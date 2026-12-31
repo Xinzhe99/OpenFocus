@@ -1436,7 +1436,7 @@ class ImageStackLoader:
                 return err
         else:
             tasks = max(4, (os.cpu_count() or 1) // 2) if probe_memory().available_ram >= 8 * 1024 ** 3 else 4
-            unpacked = 4 * max(os.path.getsize(path) if os.path.isfile(path) else 0 for path in paths)      # by LibRaw, one core each
+            unpacked = min(400 << 20, 8 * max(os.path.getsize(path) if os.path.isfile(path) else 0 for path in paths))  # 2 bytes a pixel
             plan = plan_execution(Workload(algorithm='source_manifest', frames=len(paths), fixed_bytes=0,
                                            per_worker_bytes=64 * 1024 * 1024 + unpacked, outer_tasks=min(tasks, len(paths))),
                                   preference=resource_preference, user_threads=thread_count)

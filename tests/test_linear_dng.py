@@ -1102,4 +1102,4 @@ def test_reading_a_raw_stack_counts_the_unpacked_photos(tmp_path, camera_metadat
     monkeypatch.setattr(resource_policy, 'plan_execution', lambda work, **options: asked.append(work) or plan(work, **options))
     assert image_loader.ImageStackLoader().load_linear_raw_stack(paths)[0]
     work = next(work for work in asked if work.algorithm == 'source_manifest')
-    assert work.per_worker_bytes >= (64 << 20) + 4 * max(map(os.path.getsize, paths))
+    assert work.per_worker_bytes >= (64 << 20) + 8 * max(map(os.path.getsize, paths))

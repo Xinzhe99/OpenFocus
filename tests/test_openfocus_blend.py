@@ -368,3 +368,20 @@ def test_highlights_end_at_white_before_the_gpu_aligned_photos_are_averaged(dtyp
     scale = 257 if dtype == np.uint8 else 1
     found = blending.raw_cells(ingest, 0, raw.shape[:2])(raw, scale, 4, (slice(0, 16), slice(0, 16))) / 65535
     np.testing.assert_allclose(found, np.broadcast_to(expected, found.shape), atol=1e-4)
+
+
+@pytest.mark.parametrize('cell', [2, 4, 6])
+@pytest.mark.parametrize('gain', [1.6, (1.3, 1.6, 2.)])
+def test_highlights_of_moved_photos_match_gain_and_clipping_per_pixel(cell, gain):
+    noise = cv2.GaussianBlur(np.random.default_rng(4).random((HEIGHT, WIDTH, 3)).astype(np.float32), (0, 0), 1.2)
+    raw = (np.clip((noise - .5) * 3 + .5, 0, 1) * 65535).astype(np.uint16)       # bright and dark within one cell
+    matrix = np.array([[1.01, .012, 14.3], [-.011, 1.01, -9.6], [1e-6, 0, 1]])
+    ingest = SimpleNamespace(matrix=lambda index: matrix, gain=lambda index: gain, border_replicate=True)
+    aligned = cv2.warpPerspective(raw, matrix, (WIDTH, HEIGHT), flags=cv2.INTER_LANCZOS4 | cv2.WARP_INVERSE_MAP,
+                                  borderMode=cv2.BORDER_REPLICATE)
+    aligned = np.clip(aligned * np.float32(gain), 0, 65535)
+    assert (aligned == 65535).mean() > .1
+    box = slice(0, HEIGHT // cell), slice(0, WIDTH // cell)
+    difference = (blending.raw_cells(ingest, 0, raw.shape[:2])(raw, 1, cell, box).astype(np.float32)
+                  - blending.cell_means(aligned, 1, cell, box)) / 257
+    assert abs(difference.mean()) < .2          # of 255; averaging first brightens by 1.3 to 9
