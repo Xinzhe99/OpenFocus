@@ -903,3 +903,9 @@ def test_photos_aligned_on_their_way_into_the_fusion_are_reported(tmp_path, warp
     cpu = _fusion('openfocus_b', use_gpu=False)
     cpu.fuse(frames)
     assert cpu.ecc_warp_device is None and cpu.registration_warp_devices == {}
+
+
+def test_photos_with_one_channel_stay_two_dimensional(warp_gpu):
+    warp, matrix = gpu.ExactPerspectiveGpu(), np.array([[1.01, .012, 4.3], [-.011, 1.01, -3.6], [1e-6, 0, 1]])
+    image = np.random.default_rng(2).integers(0, 65536, (1024, 1024, 1), np.uint16)
+    assert [warp.warp(image, matrix, (1024, 1024), None).shape for _ in range(3)] == [(1024, 1024)] * 3

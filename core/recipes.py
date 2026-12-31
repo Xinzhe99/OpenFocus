@@ -5,7 +5,7 @@ import ntpath
 import os
 import warnings
 
-from core.algorithms import STACK_CROP_ALIGNMENTS
+from core.algorithms import STACK_CROP_ALIGNMENTS, stored_fusion_parameters
 from utils.output_sharpen import validate_sharpen_strength
 
 VERSION = 2
@@ -132,6 +132,8 @@ def validate_recipe(recipe, recipe_path):
             if not isinstance(value, dict):
                 raise ValueError(f"{key} must be an object")
             flag = "--param" if key == "fusion_parameters" else "--align-param"
+            if key == "fusion_parameters":
+                value = stored_fusion_parameters(options.get("method"), value)
             for param, setting in value.items():
                 if not isinstance(param, str) or not param or "=" in param:
                     raise ValueError(f"invalid parameter name: {param!r}")

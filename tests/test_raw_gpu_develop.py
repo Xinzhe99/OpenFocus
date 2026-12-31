@@ -398,3 +398,19 @@ def test_decoding_a_photo_takes_back_the_memory_of_kept_ones(spare, monkeypatch)
 def test_nothing_is_kept_without_the_gpu():
     with render_scope([]), gpu.developing_for([]):
         assert gpu.developed_photos() is None and current().developed_photos is None
+
+
+def test_the_cache_of_a_render_keeps_photos_from_the_gpu_apart(tmp_path, rounding):
+    from core.source_frames import SOURCE_CACHE, process_frame, resolve_frame
+    frames = _flipped(tmp_path)
+    turned = [process_frame(frame, np.flipud) for frame in frames]
+    exact = [resolve_frame(frame).copy() for frame in (*frames, *turned)]
+    SOURCE_CACHE.clear()
+    with render_scope([*frames, *turned]):
+        for _ in range(2):
+            with gpu.developing_for(frames):
+                for frame, expected in zip((*frames, *turned), exact):
+                    assert not np.array_equal(resolve_frame(frame), expected)
+        assert len(rounding) == len(frames)         # the second fusion reads what the first one stored
+        for frame, expected in zip((*frames, *turned), exact):
+            assert np.array_equal(resolve_frame(frame), expected)

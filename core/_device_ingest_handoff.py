@@ -62,11 +62,17 @@ def _settle_gain(frame, found, pixels, should_cancel):
 
     height, width = frame.shape[:2]
     size = max(1, min(_GAIN_REDUCTION, min(height, width) // 64))
-    rows, columns = pixels.shape[0] // size, pixels.shape[1] // size
-    small = cv2.resize(np.asarray(pixels)[:rows * size, :columns * size], (columns, rows), interpolation=cv2.INTER_AREA)
-    middle = (size - 1) / 2
-    enlarge = np.array([[size, 0, middle], [0, size, middle], [0, 0, 1]], np.float64)
-    aligned = cv2.warpPerspective(small, np.linalg.inv(enlarge) @ found[1] @ enlarge, (width // size, height // size),
+    pixels = np.asarray(pixels)
+
+    def reduced(rows, columns):
+        """``(width, height)`` that covers all of the photo, and the matrix from there to its own pixels."""
+        small = -(-columns // size), -(-rows // size)
+        across, down = columns / small[0], rows / small[1]
+        return small, np.array([[across, 0, (across - 1) / 2], [0, down, (down - 1) / 2], [0, 0, 1]], np.float64)
+
+    (small_size, from_small), (aligned_size, from_aligned) = reduced(*pixels.shape[:2]), reduced(height, width)
+    small = cv2.resize(pixels, small_size, interpolation=cv2.INTER_AREA)
+    aligned = cv2.warpPerspective(small, np.linalg.inv(from_small) @ found[1] @ from_aligned, aligned_size,
                                   flags=cv2.INTER_LINEAR | cv2.WARP_INVERSE_MAP)
     mean = _exposure_mean(aligned, should_cancel, normalize_uint16=True, match_rgb=isinstance(step.target, tuple))
     step.gain = _exposure_gain_for_means(mean, step.target)

@@ -1435,10 +1435,10 @@ class ImageStackLoader:
             if (err := accept(0, paths[0], lambda: inspect_one(paths[0]))) is not None:
                 return err
         else:
-            # LibRaw unpacks each photo for its levels, on one core.
             tasks = max(4, (os.cpu_count() or 1) // 2) if probe_memory().available_ram >= 8 * 1024 ** 3 else 4
+            unpacked = 4 * max(os.path.getsize(path) if os.path.isfile(path) else 0 for path in paths)      # by LibRaw, one core each
             plan = plan_execution(Workload(algorithm='source_manifest', frames=len(paths), fixed_bytes=0,
-                                           per_worker_bytes=64 * 1024 * 1024, outer_tasks=min(tasks, len(paths))),
+                                           per_worker_bytes=64 * 1024 * 1024 + unpacked, outer_tasks=min(tasks, len(paths))),
                                   preference=resource_preference, user_threads=thread_count)
             try:
                 with log_operation('linear_source_manifest', count=len(paths), workers=plan.workers):

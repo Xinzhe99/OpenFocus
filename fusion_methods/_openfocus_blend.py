@@ -532,7 +532,13 @@ def raw_cells(ingest, index, raw_shape):
         height, width = block.shape[0] // size, block.shape[1] // size
         if height < 1 or width < 1:
             return np.zeros((box[0].stop - box[0].start, box[1].stop - box[1].start, *block.shape[2:]), np.uint16)
-        small = cell_means(block, scale, size, (slice(0, height), slice(0, width)))
+        white, largest = None, np.iinfo(block.dtype).max
+        if gain is not None and np.max(gain) > 1 and float(block.max()) * np.max(gain) > largest:
+            # The gain takes some highlights beyond white, where each pixel ends for itself.
+            white = scale * largest / np.maximum(np.asarray(gain, np.float64), 1)
+            if block.shape[2:] == (4,):
+                white = np.append(np.broadcast_to(white, 3), scale * largest)
+        small = cell_means(block, scale, size, (slice(0, height), slice(0, width)), white=white)
         to_full = lambda x0, y0: np.array([[size, 0, x0 + (size - 1) / 2], [0, size, y0 + (size - 1) / 2], [0, 0, 1.]])  # noqa: E731
         place = np.linalg.inv(to_full(left, top)) @ inverse @ to_full(columns.start * size, rows.start * size)
         moved = cv2.warpPerspective(small, place, (columns.stop - columns.start, rows.stop - rows.start),
@@ -552,8 +558,8 @@ def raw_cells(ingest, index, raw_shape):
     return read
 
 
-def cell_means(pixels, scale, cell, box, first_row=0):
-    """Mean 16-bit code of the cells in ``box``, for pixels that start at row ``first_row``."""
+def cell_means(pixels, scale, cell, box, first_row=0, white=None):
+    """Mean 16-bit code of the cells in ``box``, for pixels that start at row ``first_row`` and end at ``white``."""
     rows, columns = box
     pixels = np.asarray(pixels)
     height, width = rows.stop - rows.start, columns.stop - columns.start
@@ -566,6 +572,8 @@ def cell_means(pixels, scale, cell, box, first_row=0):
         block = pixels[(rows.start + first) * cell - first_row:(rows.start + last) * cell - first_row,
                        columns.start * cell:columns.stop * cell]
         block = np.multiply(block, room.dtype.type(scale), out=room[:len(block)], casting='unsafe')
+        if white is not None:
+            np.minimum(block, np.rint(white).astype(room.dtype), out=block)
         mean = cv2.resize(block, (width, last - first), interpolation=cv2.INTER_AREA)
         result[first:last] = (mean if whole else np.rint(mean, out=mean)).reshape(result[first:last].shape)
     return result

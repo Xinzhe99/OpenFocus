@@ -409,7 +409,7 @@ class ExactPerspectiveGpu:
             from core.resource_policy import ResourceLimitError, require_memory
             try:
                 require_memory(rh * rw * channels * image.dtype.itemsize)
-                destination = ready_array((rh, rw) if image.ndim == 2 else (rh, rw, channels), image.dtype)
+                destination = ready_array((rh, rw) if channels == 1 else (rh, rw, channels), image.dtype)
             except (MemoryError, ResourceLimitError):
                 pass            # the plan below decides what still fits
         with _queue_lock:

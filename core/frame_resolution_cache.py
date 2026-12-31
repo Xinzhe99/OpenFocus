@@ -236,6 +236,8 @@ def entry_kind(frame):
     """Classify a cache key for performance counters (never for admission)."""
     from functools import partial
     from core.source_frames import ProcessedFrame, SourceFrame, _crop_pixels
+    if isinstance(frame, tuple) and frame[0] == 'gpu':
+        frame = frame[1]
     if isinstance(frame, SourceFrame):
         return 'source'
     if isinstance(frame, ProcessedFrame):
@@ -291,18 +293,19 @@ class ResolutionCache:
     def _check_cancel(self, should_cancel=None):
         _check_cancel(self.should_cancel, should_cancel)
 
-    def get(self, frame, *, should_cancel=None):
-        """Return a read-only view of the cached pixels, or None on a miss."""
+    def get(self, frame, *, should_cancel=None, keys=None):
+        """Return a read-only view of the pixels cached for ``frame``, under the first of ``keys`` found, or None."""
         self._check_cancel(should_cancel)
         if self._closed or (self._degraded and not self._entries) or isinstance(frame, np.ndarray):
             return None
         with self._lock:
             self._check_cancel(should_cancel)
-            if frame in self._entries:
-                self._entries.move_to_end(frame)
-                image = self._entries[frame]
-            else:
-                image = None
+            image = None
+            for key in keys or (frame,):
+                if key in self._entries:
+                    self._entries.move_to_end(key)
+                    image = self._entries[key]
+                    break
         if (profile := _profile()).enabled:
             profile.cache_event(entry_kind(frame), 'miss' if image is None else 'hit')
         if image is None:
@@ -349,8 +352,9 @@ class ResolutionCache:
         logger.info('frame resolution cache degraded: ' + msg, *args)
         return None
 
-    def put(self, frame, image, *, should_cancel=None):
-        """Store one resolved frame; returns a read-only view or None on failure."""
+    def put(self, frame, image, *, should_cancel=None, key=None):
+        """Store one resolved frame, under ``key`` if given; returns a read-only view or None on failure."""
+        key = frame if key is None else key
         self._check_cancel(should_cancel)
         if self._closed or self._degraded or image is None or isinstance(frame, np.ndarray):
             return None
@@ -358,9 +362,9 @@ class ResolutionCache:
         started = time.perf_counter_ns() if profile.enabled else 0
         with self._lock:
             self._check_cancel(should_cancel)
-            if frame in self._entries:
-                stored = self._entries[frame]
-                self._entries.move_to_end(frame)
+            if key in self._entries:
+                stored = self._entries[key]
+                self._entries.move_to_end(key)
             else:
                 try:
                     if entry_kind(frame) == 'crop' and self._used > CROP_RESIDENT_LIMIT:
@@ -380,7 +384,7 @@ class ResolutionCache:
                 except BaseException:
                     del stored
                     raise
-                self._entries[frame] = stored
+                self._entries[key] = stored
                 if (identity := _buffer_identity(stored)) is not None:
                     self._digests[identity] = None
                 self._used += size
@@ -470,7 +474,10 @@ class ScopedCache:
             return None
         cache = self._cache if self.read_only else self._plan()
         self._check_cancel(should_cancel)
-        return None if cache is None else cache.get(frame, should_cancel=should_cancel)
+        if cache is None:
+            return None
+        gpu = self._gpu_key(frame)          # exact pixels are as good for a fusion that takes either
+        return cache.get(frame, should_cancel=should_cancel, keys=(gpu, frame) if gpu else None)
 
     def put(self, frame, image, *, should_cancel=None, retain=False):
         self._check_cancel(should_cancel)
@@ -478,7 +485,14 @@ class ScopedCache:
             return None
         cache = self._plan()
         self._check_cancel(should_cancel)
-        return None if cache is None else cache.put(frame, image, should_cancel=should_cancel)
+        return None if cache is None else cache.put(frame, image, should_cancel=should_cancel, key=self._gpu_key(frame))
+
+    def _gpu_key(self, frame):
+        """Key for pixels that come from a RAW photo while the GPU may develop it, which exact alignments must not meet."""
+        if not self.develop_on_gpu:
+            return None
+        from core.image_loader import is_raw_source
+        return ('gpu', frame) if any(map(is_raw_source, _source_paths([frame]))) else None
 
     def pixel_digest(self, image, compute):
         cache = self._cache

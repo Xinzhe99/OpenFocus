@@ -842,3 +842,18 @@ def test_non_identity_or_base_frames_keep_full_ingest(algorithm, variant):
     _output, counts, chain = _run_ac_gpu(algorithm, frames, **kwargs)
     assert counts == {'ingest': expected_ingests, 'upload': len(frames)}, counts
     assert chain.frames_seen == len(frames)
+
+
+@pytest.mark.parametrize('columns', [1180, 1181, 1183])
+def test_the_last_rows_and_columns_count_for_an_open_gain(columns, monkeypatch):
+    from types import SimpleNamespace
+
+    from core import _device_ingest_handoff as handoff
+    from utils.image_utils import _exposure_gain_for_means, _exposure_mean
+
+    pixels = np.full((902, columns, 3), 1000, np.uint16)
+    pixels[:, -3:] = pixels[-2:] = 60000
+    step = SimpleNamespace(target=110., gain=None)
+    monkeypatch.setattr(handoff, '_open_gain', lambda frame: step)
+    handoff._settle_gain(SimpleNamespace(shape=pixels.shape), (None, np.eye(3)), pixels, None)
+    assert step.gain == pytest.approx(_exposure_gain_for_means(_exposure_mean(pixels, normalize_uint16=True), 110.), rel=2e-3)

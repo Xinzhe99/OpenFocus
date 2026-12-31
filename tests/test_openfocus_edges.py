@@ -241,11 +241,11 @@ def test_canceling_between_rows_drops_the_tiles_already_begun(pictures, monkeypa
     worked, real, asked = [], edges._added, []
 
     def cancel():
-        asked.append(True)
-        if len(asked) > 10:
+        if len(worked) >= 4 and not asked:
+            asked.append(True)
             raise RegistrationCancelled
 
     monkeypatch.setattr(edges, '_added', lambda *arguments: worked.append(True) or real(*arguments))
     with pytest.raises(RegistrationCancelled):
         edges.add_edge_detail(blurry.copy(), other, cancel=cancel, workers=2)
-    assert len(worked) < 25                             # of 48
+    assert 0 < len(worked) < 16                         # of 48; 24 are begun ahead

@@ -356,3 +356,15 @@ def test_gray_photos_with_a_color_axis_can_be_merged_in_tiles():
                                        .fuse(photos)).astype(int).squeeze()
     tiled = merge(tile_enabled=True, tile_block_size=192, tile_overlap=16, tile_threshold=200)
     assert tiled.shape == (256, 320) and np.abs(tiled - merge(tile_enabled=False)).max() <= 1
+
+
+@pytest.mark.parametrize('dtype', [np.uint8, np.uint16])
+@pytest.mark.parametrize('gain, expected', [(1., .4), (2., .5), ((1., 2., 2.), (.4, .5, .5))])
+def test_highlights_end_at_white_before_the_gpu_aligned_photos_are_averaged(dtype, gain, expected):
+    white = np.iinfo(dtype).max
+    raw = np.zeros((64, 64, 3), dtype)
+    raw[:, ::2] = round(.8 * white)
+    ingest = SimpleNamespace(matrix=lambda index: None, gain=lambda index: gain, border_replicate=True)
+    scale = 257 if dtype == np.uint8 else 1
+    found = blending.raw_cells(ingest, 0, raw.shape[:2])(raw, scale, 4, (slice(0, 16), slice(0, 16))) / 65535
+    np.testing.assert_allclose(found, np.broadcast_to(expected, found.shape), atol=1e-4)

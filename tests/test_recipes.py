@@ -377,3 +377,15 @@ def test_recipe_execution_never_overwrites_itself(tmp_path, sidecar):
     assert path.read_bytes() == original
     if sidecar != "result":
         assert not (tmp_path / "out.png").exists()
+
+
+@pytest.mark.parametrize('stored, expected', [({}, False), ({'edge_detail': False}, False), ({'edge_detail': True}, True)])
+def test_recipes_from_before_detail_at_edges_render_as_they_did(tmp_path, monkeypatch, stored, expected):
+    import core.cli
+    _stack(tmp_path / 'stack')
+    path, asked = tmp_path / 'recipe.json', []
+    path.write_text(json.dumps({'version': 2, 'input': ['stack'], 'output': 'out.png', 'options': {
+        'method': 'openfocus_b', 'align': 'none', 'fusion_parameters': {'radius': 8, **stored}}}), encoding='utf-8')
+    monkeypatch.setattr(core.cli, 'run_cli', lambda argv: asked.extend(argv) or 0)
+    assert run_recipe(path) == 0
+    assert f'edge_detail={json.dumps(expected)}' in asked
