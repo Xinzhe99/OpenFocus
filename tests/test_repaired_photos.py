@@ -161,7 +161,7 @@ def test_only_the_second_merge_gets_repaired_photos(photos, tiled, monkeypatch):
     aligned = _aligned(photos, 'openfocus')
     output = np.zeros(aligned[0].shape, np.uint8)
     if tiled:
-        openfocus_bc.add_edge_detail_tiled(output, aligned, lambda _index, frame: process_frame(frame, np.copy), None, False)
+        openfocus_bc.finish_tiled(output, aligned, lambda _index, frame: process_frame(frame, np.copy), None, False)
     else:
         openfocus_bc._add_edge_detail(output, aligned, None, None, use_gpu=False)
     frames, = given

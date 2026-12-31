@@ -543,9 +543,11 @@ def test_ecc_alignment_of_repaired_photos_notices_a_changed_file(tmp_path):
         resolve_frame(lazy[1])
 
 
-def test_repair_does_not_raise_the_number_of_raw_photos_read_at_once(tmp_path):
+def test_repair_does_not_raise_the_number_of_raw_photos_read_at_once(tmp_path, monkeypatch):
     from dataclasses import replace
+    from core import registration
     from core._registration_ecc import _plan_deferred_ecc
+    monkeypatch.setattr(registration, 'raw_worker_limit', lambda: 4)
     frames = [replace(frame, raw_sensor_shape=frame.shape[:2])
               for frame in _shifted_files(tmp_path, 'tif', count=8, height=600, width=800)]
     plain, repaired = (_plan_deferred_ecc(photos, 400, False, 'maximum', 8, None).workers

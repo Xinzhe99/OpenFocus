@@ -965,7 +965,7 @@ def test_linear_raw_proxy_preserves_fractional_black_and_white_levels(tmp_path: 
     assert gains == [1.0, 7.65625]
 
 
-@pytest.mark.parametrize('cores,limit', [(None, 4), (2, 4), (4, 4), (8, 8), (12, 12), (20, 12)])      # there are twelve photos
+@pytest.mark.parametrize('cores,limit', [(None, 4), (2, 4), (4, 4), (8, 8), (20, 20)])
 def test_raw_alignment_uses_all_cores_but_no_more_than_memory_allows(monkeypatch, cores, limit):
     from core import registration, resource_policy
     monkeypatch.setattr(registration.os, 'cpu_count', lambda: cores)

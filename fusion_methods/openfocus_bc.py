@@ -561,11 +561,15 @@ def _add_edge_detail(output, frames, img_resize, should_cancel, progress_callbac
     return add_edge_detail(output, sharp, None if metadata is None else LinearTones(metadata),
                            lambda: _check_cancel(should_cancel), _row_workers())
 
-def add_edge_detail_tiled(output, frames, prepare, should_cancel, use_gpu):
-    """The same after a merge in tiles; it always works on the whole picture.
+def finish_tiled(output, frames, prepare, should_cancel, use_gpu, blend=None, edge_detail=True):
+    """The steps after a merge in tiles, which always work on the whole picture: blending, then the edge detail.
 
     ``prepare(index, frame)`` gives a photo with its exposure matched.
     """
+    if blend is not None:
+        output = blend.finish(output, lambda index: prepare(index, frames[index]), should_cancel)
+    if not edge_detail:
+        return output
     return _add_edge_detail(output, frames, None, should_cancel, prepare=prepare, use_gpu=use_gpu)
 
 @execution_job

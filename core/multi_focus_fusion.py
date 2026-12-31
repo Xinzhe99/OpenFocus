@@ -1422,12 +1422,9 @@ class MultiFocusFusion:
             fused = self._finalize_tile_accumulator(acc, weight, out_dtype, should_cancel,
                                                     focus=focus_sum if focus_complete else None, native_tile=native_tile, channels=channels)
         _check_cancel(should_cancel)
-        if blend is not None:
-            fused = blend.finish(fused, lambda i: prepare_tile_frame(
-                imgs[i], exposure_gains[i] if deferred_exposure and exposure_gains is not None else None), should_cancel)
-        if edge_detail:
-            from fusion_methods.openfocus_bc import add_edge_detail_tiled
-            fused = add_edge_detail_tiled(fused, imgs, lambda i, f: prepare_tile_frame(f, exposure_gains[i] if deferred_exposure and exposure_gains is not None else None), should_cancel, self.use_gpu)
+        if blend is not None or edge_detail:
+            from fusion_methods.openfocus_bc import finish_tiled
+            fused = finish_tiled(fused, imgs, lambda i, f: prepare_tile_frame(f, exposure_gains[i] if deferred_exposure and exposure_gains is not None else None), should_cancel, self.use_gpu, blend, edge_detail)
         if focus_callback is not None:
             if global_depth is not None:
                 focus_callback(global_depth, (65535 // (num_images - 1)) * (num_images - 1))
