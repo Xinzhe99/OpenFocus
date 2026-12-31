@@ -274,21 +274,17 @@ def release_all() -> None:
         pass
 
 
-def yield_for_fusion(native_codes: bool, gpu_frames=()) -> None:
+def yield_for_fusion(native_codes: bool) -> None:
     """Size fusion as if alignment had kept no unpacked RAW sessions.
 
     OpenFocus A/B/C develop each kept session instead of unpacking its file
     again, so they keep the sessions their frame RAM budget does not need;
     their main plan and RAW prefetch depth release more if they would differ.
     Other methods size themselves from memory in more places, so they release
-    every kept session before planning. RAW photos behind ``gpu_frames``, the
-    frames of a fusion that uses the GPU, may be developed there.
+    every kept session before planning.
     """
     from core import resource_policy as policy
 
-    if len(gpu_frames):
-        from core.raw_gpu_develop import allow_for
-        allow_for(gpu_frames)
     if not native_codes:
         release_all()
         return

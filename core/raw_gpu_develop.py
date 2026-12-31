@@ -10,6 +10,8 @@ directions for each pixel, and a tie can fall to the other side.
 """
 from __future__ import annotations
 
+from contextlib import contextmanager
+from functools import partial
 import os
 from threading import Lock
 
@@ -37,28 +39,43 @@ def reset():
 
 
 def enabled():
-    """Whether the current render may develop on the GPU."""
+    """Whether the fusion now running in this render may develop on the GPU."""
     from core.frame_resolution_cache import current
     return (_failed is None and bool(getattr(current(), 'develop_on_gpu', False))
             and os.environ.get('OPENFOCUS_GPU_RAW', '').strip() != '0')
 
 
-def allow_for(frames):
-    """Let the current render develop the RAW photos behind ``frames`` on the GPU.
+def _needs_exact_pixels(frame):
+    """Whether an alignment of ``frame`` compares the pixels it gets with those it was measured on."""
+    from core.source_frames import ProcessedFrame
+    while isinstance(frame, ProcessedFrame):
+        # Whole frames, regions and translations carry a transform; a perspective warp is one.
+        warp = frame.processor.keywords.get('transform') if isinstance(frame.processor, partial) else frame.processor
+        measured = getattr(warp, 'source', None)
+        if measured is not None and getattr(measured, 'digest_kind', 'pixel') == 'pixel':
+            return True
+        frame = frame.source
+    return False
 
-    Not when an alignment was measured on exact pixels, which it compares with those it gets.
+
+@contextmanager
+def developing_for(frames):
+    """Let one fusion develop the RAW photos behind ``frames``, those of a fusion that uses the GPU, there.
+
+    Only that fusion: a render can run several, and what it reads between them may need exact pixels.
     """
     from core.frame_resolution_cache import ScopedCache, current
-    from core.source_frames import ProcessedFrame, _match_alignment_processor
     if not isinstance(scope := current(), ScopedCache):
+        yield
         return
-    for frame in frames:
-        while isinstance(frame, ProcessedFrame):
-            matched = _match_alignment_processor(frame.processor)
-            if matched is not None and getattr(matched[1].source, 'digest_kind', 'pixel') == 'pixel':
-                return
-            frame = frame.source
-    scope.develop_on_gpu = True
+    before = scope.develop_on_gpu
+    scope.develop_on_gpu = len(frames) > 0 and not any(map(_needs_exact_pixels, frames))
+    try:
+        yield
+    finally:
+        developed, scope.develop_on_gpu = scope.develop_on_gpu, before
+        if developed and not before:
+            release()
 
 
 def release():

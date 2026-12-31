@@ -664,13 +664,25 @@ class SourceFrame(_FrameViewMixin):
                 self.linear_metadata, tuple(self.shape),
                 tuple(vars(self._raw_develop_override).items()) if self._raw_develop_override else None)
 
+    def _develops_on_gpu(self):
+        """Whether these pixels may differ from LibRaw's by rounding, which exact alignments must not meet."""
+        from core.image_loader import is_raw_source
+        from core.raw_gpu_develop import enabled
+        return enabled() and is_raw_source(self.path)
+
+    def _source_cache_get(self):
+        key = self._source_cache_key()
+        if (hit := SOURCE_CACHE.get(key)) is None and self._develops_on_gpu():
+            hit = SOURCE_CACHE.get(('gpu', key))
+        return hit
+
     def cached_pixels(self):
         self.validate_source()
-        return SOURCE_CACHE.get(self._source_cache_key())
+        return self._source_cache_get()
 
     def _lookup_cached(self, cache, should_cancel):
         hit = cache.get(self, should_cancel=should_cancel) if cache is not None else None
-        return hit if hit is not None else SOURCE_CACHE.get(self._source_cache_key())
+        return hit if hit is not None else self._source_cache_get()
 
     def full_resolution(self, *, should_cancel=None):
         _check_resolution_cancel(should_cancel)
@@ -688,6 +700,7 @@ class SourceFrame(_FrameViewMixin):
         store_result = _store_resolved_frame.get()
         key = self._source_cache_key() if (_retain_decoded_sources.get() and store_result and not getattr(cache, 'read_only', False)) else None
         if key is not None:
+            key = ('gpu', key) if self._develops_on_gpu() else key
             SOURCE_CACHE.make_room(self.nbytes)
         with _admit_source_decode(frame_resolution_bytes(self), should_cancel):
             return self._decode(key, cache if store_result else None, should_cancel)

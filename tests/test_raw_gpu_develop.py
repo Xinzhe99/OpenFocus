@@ -134,21 +134,20 @@ def test_first_photo_of_a_camera_decides(tmp_path, monkeypatch, error, trusted):
     monkeypatch.setattr(gpu, '_engine', device)
     with render_scope([]):
         assert _develop(_photo(tmp_path), calls) is None and not device.developed      # the fusion has not allowed it
-        gpu.allow_for([])
-        assert np.all(_develop(_photo(tmp_path), calls) == 1000) and len(calls) == 1
-        second = _develop(_photo(tmp_path, 'b.dng'), calls)
-        assert len(calls) == 1 and (second is not None) is trusted
-        assert device.developed == (2 if trusted else 1)
-        monkeypatch.setenv('OPENFOCUS_GPU_RAW', '0')
-        assert _develop(_photo(tmp_path), calls) is None
+        with gpu.developing_for([None]):
+            assert np.all(_develop(_photo(tmp_path), calls) == 1000) and len(calls) == 1
+            second = _develop(_photo(tmp_path, 'b.dng'), calls)
+            assert len(calls) == 1 and (second is not None) is trusted
+            assert device.developed == (2 if trusted else 1)
+            monkeypatch.setenv('OPENFOCUS_GPU_RAW', '0')
+            assert _develop(_photo(tmp_path), calls) is None
     assert _develop(_photo(tmp_path), calls) is None        # outside a render
 
 
 def test_device_trouble_leaves_the_rest_to_libraw(tmp_path, monkeypatch):
     device, calls = _Engine(fails=True), []
     monkeypatch.setattr(gpu, '_engine', device)
-    with render_scope([]):
-        gpu.allow_for([])
+    with render_scope([]), gpu.developing_for([None]):
         assert _develop(_photo(tmp_path), calls) is None and _develop(_photo(tmp_path), calls) is None
     assert device.developed == 1 and not calls
 
@@ -165,19 +164,31 @@ def test_a_device_short_of_memory_is_left_to_the_fusion(engine, monkeypatch):
     engine.release()
 
 
-def test_alignment_measured_on_pixels_keeps_libraw():
-    from core.openfocus_alignment import AlignmentTransform, apply_alignment
-    from core.source_frames import ProcessedFrame
+@pytest.mark.parametrize('warp', ('whole', 'region', 'translation', 'perspective'))
+def test_alignment_measured_on_pixels_keeps_libraw(warp):
+    from core import openfocus_alignment as alignment
+    from core.registration import PerspectiveWarp
+    from core.source_frames import ProcessedFrame, crop_frame
 
     def frame(kind):
-        transform = AlignmentTransform.__new__(AlignmentTransform)
-        object.__setattr__(transform, 'source', SimpleNamespace(digest_kind=kind))
-        return ProcessedFrame(np.zeros((4, 4, 3), np.uint16), partial(apply_alignment, transform=transform), (4, 4, 3), np.dtype(np.uint16))
+        measured = SimpleNamespace(digest_kind=kind)
+        if warp == 'perspective':
+            processor = PerspectiveWarp(measured, (1, 0, 0, 0, 1, 0, 0, 0, 1), '<f8', (4, 4))
+        else:
+            cls = alignment.TranslationTransform if warp == 'translation' else alignment.AlignmentTransform
+            transform = cls.__new__(cls)
+            object.__setattr__(transform, 'source', measured)
+            apply = {'whole': alignment.apply_alignment, 'translation': alignment.apply_translation,
+                     'region': partial(alignment.apply_alignment_region, x=0, y=0, width=4, height=4)}[warp]
+            processor = partial(apply, transform=transform)
+        aligned = ProcessedFrame(np.zeros((4, 4, 3), np.uint16), processor, (4, 4, 3), np.dtype(np.uint16))
+        return crop_frame(aligned, 0, 0, 2, 2)
 
     for kinds, allowed in ((('file', 'descriptor'), True), (('file', 'pixel'), False)):
         with render_scope([]):
-            gpu.allow_for([frame(kind) for kind in kinds])
-            assert current().develop_on_gpu is allowed
+            with gpu.developing_for([frame(kind) for kind in kinds]):
+                assert gpu.enabled() is allowed
+            assert not gpu.enabled()
 
 
 @pytest.mark.parametrize('linear', (True, False))
@@ -189,8 +200,7 @@ def test_loaders_keep_the_unpacked_photo_for_the_next_pass(tmp_path, engine, lin
     paths = [str(_photo(tmp_path, name)) for name in ('a.dng', 'b.dng')]
     load = (lambda path: load_linear_raw(path)[0]) if linear else _read_raw
     expected = [load(path) for path in paths]
-    with render_scope([]):
-        gpu.allow_for([])
+    with render_scope([]), gpu.developing_for([None]):
         load(paths[0])          # the comparison, which uses its session up
         for path in paths:
             with open_unpacked_raw(path, RawDevelopSettings(), rawpy_module=rawpy, keep_stamp=_fingerprint(path)) as (raw, _, _, retain):
@@ -202,3 +212,77 @@ def test_loaders_keep_the_unpacked_photo_for_the_next_pass(tmp_path, engine, lin
         sessions = active_sessions()
         assert gpu._verdicts and all(gpu._verdicts.values())
         assert sessions.reused == 4 and sessions.retained == 6
+
+
+@pytest.fixture
+def rounding(monkeypatch):
+    """A device whose pictures are one 16-bit step off from LibRaw's; lists the photos it developed."""
+    from core.source_frames import SOURCE_CACHE
+    developed = []
+
+    def develop(raw, path, post_kwargs, _retain, **_options):
+        if not gpu.enabled():
+            return None
+        developed.append(path)
+        picture = raw.postprocess(**post_kwargs)[..., ::-1]
+        return np.where(picture < 65535, picture + 1, picture).astype(np.uint16)
+
+    monkeypatch.setattr(gpu, 'develop_display', develop)
+    SOURCE_CACHE.clear()
+    yield developed
+    SOURCE_CACHE.clear()
+
+
+def _flipped(folder, count=3):
+    """Turned photos, whose alignment compares exact pixels."""
+    from core.source_frames import scan_source, transform_frame
+    return [transform_frame(scan_source(str(_photo(folder, f'{index}.dng')))[0], 'flip', code=1) for index in range(count)]
+
+
+def _fuse(frames, method='guided_filter'):
+    from core.multi_focus_fusion import MultiFocusFusion
+    fusion = MultiFocusFusion(method, use_gpu=True)
+    fusion.use_gpu = True       # also where the tests have no device: the fusion then uses the CPU
+    return fusion.fuse(frames)
+
+
+def test_align_and_crop_measured_on_pixels_keeps_libraw(tmp_path, rounding):
+    from core.source_frames import SOURCE_CACHE
+    from core.stack_align_crop import align_and_crop_stack
+    aligned = align_and_crop_stack(_flipped(tmp_path), defer_warps=True)
+    assert {frame.processor.keywords['transform'].source.digest_kind for frame in aligned} == {'pixel'}
+    SOURCE_CACHE.clear()
+    with render_scope([]):
+        assert _fuse(aligned).shape == aligned[0].shape
+    assert not rounding
+
+
+def test_a_fusion_allows_the_gpu_only_for_itself(tmp_path, rounding):
+    from core.source_frames import SOURCE_CACHE, resolve_frame
+    from core.stack_align_crop import align_and_crop_stack
+    aligned = align_and_crop_stack(_flipped(tmp_path), defer_warps=True)
+    SOURCE_CACHE.clear()
+    with render_scope([]):
+        _fuse([np.full((64, 64, 3), 900 * index, np.uint16) for index in range(3)])
+        for frame in aligned:       # read for the next method of a comparison
+            resolve_frame(frame)
+        _fuse(aligned)
+    assert not rounding
+
+
+def test_later_alignments_do_not_measure_photos_from_the_gpu(tmp_path, rounding, monkeypatch):
+    from core.frame_resolution_cache import ScopedCache
+    from core.source_frames import SOURCE_CACHE, resolve_frame
+    frames = _flipped(tmp_path)
+    exact = [resolve_frame(frame).copy() for frame in frames]
+    SOURCE_CACHE.clear()
+    monkeypatch.setattr(ScopedCache, 'put', lambda *_args, **_options: None)       # no room in the render's own cache
+    with render_scope([]), gpu.developing_for(frames):
+        for _ in range(2):
+            for frame, expected in zip(frames, exact):
+                assert not np.array_equal(resolve_frame(frame), expected) and frame.cached_pixels() is not None
+    assert len(rounding) == len(frames)         # the second time from the cache
+    for frame, expected in zip(frames, exact):
+        assert frame.cached_pixels() is None and np.array_equal(resolve_frame(frame), expected)
+    with render_scope([]), gpu.developing_for(frames):
+        assert np.array_equal(resolve_frame(frames[0]), exact[0])       # LibRaw's is as good
