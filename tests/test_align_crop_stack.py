@@ -2,6 +2,8 @@
 from __future__ import annotations
 
 from pathlib import Path
+import sys
+import threading
 import cv2
 import numpy as np
 import pytest
@@ -421,3 +423,56 @@ def test_registered_slider_scrub_is_instant_and_never_flashes_loading_within_sta
     release.set()
     _wait_preview(window)
     assert window.lbl_result_img._base_pixmap.toImage().pixelColor(0, 0).red() == 200
+
+
+@pytest.mark.parametrize("queued", ["result", "thread end"])
+def test_align_crop_signals_that_arrive_after_the_window_is_gone_are_ignored(qapp, monkeypatch, queued):
+    """The window can be deleted while the last signals of the worker still wait for the event loop."""
+    from types import MethodType, SimpleNamespace
+    from unittest.mock import MagicMock
+
+    from PyQt6 import sip
+    from PyQt6.QtWidgets import QWidget
+
+    import core.stack_align_crop
+    from controllers import _render_helpers
+    from controllers._render_progress import _RenderProgressMixin
+    from tests.test_control_channel import wait_until
+
+    may_end = threading.Event()
+
+    class SlowToEnd(_render_helpers._AlignCropWorker):
+        def run(self):
+            super().run()
+            assert may_end.wait(10)
+
+    monkeypatch.setattr(_render_helpers, "_AlignCropWorker", SlowToEnd)
+    monkeypatch.setattr(core.stack_align_crop, "align_and_crop_stack", lambda frames, **_kwargs: list(frames))
+    # PyQt aborts the process for an exception in a slot unless a hook is installed.
+    errors = []
+    monkeypatch.setattr(sys, "excepthook", lambda _type, error, _traceback: errors.append(error))
+
+    window = QWidget()
+    window.raw_images = frames = [np.zeros((4, 4, 3), np.uint8)] * 2
+    window.output_manager = MagicMock()
+    window.output_manager.center_crop_stack.return_value = SimpleNamespace(aligned_shape=(4, 4), label="", output_id="")
+    window.statusBar = MagicMock()
+    manager = MagicMock(window=window, worker=None, _retiring_workers=set())
+    manager._dispose_worker = MethodType(_RenderProgressMixin._dispose_worker, manager)
+
+    _render_helpers.run_align_crop_render(manager, frames, ["a.png", "b.png"], [0, 1], None, None, False)
+    worker = manager.worker
+    try:
+        if queued == "thread end":
+            assert wait_until(lambda: manager.worker is None)
+            assert manager.last_state == "done"
+            assert manager._retiring_workers == {worker}
+    finally:
+        may_end.set()
+        assert worker.wait(10_000)
+    sip.delete(window)
+    qapp.processEvents()
+
+    assert errors == []
+    assert not manager._retiring_workers
+    assert window.output_manager.center_crop_stack.called == (queued == "thread end")
