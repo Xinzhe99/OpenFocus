@@ -15,7 +15,9 @@ import weakref
 import cv2
 import numpy as np
 
-from utils.sensor_cleanup import _check_cancel, _map_sample_indices, _open_frame_3d, _sensor_channels
+from utils.sensor_cleanup import (
+    _check_cancel, _defect_sample_workers, _map_sample_indices, _open_frame_3d, _sensor_channels,
+)
 
 _SAMPLES = 9
 _FEWEST = 5                 # photos needed to tell a mark from detail
@@ -193,6 +195,39 @@ def _covered_sites(centres, cover, width):
     return np.unique(np.concatenate(sites)).astype(np.intp)
 
 
+@contextmanager
+def samples_decoded(frames, should_cancel):
+    """``frames`` with the photos that both searches look at decoded once for the two, where memory allows."""
+    from core.frame_storage import frame_region
+    from core.resource_policy import frame_ram_budget, probe_memory
+    from core.source_frames import frame_resolution_bytes, resolve_frame
+    count = min(len(frames), _SAMPLES)
+    if len(frames) < _FEWEST or any(frame.shape[:2] != frames[0].shape[:2] for frame in frames):
+        yield frames                # only one search looks at so few, and neither at photos of several sizes
+        return
+    picks = [i * (len(frames) - 1) // (count - 1) for i in range(count)]
+    picks = [index for index in picks if frame_resolution_bytes(frames[index])]
+    height, width = frames[0].shape[:2]
+    if not picks or (sum(frames[index].nbytes for index in picks) + 7 * height * width
+                     > frame_ram_budget(probe_memory())):
+        yield frames
+        return
+    opened, lock = ExitStack(), Lock()
+
+    def decode(index):
+        region = frame_region(resolve_frame(frames[index], should_cancel=should_cancel))
+        image = region.__enter__()
+        with lock:
+            opened.push(region.__exit__)
+        return index, image
+
+    with opened:
+        shared = list(frames)
+        for index, image in _map_sample_indices(picks, frames, decode, should_cancel, 'openfocus-defects'):
+            shared[index] = image
+        yield shared
+
+
 def find_fixed_marks(frames, should_cancel=None):
     """Sorted pixel indices of small marks that stay in place through the stack, or ``None``."""
     _check_cancel(should_cancel)
@@ -209,7 +244,7 @@ def find_fixed_marks(frames, should_cancel=None):
     channels = min(_sensor_channels(frame) for frame in samples)
     need = -(-3 * count // 4)
     survey_bytes = height * width * (2 * channels + 1)
-    require_memory(survey_bytes + 4 * 16 * channels * _BAND * width)
+    require_memory(survey_bytes + _defect_sample_workers(samples, count) * 16 * channels * _BAND * width)
     survey = _Survey(height, width, channels)
     held, held_lock = {}, Lock()
     hold = survey_bytes + sum(frame.nbytes for frame in samples) <= frame_ram_budget(probe_memory())

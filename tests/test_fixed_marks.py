@@ -502,3 +502,83 @@ def test_native_judge_matches_numpy_on_synthetic_marks(count, channels, monkeypa
     assert good_native.dtype == np.bool_ and cover_native.dtype == np.bool_
     assert np.array_equal(good_native, good_numpy)
     assert np.array_equal(cover_native[good_native], cover_numpy[good_numpy])
+
+
+def _ecc(frames, stages, **options):
+    from core import registration
+    return registration._align_ecc_impl(frames, defer_warps=True, plan_callback=stages.append, **options)
+
+
+@pytest.mark.parametrize('kind', ['jpg', 'raw'])
+def test_repair_does_not_change_ecc_alignment(kind, tmp_path, monkeypatch):
+    from core import raw_proxy
+    from core.source_frames import ProcessedFrame, resolve_frame
+    frames = _shifted_files(tmp_path, 'jpg')
+    fixed, stages, reduced = _repair_all(frames), [], []
+    if kind == 'raw':
+        def decode(frame, width, *_a, **_k):
+            reduced.append(frame.path)
+            photo = cv2.imread(frame.path, cv2.IMREAD_GRAYSCALE)
+            return cv2.resize(photo, (width, photo.shape[0] * width // photo.shape[1]), interpolation=cv2.INTER_AREA).astype(np.uint16) * 257
+
+        from core import registration
+        monkeypatch.setattr(registration, '_plan_jpeg_ecc', lambda *_a, **_k: None)
+        monkeypatch.setattr(raw_proxy, 'decode_raw_luma_proxy', decode)
+    usual = _ecc(frames, stages)
+    with monkeypatch.context() as patch:
+        patch.setattr(ProcessedFrame, 'full_resolution', lambda *_a, **_k: pytest.fail('decoded a whole photo'))
+        lazy = _ecc(fixed, stages)
+    assert stages[0].matrices == stages[1].matrices and len(set(stages[0].matrices)) == len(frames)
+    assert len(reduced) == (2 * len(frames) if kind == 'raw' else 0)
+    for first, second in zip(usual, lazy):
+        assert np.count_nonzero((resolve_frame(first) != resolve_frame(second)).any(axis=2)) < 200
+
+
+def test_ecc_alignment_of_repaired_photos_notices_a_changed_file(tmp_path):
+    from core.source_frames import resolve_frame
+    lazy = _ecc(_repair_all(_shifted_files(tmp_path, 'jpg', count=2)), [])
+    with open(tmp_path / '1.jpg', 'ab') as stream:
+        stream.write(b'x')
+    with pytest.raises(OSError):
+        resolve_frame(lazy[1])
+
+
+def test_repair_does_not_raise_the_number_of_raw_photos_read_at_once(tmp_path):
+    from dataclasses import replace
+    from core._registration_ecc import _plan_deferred_ecc
+    frames = [replace(frame, raw_sensor_shape=frame.shape[:2])
+              for frame in _shifted_files(tmp_path, 'tif', count=8, height=600, width=800)]
+    plain, repaired = (_plan_deferred_ecc(photos, 400, False, 'maximum', 8, None).workers
+                       for photos in (frames, _repair_all(frames)))
+    assert repaired == plain < 7
+
+
+@pytest.mark.parametrize('budget, reads', [(1 << 40, 1), (0, 3)])
+def test_both_searches_share_the_photos_they_look_at(budget, reads, tmp_path, monkeypatch):
+    """Where memory is short, each search reads the photos for itself, and the second one twice."""
+    from core import resource_policy
+    from core.source_frames import SOURCE_CACHE, SourceFrame, scan_source
+    paths = [str(tmp_path / f'{index}.png') for index in range(9)]
+    for path, photo in zip(paths, _stack()):
+        assert cv2.imwrite(path, photo)
+    decoded, decode = [], SourceFrame._decode
+    monkeypatch.setattr(resource_policy, 'frame_ram_budget', lambda _snapshot: budget)
+    monkeypatch.setattr(SourceFrame, '_decode', lambda self, *a, **k: decoded.append(self.path) or decode(self, None, *a[1:], **k))
+    SOURCE_CACHE.clear()
+    frames = [scan_source(path)[0] for path in paths]
+    decoded.clear()
+    fixed, report = repair_persistent_defects(frames, return_report=True)
+    assert all(map(is_sensor_repair, (frame.processor for frame in fixed))) and report.count >= len(SPOTS)
+    assert sorted(decoded) == sorted(paths * reads)
+
+
+def test_canceling_while_the_photos_for_both_searches_are_read(monkeypatch):
+    from core.registration import RegistrationCancelled
+    from core.source_frames import process_frame
+    from utils import sensor_cleanup
+    read = []
+    monkeypatch.setattr(sensor_cleanup, '_find_persistent_defects', lambda *_a, **_k: pytest.fail('searched after the cancel'))
+    frames = [process_frame(photo, lambda image: read.append(True) or image, store_source=False) for photo in _stack()]
+    with pytest.raises(RegistrationCancelled):
+        repair_persistent_defects(frames, lambda: bool(read))
+    assert read
