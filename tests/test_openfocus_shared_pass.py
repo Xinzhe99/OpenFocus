@@ -160,3 +160,9 @@ def test_a_photo_and_its_repaired_copy_are_decoded_once(photos, monkeypatch):
     assert len(decoded) == 1 and (plain[0] != plain[1]).any()
     for one, other in zip(plain, shared):
         np.testing.assert_array_equal(one, other)
+
+
+@pytest.mark.parametrize('cores,limit', [(None, 4), (2, 4), (4, 4), (8, 8), (20, 20)])
+def test_raw_alignment_uses_all_cores(monkeypatch, cores, limit):
+    monkeypatch.setattr(registration.os, 'cpu_count', lambda: cores)
+    assert registration.raw_worker_limit() == limit

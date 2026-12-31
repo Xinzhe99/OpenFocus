@@ -523,7 +523,7 @@ def _worker_count(thread_count):
 
 def raw_worker_limit():
     """Most RAW photos unpacked for alignment at once, each on a core of its own. Memory may allow fewer."""
-    return max(4, (os.cpu_count() or 1) // 2)
+    return max(4, os.cpu_count() or 1)
 
 
 def _cap_raw_workers(images, max_workers, downscale_width, roi, *, is_luma):
