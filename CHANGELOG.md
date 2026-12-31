@@ -37,7 +37,8 @@ Format based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   photos are aligned on more processor cores and checked against LibRaw once per
   camera even if their black levels vary a little. The pictures are the same.
   Renders need more memory; when it is short, the steps run one after the other as
-  before.
+  before. The GPU also does most of the work of blending blurry areas, where the
+  last digits of 16-bit pixels can differ from earlier versions.
 - **Faster renders with automatic defect repair, and of RAW stacks on a GPU**: ECC
   alignment measures repaired photos on the same reduced copies as unrepaired ones,
   so the repair no longer changes the alignment or decodes every photo in full for

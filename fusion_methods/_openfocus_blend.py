@@ -379,10 +379,18 @@ class BlendPlan:
                 del view
         return self.apply(output, 256 if output.dtype == np.uint8 else 257, lambda: _check_cancel(should_cancel))
 
-    def reset(self):
-        """Forget the photos seen so far; a merge that starts over adds them again."""
+    def reset(self, use_gpu=False):
+        """Forget the photos seen so far; a merge that starts over adds them again.
+
+        With ``use_gpu`` the GPU does part of the work. Then :meth:`add` and :meth:`collect`
+        raise ``GpuError`` when it fails, and the merge has to start over without it.
+        """
         self._sum = self._weight = self._shown = self._started = None
-        self._scales.reset()
+        self._scales.reset(use_gpu)
+
+    def collect(self):
+        """Finish the work of the GPU, once all photos are added."""
+        self._scales.collect()
 
     def add(self, index, pixels, scale, first_row=0, warp=None):
         """Collect one photo. ``pixels`` start at row ``first_row``; with ``warp`` set they are not aligned yet.

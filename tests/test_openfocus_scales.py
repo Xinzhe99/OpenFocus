@@ -10,9 +10,10 @@ CELL, STEP = 4, 6553
 SHAPE = 480, 640            # pixels
 
 
-def _merge(photos, codes, boxes=None, order=None):
+def _merge(photos, codes, boxes=None, order=None, use_gpu=False):
     grid = codes.shape[0] // CELL, codes.shape[1] // CELL
     merge = scales.ScaleMerge(grid, CELL, codes, STEP)
+    merge.reset(use_gpu)
     whole = tuple(slice(0, side) for side in grid)
     for index in order or range(len(photos)):
         near = np.abs(codes.astype(int) - index * STEP) < STEP
@@ -20,6 +21,7 @@ def _merge(photos, codes, boxes=None, order=None):
         if areas := merge.areas(shown):
             box = whole if boxes == 'whole' else merge.around(areas)
             merge.add(index, blending.cell_means(photos[index], 256, CELL, box), areas, box)
+            assert not use_gpu or merge._device is not None
     return merge.result() / 256
 
 
@@ -91,3 +93,45 @@ def test_reading_only_the_cells_around_a_photo_changes_nothing():
     expected = _merge(photos, codes, 'whole')
     np.testing.assert_allclose(_merge(photos, codes), expected, atol=.01)
     np.testing.assert_array_equal(_merge(photos, codes, order=[2, 0, 3, 1]), _merge(photos, codes))
+
+
+@pytest.fixture
+def gpu():
+    from fusion_methods._openfocus_scales_gpu import BlendGpuError, DeviceSums
+    try:
+        DeviceSums([(8, 8), (4, 4), (2, 2), (1, 1)], (3,)).close()
+    except BlendGpuError as exc:
+        pytest.skip(f'no OpenCL GPU for blending: {exc}')
+
+
+@pytest.mark.parametrize('channels', [(), (1,), (3,), (4,)])
+def test_the_gpu_gives_the_same_picture(gpu, channels):
+    photos, codes = _photos(4, channels), _seam()
+    photos = [np.clip(photo.astype(int) + np.random.default_rng(index).integers(-20, 20, photo.shape), 0, 255).astype(np.uint8)
+              for index, photo in enumerate(photos)]
+    codes[200:260, 100:180], codes[40:70, 500:560] = 2 * STEP, 3 * STEP - 900
+    codes[300:, 200:420] = np.linspace(0, 3 * STEP, 220).astype(np.uint16)
+    found = _merge(photos, codes, use_gpu=True)
+    np.testing.assert_allclose(found, _merge(photos, codes), atol=.01)
+    np.testing.assert_array_equal(_merge(photos, codes, order=[2, 0, 3, 1], use_gpu=True), found)
+
+
+@pytest.mark.parametrize('grid', [(2, 2), (2, 40), (10, 14), (66, 6)])
+def test_the_gpu_treats_the_borders_of_small_pictures_alike(gpu, grid):
+    codes = np.random.default_rng(7).choice([0, STEP // 3, STEP], (grid[0] // 2, grid[1] // 2)).astype(np.uint16)
+    codes = np.repeat(np.repeat(codes, 2 * CELL, axis=0), 2 * CELL, axis=1)
+    photos = [np.random.default_rng(index).integers(0, 256, (*codes.shape, 3), np.uint8) for index in range(2)]
+    np.testing.assert_allclose(_merge(photos, codes, use_gpu=True), _merge(photos, codes), atol=.01)
+
+
+def test_without_room_on_the_gpu_the_processor_merges(monkeypatch):
+    from fusion_methods import _openfocus_scales_gpu as device
+    monkeypatch.setattr(device, '_SHARE', 1 << 40)
+    photos, codes = _photos(), _seam()
+    merge = scales.ScaleMerge((120, 160), CELL, codes, STEP)
+    merge.reset(use_gpu=True)
+    box = slice(0, 120), slice(0, 160)
+    for index, photo in enumerate(photos):
+        merge.add(index, blending.cell_means(photo, 256, CELL, box), [(slice(0, 120), slice(80 * index, 80 * index + 80))], box)
+    assert merge._device is None
+    assert np.isfinite(merge.result()).all()

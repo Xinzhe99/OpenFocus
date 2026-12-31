@@ -15,6 +15,7 @@ ROOT = Path(__file__).resolve().parents[1]
 # Device-to-host copies whose destination is a fresh RAM array, by (file, destination).
 RAM_DOWNLOADS = {
     ('fusion_methods/_openfocus_background.py', 'host'),
+    ('fusion_methods/_openfocus_scales_gpu.py', 'grid'),
     ('core/_perspective_gpu.py', 'dst_band'),
     ('core/_raw_develop_gpu.py', 'out'),
     ('fusion_methods/_openfocus_gpu_gfg.py', 'host_acc'),

@@ -52,7 +52,7 @@ class ScaleMerge:
         self.shapes = [tuple(int(side) for side in grid_shape)]
         for _ in range(_SCALES - 1):
             self.shapes.append(tuple((side + 1) // 2 for side in self.shapes[-1]))
-        self._lock = Lock()
+        self._lock, self._device = Lock(), None
         self.reset()
 
     def areas(self, shown):
@@ -77,13 +77,25 @@ class ScaleMerge:
         """Bytes held for three channels."""
         return 12 * sum(rows * columns for rows, columns in self.shapes) + 76 * self.shapes[0][0] * self.shapes[0][1]
 
-    def reset(self):
+    def reset(self, use_gpu=False):
+        """Forget all photos; with ``use_gpu`` the next ones are summed up on the GPU if it has room."""
+        if self._device is not None:
+            self._device.close()
+        self._device, self._use_gpu = None, use_gpu
         self._sums = self._least = self._most = self._direct = self._mean = self._square = self._edges = None
         self._gentlest = self._steepest = None
 
     def _prepare(self, channels):
         with self._lock:
-            if self._sums is None:
+            if self._use_gpu:
+                self._use_gpu = False
+                from fusion_methods._openfocus_gpu_base import GpuError, log_fallback
+                from fusion_methods._openfocus_scales_gpu import DeviceSums
+                try:
+                    self._device = DeviceSums(self.shapes, channels)
+                except GpuError as exc:
+                    log_fallback(exc)
+            if self._sums is None and self._device is None:
                 self._least = np.full((*self.shapes[0], *channels), 65535, np.uint16)
                 self._most = np.zeros((*self.shapes[0], *channels), np.uint16)
                 self._direct, self._mean, self._square = (np.zeros((*self.shapes[0], *channels), np.int32) for _ in range(3))
@@ -110,6 +122,11 @@ class ScaleMerge:
         channels = smooth.shape[2:]
         self._prepare(channels)
         shares = [self._share(index, areas, box)]
+        inner = tuple(slice(max(side.start, min(area[axis].start for area in areas) - _AROUND),
+                            min(side.stop, max(area[axis].stop for area in areas) + _AROUND)) for axis, side in enumerate(box))
+        if self._device is not None:
+            self._device.add(smooth, shares[0], box, inner)
+            return
         for _ in range(_SCALES - 1):
             shares.append(cv2.pyrDown(shares[-1]))
         reach = shares[-1]
@@ -122,8 +139,6 @@ class ScaleMerge:
             for grid, limits, change in ((self._least, lowest, cv2.min), (self._most, highest, cv2.max)):
                 grid[box] = change(grid[box], limits).reshape(smooth.shape)
         level = smooth.astype(np.float32)
-        inner = tuple(slice(max(side.start, min(area[axis].start for area in areas) - _AROUND),
-                            min(side.stop, max(area[axis].stop for area in areas) + _AROUND)) for axis, side in enumerate(box))
         local = tuple(slice(side.start - outer.start, side.stop - outer.start) for side, outer in zip(inner, box))
         self._compare(level[local], shares[0][local], inner, channels)
         for scale, share in enumerate(shares):
@@ -180,8 +195,21 @@ class ScaleMerge:
         lines *= lines * (3 - 2 * lines)
         return cv2.GaussianBlur(cv2.dilate(lines, _EDGE), (0, 0), _MEET)
 
+    def collect(self):
+        """Fetch the sums from the GPU, if that has them; raises ``GpuError`` when it lost them."""
+        device, self._device = self._device, None
+        if device is not None:
+            try:
+                found = device.collect()
+            finally:
+                device.close()
+            for name in ('least', 'most', 'direct', 'mean', 'square', 'edges', 'gentlest', 'steepest'):
+                setattr(self, f'_{name}', found[name])
+            self._sums = [found[f'sum{scale}'] for scale in range(_SCALES)]
+
     def result(self):
         """The merged cells as 16-bit codes in float32."""
+        self.collect()
         merged = None
         for total in reversed(self._sums):
             level = total.astype(np.float32)

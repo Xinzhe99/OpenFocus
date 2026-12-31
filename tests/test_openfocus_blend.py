@@ -266,6 +266,32 @@ def test_gpu_render_matches_the_cpu(frames, monkeypatch):
                                np.asarray(expected, int), atol=1)
 
 
+@pytest.mark.parametrize('stage', ('add', 'collect'))
+@pytest.mark.parametrize('edges', (False, True))
+def test_a_merge_whose_gpu_fails_while_blending_starts_over(frames, monkeypatch, stage, edges):
+    from fusion_methods import _openfocus_scales_gpu as device
+    from fusion_methods._openfocus_gpu import GpuError, Merge
+    try:
+        Merge(WIDTH, 3)
+    except GpuError:
+        pytest.skip('no OpenCL GPU')
+    _depth(monkeypatch, _codes())
+    options = dict(edge_detail=edges)
+    expected = np.asarray(openfocus_bc.openfocus_b_impl(frames, use_gpu=False, **options), int)
+    calls, real = [], getattr(device.DeviceSums, stage)
+
+    def fail(self, *arguments):
+        calls.append(stage)
+        if stage == 'add' and len(calls) < 2:
+            return real(self, *arguments)
+        raise device.BlendGpuError('the device is gone')
+
+    monkeypatch.setattr(device.DeviceSums, stage, fail)
+    result = np.asarray(openfocus_bc.openfocus_b_impl(frames, use_gpu=True, **options), int)
+    assert len(calls) >= (2 if stage == 'add' else 1)
+    np.testing.assert_allclose(result, expected, atol=1)
+
+
 def test_tiles_give_the_same_picture(frames, monkeypatch):
     from core import multi_focus_fusion as mff
     from fusion_methods import openfocus_depth

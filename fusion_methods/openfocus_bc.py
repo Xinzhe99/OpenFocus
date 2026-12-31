@@ -761,6 +761,7 @@ def openfocus_b_impl(input_source, img_resize=None, kernel_size: int = 17, threa
             return None
 
     def merge_sources(resident_flag, result, depth, edge_pass=None):
+        from fusion_methods._openfocus_scales_gpu import BlendGpuError
         nonlocal gpu, merge_progress
         host_budget = min(memory_budget_bytes(), resource_policy.ram_ceiling(resource_policy.probe_memory()))
         samples = prod(shape)
@@ -792,7 +793,7 @@ def openfocus_b_impl(input_source, img_resize=None, kernel_size: int = 17, threa
                     item = edge_pass.prepare(index, cancelled)
                     return prepare_and_blend(index, source, cancelled, resident_flag=resident_flag), item
         if plan is not None:
-            plan.reset()
+            plan.reset(use_gpu=resident_flag)
         prepared_iter = _iter_active_merge_sources(frames, needed, slots, prepare_for_pass, thread_count, should_cancel)
         try:
             for index, prepared in prepared_iter:
@@ -844,6 +845,10 @@ def openfocus_b_impl(input_source, img_resize=None, kernel_size: int = 17, threa
                 if progress_callback is not None and current > merge_progress:
                     progress_callback(current, total)
                     merge_progress = current
+            if plan is not None:
+                plan.collect()
+        except BlendGpuError as exc:
+            return exc
         finally:
             prepared_iter.close()
         return None
