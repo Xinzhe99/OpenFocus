@@ -778,7 +778,7 @@ class MultiFocusFusion:
                 kwargs['block_size'] = max(2, int(kwargs['block_size']))
         native_codes, spec = self.algorithm in _OPENFOCUS_FAMILY, self.descriptor
         from core.raw_sessions import yield_for_fusion
-        yield_for_fusion(native_codes)
+        yield_for_fusion(native_codes, input_source if self.use_gpu else ())
         streaming_sources = spec.streaming_sources
         input_source, frame_specs, native_neural_tiles = self._resolve_lease_input(
             input_source, img_resize, streaming_sources, should_cancel, kwargs.get('thread_count', 0))

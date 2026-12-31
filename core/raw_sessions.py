@@ -153,8 +153,8 @@ class UnpackedRawSessions:
             self.retained += 1
         return True
 
-    def take(self, path: str) -> Optional[tuple[Any, ExitStack]]:
-        """Remove the session kept for ``path``; return it if the file is unchanged."""
+    def take(self, path: str) -> Optional[tuple[Any, ExitStack, Any]]:
+        """Remove the session kept for ``path``; return it with its stamp if the file is unchanged."""
         key = os.path.abspath(path)
         with self._lock:
             entry = self._entries.pop(key, None)
@@ -168,7 +168,7 @@ class UnpackedRawSessions:
         with self._lock:
             self.reused += 1
             self._out.add(key)
-        return raw, closer
+        return raw, closer, stamp
 
     def freeze(self) -> int:
         """Keep nothing new from now on; return the bytes still kept."""
@@ -274,17 +274,21 @@ def release_all() -> None:
         pass
 
 
-def yield_for_fusion(native_codes: bool) -> None:
+def yield_for_fusion(native_codes: bool, gpu_frames=()) -> None:
     """Size fusion as if alignment had kept no unpacked RAW sessions.
 
     OpenFocus A/B/C develop each kept session instead of unpacking its file
     again, so they keep the sessions their frame RAM budget does not need;
     their main plan and RAW prefetch depth release more if they would differ.
     Other methods size themselves from memory in more places, so they release
-    every kept session before planning.
+    every kept session before planning. RAW photos behind ``gpu_frames``, the
+    frames of a fusion that uses the GPU, may be developed there.
     """
     from core import resource_policy as policy
 
+    if len(gpu_frames):
+        from core.raw_gpu_develop import allow_for
+        allow_for(gpu_frames)
     if not native_codes:
         release_all()
         return
@@ -329,7 +333,8 @@ def open_unpacked_raw(path: str, cfg, *, rawpy_module, keep_stamp=None,
     the session is already unpacked and must not be unpacked again. Callers
     that only read the sensor pass the source's recorded ``keep_stamp`` and call
     ``retain()`` once done, offering the session to the render instead of
-    closing it; a session must never be retained after ``postprocess``.
+    closing it; a session must never be retained after ``postprocess``. A
+    session taken from the render may always be given back that way.
     """
     from core.raw_develop import open_raw_with_dng_fallback
 
@@ -344,7 +349,7 @@ def open_unpacked_raw(path: str, cfg, *, rawpy_module, keep_stamp=None,
     closer = ExitStack()
     with closer:
         if taken is not None:
-            raw, taken_closer = taken
+            raw, taken_closer, keep_stamp = taken
             closer.push(taken_closer)
         else:
             from core.raw_develop import _check_develop_cancel

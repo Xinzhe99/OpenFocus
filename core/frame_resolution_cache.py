@@ -415,6 +415,7 @@ class ScopedCache:
         self._attempted = self.read_only = self._closed = False
         self._source_digests, self._file_digests, self._lock = {}, {}, threading.RLock()
         self._raw_sessions = None
+        self.develop_on_gpu = False     # set by a fusion that uses the GPU (core/raw_gpu_develop.py)
 
     @property
     def enabled(self): return self._cache is not None
@@ -539,6 +540,10 @@ class ScopedCache:
             self._file_digests.clear()
             cache = self._cache
             sessions, self._raw_sessions = self._raw_sessions, None
+            developed, self.develop_on_gpu = self.develop_on_gpu, False
+        if developed:
+            from core.raw_gpu_develop import release
+            release()
         if sessions is not None:
             sessions.close()
         if cache is not None:
