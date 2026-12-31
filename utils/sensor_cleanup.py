@@ -441,7 +441,8 @@ def _defect_sample_workers(samples, max_count):
     from core import resource_policy
     from core.source_frames import PreparedFrame, RetainedFrame, frame_resolution_bytes
     lazy = [f for f in samples if not isinstance(f, (np.ndarray, PreparedFrame, RetainedFrame))]
-    cpu_cap = min(4, max_count, max(1, os.cpu_count() or 1))
+    cores = os.cpu_count() or 1
+    cpu_cap = min(max_count, max(min(4, cores), cores // 2))
     if not lazy:
         return cpu_cap
     snap = resource_policy.probe_memory()
@@ -1165,9 +1166,11 @@ def repair_persistent_defects(frames, should_cancel=None, *, return_report=False
     """Repair recurring defects, optionally returning the sites actually used."""
     from core.resource_policy import require_memory
     from core.source_frames import process_frame
-    from utils.fixed_marks import add_marks, find_fixed_marks
-    found = _find_persistent_defects(frames, should_cancel)
-    marks = find_fixed_marks(frames, should_cancel)
+    from utils.fixed_marks import add_marks, find_fixed_marks, samples_decoded
+    with samples_decoded(frames, should_cancel) as samples:
+        found = _find_persistent_defects(samples, should_cancel)
+        marks = find_fixed_marks(samples, should_cancel)
+        del samples
     height, width = frames[0].shape[:2] if len(frames) else (0, 0)
     if found is None and marks is None:
         return (frames, DefectRepairReport(width, height, 0)) if return_report else frames

@@ -41,6 +41,7 @@ class _EccStageBudget:
 def _plan_deferred_ecc(images, downscale_width, accelerate_ecc, preference, thread_count,
                        should_cancel, *, alignment_roi=None):
     from core import registration as _reg
+    from core._alignment_fingerprint import _unrepaired
     from core.openfocus_alignment import _hash_scratch_bytes, _is_bgr_rev
     from core.resource_policy import cpu_capacity, probe_resources, ram_ceiling, require_memory
     from core.source_frames import SourceFrame, frame_resolution_bytes, is_direct_rgb_tiff
@@ -55,9 +56,10 @@ def _plan_deferred_ecc(images, downscale_width, accelerate_ecc, preference, thre
         h, w, scale = _ecc_resize_geometry(frame.shape, downscale_width)
         pixels = max(1, h) * max(1, w)
         max_pixels = max(max_pixels, pixels)
-        jpeg = None if alignment_roi is not None else _reg._plan_jpeg_ecc(frame, downscale_width)
+        source = _unrepaired(frame)
+        jpeg = None if alignment_roi is not None else _reg._plan_jpeg_ecc(source, downscale_width)
         if jpeg is not None:
-            jpeg_inputs[id(frame)] = jpeg
+            jpeg_inputs[id(source)] = jpeg
             req = max(jpeg.workspace_bytes, 2 * pixels + 64 * 1024)
             prepare_bytes = max(prepare_bytes, req)
             prepare_bytes_cpu = max(prepare_bytes_cpu, req)
@@ -100,7 +102,7 @@ def _plan_deferred_ecc(images, downscale_width, accelerate_ecc, preference, thre
     workers = max(1, min(ceiling, len(images) - 1,
                          (ram - gray_bytes) // (solve_bytes + gray_bytes),
                          (ram - gray_bytes - prepare_bytes) // gray_bytes))
-    if not jpeg_inputs and any(getattr(f, 'raw_sensor_shape', ()) or getattr(f, 'linear_metadata', None) is not None
+    if not jpeg_inputs and any(getattr(_unrepaired(f), 'raw_sensor_shape', ()) or getattr(f, 'linear_metadata', None) is not None
                                for f in images):
         workers = min(4, workers)
     task_bytes = ram - (workers + 1) * gray_bytes
@@ -143,6 +145,7 @@ def _align_ecc_impl(
 ):
     """基于 ECC (增强相关系数) 的高精度图像栈对齐算法"""
     from core import registration as _reg
+    from core._alignment_fingerprint import _unrepaired
 
     _reg.interpolation_flag(interpolation)
     images = input_source
@@ -205,20 +208,25 @@ def _align_ecc_impl(
             logger.debug('ECC GPU stage1 failed; using the CPU preprocess', exc_info=True)
             return None
 
-    def preprocess(source):
-        from core._alignment_fingerprint import _ecc_prepare_direct_tiff
+    def preprocess(photo):
+        from core._alignment_fingerprint import _build_descriptor_source_fingerprint, _ecc_prepare_direct_tiff
         from core.openfocus_alignment import _is_bgr_rev
         from core.raw_proxy import decode_raw_luma_proxy
 
+        # A repaired photo is measured on the same reduced copy as the photo itself.
+        source = _unrepaired(photo)
+        repaired = source is not photo
         jpeg = None if roi is not None else (
             stage_budget.jpeg_inputs.get(id(source)) if stage_budget is not None
             else _reg._plan_jpeg_ecc(source, downscale_width))
         if jpeg is not None:
             pixels, identity = _reg._decode_jpeg_ecc(
-                source, jpeg, should_cancel, want_identity=need_identity, compute_digest=compute_digest)
+                source, jpeg, should_cancel, want_identity=need_identity and not repaired, compute_digest=compute_digest)
+            if repaired and need_identity:
+                identity = _build_descriptor_source_fingerprint(photo)
             scale = jpeg.scale
         elif (direct_prep := _ecc_prepare_direct_tiff(
-                source, roi, downscale_width, _gpu_stage1, _ecc_resize_geometry,
+                photo, roi, downscale_width, _gpu_stage1, _ecc_resize_geometry,
                 _reg._registration_gray, should_cancel,
                 need_identity=need_identity, compute_digest=compute_digest)) is not None:
             kind, payload, scale, identity = direct_prep
@@ -232,9 +240,12 @@ def _align_ecc_impl(
             if (roi is None or roi[2] > downscale_width) and w_orig > raw_target_w:
                 raw_proxy = decode_raw_luma_proxy(source, raw_target_w, dtype=np.uint16, should_cancel=should_cancel)
             if raw_proxy is not None:
-                _, identity = _reg._resolve_with_identity(
-                    source, should_cancel, large_stack=large_stack,
-                    need_pixels=False, want_identity=need_identity, compute_digest=compute_digest)
+                if repaired:
+                    identity = _build_descriptor_source_fingerprint(photo) if need_identity else None
+                else:
+                    _, identity = _reg._resolve_with_identity(
+                        source, should_cancel, large_stack=large_stack,
+                        need_pixels=False, want_identity=need_identity, compute_digest=compute_digest)
                 if roi is not None:
                     pixels = _reg._crop_proxy_roi(raw_proxy, roi, w_orig, h_orig)
                     target_h, target_w, scale = _ecc_resize_geometry(roi[2:][::-1], downscale_width)
@@ -248,7 +259,7 @@ def _align_ecc_impl(
                     pixels = cv2.resize(pixels, (target_w, target_h), interpolation=cv2.INTER_AREA)
             else:
                 pixels, identity = _reg._resolve_with_identity(
-                    source, should_cancel, large_stack=large_stack, area_gpu=area_gpu,
+                    photo, should_cancel, large_stack=large_stack, area_gpu=area_gpu,
                     want_identity=need_identity, compute_digest=compute_digest,
                 )
                 is_rgb = False
@@ -439,7 +450,7 @@ def _align_ecc_impl(
                 _close_device_item(curr_data)
         else:
             scale_of = []
-            ecc_workers = _reg._cap_raw_workers(images, max_workers, downscale_width, roi, is_luma=True)
+            ecc_workers = _reg._cap_raw_workers([_unrepaired(image) for image in images], max_workers, downscale_width, roi, is_luma=True)
 
             def _prepare_frame(image):
                 with _reg.deferred_warp_threads(1):
