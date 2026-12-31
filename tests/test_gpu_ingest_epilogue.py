@@ -857,3 +857,17 @@ def test_the_last_rows_and_columns_count_for_an_open_gain(columns, monkeypatch):
     monkeypatch.setattr(handoff, '_open_gain', lambda frame: step)
     handoff._settle_gain(SimpleNamespace(shape=pixels.shape), (None, np.eye(3)), pixels, None)
     assert step.gain == pytest.approx(_exposure_gain_for_means(_exposure_mean(pixels, normalize_uint16=True), 110.), rel=2e-3)
+
+
+@pytest.mark.parametrize('dark', [1, 101])
+def test_an_open_gain_of_a_dark_8_bit_photo_is_not_rounded(dark, monkeypatch):
+    from types import SimpleNamespace
+
+    from core import _device_ingest_handoff as handoff
+
+    pixels = np.full((600, 700, 3), dark, np.uint8)
+    pixels[:, ::2] = dark + 1
+    step = SimpleNamespace(target=110., gain=None)
+    monkeypatch.setattr(handoff, '_open_gain', lambda frame: step)
+    handoff._settle_gain(SimpleNamespace(shape=pixels.shape), (None, np.eye(3)), pixels, None)
+    assert step.gain == pytest.approx(110 / (dark + .5), rel=2e-3)

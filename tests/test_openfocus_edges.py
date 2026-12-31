@@ -1,4 +1,6 @@
 """OpenFocus B can take the detail beside near objects from a merge with OpenFocus C."""
+from concurrent.futures import ThreadPoolExecutor
+from threading import Event
 from types import SimpleNamespace
 
 import cv2
@@ -235,17 +237,30 @@ def test_rows_of_tiles_worked_on_together_change_nothing(pictures, monkeypatch):
         np.testing.assert_array_equal(result, results[0])
 
 
-def test_canceling_between_rows_drops_the_tiles_already_begun(pictures, monkeypatch):
+def test_canceling_drops_the_tiles_already_begun(pictures, monkeypatch):
     _, blurry, other = pictures
     monkeypatch.setattr(edges, '_TILE', 128)
-    worked, real, asked = [], edges._added, []
+    begun, worked, closing = [], [], Event()
 
-    def cancel():
-        if len(worked) >= 4 and not asked:
-            asked.append(True)
-            raise RegistrationCancelled
+    class Pool(ThreadPoolExecutor):
+        """The first tile is canceled; the others wait until the step has dropped what it can."""
+        map = staticmethod(map)
 
-    monkeypatch.setattr(edges, '_added', lambda *arguments: worked.append(True) or real(*arguments))
+        def submit(self, work, place):
+            def tile():
+                if place == (0, 0):
+                    raise RegistrationCancelled
+                assert closing.wait(60)
+                worked.append(place)
+                return work(place)
+            begun.append(place)
+            return super().submit(tile)
+
+        def shutdown(self, *args, **options):
+            closing.set()
+            super().shutdown(*args, **options)
+
+    monkeypatch.setattr(edges, 'ThreadPoolExecutor', Pool)
     with pytest.raises(RegistrationCancelled):
-        edges.add_edge_detail(blurry.copy(), other, cancel=cancel, workers=2)
-    assert 0 < len(worked) < 16                         # of 48; 24 are begun ahead
+        edges.add_edge_detail(blurry.copy(), other, workers=2)
+    assert len(begun) == 24 and len(worked) <= 2         # those that the two threads had already taken

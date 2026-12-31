@@ -185,7 +185,8 @@ def add_edge_detail(output, sharp, tones=None, cancel=lambda: None, workers=None
             for index in range(len(rows)):
                 while len(begun) < min(_ROWS_AHEAD, len(rows) - index):     # no thread waits for the end of a row
                     begun.append([pool.submit(work, place) for place in rows[index + len(begun)]])
-                done = [tile.result() for tile in begun.popleft()]
+                done = [tile.result() for tile in begun[0]]
+                begun.popleft()             # only now, so that a failure drops the rest of this row too
                 write(held)
                 held = done
         finally:

@@ -71,6 +71,13 @@ def _settle_gain(frame, found, pixels, should_cancel):
         return small, np.array([[across, 0, (across - 1) / 2], [0, down, (down - 1) / 2], [0, 0, 1]], np.float64)
 
     (small_size, from_small), (aligned_size, from_aligned) = reduced(*pixels.shape[:2]), reduced(height, width)
+    if pixels.dtype == np.uint8:            # a mean in whole 8-bit steps is too coarse for a dark photo
+        narrow = np.empty((pixels.shape[0], small_size[0], *pixels.shape[2:]), np.uint16)
+        for top in range(0, len(pixels), 256):
+            part = np.multiply(pixels[top:top + 256], 257, dtype=np.uint16)
+            narrow[top:top + 256] = cv2.resize(part, (small_size[0], len(part)),
+                                               interpolation=cv2.INTER_AREA).reshape(narrow[top:top + 256].shape)
+        pixels = narrow
     small = cv2.resize(pixels, small_size, interpolation=cv2.INTER_AREA)
     aligned = cv2.warpPerspective(small, np.linalg.inv(from_small) @ found[1] @ from_aligned, aligned_size,
                                   flags=cv2.INTER_LINEAR | cv2.WARP_INVERSE_MAP)
