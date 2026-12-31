@@ -84,7 +84,7 @@ def _uses_fast_sliders(method: str, spec) -> bool:
     return _resolve_fast_live_preview_engine(method) is not None and all(
         p.key in ("radius", "smoothing", "feather") and not p.choices and p.minimum is not None
         and p.maximum is not None and not isinstance(p.default, bool) and isinstance(p.default, (int, float))
-        for p in spec.parameters
+        for p in spec.parameters if p.key != "edge_detail"  # kept as it is: the small preview cannot show it
     )
 
 

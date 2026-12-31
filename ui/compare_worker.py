@@ -12,7 +12,7 @@ import numpy as np
 from PyQt6.QtCore import QThread, pyqtSignal
 
 from core import frame_resolution_cache
-from core.algorithms import get_fusion, resolve_fusion_parameters, resolve_runner
+from core.algorithms import depth_parameters, get_fusion, resolve_fusion_parameters, resolve_runner
 from core.frame_storage import scratch_directory, store_frame
 from core.registration import RegistrationCancelled
 from core.resource_policy import heavy_job
@@ -432,7 +432,7 @@ class PreviewWorker(_CancellableWorker):
                     stored[0].flags.writeable = False
                     depth = {'index': stored[0], 'valid_rect': stored[1], 'frame_count': len(inputs),
                              'reverse_order': fusion.descriptor.sort_frames and fusion.sort_mode == 'desc',
-                             'parameters': dict(constructor['fusion_parameters']), 'method': method, 'roi_rect': None}
+                             'parameters': depth_parameters(method, constructor['fusion_parameters']), 'method': method, 'roi_rect': None}
 
             params['focus_callback'] = capture
             if self.aligned:

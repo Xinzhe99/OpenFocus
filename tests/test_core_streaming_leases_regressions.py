@@ -215,7 +215,8 @@ def test_cli_save_stack_video_exif_macro_watermark_resolves_registration_label(t
     ({"depth_map": "depth.png", "method": "dct"}, False),
     ({"depth_map": "depth.png", "method": "dtcwt"}, False),
     ({"video_source": "rendered", "output": "out.png"}, False),
-    ({"depth_map": "depth.png", "method": "openfocus_b"}, True),
+    ({"depth_map": "depth.png", "method": "openfocus_b"}, False),
+    ({"depth_map": "depth.png", "method": "openfocus_b", "_fusion_parameters": {"edge_detail": False}}, True),
     ({"depth_map": "depth.png", "method": "openfocus_c"}, True),
 ])
 def test_cli_stream_fusion_eligible_guards(extra, expected, monkeypatch):
@@ -239,6 +240,7 @@ def test_cli_stream_fusion_eligible_guards(extra, expected, monkeypatch):
         auto_background=extra.get("auto_background", None),
         depth_map=extra.get("depth_map", None),
         alignment_report=extra.get("alignment_report", None),
+        _fusion_parameters=extra.get("_fusion_parameters", None),
     )
     assert _stream_fusion_eligible(args, imgs, ("openfocus",), "asc", None, transparent=False) is expected
 

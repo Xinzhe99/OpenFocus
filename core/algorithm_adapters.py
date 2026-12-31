@@ -40,7 +40,8 @@ def roi_openfocus_a(parameters, width, height):
 
 
 def roi_openfocus_b(parameters, width, height):
-    return max(width, height), 1        # it picks one photo for a whole blurry area, however large that is
+    # It picks one photo for a whole blurry area, however large that is. With edge detail it also merges as C does.
+    return max(width, height), roi_openfocus_c(parameters, width, height)[1] if parameters.get('edge_detail') else 1
 
 
 def roi_openfocus_c(parameters, width, height):
@@ -63,7 +64,12 @@ def openfocus_b_resources(height, width, parameters, frames):
     half_planes = 6 * ((height + 1) // 2) * ((width + 1) // 2) * 2
     from fusion_methods._openfocus_background import BackgroundPick
     background = BackgroundPick.for_stack(int(frames), (height // 2, width // 2))
-    return fixed + (0 if background is None else background.nbytes), max(height * width * 8, half_planes)
+    edges = 0
+    if parameters.get('edge_detail'):
+        # After the merge: the picture of OpenFocus C, and either that merge or the tiles that compare the two.
+        from fusion_methods._openfocus_edges import estimate
+        edges = height * width * 24 + max(sum(openfocus_c_resources(height, width, parameters, frames)), estimate(height, width))
+    return fixed + (0 if background is None else background.nbytes), max(height * width * 8, half_planes, edges)
 
 
 def openfocus_c_resources(height, width, parameters, frames):

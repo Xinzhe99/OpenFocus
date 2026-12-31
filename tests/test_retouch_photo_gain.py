@@ -414,6 +414,10 @@ def test_a_thumbnail_that_fails_ends_the_thumbnail_pass(tmp_path, monkeypatch, t
     assert len(asked) <= threads
 
 
+def _flipped(image):
+    return image[:, ::-1].copy()
+
+
 @pytest.mark.parametrize("order", ["asc", "desc"])
 def test_a_render_from_kept_photos_reports_their_factors_again(tmp_path, order):
     import cv2
@@ -424,7 +428,7 @@ def test_a_render_from_kept_photos_reports_their_factors_again(tmp_path, order):
     for index, level in enumerate(levels):
         path = str(tmp_path / f"{index}.png")
         assert cv2.imwrite(path, np.full((48, 56, 3), round(200 * level), np.uint8))
-        frames.append(process_frame(scan_source(path)[0], lambda image: cv2.flip(image, 1)))
+        frames.append(process_frame(scan_source(path)[0], _flipped))
 
     def render(kept=None):
         fusion = MultiFocusFusion("openfocus_b", use_gpu=False, sort_mode=order, base_frame="none", tile_enabled=True,

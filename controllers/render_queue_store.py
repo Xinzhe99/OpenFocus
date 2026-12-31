@@ -13,7 +13,7 @@ from threading import Thread
 from PyQt6 import sip
 from PyQt6.QtCore import QObject, Qt, QTimer, pyqtSignal
 
-from core.algorithms import STACK_CROP_ALIGNMENTS, desktop_registration_parameters, resolve_fusion_parameters
+from core.algorithms import STACK_CROP_ALIGNMENTS, desktop_registration_parameters, resolve_fusion_parameters, stored_fusion_parameters
 from core.render_queue import RenderQueueItem, STATUS_QUEUED
 from utils.logging_setup import get_logger
 
@@ -297,6 +297,7 @@ def _read_job(raw, references):
         'Invalid queue job',
     )
     if method != 'none':
+        raw['method_params'] = stored_fusion_parameters(method, raw['method_params'])
         resolve_fusion_parameters(method, raw['method_params'])
     if alignment not in STACK_CROP_ALIGNMENTS:
         desktop_registration_parameters(alignment, raw['align_params'])

@@ -10421,5 +10421,55 @@
       "action_new_window": "Новое окно",
       "new_window_launch_failed": "Не удалось открыть новое окно OpenFocus."
     }
+  },
+  "edge_detail": {
+    "en": {
+      "label_of_edge_detail": "Keep detail at edges",
+      "of_edge_detail_hint": "Keeps fine detail right up to the edge of near objects: leaf tips, hairs, and the background beside a stem or cap that OpenFocus B would leave blurry. It takes that detail from an OpenFocus C merge of the same photos and leaves the color and the smooth background of B as they are. Where C has no better detail, the picture does not change. The render takes longer, because the photos are merged twice. In stacks with very bright objects on a dark background, faint streaks can appear beside them. The live preview does not show the effect."
+    },
+    "zh": {
+      "label_of_edge_detail": "保留边缘细节",
+      "of_edge_detail_hint": "让精细细节一直保留到近处物体的边缘：叶尖、细毛，以及茎或菌盖旁边原本会被 OpenFocus B 留成模糊的背景。这些细节取自用同一组照片做的 OpenFocus C 合成，B 的颜色和平滑背景保持不变。C 没有更好细节的地方，图像不会改变。由于照片要合成两次，渲染时间会更长。如果深色背景上有非常明亮的物体，旁边可能出现淡淡的条纹。实时预览不显示此效果。"
+    },
+    "ja": {
+      "label_of_edge_detail": "輪郭のディテールを保つ",
+      "of_edge_detail_hint": "手前の物体の輪郭ぎりぎりまで細かいディテールを保ちます。葉先や毛、茎や傘の脇の背景など、OpenFocus B ではぼけて残る部分が対象です。ディテールは同じ写真を OpenFocus C で合成した画像から取り、B の色と滑らかな背景はそのまま残します。C のほうが細かくない場所は変わりません。写真を 2 回合成するため、レンダリング時間は長くなります。暗い背景に非常に明るい物体があるスタックでは、その脇に薄い筋が出ることがあります。ライブプレビューには効果が表示されません。"
+    },
+    "es": {
+      "label_of_edge_detail": "Conservar el detalle en los bordes",
+      "of_edge_detail_hint": "Conserva el detalle fino hasta el borde mismo de los objetos cercanos: puntas de hojas, pelos y el fondo junto a un tallo o sombrero que OpenFocus B dejaría borroso. Toma ese detalle de una fusión OpenFocus C de las mismas fotos y no cambia el color ni el fondo suave de B. Donde C no tiene mejor detalle, la imagen no cambia. El renderizado tarda más, porque las fotos se fusionan dos veces. En pilas con objetos muy brillantes sobre un fondo oscuro pueden aparecer vetas tenues junto a ellos. La vista previa en vivo no muestra el efecto."
+    },
+    "de": {
+      "label_of_edge_detail": "Details an Kanten erhalten",
+      "of_edge_detail_hint": "Erhält feine Details bis direkt an den Rand naher Objekte: Blattspitzen, Haare und den Hintergrund neben einem Stiel oder Hut, den OpenFocus B unscharf lassen würde. Die Details stammen aus einer OpenFocus-C-Fusion derselben Fotos; Farbe und glatter Hintergrund von B bleiben unverändert. Wo C keine besseren Details hat, ändert sich das Bild nicht. Das Rendern dauert länger, weil die Fotos zweimal fusioniert werden. In Stapeln mit sehr hellen Objekten vor dunklem Hintergrund können daneben schwache Streifen erscheinen. Die Live-Vorschau zeigt den Effekt nicht."
+    },
+    "fr": {
+      "label_of_edge_detail": "Garder le détail sur les bords",
+      "of_edge_detail_hint": "Garde le détail fin jusqu'au bord des objets proches : pointes de feuilles, poils, et l'arrière-plan à côté d'un pied ou d'un chapeau qu'OpenFocus B laisserait flou. Ce détail vient d'une fusion OpenFocus C des mêmes photos ; la couleur et l'arrière-plan lisse de B ne changent pas. Là où C n'a pas de meilleur détail, l'image reste identique. Le rendu prend plus de temps, car les photos sont fusionnées deux fois. Dans les piles avec des objets très lumineux sur un fond sombre, de légères traînées peuvent apparaître à côté. L'aperçu en direct ne montre pas cet effet."
+    },
+    "ru": {
+      "label_of_edge_detail": "Сохранять детали у краёв",
+      "of_edge_detail_hint": "Сохраняет мелкие детали до самого края близких объектов: кончики листьев, волоски и фон рядом с ножкой или шляпкой, который OpenFocus B оставил бы размытым. Эти детали берутся из слияния тех же фотографий методом OpenFocus C, а цвет и гладкий фон B не меняются. Там, где у C нет лучших деталей, изображение остаётся прежним. Рендеринг занимает больше времени, потому что фотографии сливаются дважды. В стеках с очень яркими объектами на тёмном фоне рядом с ними могут появиться слабые полосы. В живом предпросмотре эффект не виден."
+    },
+    "ko": {
+      "label_of_edge_detail": "가장자리 디테일 유지",
+      "of_edge_detail_hint": "가까운 물체의 가장자리 바로 옆까지 미세한 디테일을 유지합니다. 잎 끝, 털, 그리고 OpenFocus B가 흐리게 남길 줄기나 갓 옆의 배경이 해당됩니다. 이 디테일은 같은 사진을 OpenFocus C로 합성한 결과에서 가져오며, B의 색과 매끄러운 배경은 그대로 둡니다. C의 디테일이 더 낫지 않은 곳은 바뀌지 않습니다. 사진을 두 번 합성하므로 렌더링 시간이 길어집니다. 어두운 배경에 아주 밝은 물체가 있는 스택에서는 그 옆에 희미한 줄무늬가 생길 수 있습니다. 실시간 미리보기에는 효과가 표시되지 않습니다."
+    },
+    "pt": {
+      "label_of_edge_detail": "Manter o detalhe nas bordas",
+      "of_edge_detail_hint": "Mantém o detalhe fino até a borda dos objetos próximos: pontas de folhas, pelos e o fundo ao lado de um caule ou chapéu que o OpenFocus B deixaria borrado. Esse detalhe vem de uma fusão OpenFocus C das mesmas fotos; a cor e o fundo suave do B não mudam. Onde o C não tem detalhe melhor, a imagem não muda. A renderização demora mais, porque as fotos são fundidas duas vezes. Em pilhas com objetos muito claros sobre fundo escuro, podem aparecer riscos fracos ao lado deles. A pré-visualização ao vivo não mostra o efeito."
+    },
+    "it": {
+      "label_of_edge_detail": "Mantieni i dettagli ai bordi",
+      "of_edge_detail_hint": "Mantiene i dettagli fini fino al bordo degli oggetti vicini: punte di foglie, peli e lo sfondo accanto a un gambo o a un cappello che OpenFocus B lascerebbe sfocato. Questi dettagli vengono da una fusione OpenFocus C delle stesse foto; il colore e lo sfondo uniforme di B non cambiano. Dove C non ha dettagli migliori, l'immagine resta uguale. Il rendering richiede più tempo, perché le foto vengono fuse due volte. Negli stack con oggetti molto luminosi su sfondo scuro possono comparire deboli striature accanto a essi. L'anteprima dal vivo non mostra l'effetto."
+    },
+    "nl": {
+      "label_of_edge_detail": "Detail aan randen behouden",
+      "of_edge_detail_hint": "Behoudt fijn detail tot vlak aan de rand van nabije objecten: bladpunten, haren en de achtergrond naast een steel of hoed die OpenFocus B onscherp zou laten. Dat detail komt uit een OpenFocus C-samenvoeging van dezelfde foto's; de kleur en de gladde achtergrond van B blijven gelijk. Waar C geen beter detail heeft, verandert het beeld niet. Het renderen duurt langer, omdat de foto's twee keer worden samengevoegd. In stacks met zeer heldere objecten tegen een donkere achtergrond kunnen er vage strepen naast verschijnen. Het livevoorbeeld toont het effect niet."
+    },
+    "pl": {
+      "label_of_edge_detail": "Zachowaj szczegóły przy krawędziach",
+      "of_edge_detail_hint": "Zachowuje drobne szczegóły aż do samej krawędzi bliskich obiektów: czubki liści, włoski oraz tło obok trzonu lub kapelusza, które OpenFocus B zostawiłby nieostre. Szczegóły pochodzą z łączenia tych samych zdjęć metodą OpenFocus C, a kolor i gładkie tło z B się nie zmieniają. Tam, gdzie C nie ma lepszych szczegółów, obraz pozostaje bez zmian. Renderowanie trwa dłużej, bo zdjęcia są łączone dwa razy. W stosach z bardzo jasnymi obiektami na ciemnym tle mogą pojawić się obok nich słabe smugi. Podgląd na żywo nie pokazuje efektu."
+    }
   }
 }

@@ -223,6 +223,11 @@ def test_label_formatting_includes_params_and_frames():
     assert "r=8" in label and "s=4" in label and "92" in label
 
 
+def test_label_names_detail_at_edges_only_when_it_is_off():
+    assert "edges" not in format_queue_job_label("openfocus_b", {"radius": 8, "edge_detail": True})
+    assert "edges=False" in format_queue_job_label("openfocus_b", {"radius": 8, "edge_detail": False})
+
+
 @pytest.mark.parametrize("transition", ["compare_cancel", "compare_stale", "preflight_cancel", "preflight_stale", "pending_start_cancel"])
 def test_abort_retries_pending_queue(qapp, monkeypatch, transition):
     from controllers.render_manager import RenderManager
@@ -503,7 +508,7 @@ def test_pending_queue_restores_order_settings_and_tiff_pages(tmp_path, wait_unt
     assert restored.is_paused() and not launched and [it.job_id for it in restored.items()] == [second, first]
     assert restored.get_job(running) is None and restored.get_job(cancelled) is None
     assert restored.get_job(first).frame_indices == chosen and restored.get_job(first).options == options
-    assert restored.get_job(first).method_params == {"radius": 5} and restored.get_job(second).align_params == {"interpolation": "lanczos"}
+    assert restored.get_job(first).method_params == {"radius": 5, "edge_detail": False} and restored.get_job(second).align_params == {"interpolation": "lanczos"}
     assert restored.get_job(first).source_reference.project == source.project
     restored.resume()
     assert wait_until(lambda: bool(launched))

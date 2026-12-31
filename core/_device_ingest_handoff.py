@@ -94,10 +94,10 @@ def extract_frame_geometry(frame):
     four channels.
     """
     from core.source_frames import (_crop_pixels, _match_alignment_processor, _ExposureGain,
-                                    ProcessedFrame)
+                                    ProcessedFrame, RepairedFrame)
 
     raw, interpolation, inverse, aligned, crop_offset = frame, 'lanczos', np.eye(3), False, (0, 0)
-    while isinstance(raw, ProcessedFrame):
+    while isinstance(raw, ProcessedFrame) and not isinstance(raw, RepairedFrame):
         matched = _match_alignment_processor(raw.processor)
         if matched is not None and matched[0] == 'alignment':
             if aligned:

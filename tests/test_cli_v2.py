@@ -270,3 +270,18 @@ def test_describe_auto_generates_options_from_spec_and_cli_import_is_lazy(capsys
     )
     assert probe.returncode == 0, probe.stderr
     assert "LAZY_OK" in probe.stdout
+
+
+def test_preview_says_that_it_does_not_show_detail_at_edges(tmp_path, capsys):
+    from core._cli.preview import _run_preview_command
+    paths = []
+    for index in range(3):
+        paths.append(str(tmp_path / f"{index}.png"))
+        assert cv2.imwrite(paths[-1], np.random.default_rng(index).integers(0, 255, (64, 64, 3), np.uint8))
+    output = tmp_path / "preview.jpg"
+    for asked in ([], ["--param", "edge_detail=true"]):
+        assert _run_preview_command([*paths, "--method", "openfocus_b", *asked, "--cpu",
+                                     "--output", str(output), "--json"]) == 0
+        said = capsys.readouterr()
+        assert ("edge_detail" in said.err) is bool(asked)       # nothing to say about the default
+        assert json.loads(said.out)["parameters"]["edge_detail"] is False
