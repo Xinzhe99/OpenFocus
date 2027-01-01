@@ -125,10 +125,14 @@ def _workers(shape, limit=None):
     return max(1, min(_AT_ONCE, tiles, limit or os.cpu_count() or 1))
 
 
-def estimate(height, width):
-    """Bytes that the tiles in work need, besides the two pictures."""
+def _tile_bytes(height, width):
     side = _TILE + 2 * _PAD
-    return _workers((height, width)) * min(side, height) * min(side, width) * _TILE_BYTES
+    return min(side, height) * min(side, width) * _TILE_BYTES
+
+
+def estimate(height, width):
+    """Bytes that the tiles in work need, besides the two pictures. With less memory fewer tiles are in work."""
+    return _workers((height, width)) * _tile_bytes(height, width)
 
 
 def add_edge_detail(output, sharp, tones=None, cancel=lambda: None, workers=None):
@@ -149,8 +153,10 @@ def add_edge_detail(output, sharp, tones=None, cancel=lambda: None, workers=None
             part = part[..., 0]
         return part if tones is None else tones.shown(np.rint(np.clip(part, 0, 255) * np.float32(257)).astype(np.uint16))
 
+    from core.multi_focus_fusion import memory_budget_bytes
     height, width = output.shape[:2]
-    with ThreadPoolExecutor(_workers(output.shape, workers), thread_name_prefix='of_b_edges') as pool:
+    workers = max(1, min(_workers(output.shape, workers), memory_budget_bytes() // _tile_bytes(height, width)))
+    with ThreadPoolExecutor(workers, thread_name_prefix='of_b_edges') as pool:
         limits = _noise_limits(lambda where: seen(sharp, where), output.shape, cancel, pool.map)
 
         def work(place):
