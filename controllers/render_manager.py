@@ -26,6 +26,7 @@ from controllers._render_helpers import (
     _clear_output_selection as _clear_output_selection,
     _lazy as _lazy,
     _set_window_registration_state as _set_window_registration_state,
+    _raw_develop_key as _raw_develop_key,
     _with_queued_develop as _with_queued_develop,
     run_align_crop_render as _run_align_crop_render_impl,
     run_crop_only_render as _run_crop_only_render_impl,
@@ -178,7 +179,7 @@ class RenderManager(
         if interactive and warn_title and warn_text:
             show_warning_box(self.window, warn_title, warn_text)
 
-    def _alignment_key(self, included, method=None, *, queue_item=None, include_raw_develop=True):
+    def _alignment_key(self, included, method=None, *, queue_item=None):
         window, opts = self.window, {}
         if queue_item is not None:
             method, opts = queue_item.method, queue_item.options or {}
@@ -203,7 +204,7 @@ class RenderManager(
             opts.get("reg_downscale_width", getattr(window, "reg_downscale_width", None)),
             brightness, reverse_order,
             bool(opts.get("defect_mask_path", getattr(window, "defect_mask_path", ""))),
-            tuple(opts["raw_develop"].items()) if include_raw_develop and "raw_develop" in opts else None,
+            _raw_develop_key((window.raw_images[i] for i in included), opts.get("raw_develop")),
             auto_defect_repair, "reverse-registration-v1" if reverse_registration else None,
         )
 
@@ -215,7 +216,7 @@ class RenderManager(
             not getattr(window, "roi_mode_active", False) or not frames
             or getattr(window, "roi_source_revision", None) != getattr(window, "source_revision", 0)
             or tuple(getattr(window, "roi_included_indices", None) or ()) != item.frame_indices
-            or getattr(window, "roi_alignment_key", None) != self._alignment_key(item.frame_indices, queue_item=item, include_raw_develop=False)
+            or getattr(window, "roi_alignment_key", None) != self._alignment_key(item.frame_indices, queue_item=item)
         ):
             return None
         details = getattr(window, "roi_registration_details", None)
@@ -919,9 +920,10 @@ class RenderManager(
         linear_metadata = stack_outputs["linear_dng_metadata"] if is_stack_outputs else getattr(window, "linear_dng_metadata", None)
         if restored is not None:
             frame_profiles, linear_metadata = restored.profiles[span], restored.linear_metadata
-            if queue_options.get("raw_develop") and linear_metadata is None:
-                raw_profile = _lazy("core.image_loader", "_raw_output_icc_profile")(queue_options["raw_develop"]["output_color"])
-                frame_profiles = tuple(raw_profile if f._raw_kind else p for f, p in zip(stack_images, frame_profiles))
+        queued_develop = queue_options.get("raw_develop")
+        develop = _lazy("core.raw_develop", "RawDevelopSettings").from_dict(queued_develop) if queued_develop else _lazy("core.raw_develop", "load_saved_raw_develop_settings")()
+        if not is_stack_outputs and linear_metadata is None:
+            frame_profiles = _lazy("core.raw_develop", "developed_profiles")(stack_images, frame_profiles, develop)
         fusion_color = _lazy("core.fusion_color", "plan_fusion_colors")(stack_images, frame_profiles) if need_fusion and linear_metadata is None else None
         reverse_order = queue_options.get("reverse_order", False) if queue_item is not None else getattr(window, "stack_reverse_order", False)
         reverse_registration = not is_stack_outputs and _ordered_openfocus_registration(alignment_method, method, "desc" if reverse_order else "asc")
@@ -951,14 +953,14 @@ class RenderManager(
             "full_filenames": () if independent_stack else list(window.image_filenames),
             "icc_profile": (
                 fusion_color.output_profile if fusion_color is not None else stack_outputs["icc_profile"] if is_stack_outputs
-                else _lazy("core.image_loader", "common_profile_values")(frame_profiles) if restored is not None else _lazy("core.image_loader", "stack_icc_profile")(window, included_idx)
+                else _lazy("core.image_loader", "common_profile_values")(frame_profiles) if restored is not None or len(profiles) == len(window.raw_images or ()) else b""
             ),
             "linear_dng_metadata": deepcopy(linear_metadata),
             "source_paths": restored.paths[span] if restored is not None else () if is_stack_outputs else tuple(
                 window.image_source_paths[i] for i in included_idx if 0 <= i < len(getattr(window, "image_source_paths", ()) or ())
             ),
             "frame_exif": restored.exifs[span] if restored is not None else () if is_stack_outputs else self._source_exif_snapshot(included_idx),
-            "frame_icc_profiles": frame_profiles, "fusion_color": fusion_color,
+            "frame_icc_profiles": frame_profiles, "fusion_color": fusion_color, "raw_develop": develop,
             "parameters": self._processing_parameters(method, queue_item=queue_item, included=() if is_stack_outputs else included_idx),
             "substack": is_substack, "substack_range": substack_range, "full_included": full_included_idx,
             "full_alignment_key": full_alignment_key if is_substack else None, "stack_outputs": is_stack_outputs,
@@ -1052,6 +1054,7 @@ class RenderManager(
             linear_metadata=self._render_context["linear_dng_metadata"], **worker_kwargs,
         )
         self.worker.storage_directory, self.worker.live_preview_requested = storage_override, live_preview
+        self.worker.raw_develop = self._render_context["raw_develop"]
         for sig, slot in (
             (self.worker.finished_signal, self.on_render_finished), (self.worker.error_signal, self.on_render_error),
             (self.worker.progress_signal, self.on_render_progress), (self.worker.stage_signal, self.on_render_stage),

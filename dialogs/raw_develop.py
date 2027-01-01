@@ -767,6 +767,10 @@ QLabel#rawStatusBadge[state="idle"] {{ background-color: {t['surfaceSunken']}; c
             return cursor if isinstance(cursor, SourceFrame) and is_raw_source(cursor.path) else None
 
         raw_images, active_cursors = getattr(window, "raw_images", None), set()
+        profiles = getattr(window, "image_icc_profiles", None)
+        if isinstance(raw_images, (list, tuple)) and isinstance(profiles, (list, tuple)) and len(raw_images) == len(profiles):
+            from core.raw_develop import developed_profiles
+            window.image_icc_profiles = list(developed_profiles(raw_images, profiles, saved))
         if isinstance(raw_images, (list, tuple)) and raw_images:
             try:
                 cur_idx = int(getattr(window, "current_display_index", 0) or 0)

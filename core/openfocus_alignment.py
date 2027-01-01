@@ -1295,7 +1295,7 @@ def _source_context(frame):
         'linear_metadata', 'scale', 'orientation', 'transforms', 'native_shape')}
     if getattr(frame, 'raw_sensor_shape', ()):
         from core.raw_develop import load_raw_develop_settings
-        context['raw_develop'] = load_raw_develop_settings().to_dict()
+        context['raw_develop'] = (getattr(frame, '_raw_develop_override', None) or load_raw_develop_settings()).to_dict()
     if not isinstance(frame, np.ndarray) and hasattr(frame, 'source'):
         context['source'] = _source_context(frame.source)
         from utils.fixed_marks import repair_identity

@@ -323,6 +323,7 @@ def _run_decoded_render_job(connection, cancel_event, relay, request, budget, di
                             language, *, mailbox=None, live_preview_requested=False,
                             persistent=False):
     """Execute one isolated render job and relay results, errors, and cleanup."""
+    from core.raw_develop import override_raw_develop_settings
     from utils.logging_setup import set_log_level
     trans.current_lang = language
     worker = inputs = None
@@ -357,7 +358,7 @@ def _run_decoded_render_job(connection, cancel_event, relay, request, budget, di
                     gpu_scope = neural_runtime.reuse_v4_cuda_worker(cancel_event.is_set, block_size)
                 elif (runtime := sys.modules.get('fusion_methods.neural_runtime')) is not None:
                     runtime.release_idle_v4_cuda_worker()
-            with gpu_scope:
+            with gpu_scope, override_raw_develop_settings(inputs['raw_develop']):
                 worker.run()
             if errors and persistent and (runtime := sys.modules.get('fusion_methods.neural_runtime')) is not None:
                 runtime.release_idle_v4_cuda_worker()

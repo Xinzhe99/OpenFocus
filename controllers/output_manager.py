@@ -2197,10 +2197,13 @@ class OutputManager:
         n_raw, label_key = len(window.raw_images), ("output_align_crop_stack" if is_align else "output_center_crop_stack")
         exifs = restored.exifs if restored is not None else slice_by_indices(window.image_source_exifs, indices, n_raw)
         profiles = restored.profiles if restored is not None else slice_by_indices(window.image_icc_profiles, indices, n_raw)
+        if (restored.linear_metadata if restored is not None else window.linear_dng_metadata) is None:
+            from core.raw_develop import developed_profiles, load_saved_raw_develop_settings
+            profiles = developed_profiles(frames, profiles, load_saved_raw_develop_settings())
         record = publish_aligned_stack(
             window, cropped, filenames=names, label=trans.t(label_key).format(n=len(cropped), width=width, height=height),
             frame_ids=() if restored is not None else slice_by_indices(window.label_manager.frame_ids("input"), indices, n_raw),
-            icc_profile=_image_loader.common_profile_values(profiles) if restored is not None else _image_loader.stack_icc_profile(window, indices),
+            icc_profile=_image_loader.common_profile_values(profiles),
             linear_dng_metadata=restored.linear_metadata if restored is not None else window.linear_dng_metadata,
             alignment_options=(alignment_code,), source_frames=frames, source_indices=indices,
             source_revision=-1 if restored is not None else window.source_revision,

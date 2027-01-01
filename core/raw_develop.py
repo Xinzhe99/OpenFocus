@@ -158,6 +158,15 @@ def load_raw_develop_settings(settings=None) -> RawDevelopSettings:
         f: store.value(k) if store.contains(k) else getattr(defaults, f) for f, k in RAW_DEVELOP_SETTINGS_KEYS.items()
     })
 
+def load_saved_raw_develop_settings() -> RawDevelopSettings:
+    """The user's own settings, also while a background job such as Watch Folder develops with others."""
+    try:
+        store = _get_store()
+    except Exception:
+        logger.debug("Using default RawDevelopSettings when store is unavailable", exc_info=True)
+        return RawDevelopSettings()
+    return load_raw_develop_settings(store)
+
 def save_raw_develop_settings(config: RawDevelopSettings, settings=None) -> RawDevelopSettings:
     """Persist normalized ``RawDevelopSettings`` to QSettings."""
     normalized = config.normalized() if isinstance(config, RawDevelopSettings) else RawDevelopSettings.from_dict(config)
@@ -972,6 +981,25 @@ def _build_matrix_icc_profile(name: str, rgb_to_xyz: Sequence[Sequence[float]], 
     struct.pack_into(">4s4sII", header, 36, b"acsp", b"MSFT", 0, 0)
     struct.pack_into(">iii", header, 68, *(s15(v) for v in _D50_XYZ[:3]))
     return bytes(header) + bytes(entries) + bytes(body)
+
+def raw_photo(frame):
+    """The RAW photo that ``frame`` develops when it is read, or None; kept pixels are developed already."""
+    from core.source_frames import ProcessedFrame, RetainedFrame
+    while isinstance(frame, ProcessedFrame) and not isinstance(frame, RetainedFrame):
+        frame = frame.source
+    return frame if getattr(frame, "_raw_kind", "") else None
+
+def developed_profiles(frames, profiles, develop) -> tuple:
+    """``profiles``, renewed for RAW photos: their colors follow the settings pinned to them, else ``develop``."""
+    from core.image_loader import _raw_output_icc_profile
+
+    def renewed(frame, profile):
+        photo = raw_photo(frame)
+        if photo is None or photo.linear_metadata is not None:
+            return profile
+        return _raw_output_icc_profile((photo._raw_develop_override or develop).output_color)
+
+    return tuple(renewed(frame, profile) for frame, profile in zip(frames, profiles))
 
 @lru_cache(maxsize=8)
 def icc_profile_for_output_color(output_color: str = "srgb") -> bytes:

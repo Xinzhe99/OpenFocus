@@ -1248,6 +1248,201 @@ def test_persistent_render_worker_reuses_pid_recovers_crash_and_tracks_scratch(q
         render_process.shutdown_persistent_worker()
 
 
+def _raw_stack(tmp_path):
+    from utils.linear_dng import LinearDNGMetadata, write_linear_dng
+    noise = np.random.default_rng(3).integers(3000, 20000, (128, 128, 3)).astype(np.uint16)
+    meta = LinearDNGMetadata(
+        ((0.8293, -0.1611, -0.1132), (-0.4759, 1.2711, 0.2275), (-0.1013, 0.2415, 0.5509)),
+        (1024 / 1853, 1.0, 1024 / 1667), "Example", "Example Camera")
+    paths = [str(tmp_path / f"{i}.dng") for i in range(2)]
+    for path in paths:
+        write_linear_dng(path, cv2.GaussianBlur(noise, (5, 5), 0), meta)
+    return paths
+
+
+def _assert_developed(image, path, develop):
+    from core.image_loader import _read_raw
+    expected = _read_raw(path, settings=develop)
+    top, left = ((whole - kept) // 2 for whole, kept in zip(expected.shape, image.shape[:2]))  # alignment may trim the border
+    expected = expected[top:top + image.shape[0], left:left + image.shape[1]]
+    assert np.abs(image.astype(int) - expected).mean() < 250, develop
+
+
+def _profile_when_loaded(path, develop):
+    from core.image_loader import _read_icc_profile
+    from core.raw_develop import override_raw_develop_settings
+    with override_raw_develop_settings(develop):
+        return _read_icc_profile(path)
+
+
+def test_reused_render_process_follows_changed_raw_settings(qapp, tmp_path, scratch):
+    pytest.importorskip("rawpy")
+    from core.image_loader import ImageStackLoader
+    from core.raw_develop import RawDevelopSettings, load_raw_develop_settings, save_raw_develop_settings
+    paths = _raw_stack(tmp_path)
+    opts = dict(algorithm="openfocus_b", use_gpu=False, sort_mode="off", thread_count=1, exposure_match=False)
+    before, pids = load_raw_develop_settings(), set()
+    try:
+        render_process.shutdown_persistent_worker()
+        for develop in (RawDevelopSettings(), RawDevelopSettings(auto_bright=True), RawDevelopSettings(exposure_ev=-1.0),
+                        RawDevelopSettings(output_color="prophoto"), RawDevelopSettings()):
+            save_raw_develop_settings(develop)
+            source_frames.SOURCE_CACHE.clear()
+            loader = ImageStackLoader()
+            assert loader.load_from_filepaths(paths)[0]
+            worker = _ui_rp.RenderProcessWorker(loader.images, **opts)
+            results, errors = _start(worker)
+            _wait(worker, qapp)
+            assert len(results) == 1 and not errors
+            pids.add(worker.child_pid)
+            _assert_developed(results[0][1], paths[0], develop)
+        assert len(pids) == 1, "the settings must reach a process that is reused"
+    finally:
+        render_process.shutdown_persistent_worker()
+        save_raw_develop_settings(before)
+
+
+@pytest.fixture
+def raw_window(qapp, tmp_path, monkeypatch):
+    pytest.importorskip("rawpy")
+    from core.raw_develop import RawDevelopSettings, save_raw_develop_settings
+    from tests.test_control_channel import _destroy_main_window, _new_main_window
+    paths = _raw_stack(tmp_path)
+    window = _new_main_window(qapp, tmp_path, monkeypatch)
+    monkeypatch.setattr("controllers.source_manager._confirm_dialog", lambda *_a, **_k: True)
+    try:
+        render_process.shutdown_persistent_worker()
+        window.source_manager._start_load_worker(filepaths=paths)
+        assert wait_until(lambda: window.source_manager._load_worker is None and len(window.raw_images) == 2, timeout=20, qapp=qapp)
+        window.set_fusion_method("guided_filter")
+        yield window, paths
+    finally:
+        render_process.shutdown_persistent_worker()
+        save_raw_develop_settings(RawDevelopSettings())
+        _destroy_main_window(qapp, window)
+
+
+def _develop_with(window, settings):
+    from dialogs.raw_develop import RawDevelopDialog
+    dialog = RawDevelopDialog(window, initial_settings=settings)
+    dialog._apply()
+    assert dialog.result()
+
+
+def _render_in(window, qapp, start=None):
+    manager = window.render_manager
+    window.fusion_result = None
+    assert (start or (lambda: manager.start_render(interactive=False)))() == "started"
+    worker = manager.worker
+    assert wait_until(lambda: manager.worker is None, timeout=60, qapp=qapp)
+    assert window.fusion_result is not None, manager.last_error
+    return worker
+
+
+@pytest.mark.parametrize("alignment", ["none", "openfocus"])
+def test_window_render_after_a_raw_settings_change_uses_the_new_settings(qapp, raw_window, alignment):
+    from core.raw_develop import RawDevelopSettings
+    window, paths = raw_window
+    window.set_alignment_method(alignment)
+    manager, pids = window.render_manager, set()
+    for develop in (RawDevelopSettings(), RawDevelopSettings(auto_bright=True),
+                    RawDevelopSettings(output_color="prophoto"), RawDevelopSettings()):
+        _develop_with(window, develop)
+        pids.add(_render_in(window, qapp).child_pid)
+        _assert_developed(window.fusion_result, paths[0], develop)
+        profile = _profile_when_loaded(paths[0], develop)
+        record = next(row for _, _, row in window.output_manager._iter_rows())
+        assert record.icc_profile == profile and set(record.context.frame_icc_profiles) == {profile}
+        assert window.image_icc_profiles == [profile] * 2
+    assert len(pids) == 1
+    key = manager._alignment_key([0, 1])
+    _develop_with(window, develop)
+    assert manager._alignment_key([0, 1]) == key, "unchanged settings keep the alignment"
+
+
+def test_render_labels_its_colors_when_the_window_still_has_old_profiles(qapp, raw_window):
+    from core.raw_develop import RawDevelopSettings
+    window, paths = raw_window
+    loaded, develop = list(window.image_icc_profiles), RawDevelopSettings(output_color="prophoto")
+    _develop_with(window, develop)
+    window.image_icc_profiles = loaded  # as after Reset Stack or an undo
+    _render_in(window, qapp)
+    _assert_developed(window.fusion_result, paths[0], develop)
+    record = next(row for _, _, row in window.output_manager._iter_rows())
+    assert record.icc_profile == _profile_when_loaded(paths[0], develop) != loaded[0]
+
+
+def test_profiles_follow_the_settings_only_where_pixels_are_still_to_be_developed(tmp_path):
+    pytest.importorskip("rawpy")
+    from core.image_loader import ImageStackLoader, _raw_output_icc_profile
+    from core.raw_develop import RawDevelopSettings, developed_profiles
+    from core.source_frames import ProcessedFrame, RetainedFrame
+    loader = ImageStackLoader()
+    assert loader.load_from_filepaths(_raw_stack(tmp_path))[0]
+    photo = loader.images[0]
+    options = dict(source=photo, processor=None, shape=photo.shape, dtype=photo.dtype, should_cancel=None, scratch_bytes=0)
+    kept = RetainedFrame(**options, pixels=np.zeros(photo.shape, photo.dtype))
+    frames = [photo, ProcessedFrame(**options), kept, np.zeros((4, 4, 3), np.uint8)]
+    new = _raw_output_icc_profile("prophoto")
+    assert developed_profiles(frames, [b"old"] * 4, RawDevelopSettings(output_color="prophoto")) == (new, new, b"old", b"old")
+
+
+@pytest.mark.parametrize("aligned_before", [True, False])
+@pytest.mark.parametrize("alignment", ["ecc", "openfocus"])
+def test_queued_render_keeps_its_raw_settings_after_a_change(qapp, raw_window, monkeypatch, alignment, aligned_before):
+    from core.raw_develop import RawDevelopSettings
+    from core.source_frames import resolve_frame
+    window, paths = raw_window
+    process_worker = _ui_rp.RenderProcessWorker
+    # A stack above the retention limit keeps descriptors of its aligned photos, not their pixels.
+    monkeypatch.setattr("controllers.render_manager.RenderProcessWorker",
+                        lambda *a, **k: process_worker(*a, **{**k, "retain_aligned_pixels": False}), raising=False)
+    window.set_fusion_method("openfocus_b")
+    window.set_alignment_method(alignment)
+    queued, changed = RawDevelopSettings(), RawDevelopSettings(exposure_ev=-2.0, output_color="prophoto")
+    _develop_with(window, queued)
+    if aligned_before:
+        _render_in(window, qapp)
+    item = window.render_queue.get_job(window.enqueue_render_job())
+    _develop_with(window, changed)
+    _render_in(window, qapp, lambda: window.render_manager.start_queued_render(item))
+    _assert_developed(window.fusion_result, paths[0], queued)
+    record = next(row for _, _, row in window.output_manager._iter_rows())
+    assert record.icc_profile == _profile_when_loaded(paths[0], queued)
+    if not aligned_before:
+        _assert_developed(resolve_frame(window.aligned_images[0]), paths[0], queued)
+    _render_in(window, qapp)
+    _assert_developed(window.fusion_result, paths[0], changed)
+
+
+def test_queued_crop_keeps_its_color_profile_after_a_change(qapp, raw_window):
+    from core.algorithms import CROP_ONLY_ALIGNMENT
+    from core.raw_develop import RawDevelopSettings
+    from core.source_frames import resolve_frame
+    window, paths = raw_window
+    window.set_fusion_method("none")
+    item = window.render_queue.get_job(window.enqueue_render_job(align_method=CROP_ONLY_ALIGNMENT))
+    _develop_with(window, RawDevelopSettings(output_color="prophoto"))
+    window.render_manager.start_queued_render(item)
+    record = next(row for _, _, row in window.output_manager._iter_rows())
+    assert record.icc_profile == _profile_when_loaded(paths[0], RawDevelopSettings())
+    _assert_developed(resolve_frame(record.aligned_frames[0]), paths[0], RawDevelopSettings())
+
+
+def test_window_render_ignores_the_raw_settings_of_a_running_watch_folder(qapp, raw_window):
+    from core.raw_develop import RawDevelopSettings, override_raw_develop_settings
+    window, paths = raw_window
+    own = RawDevelopSettings(exposure_ev=-1.0)
+    _develop_with(window, own)
+    key = window.render_manager._alignment_key([0, 1])
+    with override_raw_develop_settings(RawDevelopSettings(exposure_ev=-3.0, output_color="prophoto")):
+        assert window.render_manager._alignment_key([0, 1]) == key
+        item = window.render_queue.get_job(window.enqueue_render_job())
+        _render_in(window, qapp)
+    assert item.options["raw_develop"]["exposure_ev"] == -1.0
+    _assert_developed(window.fusion_result, paths[0], own)
+
+
 def test_render_retry_after_memory_rejection_starts_new_child(qapp, tmp_path, scratch, monkeypatch):
     frames = _sources(tmp_path)
     opts = dict(algorithm="openfocus_b", use_gpu=False, sort_mode="off", thread_count=1, exposure_match=False)

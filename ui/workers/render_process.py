@@ -6,6 +6,7 @@ import multiprocessing
 from core import frame_storage as storage, render_process as _rp
 from core.algorithms import fusion_algorithms, registration_algorithms
 from core.frame_transport import FrameEncoder, LEGACY_SOURCE_REQUEST_ERROR, wrap_source_request
+from core.raw_develop import load_saved_raw_develop_settings
 from core.registration import RegistrationCancelled
 from core.render_process import (
     _CHILD_EXIT_ORIGIN,
@@ -28,6 +29,8 @@ class RenderProcessWorker(RenderWorker):
         super().__init__(*args, **kwargs)
         self.storage_directory, self.live_preview_requested = None, False
         self._render_args, self._render_kwargs = args, kwargs
+        # A reused child keeps the settings file as it first read it, so every job brings its own.
+        self.raw_develop = load_saved_raw_develop_settings()
         self._live_preview_mailbox = self._process = self._cancel_event = None
         self.child_pid = self.failure_category = self._child_error_evidence = None
 
@@ -96,7 +99,7 @@ class RenderProcessWorker(RenderWorker):
         request = encoder.encode({
             'args': self._render_args, 'kwargs': self._render_kwargs,
             'fusions': fusion_algorithms(), 'registrations': registration_algorithms(),
-            'log_level': logger.getEffectiveLevel(),
+            'log_level': logger.getEffectiveLevel(), 'raw_develop': self.raw_develop.to_dict(),
         })
         if live_preview_mailbox is not None:
             request = ('live_preview', request, live_preview_mailbox.shared)

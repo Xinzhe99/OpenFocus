@@ -130,10 +130,10 @@ class QueueBatchBridgeMixin:
                     row: self.fusion_masks[row] for row in resolved_indices if row in self.fusion_masks}
 
         from dataclasses import asdict
-        from core.raw_develop import load_raw_develop_settings
+        from core.raw_develop import load_saved_raw_develop_settings
         from core.source_frames import SourceFrame
         if any(isinstance(self.raw_images[i], SourceFrame) and self.raw_images[i]._raw_kind for i in resolved_indices):
-            resolved_options["raw_develop"] = asdict(load_raw_develop_settings())
+            resolved_options["raw_develop"] = asdict(load_saved_raw_develop_settings())
 
         job_label = label or format_queue_job_label(
             resolved_method, resolved_method_params, align_method=resolved_align,
