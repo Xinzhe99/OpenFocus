@@ -110,7 +110,8 @@ beside it. Where that background is smooth, the spill can be its strongest contr
 and the photo that shows it would leave a ring around the object
 (`fusion_methods/_openfocus_spill.py`). B measures how fast the blur of focused
 objects grows from photo to photo, which gives the photos at each place that no
-object's blur has reached. A place that chose another one takes the photo of the
+object's blur has reached. Where the blurs of two objects leave no such photo, B uses the
+one that both reach least. A place that chose another photo takes the photo of the
 clean background around it, unless it has clear contrast of its own. Trails of hot
 pixels and dust are too faint to count as objects. A blurry shape that the first or last
 photo shows best keeps that photo where no focused object's blur can reach it. The rule

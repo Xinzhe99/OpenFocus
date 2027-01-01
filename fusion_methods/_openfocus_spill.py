@@ -26,6 +26,7 @@ _LEAST_CELLS = 100
 _REACH = 2.4                # how far a blur spills, in units of its Gaussian width
 _BESIDE = 1.0               # cells beside a focused cell that can still hold the object
 _LEVELS = 24                # steps in which focused objects are sorted by depth
+_WIDEST = .1                # share of the stack that one of these steps may cover
 _SMALL = 12                 # cells; a smaller focused spot spreads too thin to spill
 _SOLID = .6                 # medium contrast in 8-bit levels of a focused object, reached by a quarter of its cells
 _OUTLINE = 7.0              # cells over which an object's blurred outline still counts as contrast of the background
@@ -85,34 +86,84 @@ def focused_objects(contrast, strength):
     return (solid & (size >= _SMALL))[labels]
 
 
-def farthest_clear(focus, focused, growth, count, cancel=lambda: None, beside=_BESIDE, exact=False):
-    """The farthest photo at each cell in which no focused object's blur has reached it."""
-    limit = np.full(focus.shape, count - 1, np.float32)
-    if not focused.any():
-        return limit
+def _depth_steps(depths, count):
+    """Upper ends of the steps in which ``depths`` are sorted."""
+    levels = np.unique(depths)
+    if len(levels) > _LEVELS:
+        levels = np.unique(np.quantile(depths, np.linspace(0, 1, _LEVELS + 1), method='higher'))
+        # These skip a depth that few cells have. In a wide step it would set the limit for far deeper objects.
+        parts = np.ceil(np.diff(levels) / (_WIDEST * count)).astype(int)
+        levels = np.unique(np.concatenate([levels, *(
+            np.linspace(low, high, part + 1)[1:-1] for low, high, part in zip(levels, levels[1:], parts))]))
+    return levels
+
+
+def _reaches(focus, focused, growth, count, cancel, beside, exact=False):
+    """Yield the focus of the focused objects, step by step, and the photos until the blur of each reaches every cell."""
     slope = 1 / max(_REACH * growth, 1e-3)
-    levels = np.unique(focus[focused])
-    if not exact:
-        levels = np.unique(np.quantile(focus[focused], np.linspace(0, 1, _LEVELS + 1), method='higher'))
+    levels = np.unique(focus[focused]) if exact else _depth_steps(focus[focused], count)
     for low, high in zip(np.r_[-np.inf, levels[:-1]], levels):
         cancel()
         here = focused & (focus > low) & (focus <= high)
-        if not here.any():
-            continue
-        away = cv2.distanceTransform((~here).view(np.uint8), cv2.DIST_L2, 5)
-        np.minimum(limit, focus[here].min() + slope * np.maximum(away - np.float32(beside), 0), out=limit)
+        if here.any():
+            away = cv2.distanceTransform((~here).view(np.uint8), cv2.DIST_L2, 5)
+            yield focus[here].min(), slope * np.maximum(away - np.float32(beside), 0)
+
+
+def farthest_clear(focus, focused, growth, count, cancel=lambda: None, beside=_BESIDE, exact=False):
+    """The farthest photo at each cell in which no focused object's blur has reached it."""
+    limit = np.full(focus.shape, count - 1, np.float32)
+    if focused.any():
+        for nearest, room in _reaches(focus, focused, growth, count, cancel, beside, exact):
+            np.minimum(limit, nearest + room, out=limit)
     return limit
 
 
 def clean_range(focus, focused, growth, count, cancel, beside, exact=False):
-    """First and last photo at each cell that no focused object's blur has reached."""
-    return (count - 1 - farthest_clear(count - 1 - focus, focused, growth, count, cancel, beside, exact),
-            farthest_clear(focus, focused, growth, count, cancel, beside, exact))
+    """First and last photo at each cell that no focused object's blur has reached.
+
+    ``growth`` is that of the blur before and past focus, or one number for both.
+    """
+    before, past = np.broadcast_to(growth, 2)
+    return (count - 1 - farthest_clear(count - 1 - focus, focused, before, count, cancel, beside, exact),
+            farthest_clear(focus, focused, past, count, cancel, beside, exact))
+
+
+def cleanest_range(focus, focused, growth, count, cancel, wanted=True):
+    """The same, and where no photo is clean the one in which the worst blur reaches least, twice.
+
+    Cells that are not ``wanted`` save that second step.
+    """
+    near, far = clean_range(focus, focused, growth, count, cancel, _BESIDE)
+    cells = (near > far) & wanted
+    if not cells.any():
+        return near, far
+    before, past = np.broadcast_to(growth, 2)
+    later = [(count - 1 - depth, room[cells]) for depth, room in
+             _reaches(count - 1 - focus, focused, before, count, cancel, _BESIDE)]
+    depths, rooms = zip(*((depth, room[cells]) for depth, room in _reaches(focus, focused, past, count, cancel, _BESIDE)))
+    depths, rooms = np.array(depths, np.float32)[:, None], np.stack(rooms)
+    # The blurs of two objects reach a cell equally far in the photo that divides the way between them like
+    # their room. Where that is farthest, no other object reaches farther in that photo, so it is the best one.
+    middle = (near[cells] + far[cells]) / 2
+    most, pick, columns = np.zeros_like(middle), middle, np.arange(middle.size)
+    for depth, room in later:
+        cancel()
+        reach = (depth - depths) / np.maximum(room + rooms, np.float32(1e-6))
+        worst = reach.argmax(0)
+        reach, both = reach[worst, columns], room + rooms[worst, columns]
+        pick = np.where(reach > most, np.where(both > 0, depth - reach * room, middle), pick)      # right beside both there is no better one
+        most = np.maximum(most, reach)
+    near[cells] = far[cells] = pick
+    return near, far
 
 
 def _growth(grids, current, contrast, start, stop, cancel):
+    """Growth of the blur before and past focus, which differ when the focus steps do, or ``None``."""
     count, gray, clear = stop - start, grids._gray[start:stop], contrast > _CLEAR
-    return blur_growth(gray, current, clear, cancel) or blur_growth(gray[::-1], count - 1 - current, clear, cancel)
+    past = blur_growth(gray, current, clear, cancel)
+    before = blur_growth(gray[::-1], count - 1 - current, clear, cancel)
+    return (before or past, past or before) if before or past else None
 
 
 def _steady(gray, away, cancel):
@@ -207,7 +258,8 @@ def clean_picks(grids, current, target, region, contrast, surface, start, stop, 
     if growth is None:
         return target
     middle = (count - 1) * np.float32(.5)
-    ends = np.abs(surface - middle) > (.5 - _END) * count      # a spill is strongest at an end of the stack
+    # A spill is strongest at an end of the stack; in a short one that is just the first and the last photo.
+    ends = np.abs(surface - middle) > min((.5 - _END) * count, middle - .5)
     plain = (surface >= 0) & ~focused
     near, far = clean_range(current, focused, growth, count, cancel, _BESIDE)
     plain &= (surface > near - .5) & (surface < far + .5)
@@ -223,7 +275,6 @@ def clean_picks(grids, current, target, region, contrast, surface, start, stop, 
     spill = _blur(spilled.astype(np.float32), 1.)
     source = region * ~focused * (1 - spill) ** 2 * (1 - own) + np.float32(1e-7)
     filled = _blur(target * source, _FILL) / _blur(source, _FILL)
-    near, far = clean_range(focus, focused, growth, count, cancel, _BESIDE)
-    far = np.maximum(near, far)     # objects at different depths can leave no clean photo between them
+    near, far = cleanest_range(focus, focused, growth, count, cancel, own < 1)
     result = np.clip(target + spill * (filled - target), near, far)
     return target + (1 - own) * (result - target)

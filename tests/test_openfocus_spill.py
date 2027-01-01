@@ -1,6 +1,7 @@
 """The blur of a focused object must not choose the photo of the smooth background beside it."""
 import cv2
 import numpy as np
+import pytest
 
 from fusion_methods import _openfocus_background as background
 from fusion_methods import _openfocus_spill as spill
@@ -213,3 +214,138 @@ def test_no_band_is_left_inside_a_spill_that_stays():
     part[:, 10:12] = 1        # the spill stays farther out
     np.testing.assert_array_equal(spill._without_bands(whole, now, clean, toward, away), whole)
     assert spill._without_bands(part, now, clean, toward, away).max() == 0
+
+
+def _objects(count, subjects, shape=(60, 160), before=.1, past=.1, background=0):
+    """Grids of textured objects ``(columns, focus)``, whose blur grows by ``before`` and ``past`` focus, and the picks before the background step.
+
+    The smooth area around them is clearest in photo ``background``.
+    """
+    grids = _empty(count, shape)
+    rng = np.random.default_rng(6)
+    layers, current = [], np.full(shape, background, np.float32)
+    grids._fine[:], grids._medium[:] = 100, 20
+    grids._medium[background] = 40
+    for columns, focus in subjects:
+        layer = np.zeros(shape, np.float32)
+        layer[:, columns] = 60 + rng.normal(0, 40, layer[:, columns].shape)
+        layers.append((layer, focus))
+        current[:, columns] = focus
+        grids._fine[:, :, columns], grids._medium[:, :, columns] = 300, 8 * 257
+        grids._fine[focus][:, columns] = 12 * 257
+    for index in range(count):
+        light = np.full(shape, 60, np.float32)
+        for layer, focus in layers:
+            width = (before if index < focus else past) * abs(index - focus)
+            light += cv2.GaussianBlur(layer, (0, 0), width) if width else layer
+        grids._gray[index] = np.rint(np.clip(light, 0, 255) * 257)
+    return grids, current
+
+
+def _empty(count, shape):
+    grids = background.BackgroundPick.for_stack(count, (shape[0] * 4, shape[1] * 4))
+    grids.begin()
+    assert grids.grid_shape == shape
+    return grids
+
+
+def _both_ways(grids, current):
+    """The photos that the whole background step takes, and those for the reversed stack counted from the same end."""
+    count, picks = grids.count, []
+    for turned in (False, True):
+        if turned:
+            for name in ('_fine', '_medium', '_gray'):
+                getattr(grids, name)[:] = getattr(grids, name)[::-1].copy()
+            grids._evidence.clear()
+            current = count - 1 - current
+        weight, target = grids.decide(current)
+        taken = current + weight * (target - current)
+        picks.append(count - 1 - taken if turned else taken)
+    return picks
+
+
+def test_a_wide_gap_that_two_blurs_reach_takes_the_photo_between_them_in_either_order():
+    grids, current = _objects(100, [(slice(0, 70), 10), (slice(89, 160), 90)], before=.2, past=.2, background=50)
+    forward, turned = _both_ways(grids, current)
+    np.testing.assert_allclose(turned, forward, atol=1)
+    np.testing.assert_allclose(forward[20:40, 79], 50, atol=2)
+
+
+def test_where_two_blurs_overlap_the_photo_shows_least_of_the_worse_one():
+    shape, count, growth = (40, 40), 101, .2
+    focus, focused = np.zeros(shape, np.float32), np.zeros(shape, bool)
+    focused[:, :10] = focused[:, 26:] = True
+    focus[:, :10], focus[:, 26:] = 10, 90
+    near, far = spill.cleanest_range(focus, focused, growth, count, lambda: None)
+    np.testing.assert_array_equal(near, far)        # no photo is clean anywhere in the gap
+    photos = np.arange(count, dtype=np.float32)
+    for column in range(11, 25):
+        left, right = column - 9, 26 - column       # cells to the two objects
+        reach = np.maximum(np.abs(photos - 10) / max(left - 1, .01), np.abs(photos - 90) / max(right - 1, .01))
+        assert abs(near[20, column] - reach.argmin()) < 2.5, column
+
+
+@pytest.mark.parametrize('objects', [((0, 31), (68, 9), (90, 31)), ((0, 31), (67.5, 9), (90, 31)), ((0, 31), (20, 9), (68, 12), (90, 31))])
+@pytest.mark.parametrize('growth', [5 / 12, (5 / 12, .25)])
+def test_among_several_overlapping_blurs_the_photo_shows_least_of_the_worst(objects, growth):
+    shape, cell, count = (71, 71), (35, 35), 100
+    focus, focused = np.zeros(shape, np.float32), np.zeros(shape, bool)
+    for (depth, away), (row, column) in zip(objects, ((-1, 0), (0, 1), (1, 0), (0, -1))):
+        place = cell[0] + row * away, cell[1] + column * away
+        focused[place], focus[place] = True, depth
+    before, past = np.broadcast_to(growth, 2)
+    photos = np.linspace(0, count - 1, 9901)
+    worst = np.max([np.where(photos > depth, past, before) * np.abs(photos - depth) / (away - 1) for depth, away in objects], 0)
+    for turned in (False, True):
+        near, far = spill.cleanest_range(count - 1 - focus if turned else focus, focused, (past, before) if turned else (before, past), count, lambda: None)
+        assert near[cell] == far[cell]
+        assert abs((count - 1 - near[cell] if turned else near[cell]) - photos[worst.argmin()]) < .1
+
+
+def test_right_beside_two_objects_the_photo_between_them_is_taken_in_either_order():
+    focus, focused = np.zeros((40, 60), np.float32), np.zeros((40, 60), bool)
+    for place, depth in ((np.s_[:, :20], 20), (np.s_[:, 21:40], 80), (np.s_[:3], 50)):
+        focus[place], focused[place] = depth, True
+    near, far = spill.cleanest_range(focus, focused, .2, 100, lambda: None)
+    turned, _ = spill.cleanest_range(99 - focus, focused, .2, 100, lambda: None)
+    np.testing.assert_allclose([near[30, 20], far[30, 20], 99 - turned[30, 20]], 50)
+
+
+def test_a_small_object_does_not_change_the_range_beside_another():
+    focus, focused = np.zeros((60, 150), np.float32), np.zeros((60, 150), bool)
+    focused[:, :26] = focused[:, -32:] = True
+    focus[:, :26], focus[:, -32:] = 10, 80
+    focused[28:32, 28:32], focus[28:32, 28:32] = True, 20
+    for end, whole in zip(spill.clean_range(focus, focused, .2, 100, lambda: None, 1),
+                          spill.clean_range(focus, focused, .2, 100, lambda: None, 1, exact=True)):
+        np.testing.assert_array_equal(end, whole)
+    # Where a slanted object has too many depths to keep them all, a step still covers only a few photos.
+    focus[:, :26] = np.linspace(5, 15, 60 * 26).reshape(60, 26)
+    for end, whole in zip(spill.clean_range(focus, focused, .2, 100, lambda: None, 1),
+                          spill.clean_range(focus, focused, .2, 100, lambda: None, 1, exact=True)):
+        assert np.abs(end - whole).max() <= 10
+
+
+def test_the_ends_of_a_short_stack_are_ends():
+    for count in (3, 6, 15, 16, 17, 40):
+        for end in (0, count - 1):
+            grids, current = _objects(count, [(slice(60, 100), count - 1 - end)], past=1.5 / count, before=1.5 / count, background=count // 2)
+            target, beside = current.copy(), np.s_[20:40, 103:106]      # within the object's blurred outline
+            surface = np.full(current.shape, -1, np.float32)
+            target[beside] = surface[beside] = end
+            contrast = np.where(current == count - 1 - end, 9, 1).astype(np.float32)
+            contrast[:, :60] = contrast[:, 100:] = 1
+            result = spill.clean_picks(grids, current, target, (contrast < 2).astype(np.float32), contrast, surface, 0, count)
+            assert np.abs(result[28:32, 104:105] - count // 2).max() < .35 * abs(end - count // 2), (count, end)
+
+
+def test_uneven_focus_steps_give_the_same_photos_in_either_order():
+    grids, current = _objects(40, [(slice(60, 100), 18)], before=.3, past=.1, background=18)
+    contrast = np.ones(current.shape, np.float32)
+    contrast[:, 60:100] = 9
+    before, past = spill._growth(grids, current, contrast, 0, 40, lambda: None)
+    assert abs(before - .3) < .05 and abs(past - .1) < .02
+    current[:, 100:] = 0        # the photo with the widest blur
+    grids._medium[0][:, 100:] = 120
+    forward, turned = _both_ways(grids, current)
+    np.testing.assert_allclose(turned, forward, atol=1)
