@@ -14,7 +14,7 @@ import cv2
 import numpy as np
 
 from core.frame_storage import async_upload_view
-from fusion_methods._openfocus_gpu_base import GpuError
+from fusion_methods._openfocus_gpu_base import GpuError, _release_buffers
 
 _SHARE = 4                  # at most this part of the free device memory, which the merge needs as well
 _AHEAD = 4                  # photos whose cells may wait for the device
@@ -175,6 +175,16 @@ class DeviceSums:
                                       hostbuf=cv2.getGaussianKernel(13, _MEET, cv2.CV_32F))
             for name, _shape, kind, first in self._grids():
                 cl.enqueue_fill_buffer(self._queue, self._buffer(name, self._bytes(name)), np.array(first, kind), 0, self._bytes(name))
+            # Room for a whole photo at once: to grow a buffer later, the device has to finish its work first.
+            for scale, shape in enumerate(shapes):
+                size = int(np.prod(shape, dtype=np.int64)) * 4
+                for name, samples in ((f'share{scale}', 1), (f'level{scale}', self.count), (f'reach{scale}', int(scale + 1 < len(shapes)))):
+                    if samples:
+                        self._buffer(name, size * samples)
+            size = int(np.prod(shapes[0], dtype=np.int64)) * 4
+            for name, samples in (('half', self.count), ('near', 1), ('outline', self.count)):
+                self._buffer(name, size * samples)
+            self._buffer('cells', size // 2 * self.count)
         except BaseException as exc:
             self.close()
             if isinstance(exc, BlendGpuError) or not isinstance(exc, Exception):
@@ -212,7 +222,7 @@ class DeviceSums:
         held = self._held.get(name)
         if held is None or held.size < size:
             if held is not None:
-                self._held.pop(name).release()
+                _release_buffers(self._held.pop(name))
             held = self._held[name] = self._cl.Buffer(self._context, self._cl.mem_flags.READ_WRITE, max(int(size), 4))
         return held
 
@@ -303,5 +313,4 @@ class DeviceSums:
             except self._cl.Error:
                 pass                        # the device is gone, and what it held with it
             self._waiting.clear()
-            for buffer in held.values():
-                buffer.release()
+            _release_buffers(held)

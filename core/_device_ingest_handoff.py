@@ -32,6 +32,7 @@ import numpy as np
 from fusion_methods._openfocus_gpu_post import DeviceIngestPlan
 
 _PASSTHROUGH_INTERPOLATION = ('lanczos', 'linear', 'cubic', 'bicubic')
+_GAIN_FULL_SIZE = 1 << 22   # pixels up to which an aligned photo is measured as it is
 _GAIN_REDUCTION = 4         # a mean from every 4x4 pixels is within 0.01% of the mean of the whole aligned photo
 
 
@@ -61,8 +62,17 @@ def _settle_gain(frame, found, pixels, should_cancel):
     from utils.image_utils import _exposure_gain_for_means, _exposure_mean
 
     height, width = frame.shape[:2]
+    pixels, matrix = np.asarray(pixels), found[1]
     size = max(1, min(_GAIN_REDUCTION, min(height, width) // 64))
-    pixels = np.asarray(pixels)
+    if exact := height * width <= _GAIN_FULL_SIZE:
+        # Cells of a smaller copy would mix in what lies beside a crop, which counts in a small one.
+        size = 1
+        corners = matrix @ np.array([[0, width - 1, 0, width - 1], [0, 0, height - 1, height - 1], [1, 1, 1, 1]], np.float64)
+        if (corners[2] > 0).all():          # read no more of the photo than the interpolation does
+            (left, right), (top, bottom) = ((max(0, int(np.floor(side.min())) - 4), max(0, int(np.ceil(side.max())) + 5))
+                                            for side in corners[:2] / corners[2])
+            if (part := pixels[top:bottom, left:right]).size:
+                pixels, matrix = part, np.array([[1, 0, -left], [0, 1, -top], [0, 0, 1]], np.float64) @ matrix
 
     def reduced(rows, columns):
         """``(width, height)`` that covers all of the photo, and the matrix from there to its own pixels."""
@@ -79,8 +89,8 @@ def _settle_gain(frame, found, pixels, should_cancel):
                                                interpolation=cv2.INTER_AREA).reshape(narrow[top:top + 256].shape)
         pixels = narrow
     small = cv2.resize(pixels, small_size, interpolation=cv2.INTER_AREA)
-    aligned = cv2.warpPerspective(small, np.linalg.inv(from_small) @ found[1] @ from_aligned, aligned_size,
-                                  flags=cv2.INTER_LINEAR | cv2.WARP_INVERSE_MAP)
+    aligned = cv2.warpPerspective(small, np.linalg.inv(from_small) @ matrix @ from_aligned, aligned_size,
+                                  flags=(cv2.INTER_LANCZOS4 if exact else cv2.INTER_LINEAR) | cv2.WARP_INVERSE_MAP)
     mean = _exposure_mean(aligned, should_cancel, normalize_uint16=True, match_rgb=isinstance(step.target, tuple))
     step.gain = _exposure_gain_for_means(mean, step.target)
 

@@ -13,7 +13,7 @@ import numpy as np
 
 from core._perspective_gpu import ready_array
 from core.frame_storage import async_upload_view
-from fusion_methods._openfocus_gpu_base import GpuError
+from fusion_methods._openfocus_gpu_base import GpuError, _release_buffers
 
 _HALO = 5                   # rows around a band that its pixels depend on
 _BAND_ROWS = 512
@@ -223,9 +223,9 @@ class RawGpu:
     def release(self):
         for lane in self.lanes:
             with lane.lock:
-                for held in lane.buffers.values():
-                    held.release()
+                held = list(lane.buffers.values())
                 lane.buffers.clear()
+                _release_buffers(held)
         self._fits = {}
 
     def fits(self, mosaic):

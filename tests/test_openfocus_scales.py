@@ -186,3 +186,34 @@ def test_without_room_on_the_gpu_the_processor_merges(monkeypatch):
         merge.add(index, blending.cell_means(photo, 256, CELL, box), [(slice(0, 120), slice(80 * index, 80 * index + 80))], box)
     assert merge._device is None
     assert np.isfinite(merge.result()).all()
+
+
+def test_a_buffer_that_cannot_be_released_hides_no_other_error(gpu):
+    from fusion_methods._openfocus_scales_gpu import DeviceSums
+    sums, released = DeviceSums([(120, 160), (60, 80), (30, 40), (15, 20)], (3,)), []
+
+    class Buffer:
+        def __init__(self, held, fails):
+            self.held, self.fails, self.size = held, fails, held.size
+
+        def release(self):
+            released.append(self)
+            self.held.release()
+            if self.fails:
+                raise RuntimeError('the driver gave up')
+
+    sums._held = {name: Buffer(held, index == 0) for index, (name, held) in enumerate(sums._held.items())}
+    count = len(sums._held)
+    sums.close()
+    assert len(released) == count
+
+
+def test_the_gpu_makes_room_for_a_whole_photo_at_once(gpu, monkeypatch):
+    from fusion_methods._openfocus_scales_gpu import DeviceSums
+    sums = DeviceSums([(120, 160), (60, 80), (30, 40), (15, 20)], (3,))
+    before = {name: held for name, held in sums._held.items()}
+    for rows in (40, 80, 120):
+        box = slice(0, rows), slice(0, 160)
+        sums.add(np.ones((rows, 160, 3), np.uint16), np.ones((rows, 160), np.float32), box, box)
+    assert sums._held == before
+    sums.close()
