@@ -84,7 +84,10 @@ def release():
     """Give the device memory back; the programs stay."""
     engine = _engine
     if engine is not None:
-        engine.release()
+        try:
+            engine.release()
+        except Exception as exc:  # noqa: BLE001 - the render is done; only later ones need the device
+            _give_up(exc)
 
 
 def _device_engine():
@@ -98,15 +101,15 @@ def _device_engine():
                     raise RuntimeError('no cube roots')
                 _engine = RawGpu(table)
             except Exception as exc:  # noqa: BLE001 - any device trouble means LibRaw
-                _failed = exc
-                logger.info('RAW photos are developed by LibRaw: %s', exc)
+                _failed = repr(exc)         # the exception itself would keep the render's photos
+                logger.info('RAW photos are developed by LibRaw: %s', _failed)
         return _engine
 
 
 def _give_up(exc):
     global _failed
-    _failed = exc
-    logger.warning('RAW develop on the GPU failed; LibRaw takes over: %s', exc)
+    _failed = repr(exc)
+    logger.warning('RAW develop on the GPU failed; LibRaw takes over: %s', _failed)
 
 
 def _same_picture(expected, found):
@@ -228,7 +231,11 @@ def _develop(kind, path, recipe, reference, retain, should_cancel):
     if recipe is None or (engine := _device_engine()) is None:
         return None
     mosaic, recipe = recipe
-    if not engine.fits(mosaic):
+    try:
+        if not engine.fits(mosaic):
+            return None
+    except Exception as exc:  # noqa: BLE001 - LibRaw can always do it
+        _give_up(exc)
         return None
     cancel = lambda: _check_develop_cancel(should_cancel)  # noqa: E731
     # The camera matrix stands for the camera.

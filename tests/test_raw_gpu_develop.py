@@ -295,3 +295,41 @@ def test_later_alignments_do_not_measure_photos_from_the_gpu(tmp_path, rounding,
         assert frame.cached_pixels() is None and np.array_equal(resolve_frame(frame), expected)
     with render_scope([]), gpu.developing_for(frames):
         assert np.array_equal(resolve_frame(frames[0]), exact[0])       # LibRaw's is as good
+
+
+@pytest.mark.parametrize('broken', ('fits', 'release', 'develop'))
+def test_a_device_error_loses_neither_the_photo_nor_the_render(tmp_path, monkeypatch, broken):
+    import gc
+    import weakref
+    device, calls = _Engine(), []
+    monkeypatch.setattr(gpu, '_engine', device)
+
+    def fail(*_args):
+        big = np.zeros(1000)
+        held.append(weakref.ref(big))
+        raise RuntimeError('device lost')
+
+    held = []
+    monkeypatch.setattr(device, broken, fail)
+    with render_scope([]), gpu.developing_for([None]):
+        picture = _develop(_photo(tmp_path), calls)
+        assert picture is None if broken != 'release' else np.all(picture == 1000)
+    assert gpu._failed is not None
+    gc.collect()
+    assert held and held[0]() is None       # the kept reason does not hold what the render used
+
+
+def test_the_cache_of_a_render_keeps_photos_from_the_gpu_apart(tmp_path, rounding):
+    from core.source_frames import SOURCE_CACHE, process_frame, resolve_frame
+    frames = _flipped(tmp_path)
+    turned = [process_frame(frame, np.flipud) for frame in frames]
+    exact = [resolve_frame(frame).copy() for frame in (*frames, *turned)]
+    SOURCE_CACHE.clear()
+    with render_scope([*frames, *turned]):
+        for _ in range(2):
+            with gpu.developing_for(frames):
+                for frame, expected in zip((*frames, *turned), exact):
+                    assert not np.array_equal(resolve_frame(frame), expected)
+        assert len(rounding) == len(frames)         # the second fusion reads what the first one stored
+        for frame, expected in zip((*frames, *turned), exact):
+            assert np.array_equal(resolve_frame(frame), expected)
