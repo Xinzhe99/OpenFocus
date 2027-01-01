@@ -62,9 +62,12 @@ def test_result_does_not_depend_on_threads_or_the_native_module(stack, monkeypat
     np.testing.assert_array_equal(_codes(stack, _background=True), expected)
     # OpenCV rounds the blurs of the measuring step differently. That can move a contrast by one
     # step of its 16-bit storage, and so the pick by a small part of the way between two photos.
+    monkeypatch.setattr(background, '_native_kernel', lambda name: None if name == 'of_b_bg_measure_plane' else kernel(name))
+    measured_by_opencv = _codes(stack, _background=True)
+    np.testing.assert_allclose(measured_by_opencv, expected, rtol=0, atol=STEP / 100)
     from core import _native
-    monkeypatch.setattr(_native, 'load_native', lambda: None)
-    np.testing.assert_allclose(_codes(stack, _background=True), expected, rtol=0, atol=STEP / 100)
+    monkeypatch.setattr(_native, 'load_native', lambda: None)       # no other step has that excuse
+    np.testing.assert_allclose(_codes(stack, _background=True), measured_by_opencv, rtol=0, atol=1)
 
 
 @pytest.mark.parametrize('half', [True, False])
