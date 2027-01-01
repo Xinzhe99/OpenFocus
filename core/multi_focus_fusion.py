@@ -1216,9 +1216,9 @@ class MultiFocusFusion:
 
     def _compute_tiled_b_depth(self, imgs, img_dir, h, w, channels, normalize_16bit, exposure_gains,
                                deferred_exposure, prepare_tile_frame, thread_count, should_cancel, kwargs):
+        from fusion_methods._openfocus_blend import depth_and_plan, least_bytes
         from fusion_methods.openfocus_ab import _collect_images
-        from fusion_methods.openfocus_depth import depth_map
-        policy.require_memory(h * w * channels * 8 + min(h, 128) * w * 256 + 4 * 1024 * 1024, user_limit=memory_budget_bytes())
+        policy.require_memory(h * w * channels * 8 + min(h, 128) * w * 256 + 4 * 1024 * 1024 + least_bytes((h, w), *([] if imgs is None else [len(imgs)])), user_limit=memory_budget_bytes())
         directory_depth = imgs is None
         if directory_depth:
             imgs = _collect_images(img_dir, normalize=False, should_cancel=should_cancel)
@@ -1228,12 +1228,8 @@ class MultiFocusFusion:
         depth_threads = policy.cpu_capacity(policy.probe_resources(), self.resource_preference)
         if thread_count is not None and thread_count > 0:
             depth_threads = min(depth_threads, thread_count)
-        from fusion_methods.openfocus_depth import openfocus_b_use_half_depth
-        use_half = openfocus_b_use_half_depth(h, w)
-        return imgs, depth_map(
-            depth_images, None, 2 * kwargs.get('radius', 8) + 1, kwargs.get('smoothing', 4.) * .24 * (5.0 / 1.2),
-            should_cancel, thread_count=depth_threads, half_resolution=use_half, preserve_detail=use_half, _background=True, _files=imgs,
-            feather=kwargs.get('feather', 3), return_codes=True, use_gpu=self.use_gpu, device_callback=self._record_openfocus_device)
+        return imgs, *depth_and_plan(depth_images, imgs, kwargs, should_cancel, thread_count=depth_threads, use_gpu=self.use_gpu,
+                                     device_callback=self._record_openfocus_device)
 
     @staticmethod
     def _update_tile_preview(live_preview, canvas, shape, h, w, x0, y0, fh, fw, tile_gray, done, total):
@@ -1309,12 +1305,13 @@ class MultiFocusFusion:
             if gain is not None:
                 prepared = apply_exposure_gain(prepared, gain)
             return frame if prepared is frame else store_frame(prepared)
-        global_depth = None
+        global_depth = blend = None
         if algorithm == 'openfocus_b':
-            imgs, global_depth = self._compute_tiled_b_depth(
+            imgs, global_depth, blend = self._compute_tiled_b_depth(
                 imgs, img_dir, h, w, channels, normalize_16bit, exposure_gains, deferred_exposure,
                 prepare_tile_frame, thread_count, should_cancel, kwargs)
-        optimal_threads = self._plan_tiled_workers(descriptor, algorithm, imgs, h, w, channels, num_images, block_size, src_dtype, tile_coords, thread_count, kwargs)
+        optimal_threads = self._plan_tiled_workers(descriptor, algorithm, imgs, h, w, channels, num_images, block_size, src_dtype, tile_coords, thread_count,
+                                                   kwargs if global_depth is None else {**kwargs, 'depth_override': global_depth})
         acc, weight, focus_sum = self._alloc_tile_accumulators(h, w, channels, global_depth is None and focus_callback is not None, False, should_cancel)
         focus_complete = focus_sum is not None
         logger.debug("Tiled fusion: %d parallel workers (memory-optimized)", optimal_threads)
@@ -1331,7 +1328,7 @@ class MultiFocusFusion:
                 algo_kwargs['live_preview'] = tile_preview
             if global_depth is not None:
                 x0, y0, x1, y1 = coords
-                algo_kwargs.update(depth_override=global_depth[y0:y1, x0:x1], _depth_override_is_codes=True)
+                algo_kwargs.update(depth_override=(global_depth if blend is None else blend.codes)[y0:y1, x0:x1], _depth_override_is_codes=True)
             if descriptor.ordered_plan:
                 algo_kwargs['execution_plan'] = policy.ExecutionPlan(
                     workers=1, native_threads=1, max_in_flight=1, ram_budget=0, vram_budget=0, device_kind='CPU', reasons=('tiled child',))
@@ -1425,6 +1422,9 @@ class MultiFocusFusion:
             fused = self._finalize_tile_accumulator(acc, weight, out_dtype, should_cancel,
                                                     focus=focus_sum if focus_complete else None, native_tile=native_tile, channels=channels)
         _check_cancel(should_cancel)
+        if blend is not None:
+            fused = blend.finish(fused, lambda i: prepare_tile_frame(
+                imgs[i], exposure_gains[i] if deferred_exposure and exposure_gains is not None else None), should_cancel)
         if focus_callback is not None:
             if global_depth is not None:
                 focus_callback(global_depth, (65535 // (num_images - 1)) * (num_images - 1))
