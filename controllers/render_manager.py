@@ -26,6 +26,7 @@ from controllers._render_helpers import (
     _clear_output_selection as _clear_output_selection,
     _lazy as _lazy,
     _set_window_registration_state as _set_window_registration_state,
+    _raw_develop_key as _raw_develop_key,
     _with_queued_develop as _with_queued_develop,
     run_align_crop_render as _run_align_crop_render_impl,
     run_crop_only_render as _run_crop_only_render_impl,
@@ -178,7 +179,7 @@ class RenderManager(
         if interactive and warn_title and warn_text:
             show_warning_box(self.window, warn_title, warn_text)
 
-    def _alignment_key(self, included, method=None, *, queue_item=None, include_raw_develop=True):
+    def _alignment_key(self, included, method=None, *, queue_item=None):
         window, opts = self.window, {}
         if queue_item is not None:
             method, opts = queue_item.method, queue_item.options or {}
@@ -203,7 +204,7 @@ class RenderManager(
             opts.get("reg_downscale_width", getattr(window, "reg_downscale_width", None)),
             brightness, reverse_order,
             bool(opts.get("defect_mask_path", getattr(window, "defect_mask_path", ""))),
-            tuple(opts["raw_develop"].items()) if include_raw_develop and "raw_develop" in opts else None,
+            _raw_develop_key((window.raw_images[i] for i in included), opts.get("raw_develop")),
             auto_defect_repair, "reverse-registration-v1" if reverse_registration else None,
         )
 
@@ -215,7 +216,7 @@ class RenderManager(
             not getattr(window, "roi_mode_active", False) or not frames
             or getattr(window, "roi_source_revision", None) != getattr(window, "source_revision", 0)
             or tuple(getattr(window, "roi_included_indices", None) or ()) != item.frame_indices
-            or getattr(window, "roi_alignment_key", None) != self._alignment_key(item.frame_indices, queue_item=item, include_raw_develop=False)
+            or getattr(window, "roi_alignment_key", None) != self._alignment_key(item.frame_indices, queue_item=item)
         ):
             return None
         details = getattr(window, "roi_registration_details", None)

@@ -1248,6 +1248,91 @@ def test_persistent_render_worker_reuses_pid_recovers_crash_and_tracks_scratch(q
         render_process.shutdown_persistent_worker()
 
 
+def _raw_stack(tmp_path):
+    from utils.linear_dng import LinearDNGMetadata, write_linear_dng
+    noise = np.random.default_rng(3).integers(3000, 20000, (128, 128, 3)).astype(np.uint16)
+    meta = LinearDNGMetadata(
+        ((0.8293, -0.1611, -0.1132), (-0.4759, 1.2711, 0.2275), (-0.1013, 0.2415, 0.5509)),
+        (1024 / 1853, 1.0, 1024 / 1667), "Example", "Example Camera")
+    paths = [str(tmp_path / f"{i}.dng") for i in range(2)]
+    for path in paths:
+        write_linear_dng(path, cv2.GaussianBlur(noise, (5, 5), 0), meta)
+    return paths
+
+
+def _assert_developed(image, path, develop):
+    from core.image_loader import _read_raw
+    assert np.abs(image.astype(int) - _read_raw(path, settings=develop)).mean() < 250, develop
+
+
+def test_reused_render_process_follows_changed_raw_settings(qapp, tmp_path, scratch):
+    pytest.importorskip("rawpy")
+    from core.image_loader import ImageStackLoader
+    from core.raw_develop import RawDevelopSettings, load_raw_develop_settings, save_raw_develop_settings
+    paths = _raw_stack(tmp_path)
+    opts = dict(algorithm="openfocus_b", use_gpu=False, sort_mode="off", thread_count=1, exposure_match=False)
+    before, pids = load_raw_develop_settings(), set()
+    try:
+        render_process.shutdown_persistent_worker()
+        for develop in (RawDevelopSettings(), RawDevelopSettings(auto_bright=True), RawDevelopSettings(exposure_ev=-1.0),
+                        RawDevelopSettings(output_color="prophoto"), RawDevelopSettings()):
+            save_raw_develop_settings(develop)
+            source_frames.SOURCE_CACHE.clear()
+            loader = ImageStackLoader()
+            assert loader.load_from_filepaths(paths)[0]
+            worker = _ui_rp.RenderProcessWorker(loader.images, **opts)
+            results, errors = _start(worker)
+            _wait(worker, qapp)
+            assert len(results) == 1 and not errors
+            pids.add(worker.child_pid)
+            _assert_developed(results[0][1], paths[0], develop)
+        assert len(pids) == 1, "the settings must reach a process that is reused"
+    finally:
+        render_process.shutdown_persistent_worker()
+        save_raw_develop_settings(before)
+
+
+@pytest.mark.parametrize("alignment", ["none", "openfocus"])
+def test_window_render_after_a_raw_settings_change_uses_the_new_settings(qapp, tmp_path, monkeypatch, alignment):
+    pytest.importorskip("rawpy")
+    from core.raw_develop import RawDevelopSettings, save_raw_develop_settings
+    from dialogs.raw_develop import RawDevelopDialog
+    from tests.test_control_channel import _destroy_main_window, _new_main_window
+    paths = _raw_stack(tmp_path)
+    window = _new_main_window(qapp, tmp_path, monkeypatch)
+    monkeypatch.setattr("controllers.source_manager._confirm_dialog", lambda *_a, **_k: True)
+
+    def develop_with(settings):
+        dialog = RawDevelopDialog(window, initial_settings=settings)
+        dialog._apply()
+        assert dialog.result()
+
+    try:
+        render_process.shutdown_persistent_worker()
+        window.source_manager._start_load_worker(filepaths=paths)
+        assert wait_until(lambda: window.source_manager._load_worker is None and len(window.raw_images) == 2, timeout=20, qapp=qapp)
+        window.set_fusion_method("guided_filter")
+        window.set_alignment_method(alignment)
+        manager, pids = window.render_manager, set()
+        for develop in (RawDevelopSettings(), RawDevelopSettings(auto_bright=True), RawDevelopSettings()):
+            develop_with(develop)
+            window.fusion_result = None
+            assert manager.start_render(interactive=False) == "started"
+            worker = manager.worker
+            assert wait_until(lambda: manager.worker is None, timeout=60, qapp=qapp)
+            assert window.fusion_result is not None, manager.last_error
+            pids.add(worker.child_pid)
+            _assert_developed(window.fusion_result, paths[0], develop)
+        assert len(pids) == 1
+        key = manager._alignment_key([0, 1])
+        develop_with(develop)
+        assert manager._alignment_key([0, 1]) == key, "unchanged settings keep the alignment"
+    finally:
+        render_process.shutdown_persistent_worker()
+        save_raw_develop_settings(RawDevelopSettings())
+        _destroy_main_window(qapp, window)
+
+
 def test_render_retry_after_memory_rejection_starts_new_child(qapp, tmp_path, scratch, monkeypatch):
     frames = _sources(tmp_path)
     opts = dict(algorithm="openfocus_b", use_gpu=False, sort_mode="off", thread_count=1, exposure_match=False)
