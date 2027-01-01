@@ -211,7 +211,7 @@ def test_partial_batch_retains_artifacts_continues_and_records_failure(
     assert errors == [] and len(results) == 1
     result = results[0]
     assert result["counts"] == {"success": 1, "partial": 1, "failed": 0,
-                                "cancelled": 0, "not_started": 0}
+                                "cancelled": 0, "skipped_motion": 0, "not_started": 0}
     assert [task["status"] for task in result["tasks"]] == ["partial", "success"]
     assert len(result["tasks"][0]["artifacts"]) == 1
     assert len(result["tasks"][1]["artifacts"]) == 2

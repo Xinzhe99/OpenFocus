@@ -224,7 +224,7 @@ def test_native_kernel_bindings_cover_python_references():
 
     bound = set(re.findall(r'm\.def\(\s*"(of_dtcwt_[A-Za-z0-9_]+)"', source))
     referenced = set()
-    for relative in ("fusion_methods/_dtcwt_kernels.py", "fusion_methods/_dtcwt_native.py"):
+    for relative in ("fusion_methods/_dtcwt_kernels.py", "fusion_methods/_dtcwt_native.py", "core/depth_map.py"):
         text = (root / relative).read_text(encoding="utf-8")
         referenced |= set(re.findall(r'"(of_dtcwt_[A-Za-z0-9_]+)"', text))
     assert referenced

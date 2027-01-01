@@ -51,11 +51,13 @@ def _drive_modal(action):
 
 
 @contextmanager
-def _window_ctx(qapp, tmp_path, monkeypatch, *, hide=False):
+def _window_ctx(qapp, tmp_path, monkeypatch, *, hide=False, wait_for_account=True):
     window = _new_main_window(qapp, tmp_path, monkeypatch)
     if hide:
         window.hide()
     try:
+        if wait_for_account:    # it loads in the background
+            _wait(lambda: window._account_load_job is None)
         yield window
     finally:
         _destroy_main_window(qapp, window)
@@ -104,10 +106,21 @@ def test_persisted_session_restores_without_blocking(qapp, tmp_path, monkeypatch
     from utils.settings_store import automatic_reports_allowed, get_settings
 
     TokenStore(path=tmp_path / "account-session").save({**_SESSION, "terms": {"accepted_at": 1, "version": "2026-11-11"}})
-    with _window_ctx(qapp, tmp_path, monkeypatch, hide=True) as window:
-        assert window._require_account() is True
-        assert window._account_client.current_user()["id"] == "synthetic-test-user"
+    load, may_load = TokenStore.load, Event()
+
+    def slow_load(store):
+        assert may_load.wait(10)
+        return load(store)
+
+    monkeypatch.setattr(TokenStore, "load", slow_load)
+    with _window_ctx(qapp, tmp_path, monkeypatch, hide=True, wait_for_account=False) as window:
+        try:
+            assert window._require_account() is True
+            assert window._account_load_job is not None     # slow storage does not hold up the start
+        finally:
+            may_load.set()
         _wait(lambda: window._account_load_job is None)
+        assert window._account_client.current_user()["id"] == "synthetic-test-user"
         assert automatic_reports_allowed(get_settings())
         assert get_settings().value("reports/auto_send_choice") == "account_default"
 
@@ -153,7 +166,7 @@ def test_account_storage_initialization_failure_can_be_retried(qapp, tmp_path, m
 
     monkeypatch.setattr(account_client, "AccountClient", create_client)
     monkeypatch.setattr(account_dialog, "AccountClient", create_client)
-    with _window_ctx(qapp, tmp_path, monkeypatch) as window:
+    with _window_ctx(qapp, tmp_path, monkeypatch, wait_for_account=False) as window:
         assert entered.wait(5)
         window.hide()
         try:
