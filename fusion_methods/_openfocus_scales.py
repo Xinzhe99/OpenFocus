@@ -224,7 +224,8 @@ class ScaleMerge:
         device, self._device = self._device, None
         if device is not None:
             try:
-                found = device.collect()
+                found = device.collect(
+                    (lambda shape, kind: np.asarray(create_transient_frame(shape, kind))) if self.spill else np.empty)
             finally:
                 device.close()
             for name in ('least', 'most', 'direct', 'mean', 'square', 'edges', 'gentlest', 'steepest'):

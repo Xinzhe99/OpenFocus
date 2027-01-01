@@ -287,13 +287,13 @@ class DeviceSums:
             first, second, width, inner[0].start, inner[1].start, self.shapes[0][1], self.shapes[0][0] * self.shapes[0][1],
             f32(_TAKES_PART), f32(_UNIT), f32(_FINE), f32(_LEVEL), f32(_SLOPE / 32))
 
-    def collect(self):
-        """Everything summed up so far, by name, and give the device memory back."""
+    def collect(self, new=np.empty):
+        """Everything summed up so far, by name, in arrays from ``new``, and give the device memory back."""
         with self._lock:
             if self._held is None:
                 raise BlendGpuError('blending was stopped')
             try:
-                found = {name: np.empty(shape, kind) for name, shape, kind, _ in self._grids()}
+                found = {name: new(shape, kind) for name, shape, kind, _ in self._grids()}
                 for name, grid in found.items():
                     self._cl.enqueue_copy(self._queue, grid, self._held[name], is_blocking=False)
                 self._queue.finish()

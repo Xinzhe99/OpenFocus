@@ -208,6 +208,27 @@ def test_a_buffer_that_cannot_be_released_hides_no_other_error(gpu):
     assert len(released) == count
 
 
+def test_sums_from_the_gpu_go_to_scratch_storage_when_memory_is_short(gpu, monkeypatch):
+    made, create, results = [], scales.create_transient_frame, []
+
+    def transient(shape, kind):
+        made.append(shape)
+        return create(shape, kind)
+
+    monkeypatch.setattr(scales, 'create_transient_frame', transient)
+    box = slice(0, 120), slice(0, 160)
+    for spill in (False, True):
+        merge = scales.ScaleMerge((120, 160), CELL, _seam(), STEP)
+        merge.spill = spill
+        merge.reset(use_gpu=True)
+        for index, photo in enumerate(_photos()):
+            merge.add(index, blending.cell_means(photo, 256, CELL, box), [(slice(0, 120), slice(80 * index, 80 * index + 80))], box)
+        assert merge._device is not None and not made
+        results.append(merge.result())
+    assert len(made) == 8 + len(merge.shapes)
+    np.testing.assert_array_equal(*results)
+
+
 def test_the_gpu_makes_room_for_a_whole_photo_at_once(gpu, monkeypatch):
     from fusion_methods._openfocus_scales_gpu import DeviceSums
     sums = DeviceSums([(120, 160), (60, 80), (30, 40), (15, 20)], (3,))

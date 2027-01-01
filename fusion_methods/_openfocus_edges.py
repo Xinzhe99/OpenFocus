@@ -136,7 +136,7 @@ def _tile_bytes(height, width):
 
 def _held_bytes(height, width):
     """Bytes of the rows of tiles that are worked out and not written yet."""
-    return 2 * min(_TILE, height) * width * 3 * 4
+    return (_ROWS_AHEAD + 1) * min(_TILE, height) * width * 3 * 4
 
 
 def estimate(height, width):
