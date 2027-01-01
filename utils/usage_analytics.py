@@ -75,11 +75,14 @@ def _detect_platform():
     return _PLATFORMS.get(sys.platform)
 
 
+def disabled_by_environment() -> bool:
+    """Whether the environment turns reporting off for this process."""
+    return os.environ.get(DISABLE_ENV_VAR, "").strip().lower() in ("1", "true", "yes", "on")
+
+
 def _telemetry_allowed() -> bool:
     """Local usage consent, the environment kill switch and the remote gate together."""
-    if (raw := os.environ.get(DISABLE_ENV_VAR)) is not None and raw.strip().lower() in ("1", "true", "yes", "on"):
-        return False
-    return is_feature_telemetry_enabled()
+    return not disabled_by_environment() and is_feature_telemetry_enabled()
 
 
 def _send(payload):

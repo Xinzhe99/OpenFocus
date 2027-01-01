@@ -53,12 +53,16 @@ Usage statistics are independent of account sign-in and diagnostic reporting.
   the send timestamp, and stops future reports; enabling it again creates a new
   seed. Closing the application performs at most one bounded flush of buffered
   non-PII events and cancels future reports; a request already in flight may
-  still complete.
-- **Client configuration** — while usage reporting is enabled, the desktop
-  requests `account.openfocus.top/v1/client-config` for notices, release policy,
-  feature flags and the telemetry gate, sending the app version, platform,
-  channel, interface language and the client-config installation hash described
-  above. No account credentials are sent.
+  still complete. With `OPENFOCUS_DISABLE_TELEMETRY=1` in its environment, a
+  desktop run sends none of these reports, whatever the saved setting is.
+- **Client configuration** — the desktop requests
+  `account.openfocus.top/v1/client-config` for notices, release policy, feature
+  flags and the telemetry gate, sending the app version, platform, channel and
+  interface language. Turning usage statistics off, or
+  `OPENFOCUS_DISABLE_TELEMETRY=1`, does not stop this request. It carries the
+  client-config installation hash described above only while usage statistics
+  are enabled in the settings and an installation seed exists; the environment
+  variable does not remove the hash. No account credentials are sent.
 - **Account** — sign-in is optional: the desktop workspace opens for every
   anonymous user and no trial limits it. **Help → Sign in to OpenFocus** opens
   the account dialog whenever you want account or community features. A saved

@@ -118,6 +118,8 @@ def test_upgraded_profile_without_welcome_reports_default_on_without_status_butt
     monkeypatch.setattr(ui_usage, '_platform', lambda: 'linux')
     calls = []
     monkeypatch.setattr(usage, '_send', lambda payload: calls.append(payload) or True)
+    monkeypatch.setattr(usage, '_send_heartbeat', lambda payload: True)
+    monkeypatch.delenv('OPENFOCUS_DISABLE_TELEMETRY', raising=False)
     window = OpenFocus()
     try:
         window.show()
@@ -214,6 +216,50 @@ def test_heartbeat_respects_consent_environment_and_remote_gate(setup, monkeypat
     reporter.start_heartbeat()
     assert len(DeferredThread.instances) == 1
     assert not settings.contains(usage.SEED_KEY)
+
+
+@pytest.mark.parametrize("value", ["1", "true", " YES "])
+def test_daily_report_respects_the_environment_switch(setup, monkeypatch, value):
+    reporter, settings, calls, _now, _heartbeats = setup
+    with monkeypatch.context() as env:
+        env.setenv("OPENFOCUS_DISABLE_TELEMETRY", value)
+        reporter.start()
+        reporter.set_enabled(True)
+        assert not DeferredThread.instances and not calls
+        assert not reporter._timer.isActive()
+        assert not settings.contains(usage.LAST_SENT_KEY)
+    reporter.start()
+    DeferredThread.instances[-1].run()
+    assert len(calls) == 1
+
+
+def test_window_closed_before_the_first_report_never_reports(qapp, tmp_path, monkeypatch):
+    """The delayed start must not create a reporter that nothing shuts down."""
+    from PyQt6.QtTest import QTest
+
+    from main import OpenFocus
+    from utils import settings_store
+
+    settings = QSettings(str(tmp_path / "closed-early.ini"), QSettings.Format.IniFormat)
+    monkeypatch.setattr(settings_store, "_settings_singleton", settings)
+    monkeypatch.setattr(ui_usage, "_platform", lambda: "linux")
+    monkeypatch.setattr(usage, "is_feature_telemetry_enabled", lambda: True)
+    monkeypatch.delenv("OPENFOCUS_DISABLE_TELEMETRY", raising=False)
+    calls, heartbeats = [], []
+    monkeypatch.setattr(usage, "_send", lambda payload: calls.append(payload) or True)
+    monkeypatch.setattr(usage, "_send_heartbeat", lambda payload: heartbeats.append(payload) or True)
+    window = OpenFocus()
+    analytics = window.usage_analytics
+    try:
+        assert analytics._impl is None, "the window took too long to open for this test"
+        window._force_quit = True
+        window.close()
+        QTest.qWait(2200)  # Both delayed starts, at 1.5 and 2 seconds, are due by now.
+        assert analytics._impl is None
+        assert not calls and not heartbeats
+    finally:
+        window.deleteLater()
+        qapp.processEvents()
 
 
 def test_opt_out_cancels_queued_request_and_removes_identity(setup):
@@ -317,6 +363,7 @@ def _wait_for(qapp, predicate, timeout=2.0):
 def test_running_application_reports_again_and_opt_out_stops_it(qapp, tmp_path, monkeypatch):
     from PyQt6.QtTest import QTest
     monkeypatch.setattr(usage, 'INTERVAL_SECONDS', 0.08)
+    monkeypatch.delenv('OPENFOCUS_DISABLE_TELEMETRY', raising=False)
     settings = QSettings(str(tmp_path / 'running.ini'), QSettings.Format.IniFormat)
     settings.setValue(usage.ENABLED_KEY, True)
     settings.setValue(usage.SEED_KEY, secrets.token_hex(32))
@@ -338,6 +385,7 @@ def test_running_application_reports_again_and_opt_out_stops_it(qapp, tmp_path, 
 
 def test_failed_report_retries_while_application_remains_open(qapp, tmp_path, monkeypatch):
     monkeypatch.setattr(usage, 'RETRY_INTERVAL_SECONDS', 0.05, raising=False)
+    monkeypatch.delenv('OPENFOCUS_DISABLE_TELEMETRY', raising=False)
     settings = QSettings(str(tmp_path / 'offline.ini'), QSettings.Format.IniFormat)
     attempts = []
     def send(payload):
@@ -355,9 +403,10 @@ def test_failed_report_retries_while_application_remains_open(qapp, tmp_path, mo
         reporter.shutdown()
 
 
-def test_inflight_report_does_not_signal_after_shutdown(qapp, tmp_path):
+def test_inflight_report_does_not_signal_after_shutdown(qapp, tmp_path, monkeypatch):
     from threading import Event
 
+    monkeypatch.delenv('OPENFOCUS_DISABLE_TELEMETRY', raising=False)
     started, release = Event(), Event()
     notifications = []
     settings = QSettings(str(tmp_path / 'shutdown.ini'), QSettings.Format.IniFormat)

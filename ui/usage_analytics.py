@@ -124,7 +124,7 @@ class UsageAnalytics(QObject):
                 self._timer.stop()
             return
         self._timer.stop()
-        if (platform := _platform()) is None:
+        if _ua.disabled_by_environment() or (platform := _platform()) is None:
             return
         installation_id = _ua.client_config_install_id(self.install_seed())
         try:
