@@ -543,14 +543,121 @@ def test_ecc_alignment_of_repaired_photos_notices_a_changed_file(tmp_path):
         resolve_frame(lazy[1])
 
 
-def test_repair_does_not_raise_the_number_of_raw_photos_read_at_once(tmp_path):
+@pytest.mark.parametrize('kind', ['jpg', 'raw'])
+@pytest.mark.parametrize('compute_digest', [True, False])
+def test_ecc_warp_of_repaired_photos_checks_the_file_where_a_digest_is_asked_for(kind, compute_digest, tmp_path, monkeypatch):
+    """A file of the same size and time holds other pixels, which only its content shows."""
+    import hashlib
+    import os
+    from core import openfocus_alignment, raw_proxy, registration
+    from core.source_frames import SOURCE_CACHE, ProcessedFrame, resolve_frame
+    frames, stages = _shifted_files(tmp_path, 'jpg', count=2), []
+    fixed = _repair_all(frames)
+    with monkeypatch.context() as patch:
+        patch.setattr(ProcessedFrame, 'full_resolution', lambda *_a, **_k: pytest.fail('decoded a whole photo'))
+        if kind == 'raw':
+            patch.setattr(registration, '_plan_jpeg_ecc', lambda *_a, **_k: None)
+            patch.setattr(raw_proxy, 'decode_raw_luma_proxy', lambda frame, width, **_k: cv2.resize(
+                cv2.imread(frame.path, cv2.IMREAD_GRAYSCALE), (width, width * 3 // 4), interpolation=cv2.INTER_AREA).astype(np.uint16) * 257)
+        if not compute_digest:
+            patch.setattr(openfocus_alignment, '_file_digest', lambda *_a, **_k: pytest.fail('read a whole file'))
+        lazy = _ecc(fixed, stages, compute_digest=compute_digest)
+    source, path = stages[0].sources[1], frames[1].path
+    with open(path, 'rb') as stream:
+        encoded = stream.read()
+    assert (source.digest_kind, source.sha256) == (
+        ('file', hashlib.sha256(encoded).hexdigest()) if compute_digest else ('descriptor', '0' * 64))
+    photo = resolve_frame(stages[0].apply(fixed, defer_warps=True)[1])
+    with pytest.raises(ValueError):         # the repair counts as well as the file
+        source.validate_pixels(resolve_frame(fixed[1]), source=_repair_all(frames, marks=(7000,))[1])
+
+    stamp = os.stat(path)
+    other = cv2.imencode('.jpg', 255 - cv2.imread(path), [cv2.IMWRITE_JPEG_QUALITY, 60])[1].tobytes()
+    assert len(other) < len(encoded)
+    with open(path, 'wb') as stream:
+        stream.write(other.ljust(len(encoded), b'\0'))
+    os.utime(path, ns=(stamp.st_atime_ns, stamp.st_mtime_ns))
+    SOURCE_CACHE.clear()
+    if compute_digest:
+        with pytest.raises(ValueError, match='pixels changed'):
+            resolve_frame(lazy[1])
+    else:
+        assert not np.array_equal(resolve_frame(lazy[1]), photo)
+
+
+def test_ecc_region_of_repaired_jpeg_photos_is_measured_after_the_repair(tmp_path, monkeypatch):
+    """Photos with an alignment region are decoded in full, so the repaired pixels are the ones to measure."""
+    from core.source_frames import ProcessedFrame
+    frames = _shifted_files(tmp_path, 'jpg', count=3, height=600, width=800)
+    stages, decoded, decode = [], [], ProcessedFrame.full_resolution
+    region = {'alignment_roi': (100, 50, 600, 450), 'downscale_width': 400, 'auto_crop': False}
+    _ecc(frames, stages, **region)
+    fixed = _repair_all(frames)
+    monkeypatch.setattr(ProcessedFrame, 'full_resolution', lambda self, **k: decoded.append(id(self)) or decode(self, **k))
+    _ecc(fixed, stages, **region)
+    assert sorted(decoded) == sorted(map(id, fixed))
+    corners = np.array([[0, 800, 0, 800], [0, 0, 600, 600], [1, 1, 1, 1]])
+    for first, second in zip(*(stage.matrices for stage in stages)):
+        ends = [np.reshape(matrix, (3, 3)) @ corners for matrix in (first, second)]
+        assert np.abs(ends[0][:2] / ends[0][2] - ends[1][:2] / ends[1][2]).max() < .5
+
+
+@pytest.mark.parametrize('cores, count, expected', [(4, 8, 4), (4, 4, 3), (32, 8, None)])
+def test_repair_does_not_raise_the_number_of_raw_photos_read_at_once(cores, count, expected, tmp_path, monkeypatch):
+    """Four processor cores allow four RAW photos, unless there are fewer pairs. More cores may allow more."""
+    import os
     from dataclasses import replace
+    from core import resource_policy
     from core._registration_ecc import _plan_deferred_ecc
+    monkeypatch.setattr(os, 'cpu_count', lambda: cores)
+    monkeypatch.setattr(resource_policy, 'probe_resources', lambda *_a: resource_policy.ResourceSnapshot(
+        available_ram=32 << 30, total_ram=64 << 30, physical_cores=32, logical_cpus=32))
     frames = [replace(frame, raw_sensor_shape=frame.shape[:2])
-              for frame in _shifted_files(tmp_path, 'tif', count=8, height=600, width=800)]
+              for frame in _shifted_files(tmp_path, 'tif', count=count, height=600, width=800)]
     plain, repaired = (_plan_deferred_ecc(photos, 400, False, 'maximum', 8, None).workers
                        for photos in (frames, _repair_all(frames)))
-    assert repaired == plain < 7
+    assert repaired == plain <= count - 1
+    assert expected is None or plain == expected
+
+
+@pytest.mark.parametrize('room', [40, 20, 12])
+@pytest.mark.parametrize('kind', ['jpg', 'resident'])
+def test_more_processor_cores_do_not_make_the_repair_run_out_of_memory(kind, room, tmp_path, monkeypatch):
+    """Each worker needs memory of its own, so there are only as many as fit, and they find the same."""
+    import os
+    from core import resource_policy
+    from core.source_frames import frame_resolution_bytes, resolve_frame, scan_source
+    from utils import sensor_cleanup
+    frames, limit, pools = _stack(), room << 20, []
+    if kind == 'jpg':
+        for index, photo in enumerate(frames):
+            assert cv2.imwrite(str(tmp_path / f'{index}.jpg'), photo, [cv2.IMWRITE_JPEG_QUALITY, 100])
+        frames = [scan_source(str(tmp_path / f'{index}.jpg'))[0] for index in range(len(frames))]
+
+    class Pool(sensor_cleanup.ThreadPoolExecutor):
+        def __init__(self, max_workers, thread_name_prefix):
+            if thread_name_prefix == 'openfocus-marks':
+                pools.append(max_workers)
+            super().__init__(max_workers=max_workers, thread_name_prefix=thread_name_prefix)
+
+    def repair(cores, limit):
+        pools.clear()
+        monkeypatch.setattr(os, 'cpu_count', lambda: cores)
+        with resource_policy.process_budget(resource_policy.ProcessBudget(limit, limit, 0)):
+            fixed, report = repair_persistent_defects(frames, return_report=True)
+        return report.site_indices, [resolve_frame(frame) for frame in fixed], max(pools, default=1)
+
+    monkeypatch.setattr(sensor_cleanup, 'ThreadPoolExecutor', Pool)
+    monkeypatch.setattr(resource_policy, 'probe_memory', lambda: resource_policy.ResourceSnapshot(
+        available_ram=16 << 30, total_ram=32 << 30))
+    sites, photos, alone = repair(1, 1 << 30)
+    assert sites and alone == 1
+    assert repair(32, 1 << 30)[2] == len(frames)
+    found, repaired, workers = repair(32, limit)
+    assert found == sites and all(map(np.array_equal, repaired, photos))
+    survey, band = HEIGHT * WIDTH * 7, 16 * 3 * fixed_marks._BAND * WIDTH
+    each = band + max(map(frame_resolution_bytes, frames))
+    assert workers == max(1, (limit - survey) // each) < len(frames)
 
 
 @pytest.mark.parametrize('budget, reads', [(1 << 40, 1), (0, 3)])

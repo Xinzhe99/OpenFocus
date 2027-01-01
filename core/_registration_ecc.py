@@ -209,21 +209,18 @@ def _align_ecc_impl(
             return None
 
     def preprocess(photo):
-        from core._alignment_fingerprint import _build_descriptor_source_fingerprint, _ecc_prepare_direct_tiff
+        from core._alignment_fingerprint import _ecc_prepare_direct_tiff
         from core.openfocus_alignment import _is_bgr_rev
         from core.raw_proxy import decode_raw_luma_proxy
 
         # A repaired photo is measured on the same reduced copy as the photo itself.
         source = _unrepaired(photo)
-        repaired = source is not photo
         jpeg = None if roi is not None else (
             stage_budget.jpeg_inputs.get(id(source)) if stage_budget is not None
             else _reg._plan_jpeg_ecc(source, downscale_width))
         if jpeg is not None:
             pixels, identity = _reg._decode_jpeg_ecc(
-                source, jpeg, should_cancel, want_identity=need_identity and not repaired, compute_digest=compute_digest)
-            if repaired and need_identity:
-                identity = _build_descriptor_source_fingerprint(photo)
+                source, jpeg, should_cancel, want_identity=need_identity, compute_digest=compute_digest, photo=photo)
             scale = jpeg.scale
         elif (direct_prep := _ecc_prepare_direct_tiff(
                 photo, roi, downscale_width, _gpu_stage1, _ecc_resize_geometry,
@@ -240,12 +237,9 @@ def _align_ecc_impl(
             if (roi is None or roi[2] > downscale_width) and w_orig > raw_target_w:
                 raw_proxy = decode_raw_luma_proxy(source, raw_target_w, dtype=np.uint16, should_cancel=should_cancel)
             if raw_proxy is not None:
-                if repaired:
-                    identity = _build_descriptor_source_fingerprint(photo) if need_identity else None
-                else:
-                    _, identity = _reg._resolve_with_identity(
-                        source, should_cancel, large_stack=large_stack,
-                        need_pixels=False, want_identity=need_identity, compute_digest=compute_digest)
+                _, identity = _reg._resolve_with_identity(
+                    photo, should_cancel, large_stack=large_stack,
+                    need_pixels=False, want_identity=need_identity, compute_digest=compute_digest)
                 if roi is not None:
                     pixels = _reg._crop_proxy_roi(raw_proxy, roi, w_orig, h_orig)
                     target_h, target_w, scale = _ecc_resize_geometry(roi[2:][::-1], downscale_width)

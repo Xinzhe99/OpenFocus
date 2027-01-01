@@ -435,7 +435,8 @@ def _scan_seed_candidates(image, height, width, channels, color_channels, use_me
     return all_sites[order], all_flags[order]
 
 
-def _defect_sample_workers(samples, max_count):
+def _defect_sample_workers(samples, max_count, held=0, each=0):
+    """Photos to read at once where ``held`` bytes stay in use and a worker needs ``each`` besides its photo."""
     if max_count <= 1:
         return 1
     from core import resource_policy
@@ -443,18 +444,18 @@ def _defect_sample_workers(samples, max_count):
     lazy = [f for f in samples if not isinstance(f, (np.ndarray, PreparedFrame, RetainedFrame))]
     cores = os.cpu_count() or 1
     cpu_cap = min(max_count, max(min(4, cores), cores // 2))
-    if not lazy:
+    if not lazy and not each:
         return cpu_cap
     snap = resource_policy.probe_memory()
     if not snap.ram_known:
         return min(2, cpu_cap)
-    per_frame = max((frame_resolution_bytes(f) for f in lazy), default=0)
-    return cpu_cap if per_frame <= 0 else min(cpu_cap, max(1, int(resource_policy.ram_ceiling(snap) // per_frame)))
+    per_frame = max((frame_resolution_bytes(f) for f in lazy), default=0) + each
+    return cpu_cap if per_frame <= 0 else min(cpu_cap, max(1, int((resource_policy.ram_ceiling(snap) - held) // per_frame)))
 
 
-def _map_sample_indices(indices, samples, fn, should_cancel, prefix):
+def _map_sample_indices(indices, samples, fn, should_cancel, prefix, workers=None):
     from core.frame_storage import capture_scratch, run_with_scratch
-    workers = _defect_sample_workers([samples[i] for i in indices], len(indices))
+    workers = workers or _defect_sample_workers([samples[i] for i in indices], len(indices))
     if workers <= 1:
         for i in indices:
             yield fn(i)
