@@ -326,7 +326,7 @@ def test_memory_is_bounded_and_counted():
     assert fixed[1] - fixed[0] == pick.nbytes and fixed[2] - fixed[0] == FRAME_RAM_BUDGET_BYTES
 
 
-def _island(radius, fine_there, *, dip_to=4., sharp_at=4, sharp_radius=None, others=1., beyond=1.):
+def _island(radius, fine_there, *, dip_to=4., sharp_at=4, sharp_radius=None, others=1., beyond=1., grids=None):
     """A grid scene whose current depth holds one enclosed dip from photo 14.
 
     Photo ``sharp_at`` holds the finest detail inside it, photo 14 holds ``beyond`` there and
@@ -342,6 +342,8 @@ def _island(radius, fine_there, *, dip_to=4., sharp_at=4, sharp_radius=None, oth
     pick._fine[14][dip] = beyond * 257.
     pick._fine[sharp_at][np.hypot(rows - 120, columns - 160) < (sharp_radius or radius)] = fine_there * 257.
     current = np.where(dip, dip_to, 14.).astype(np.float32)
+    if grids is not None:
+        grids.append(pick)
     weight, target = pick.decide(current)
     pick.close()
     return dip, current + weight * (target - current)
@@ -360,6 +362,19 @@ def test_real_surfaces_are_not_taken_for_islands(radius, fine_there):
     dip, settled = _island(radius, fine_there)
     core = cv2.erode(dip.astype(np.uint8), np.ones((5, 5), np.uint8)) > 0
     assert np.abs(settled[core] - 4).max() < .5
+
+
+def test_grain_does_not_keep_a_large_blurry_shape_from_its_photo(monkeypatch):
+    """Photo 14 shows the shape best by far; another one only has a little more grain."""
+    scene, grids = dict(radius=40, fine_there=1.3, beyond=.88), []
+    dip, settled = _island(**scene, grids=grids)
+    core = cv2.erode(dip.astype(np.uint8), np.ones((9, 9), np.uint8)) > 0
+    assert np.abs(settled[core] - 14).max() < .5
+    region = grids[0]._gather(0, 20, lambda: None)[0]
+    assert region[core].min() > .98, 'the grain must not count as focus anywhere'
+    monkeypatch.setattr(background, '_SURFACE_NOISE', (.1, .2))
+    dip, untouched = _island(**scene)
+    assert np.abs(untouched[core] - 14).max() > 5, 'the scene must need the rule'
 
 
 @pytest.mark.parametrize('scene', [

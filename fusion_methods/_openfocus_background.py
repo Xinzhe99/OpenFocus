@@ -39,6 +39,8 @@ _ISLAND_DEPTH = 1.5         # photos an enclosed area must differ by
 _ISLAND_DETAIL = 3.0        # fine contrast over the typical photo that counts as real detail
 _ISLAND_LOSS = 4.0          # fine contrast given up that noise alone never explains
 _ISLAND_GAIN = 1.2          # medium contrast the surrounding photo must add
+_SURFACE_LEVEL, _SURFACE_RATIO = (0.35 * _LEVEL) ** 2, 5.0   # medium contrast, also over the typical photo, of a plain surface in focus
+_SURFACE_NOISE = 1.7, 2.0    # fine contrast over the typical photo that can still be noise on such a surface
 _MIN_ALPHA = 0.004
 _BAND = 64
 
@@ -289,6 +291,7 @@ class BackgroundPick:
         best = np.full(shape, -1, np.float32)
         winner = np.zeros(shape, np.float32)
         top, top_wide = np.zeros(shape, np.float32), np.zeros(shape, np.float32)
+        sharpest = np.zeros(shape, np.float32)
         fine_at, wide_at = np.zeros(shape, np.float32), np.zeros(shape, np.float32)
         for index in range(start, stop):
             cancel()
@@ -299,6 +302,7 @@ class BackgroundPick:
             for target, value in ((best, medium), (fine_at, fine), (wide_at, wide)):
                 np.copyto(target, value, where=better)
             winner[better] = index - start
+            sharpest[fine > top] = index - start
             np.maximum(top, fine, out=top)
             np.maximum(top_wide, wide, out=top_wide)
         cancel()
@@ -310,7 +314,12 @@ class BackgroundPick:
         kept = fine_at / top
         soft = np.minimum(_ramp(wide_at / top_wide, .78, .88), _ramp(kept, .5, .75))
         np.maximum(soft, 1 - _ramp(contrast, 1.25, 1.5), out=soft)
-        sharp = np.maximum(_ramp(contrast, 2.5, 4.), _ramp(contrast, 1.6, 2.4) * (1 - _ramp(kept, .55, .75)))
+        # Where one photo clearly shows a shape best, a little more grain in another is no lost detail.
+        floor = np.float32(_MEDIUM_FLOOR)
+        plain = (best > _SURFACE_LEVEL) & (best > _SURFACE_RATIO * (typical_medium + floor / 4))
+        grain = plain * (1 - _ramp(contrast, *_SURFACE_NOISE))
+        np.maximum(soft, grain, out=soft)
+        sharp = np.maximum(_ramp(contrast, 2.5, 4.), _ramp(contrast, 1.6, 2.4) * (1 - _ramp(kept, .55, .75)) * (1 - grain))
         soft *= 1 - sharp
         reach = 2 * max(1, round(self._sigma(_EDGE_MARGIN))) + 1
         near = cv2.dilate(sharp, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (reach, reach)),
@@ -321,18 +330,18 @@ class BackgroundPick:
 
         # Average the winning photo over its surroundings, trusting spots where one photo
         # clearly stands out. Spots without evidence take the pick of a wider area.
-        floor = np.float32(_MEDIUM_FLOOR)
         trust = np.clip((best + floor) / (typical_medium + floor) - np.float32(1.1), 0, 1)
         trust *= np.sqrt(best) / np.float32(_LEVEL) * (soft + np.float32(1e-3))
         trust += np.float32(1e-7)
         near_sigma, far_sigma = self._sigma(_PICK_BLEND), self._sigma(_FILL_BLEND)
         near_trust, far_trust = _blur(trust, near_sigma), _blur(trust, far_sigma)
         share = near_trust / (near_trust + np.float32(.1) * far_trust + np.float32(1e-6))
+        surface = np.where(plain, winner, np.float32(-1))
         winner *= trust
         pick = share * (_blur(winner, near_sigma) / near_trust) + (1 - share) * (_blur(winner, far_sigma) / far_trust)
         if len(self._evidence) >= 4:
             self._evidence.pop(next(iter(self._evidence)))
-        self._evidence[key] = region, pick, top, contrast, best
+        self._evidence[key] = region, pick, top, contrast, best, surface, sharpest
         return self._evidence[key]
 
     def _medium_at(self, picks, start, stop):
@@ -346,17 +355,20 @@ class BackgroundPick:
     def decide(self, current, start=0, stop=None, cancel=lambda: None):
         """Return ``(weight, pick)`` grids for the picks ``current``, counted from ``start``."""
         from fusion_methods._openfocus_settle import settle
+        from fusion_methods._openfocus_spill import clean_edges, clean_picks
         stop = self.count if stop is None else stop
-        region, pick, top, contrast, best = self._gather(start, stop, cancel)
+        region, pick, top, contrast, best, surface, sharpest = self._gather(start, stop, cancel)
         floor = np.float32(_MEDIUM_FLOOR)
         gain = (self._medium_at(pick, start, stop) + floor) / (self._medium_at(current, start, stop) + floor)
         # A shift of about one photo stays out unless it clearly gains contrast.
         use = np.maximum(_ramp(gain, 1.1, 1.4), _ramp(np.abs(pick - current), 1., 2.)) * _ramp(gain, .9, 1.1)
         target = current + _blur(use, self._sigma(_PICK_BLEND)) * (pick - current)
+        target = clean_picks(self, current, target, region, contrast, surface, start, stop, cancel)
         weight, sigma = region + np.float32(1e-4), self._sigma(_FINAL_BLEND)
         target = np.clip(_blur(target * weight, sigma) / _blur(weight, sigma), 0, stop - start - 1)
         weight, target = self._fill_islands(current, region, target, top, contrast, start, stop, cancel)
-        return settle(self, current, weight, target, best, start, stop, cancel)
+        weight, target = settle(self, current, weight, target, best, start, stop, cancel)
+        return clean_edges(self, current, weight, target, contrast, sharpest, start, stop, cancel)
 
     def _fill_islands(self, current, region, target, top, contrast, start, stop, cancel):
         """Level small enclosed areas whose photo won by noise.

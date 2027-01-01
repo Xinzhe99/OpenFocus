@@ -98,10 +98,32 @@ noise, so the sharpest photo changes from spot to spot. B keeps a small grid of
 fine and medium-size contrast and brightness per photo. Where the photo with the
 most medium-size contrast has no less fine detail than any other, the depth moves
 gradually to that photo; focused detail and a margin around it keep their depth.
+A photo that shows a shape far better than the others wins there even when another
+photo has slightly more fine contrast, because a difference that small can be noise.
 Small enclosed areas that still differ from everything around them by more than a
 photo are then raised or lowered to their rim as a whole, because the depth would
 otherwise cross every photo between and leave a ring for each. An area stays as it
 is when any photo on its side holds detail that the surrounding photo would blur.
+
+A focused object is blurred in every other photo and spills over the background
+beside it. Where that background is smooth, the spill can be its strongest contrast,
+and the photo that shows it would leave a ring around the object
+(`fusion_methods/_openfocus_spill.py`). B measures how fast the blur of focused
+objects grows from photo to photo, which gives the photos at each place that no
+object's blur has reached. Where the blurs of two objects leave no such photo, B uses the
+one that both reach least. A place that chose another photo takes the photo of the
+clean background around it, unless it has clear contrast of its own. Trails of hot
+pixels and dust are too faint to count as objects. A blurry shape that the first or last
+photo shows best keeps that photo where no focused object's blur can reach it. The rule
+needs no focus positions.
+
+The margin beside an object can also hold a photo with that object's blur. There B
+goes to the nearest photo the blur has not reached, or between two objects at
+different depths to the photo in the middle. It does so only where the brightness
+changes visibly, all along the edge and toward the brightness of the object, and
+where no visible fine detail is lost, and not where the blur would stay just outside
+the corrected place and leave a band. The rule is left out when the light jumps
+between photos. A faint rim can remain where no photo is free of blur.
 
 When the camera moved during the stack, each photo shows a different part of the
 background, and every change of photo in a blurry area leaves an edge or a blob
