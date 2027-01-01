@@ -51,9 +51,12 @@ def _plan_deferred_ecc(images, downscale_width, accelerate_ecc, preference, thre
 
     max_pixels = prepare_bytes = prepare_bytes_cpu = 0
     jpeg_inputs = {}
+    # A region is cut from the decoded photo and then scaled to the working width by itself.
+    region = (None if alignment_roi is None
+              else _reg.normalize_alignment_roi(alignment_roi, images[0].shape)[2:][::-1])
     for frame in images:
         _reg._check_cancel(should_cancel)
-        h, w, scale = _ecc_resize_geometry(frame.shape, downscale_width)
+        h, w, scale = _ecc_resize_geometry(region or frame.shape, downscale_width)
         pixels = max(1, h) * max(1, w)
         max_pixels = max(max_pixels, pixels)
         source = _unrepaired(frame)
