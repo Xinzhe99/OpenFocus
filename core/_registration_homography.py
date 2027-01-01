@@ -101,7 +101,7 @@ def _align_homography_impl(
             maximum = float(np.max(img_small))
             float_divisor = maximum if maximum > 255.0 else (1.0 if maximum <= 1.0 else 255.0)
         gray = _reg._registration_gray(img_small)
-        del img_small
+        del img, img_small          # SIFT needs much memory of its own
         if gray.dtype != np.uint8:
             divisor = 65535.0 if gray.dtype == np.uint16 else (float_divisor if float_divisor is not None else 1.0)
             gray = (gray.astype(np.float32) / divisor * 255.0).round().clip(0, 255).astype(np.uint8)
