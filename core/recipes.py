@@ -325,7 +325,8 @@ def _capture_recipe_data(path, argv):
     for key in _PATH_FIELDS:
         if isinstance(options[key], str):
             options[key] = relative(options[key])
-    options["fusion_parameters"] = args._fusion_parameters
+    from utils.project_file import without_unused
+    options["fusion_parameters"] = without_unused(args.method, args._fusion_parameters)
     options["registration_parameters"] = args._registration_parameters
     key = "output" if args.output else "output_dir"
     result = {"version": VERSION, "input": [relative(p) for p in args.input],

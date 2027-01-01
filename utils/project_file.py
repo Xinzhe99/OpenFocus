@@ -219,11 +219,13 @@ def atomic_json_write(path, data, *, should_cancel=None, indent=2, suffix='.tmp'
         raise
 
 
-def _leave_out_unused(settings):
+def without_unused(method, values):
     """A missing optional step means off, so it is written only when it is on; older versions refuse the unknown name."""
-    values = settings["method_parameters"].get("openfocus_b", {})
-    if not values.get("smooth_background"):
-        values.pop("smooth_background", None)
+    return {key: value for key, value in values.items() if value or (method, key) != ("openfocus_b", "smooth_background")}
+
+
+def _leave_out_unused(settings):
+    settings["method_parameters"] = {name: without_unused(name, values) for name, values in settings["method_parameters"].items()}
     return settings
 
 

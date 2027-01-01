@@ -37,7 +37,7 @@ def _scene(mark=None):
         if mark is not None and index in mark:
             gray[50:70, 20:40] += 12
         grids._gray[index] = np.rint(gray * 257)
-        grids._medium[index] = np.square(.02 * 257)
+        grids._medium[index] = .5 * index / (PHOTOS - 1) * 257
     target = np.full(SHAPE, PHOTOS - 1, np.float32)
     grids.far_last = True
     return grids, target
@@ -96,11 +96,47 @@ def test_a_shape_that_stands_out_keeps_its_photo():
 def test_without_a_known_direction_the_backdrop_itself_tells_the_far_end(place, moves):
     grids, _ = _scene()
     grids.far_last, target = None, np.full(SHAPE, place * (PHOTOS - 1), np.float32)
+    if place < .5:
+        grids._medium[:] = grids._medium[::-1].copy()
     result = _soften(grids, target)
     if not moves:
         assert result is target
     else:
         assert np.sign(np.round((result - target).mean())) == moves
+
+
+@pytest.mark.parametrize('place', [0., 1.])
+def test_photos_that_are_all_alike_tell_no_far_end(place):
+    grids, _ = _scene()
+    grids.far_last, target = None, np.full(SHAPE, place * (PHOTOS - 1), np.float32)
+    grids._medium[:] = 90
+    assert _soften(grids, target) is target
+
+
+def test_a_backdrop_as_clear_near_both_ends_tells_no_far_end():
+    for first in (True, False):     # of two equal photos the first counts as the clearest, from whichever end they are counted
+        grids, _ = _scene()
+        grids.far_last, target = None, np.full(SHAPE, 8 if first else PHOTOS - 9, np.float32)
+        grids._medium[:] = 25
+        grids._medium[[8, PHOTOS - 9]] = 77
+        assert _soften(grids, target) is target
+
+
+def test_a_small_difference_in_contrast_tells_the_far_end_too():
+    grids, target = _scene()        # a small live preview shows the background of real photos hardly clearer
+    grids.far_last = None
+    grids._medium[:] = np.linspace(40, 47, PHOTOS)[:, None, None]
+    assert (_soften(grids, target) < target - .5).any()
+
+
+@pytest.mark.parametrize('levels', [[100] * 6, range(70, 130, 10)])
+def test_plain_photos_without_known_focus_stay_as_they_are(levels):
+    from core.multi_focus_fusion import MultiFocusFusion
+    frames = [np.full((240, 320, 3), level, np.uint8) for level in levels]
+    np.testing.assert_array_equal(_codes(frames, _background=True, smooth_background=True), _codes(frames, _background=True))
+    off, on = (np.asarray(MultiFocusFusion('openfocus_b', fusion_parameters={'smooth_background': value}, use_gpu=False,
+                                           exposure_match=False).fuse(frames)) for value in (False, True))
+    np.testing.assert_array_equal(on, off)
 
 
 def test_the_depth_map_is_softer_only_on_request(faint, stack, monkeypatch):    # noqa: F811
@@ -184,6 +220,103 @@ def test_the_live_preview_shows_it_and_asks_the_files_for_the_direction(faint, m
         assert shown(session, smooth_background=True)[1] > .95 * before     # the other way is not softer
 
 
+@pytest.fixture
+def focus_files(faint, tmp_path, monkeypatch):
+    """The scene in files whose names tell the focus: the last one is the farthest. A last photo made mid-way is out of order."""
+    from core import focus_order
+    paths = [tmp_path / f'{10 * index:02}.png' for index in range(len(faint))]
+    extra = tmp_path / '25-again.png'
+    for path, frame in zip([*paths, extra], [*faint, faint[2]]):      # enlarged, because previews of renders are small
+        assert cv2.imwrite(str(path), cv2.resize(frame, None, fx=2, fy=2))
+    monkeypatch.setattr(focus_order, '_positions', lambda files, **_: (
+        [focus_order.FocusPosition(path, -float(Path(path).name[:2]), 0., -50.) for path in files], 'test'))
+    return [str(path) for path in paths], str(extra)
+
+
+def test_a_live_preview_of_some_photos_asks_only_their_files(focus_files, monkeypatch):
+    from core import focus_order
+    from core.live_preview import LivePreviewRequest, LivePreviewSession
+    paths, extra = focus_files
+    reads, near_end = [], focus_order.focus_near_end
+    monkeypatch.setattr(focus_order, 'focus_near_end', lambda files, **options: reads.append(len(files)) or near_end(files, **options))
+
+    def shown(session, part, on=True):
+        return session.render(LivePreviewRequest(method='openfocus_b', substack_range=part, parameters={'smooth_background': on})).image_bgr
+
+    with LivePreviewSession(paths, size='small', align_method='none') as session:
+        expected, off = shown(session, (0, 5)), shown(session, (0, 5), on=False)
+    assert (expected != off).any(), 'the setting must show in this scene'
+    focus_order._near_ends.clear()
+    reads.clear()
+    with LivePreviewSession([extra, *paths], size='small', align_method='none') as session:
+        np.testing.assert_array_equal(shown(session, (1, 6), on=False), off)
+        np.testing.assert_array_equal(shown(session, (1, 6)), expected)
+        everything = shown(session, (0, 6))
+        np.testing.assert_array_equal(shown(session, (1, 6)), expected)
+        np.testing.assert_array_equal(shown(session, (0, 6)), everything)
+    assert sorted(reads) == [6, 7]
+
+
+@pytest.mark.parametrize('order', ['asc', 'desc'])
+@pytest.mark.parametrize('named', [False, True])
+def test_a_preview_render_knows_the_focus_of_its_photos(focus_files, monkeypatch, order, named):
+    from core import focus_order
+    from core._render_runner import HeadlessRenderJob
+    from core.source_frames import scan_source
+    paths = focus_files[0] if order == 'asc' else focus_files[0][::-1]
+    photos = [cv2.imread(path) for path in paths] if named else [frame for path in paths for frame in scan_source(path)]
+    asked, answer = [], focus_order.files_near_last
+    monkeypatch.setattr(focus_order, 'files_near_last', lambda files, **options: asked.append((list(files), answer(files, **options))) or asked[-1][1])
+
+    def render(preview, on):
+        job, results = HeadlessRenderJob(photos, algorithm='openfocus_b', fusion_parameters={'smooth_background': on}, preview=preview,
+                                         sort_mode=order, use_gpu=False, source_paths=paths), []
+        job.finished_signal.connect(lambda *values: results.append(values[1]))
+        job.error_signal.connect(lambda *values: results.append(values))
+        job.run()
+        return np.asarray(results[0])
+    for preview in (False, True):
+        softer, plain = render(preview, True), render(preview, False)
+        assert softer.shape == plain.shape and (softer != plain).any()
+        # The merge takes the photos from near to far here, whichever way they were loaded.
+        assert asked == [(focus_files[0], False)]
+        asked.clear()
+
+
+def test_a_render_that_aligns_while_it_merges_knows_the_focus_of_its_photos(focus_files, monkeypatch):
+    from core import _stream_worker_bridge as bridge, focus_order
+    from core._render_runner import HeadlessRenderJob
+    paths, asked = focus_files[0], []
+    photos = [cv2.imread(path) for path in paths]
+    monkeypatch.setattr(bridge, 'check_streaming_eligibility', lambda **_: True)      # needs a GPU and larger photos
+    monkeypatch.setattr(focus_order, 'files_near_last', lambda files, **_: asked.append(list(files)))
+
+    def merge(frames, **_):
+        focus_order.frames_near_last(frames)
+        raise RuntimeError('seen')
+    monkeypatch.setattr(bridge, 'stream_align_and_fuse', merge)
+    job = HeadlessRenderJob(photos, alignment=('openfocus',), algorithm='openfocus_b', fusion_parameters={'smooth_background': True}, source_paths=paths)
+    with pytest.raises(RuntimeError, match='seen'):
+        bridge.try_stream_render_align_fuse(job, manual_cleanup=False)
+    assert asked == [paths]
+
+
+@pytest.mark.parametrize('reverse', [False, True])
+def test_a_depth_map_of_small_copies_knows_the_focus_of_its_photos(focus_files, qapp, monkeypatch, reverse):
+    from core import focus_order
+    from core.source_frames import scan_source
+    from dialogs._depthmap_workers import DepthWorker
+    for path in focus_files[0]:     # large enough for the dialog to work on small copies
+        assert cv2.imwrite(path, cv2.resize(cv2.imread(path), (1600, 1200)))
+    paths = focus_files[0][::-1] if reverse else focus_files[0]
+    worker = DepthWorker([frame for path in paths for frame in scan_source(path)], 'openfocus_b', False, {'smooth_background': True})
+    worker.reverse_order, asked = reverse, []
+    monkeypatch.setattr(worker, '_emit_map', lambda *_: None)
+    monkeypatch.setattr(focus_order, 'files_near_last', lambda files, **_: asked.append(list(files)))
+    worker._run_admitted()
+    assert asked == [focus_files[0]]
+
+
 @pytest.mark.parametrize('kind', [str, Path])
 def test_a_live_preview_of_file_names_asks_the_same_files(faint, tmp_path, monkeypatch, kind):
     from core.live_preview import LivePreviewRequest, LivePreviewSession
@@ -254,6 +387,22 @@ def test_the_blur_of_a_focused_object_is_not_taken_for_a_softer_backdrop(spillin
     beside, away = (_shown(grids, result)[place] for place in (np.s_[50:70, 101:106], np.s_[10:110, 140:155]))
     assert beside.max() < _shown(grids, target)[50:70, 101:106].max() + 1
     assert away.max() < 61 and result[10:110, 140:155].mean() < target.max() - 5
+
+
+@pytest.mark.parametrize('far_last', [False, True])
+def test_a_gap_that_two_blurs_reach_in_every_photo_keeps_its_photo(monkeypatch, far_last):
+    grids, _ = _scene()
+    grids._gray[:] = 90 * 257
+    left, right = np.s_[:, 40:70], np.s_[:, 86:116]
+    target, contrast = np.full(SHAPE, PHOTOS // 2, np.float32), np.ones(SHAPE, np.float32)
+    for place, photo in ((left, 0), (right, PHOTOS - 1)):
+        target[place], contrast[place] = photo, 9
+        grids._medium[(slice(None), *place)] = 8 * 257
+    monkeypatch.setattr(softening, '_growth', lambda *_: 5 / 12)      # one more cell of blur for each photo
+    grids.far_last = far_last
+    result = softening.soften(grids, target.copy(), np.ones(SHAPE, np.float32), target, contrast, np.full(SHAPE, -1, np.float32), 0, PHOTOS)
+    np.testing.assert_array_equal(result[:, 70:86], PHOTOS // 2)
+    assert (np.abs(result[:, 150:] - PHOTOS // 2) > 5).all()
 
 
 def test_faint_specks_are_not_objects():

@@ -1,6 +1,8 @@
 """Order focus-bracketed frames from near to far focus using EXIF metadata."""
 from __future__ import annotations
 
+from contextlib import contextmanager
+from contextvars import ContextVar
 from dataclasses import dataclass
 import json
 import math
@@ -24,6 +26,7 @@ class FocusPosition:
     infinity_step: Optional[float] = None
     distance_m: Optional[float] = None
 
+_stack_files = ContextVar("openfocus_stack_files", default=())
 _near_ends: dict = {}
 _near_ends_lock = threading.Lock()
 _EXIFTOOL_ARGUMENTS = 24000     # characters of file names in one call; Windows takes 32767 in all
@@ -272,9 +275,21 @@ def source_paths(frames) -> list:
     originals = [_original_source(frame) for frame in frames]
     return [os.fspath(item) if isinstance(item, (str, os.PathLike)) else getattr(item, "path", None) for item in originals]
 
+@contextmanager
+def stack_files(paths):
+    """Within it, photos that have lost their file are taken to come from ``paths``, which are in the order of the merge."""
+    token = _stack_files.set(tuple(paths))
+    try:
+        yield
+    finally:
+        _stack_files.reset(token)
+
 def frames_near_last(frames, *, cancelled=None) -> Optional[bool]:
     """Whether the last of these frames has the nearest focus, or None when their files cannot tell."""
-    return files_near_last(source_paths(frames), cancelled=cancelled)
+    paths, known = source_paths(frames), _stack_files.get()
+    if len(known) == len(paths):        # prepared photos and previews do not know their file
+        paths = [path or other for path, other in zip(paths, known)]
+    return files_near_last(paths, cancelled=cancelled)
 
 def files_near_last(paths, *, cancelled=None) -> Optional[bool]:
     """Whether the last of these files has the nearest focus, or None when they cannot tell."""

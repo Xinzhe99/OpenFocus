@@ -89,7 +89,7 @@ class DepthWorker(QThread):
         self._images, self._method, self._use_gpu = images, method, use_gpu
         self.parameters = resolve_fusion_parameters(method, parameters, depth=True)
         self._cancelled = self.reverse_order = False
-        self.source_frames, self.alignment, self.registration_settings = (), "none", {}
+        self.source_frames, self.alignment, self.registration_settings, self._files = (), "none", {}, ()
         self.valid_mask = self.rendered_depth = self.linear_dng_metadata = None
 
     def cancel(self):
@@ -248,9 +248,10 @@ class DepthWorker(QThread):
 
     def _compute_focus(self, images):
         from core.depth_map import compute_focus_index
+        from core.focus_order import stack_files
         from utils._linear_tones import linear_stack
 
-        with linear_stack(self.linear_dng_metadata):
+        with linear_stack(self.linear_dng_metadata), stack_files(self._files):
             return compute_focus_index(
                 images, self._method, parameters=self.parameters, use_gpu=self._use_gpu,
                 progress_callback=lambda i, n: self.progress.emit(i, n),
@@ -261,10 +262,12 @@ class DepthWorker(QThread):
 
     def _run_admitted(self):
         from core.depth_map import DepthMapCancelled
+        from core.focus_order import source_paths
         from core.render_context import _alignment_valid_mask
         from core.source_frames import materialize_frames
 
         frames, source_frames = self._images, self.source_frames
+        self._files = source_paths(frames)      # aligned photos and small copies do not know theirs
         if self.alignment != "none":
             from ui.compare_worker import align_frames
             from core.workers import _ordered_openfocus_registration
@@ -278,6 +281,7 @@ class DepthWorker(QThread):
             source_frames = ()
         if self.reverse_order:
             frames, source_frames = list(reversed(frames)), tuple(reversed(source_frames))
+            self._files.reverse()
         if not frames:
             raise ValueError("Depth input frames are incomplete")
         shape, dtype0 = frames[0].shape[:2], frames[0].dtype
