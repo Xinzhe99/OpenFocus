@@ -69,7 +69,8 @@ def test_stream_align_and_fuse_matches_two_pass(algorithm, monkeypatch):
     monkeypatch.setattr(MultiFocusFusion, 'BASE_CORRECTION_DOWNSAMPLE_MIN_PIXELS', 1)
     params = (
         {'smoothing': 4} if algorithm == 'openfocus_c'
-        else {'radius': 8, 'smoothing': 4} if algorithm in ('openfocus_a', 'openfocus_b')
+        else {'radius': 8, 'smoothing': 4} if algorithm == 'openfocus_a'
+        else {'radius': 8, 'smoothing': 4, 'edge_detail': False} if algorithm == 'openfocus_b'
         else {}
     )
 
@@ -77,7 +78,7 @@ def test_stream_align_and_fuse_matches_two_pass(algorithm, monkeypatch):
         steps=('openfocus',), algorithm=algorithm, use_gpu=True,
         tiling=False, mask_regions=None, img_resize=None,
         reg_params=reg_params, sort_mode='asc', base_frame='none',
-        save_aligned=False, frames=frames, exposure_match=False,
+        save_aligned=False, frames=frames, exposure_match=False, fusion_parameters=params,
     )
     fusion_stream = MultiFocusFusion(
         algorithm=algorithm, fusion_parameters=params,

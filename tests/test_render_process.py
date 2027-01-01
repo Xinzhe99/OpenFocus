@@ -749,6 +749,7 @@ def test_openfocus_b_reuses_prepared_images_after_a_and_c(qapp, tmp_path, scratc
             window.source_manager._start_load_worker(filepaths=[f.path for f in frames])
             assert wait_until(lambda: window.source_manager._load_worker is None, qapp=qapp, timeout=30)
             assert len(window.raw_images) == len(frames)
+            window.set_fusion_parameters("openfocus_b", {"edge_detail": False})     # it looks for hot pixels in the files
             rmgr = window.render_manager
 
             def run_m(method):

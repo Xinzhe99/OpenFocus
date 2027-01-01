@@ -603,13 +603,23 @@ def test_neural_source_staging_cancellation_and_fallback_policies(tmp_path, monk
         source_frames.materialize_for_repeated_access(subset)
 
 
+_warps = []
+
+
+def _recorded_flip(image):
+    """At module level, because the steps of prepared photos are sent between processes."""
+    _warps.append(1)
+    return cv2.flip(image, 1)
+
+
 def test_openfocus_b_reuses_disk_preparation_without_redecoding_or_warping(tmp_path, monkeypatch):
     from core import frame_resolution_cache as cache
     from core.frame_transport import FrameDecoder, FrameEncoder
 
     arrays, descriptors = _sources(tmp_path, mixed=False)
     spy = _spy_decodes(monkeypatch)
-    warps, preparations, cache_writes = [], [], []
+    warps, preparations, cache_writes = _warps, [], []
+    warps.clear()
     put = cache.ResolutionCache.put
 
     def tracked_put(self, frame, image, **kwargs):
@@ -618,21 +628,18 @@ def test_openfocus_b_reuses_disk_preparation_without_redecoding_or_warping(tmp_p
             cache_writes.append(kind)
         return put(self, frame, image, **kwargs)
 
-    def flip(image):
-        warps.append(1)
-        return cv2.flip(image, 1)
-
     def progress(_done, _total):
         pass
 
     progress.preparation = lambda done, total: preparations.append((done, total))
     monkeypatch.setattr(cache.ResolutionCache, 'put', tracked_put)
-    frames = [source_frames.process_frame(frame, flip) for frame in descriptors]
+    frames = [source_frames.process_frame(frame, _recorded_flip) for frame in descriptors]
 
     def fusion():
         instance = MultiFocusFusion('openfocus_b', use_gpu=False, exposure_match=True,
                                     base_frame='none', tile_enabled=True, tile_threshold=24,
-                                    tile_block_size=32, tile_overlap=8)
+                                    tile_block_size=32, tile_overlap=8,
+                                    fusion_parameters={'edge_detail': False})   # it looks for hot pixels in the files
         instance.retain_preparation = True
         return instance
 
