@@ -33,6 +33,7 @@ from fusion_methods._openfocus_gpu_post import DeviceIngestPlan
 
 _PASSTHROUGH_INTERPOLATION = ('lanczos', 'linear', 'cubic', 'bicubic')
 _GAIN_FULL_SIZE = 1 << 22   # pixels up to which an aligned photo is measured as it is
+_GAIN_LONGEST = 32766       # the longest side that OpenCV warps
 _GAIN_REDUCTION = 4         # a mean from every 4x4 pixels is within 0.01% of the mean of the whole aligned photo
 
 
@@ -59,12 +60,15 @@ def _settle_gain(frame, found, pixels, should_cancel):
     """Measure the open exposure gain of ``frame`` on its raw ``pixels``, over the part that the alignment keeps."""
     if found is None or (step := _open_gain(frame)) is None:
         return
+    from core.registration import interpolation_flag
     from utils.image_utils import _exposure_gain_for_means, _exposure_mean
 
     height, width = frame.shape[:2]
     pixels, matrix = np.asarray(pixels), found[1]
     size = max(1, min(_GAIN_REDUCTION, min(height, width) // 64))
-    if exact := height * width <= _GAIN_FULL_SIZE:
+    longest = max(height, width, *pixels.shape[:2])
+    size = max(size, -(-longest // _GAIN_LONGEST))
+    if exact := height * width <= _GAIN_FULL_SIZE and longest <= _GAIN_LONGEST:
         # Cells of a smaller copy would mix in what lies beside a crop, which counts in a small one.
         size = 1
         corners = matrix @ np.array([[0, width - 1, 0, width - 1], [0, 0, height - 1, height - 1], [1, 1, 1, 1]], np.float64)
@@ -90,7 +94,7 @@ def _settle_gain(frame, found, pixels, should_cancel):
         pixels = narrow
     small = cv2.resize(pixels, small_size, interpolation=cv2.INTER_AREA)
     aligned = cv2.warpPerspective(small, np.linalg.inv(from_small) @ matrix @ from_aligned, aligned_size,
-                                  flags=(cv2.INTER_LANCZOS4 if exact else cv2.INTER_LINEAR) | cv2.WARP_INVERSE_MAP)
+                                  flags=(interpolation_flag(found[2]) if exact else cv2.INTER_LINEAR) | cv2.WARP_INVERSE_MAP)
     mean = _exposure_mean(aligned, should_cancel, normalize_uint16=True, match_rgb=isinstance(step.target, tuple))
     step.gain = _exposure_gain_for_means(mean, step.target)
 

@@ -12,10 +12,11 @@ from dataclasses import fields, replace
 from functools import partial
 from threading import Event
 
+from core._known_defects import known_without_defects
 from core._registration_perspective import _DescriptorSource
 from core.openfocus_alignment import apply_alignment_region
 from core.source_frames import (
-    PreparedFrame, ProcessedFrame, RepairedFrame, RetainedFrame, SourceFrame, _match_alignment_processor, known_without_defects,
+    PreparedFrame, ProcessedFrame, RepairedFrame, RetainedFrame, SourceFrame, _match_alignment_processor,
 )
 from utils.logging_setup import get_logger
 

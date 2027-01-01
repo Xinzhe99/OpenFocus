@@ -254,6 +254,19 @@ def test_a_search_that_found_nothing_goes_along_to_other_processes(tmp_path, sea
     assert searches == [COUNT]
 
 
+@pytest.mark.parametrize('count, again', [(9, False), (12, True), (17, False)])
+def test_a_reversed_stack_is_searched_again_when_the_samples_differ(tmp_path, searches, count, again):
+    photos = []
+    for index, photo in enumerate(_stack(count, step=4, spots=())):
+        path = tmp_path / f'{index:02}.png'
+        assert cv2.imwrite(str(path), photo)
+        photos.append(scan_source(str(path))[0])
+    assert repair_persistent_defects(photos) is photos
+    searches.clear()
+    repaired_photos(photos[::-1])
+    assert searches == ([count] if again else [])
+
+
 def test_other_photos_are_searched_again(tmp_path, searches):
     paths = _files(tmp_path / 'stack', ())
     photos = [scan_source(path)[0] for path in paths]

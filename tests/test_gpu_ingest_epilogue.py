@@ -855,7 +855,7 @@ def test_the_last_rows_and_columns_count_for_an_open_gain(columns, monkeypatch):
     pixels[:, -3:] = pixels[-2:] = 60000
     step = SimpleNamespace(target=110., gain=None)
     monkeypatch.setattr(handoff, '_open_gain', lambda frame: step)
-    handoff._settle_gain(SimpleNamespace(shape=pixels.shape), (None, np.eye(3)), pixels, None)
+    handoff._settle_gain(SimpleNamespace(shape=pixels.shape), (None, np.eye(3), 'lanczos'), pixels, None)
     assert step.gain == pytest.approx(_exposure_gain_for_means(_exposure_mean(pixels, normalize_uint16=True), 110.), rel=2e-3)
 
 
@@ -869,7 +869,7 @@ def test_an_open_gain_of_a_dark_8_bit_photo_is_not_rounded(dark, monkeypatch):
     pixels[:, ::2] = dark + 1
     step = SimpleNamespace(target=110., gain=None)
     monkeypatch.setattr(handoff, '_open_gain', lambda frame: step)
-    handoff._settle_gain(SimpleNamespace(shape=pixels.shape), (None, np.eye(3)), pixels, None)
+    handoff._settle_gain(SimpleNamespace(shape=pixels.shape), (None, np.eye(3), 'lanczos'), pixels, None)
     assert step.gain == pytest.approx(110 / (dark + .5), rel=2e-3)
 
 
@@ -883,21 +883,35 @@ def test_what_lies_beside_a_crop_does_not_change_its_exposure(monkeypatch, surro
     step = SimpleNamespace(target=_exposure_mean(photo[2:258, 2:258], None, normalize_uint16=True, match_rgb=False), gain=None)
     monkeypatch.setattr(handoff, '_open_gain', lambda _frame: step)
     offset = np.array([[1, 0, 2], [0, 1, 2], [0, 0, 1]], np.float64)
-    handoff._settle_gain(SimpleNamespace(shape=(256, 256, 3)), (None, offset), photo, None)
+    handoff._settle_gain(SimpleNamespace(shape=(256, 256, 3)), (None, offset, 'lanczos'), photo, None)
     assert step.gain == pytest.approx(1, abs=1e-4)
 
 
 @pytest.mark.parametrize('offset', (4, 4.125, 4.5))
 @pytest.mark.parametrize('column', (3, 128, 260))
-def test_a_bright_line_counts_as_much_as_in_the_aligned_crop(monkeypatch, offset, column):
+@pytest.mark.parametrize('interpolation', ('lanczos', 'cubic', 'linear'))
+def test_a_bright_line_counts_as_much_as_in_the_aligned_crop(monkeypatch, offset, column, interpolation):
     from types import SimpleNamespace
     from core import _device_ingest_handoff as handoff
+    from core.registration import interpolation_flag
     from utils.image_utils import _exposure_mean
     photo = np.full((264, 264, 3), 257, np.uint16)
     photo[:, column] = 65535
+    photo[:, 20::4] = 65535
     matrix = np.array([[1, 0, offset], [0, 1, 4], [0, 0, 1]], np.float64)
-    aligned = cv2.warpPerspective(photo, matrix, (256, 256), flags=cv2.INTER_LANCZOS4 | cv2.WARP_INVERSE_MAP)
+    aligned = cv2.warpPerspective(photo, matrix, (256, 256), flags=interpolation_flag(interpolation) | cv2.WARP_INVERSE_MAP)
     step = SimpleNamespace(target=_exposure_mean(aligned, None, normalize_uint16=True, match_rgb=False), gain=None)
     monkeypatch.setattr(handoff, '_open_gain', lambda _frame: step)
-    handoff._settle_gain(SimpleNamespace(shape=(256, 256, 3)), (None, matrix), photo, None)
+    handoff._settle_gain(SimpleNamespace(shape=(256, 256, 3)), (None, matrix, interpolation), photo, None)
     assert step.gain == pytest.approx(1, abs=1e-3)
+
+
+@pytest.mark.parametrize('shape', ((128, 32768), (32768, 128), (100, 70000)))
+def test_a_photo_longer_than_opencv_warps_still_gets_its_gain(monkeypatch, shape):
+    from types import SimpleNamespace
+    from core import _device_ingest_handoff as handoff
+    photo = np.full((*shape, 3), 1000, np.uint16)
+    step = SimpleNamespace(target=110., gain=None)
+    monkeypatch.setattr(handoff, '_open_gain', lambda _frame: step)
+    handoff._settle_gain(SimpleNamespace(shape=photo.shape), (None, np.eye(3), 'lanczos'), photo, None)
+    assert step.gain == pytest.approx(110 * 257 / 1000, rel=2e-3)
