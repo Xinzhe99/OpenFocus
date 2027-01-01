@@ -136,7 +136,7 @@ def test_save_missing_passes_linear_metadata_from_document_context(qapp, tmp_pat
         warning = None
 
     class FakeDialog:
-        def __init__(self, image, missing_data, targets, parent=None, linear_dng_metadata=None):
+        def __init__(self, image, missing_data, targets, parent=None, linear_dng_metadata=None, icc_profile=b""):
             captured.update(
                 image=image, missing=missing_data, targets=targets, parent=parent,
                 linear_dng_metadata=linear_dng_metadata,

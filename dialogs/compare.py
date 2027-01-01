@@ -23,9 +23,11 @@ from core.source_frames import (
     PREVIEW_EDGE, ProcessedFrame, SourceFrame, display_image, preview_ready, validate_frame_source,
 )
 from core.source_previews import DISPLAY_REGION_MAX_SIDE
+from core.raw_look import preview_profile, shown_profile
 from ui.source_preview_workers import SourcePreviewWorker, SourceRegionWorker
 from dialogs.compare_controls import ActionFlowPanel, FittingRow, MethodFlowPanel, add_combo_setting, make_preview_size_controls
 from locales import trans
+from ui import display_profiles
 from ui._qt_builders import make_button, make_hbox, make_vbox
 from ui.algorithm_combo import (
     desktop_alignment_lock_reason, fill_alignment_combo, fusion_label, fusion_lock_reason,
@@ -815,12 +817,10 @@ class CompareDialog(QDialog):
         if image is not None and metadata is not None and not is_display:
             from utils.linear_dng import develop_linear
             image = develop_linear(image, metadata)
-        from ui.display_profiles import display_profile_for
-
-        icc, disp = self._reference_profile() if metadata is None else b"", display_profile_for(self)
+        icc, disp = self._reference_profile() if metadata is None else b"", display_profiles.display_profile_for(self)
         apply_icc = getattr(self.window_main, "enable_ui_icc_preview", True)
         pyr = compare_array_pyramid(frame, metadata=metadata, icc_profile=icc, display_profile=disp, apply_icc=apply_icc)
-        pix = cv2_to_pixmap(image, icc_profile=icc, display_profile=disp, apply_icc=apply_icc) if image is not None else None
+        pix = cv2_to_pixmap(image, icc_profile=preview_profile(frame, icc, is_display), display_profile=disp, apply_icc=apply_icc) if image is not None else None
         with QSignalBlocker(self.ref_canvas):
             self.ref_canvas.set_pixmap(
                 pix, source_size=(frame.shape[1], frame.shape[0]),
@@ -886,14 +886,12 @@ class CompareDialog(QDialog):
             return
         worker = self._reference_worker
         if worker is None:
-            from ui.display_profiles import display_profile_for
-
             metadata = self._calibration["linear_dng_metadata"]
             managed = getattr(self.window_main, "enable_ui_icc_preview", True)
             worker = SourceRegionWorker(
                 self._frames[self._ref_index], self._source_preview_generation, metadata=metadata,
-                icc_profile=self._reference_profile() if managed and metadata is None else b"",
-                display_profile=display_profile_for(self) if managed else b"",
+                icc_profile=shown_profile(self._reference_profile(), managed) if metadata is None else b"",
+                display_profile=display_profiles.display_profile_for(self) if managed else b"",
             )
             worker.ready.connect(self._reference_tile_ready)
             worker.failed.connect(self._reference_tile_failed)
@@ -1342,10 +1340,8 @@ class CompareDialog(QDialog):
         if not full and not _contains(entry["bounds"], region):
             return False, ""
         size = max(1, round(canvas.width() * canvas.devicePixelRatioF()))
-        from ui.display_profiles import display_profile_for
-
         managed = getattr(self.window_main, "enable_ui_icc_preview", True)
-        display_profile = display_profile_for(self) if managed else b""
+        display_profile = display_profiles.display_profile_for(self) if managed else b""
         display_key = (entry["key"], full, None if full else region, size, managed, display_profile)
         entry["display_target"] = display_key
         if (cached := entry.get("display")) is not None and cached[0] == display_key:

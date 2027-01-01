@@ -183,6 +183,9 @@ def _save_stack_video(args, frames, paths):
                     meta_cache[index] = meta
                 return meta, index + 1
 
+    from core.raw_look import finish_frame, pixel_look
+    look = getattr(args, "_output_icc_profile", b"")
+    frames = [finish_frame(frame, pixel_look(frame, look)) for frame in frames]
     with _export_telemetry("export_video"), performance_profile.current().stage('video_export', resources=True):
         try:
             result = export_stack_video(

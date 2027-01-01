@@ -383,6 +383,11 @@ class ScaleBarDialog(QDialog):
         record = self._target_record()
         return self._live_applies_to("output") if record is None else not getattr(record, "annotations_baked", False)
 
+    def _preview_look(self, frame):
+        from ui.frame_pixels import window_look
+        registered = self._target_record() is None and self._stack_target() == "registered"
+        return window_look(self.parent(), frame, self._target_record(), self.frame_index.value() - 1, registered=registered)
+
     def _preview_metadata(self, frame):
         record = self._target_record()
         if record is not None:
@@ -517,7 +522,7 @@ class ScaleBarDialog(QDialog):
             if self._pixel_worker.key != key:
                 self._pixel_worker.requestInterruption()
             return
-        worker = self._pixel_worker = BoundedPreviewWorker(image, metadata, key)
+        worker = self._pixel_worker = BoundedPreviewWorker(image, metadata, key, icc_profile=self._preview_look(image))
 
         def finished():
             self._pixel_worker = None
@@ -555,7 +560,8 @@ class ScaleBarDialog(QDialog):
         from ui.source_preview_workers import SourceRegionWorker
         baked = bool(record is not None and getattr(record, "annotations_baked", False))
         cfg = self._draw_config() if self.enable_chk.isChecked() and not baked else None
-        worker = self._region_worker = SourceRegionWorker(image, key, scale_cfg=cfg, metadata=self._preview_metadata(image), develop=not baked)
+        worker = self._region_worker = SourceRegionWorker(image, key, scale_cfg=cfg, metadata=self._preview_metadata(image), develop=not baked,
+                                                          icc_profile=self._preview_look(image))
 
         def ready(source_key, completed, pixels, rect):
             if not self._closing and pixels is not None and source_key[2] == self._preview_revision:

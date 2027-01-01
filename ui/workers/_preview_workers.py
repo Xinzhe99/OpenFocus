@@ -43,9 +43,10 @@ class ROIFramePreviewWorker(_BaseWorker):
     ready = pyqtSignal(object, object, object, object)
     failed = pyqtSignal(object, str)
 
-    def __init__(self, frame, key, request, *, metadata=None):
+    def __init__(self, frame, key, request, *, metadata=None, icc_profile=b""):
         super().__init__()
         self.frame, self.key, self.request, self.metadata = frame, key, request, metadata
+        self.icc_profile = icc_profile if metadata is None else b""
         self.next_request = None
 
     def run(self):
@@ -54,7 +55,8 @@ class ROIFramePreviewWorker(_BaseWorker):
             from core.workers import resolve_frame
             image = resolve_frame(self.frame)
             self._raise_if_cancelled()
-            pixels, rect = render_source_region(image, self.request[2], self.request[3], self.metadata)
+            pixels, rect = render_source_region(image, self.request[2], self.request[3], self.metadata,
+                                                icc_profile=self.icc_profile)
             if not self.is_cancelled:
                 self.ready.emit(self.key, self.request, pixels, rect)
         self._run_guard(_exec, on_error=lambda exc: self.failed.emit(self.key, str(exc)),

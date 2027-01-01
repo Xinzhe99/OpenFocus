@@ -57,14 +57,34 @@ def block_signals(widget):
             widget.blockSignals(previous)
 
 
+def window_look(window, frame, record=None, index=0, *, registered=False):
+    """The RAW look that a stack frame or result still needs in a small preview."""
+    from core.raw_look import pixel_look
+    if registered and record is None:
+        from controllers._export_helpers import _match_registered_record
+        manager = getattr(window, "output_manager", None)
+        item = getattr(getattr(window, "output_list", None), "currentItem", lambda: None)()
+        record = _match_registered_record(window, manager.record_for_item(item) if manager is not None and item is not None else None)
+    if record is not None:
+        if getattr(record, "annotations_baked", False) or getattr(record, "kind", "") == "batch":
+            return b""
+        profiles = getattr(record, "frame_icc_profiles", ()) if registered else ()
+        profile = ((profiles[index] if 0 <= index < len(profiles or ()) else b"") or getattr(record, "icc_profile", b"")
+                   or getattr(getattr(record, "context", None), "icc_profile", b""))
+    else:
+        profiles = () if registered else getattr(window, "image_icc_profiles", ()) or ()
+        profile = profiles[index] if 0 <= index < len(profiles) else b""
+    return pixel_look(frame, profile)
+
+
 class BoundedPreviewWorker(QThread):
     """Develop available fit pixels in the bounded preview lane."""
 
-    def __init__(self, frame, metadata, key, *, preserve_alpha=False, edge=PREVIEW_MAX_SIDE):
+    def __init__(self, frame, metadata, key, *, preserve_alpha=False, edge=PREVIEW_MAX_SIDE, icc_profile=b""):
         super().__init__()
         configure_native_worker_stack(self)
         self.frame, self.metadata, self.key = frame, metadata, key
-        self.preserve_alpha, self.edge = preserve_alpha, edge
+        self.preserve_alpha, self.edge, self.icc_profile = preserve_alpha, edge, icc_profile
         self.pixels = self.error = None
 
     @pyqtSlot()
@@ -101,6 +121,8 @@ class BoundedPreviewWorker(QThread):
         from core.source_previews import render_source_region
         if self.isInterruptionRequested():
             return
+        from core.raw_look import is_raw_look, preview_profile
+        profile = preview_profile(self.frame, self.icc_profile) if is_display else self.icc_profile
         height, width = pixels.shape[:2]
         scale = min(1.0, self.edge / max(width, height))
         metadata = (self.metadata if not is_display and pixels.dtype == np.uint16
@@ -108,7 +130,8 @@ class BoundedPreviewWorker(QThread):
         self.pixels, _ = render_source_region(
             pixels, (0, 0, width, height),
             (max(1, round(width * scale) - 2), max(1, round(height * scale) - 2)),
-            metadata, preserve_alpha=self.preserve_alpha)
+            metadata, preserve_alpha=self.preserve_alpha,
+            icc_profile=profile if self.metadata is None and is_raw_look(profile) else b"")
 
     def run(self):
         from core.aligned_previews import registered_preview

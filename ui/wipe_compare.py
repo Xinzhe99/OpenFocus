@@ -4,6 +4,7 @@ from PyQt6.QtGui import QPixmap
 
 from ui import wipe_outputs as _wipe_outputs
 from ui.display_profiles import display_profile_for
+from ui.source_preview import match_raw_preview
 from locales import trans
 from ui._main_hooks import (
     cv2_to_pixmap,
@@ -58,21 +59,23 @@ def wipe_fit_pixmap(host, frame, metadata, *, labels=None, target="input", index
                     icc_profile=b""):
     image = wipe_fit_pixels(frame)
     display_profile = display_profile_for(host) if getattr(host, "enable_ui_icc_preview", True) else b""
-    if not getattr(host, "enable_ui_icc_preview", True):
-        icc_profile = b""
+    from core.raw_look import finish_raw_look, finished_profile, preview_profile, shown_profile
+    icc_profile = shown_profile(icc_profile, getattr(host, "enable_ui_icc_preview", True))
     if image is None:
         pixmap = QPixmap(1, 1)
         pixmap.fill(Qt.GlobalColor.transparent)
     else:
+        image = match_raw_preview(host, frame, image)
         if metadata is not None and not getattr(frame, "preview_is_display", False):
             from utils.linear_dng import develop_linear
             image = develop_linear(image, metadata)
+        image = finish_raw_look(image, preview_profile(frame, icc_profile))
         if labels is not None or scale_cfg or watermark_cfg:
             manager = labels if labels is not None else host.label_manager
             image = manager.display_bgr_image(
                 target, image, index, output_id=output_id, source_shape=frame.shape,
                 scale_cfg=scale_cfg, watermark_cfg=watermark_cfg, annotations_baked=annotations_baked)
-        pixmap = (cv2_to_pixmap(image, icc_profile=icc_profile, display_profile=display_profile)
+        pixmap = (cv2_to_pixmap(image, icc_profile=finished_profile(icc_profile), display_profile=display_profile)
                   if (icc_profile or display_profile) else host._bgr_to_pixmap(image))
     native = (None if (image is not None and image.shape[:2] == frame.shape[:2]) else (
         frame, dict(metadata=metadata, labels=labels, target=target, index=index,
@@ -149,7 +152,8 @@ class WipeCompareMixin:
             elif (color_record := record or getattr(self, "_wipe_preview_record", None)) is not None and color_record.image is image:
                 profile = color_record.icc_profile
         output_id = getattr(record, "output_id", None)
-        key = (target, index, baked, labeled, scale_key, label_revision, watermark_key, output_id, metadata)
+        key = (target, index, baked, labeled, scale_key, label_revision, watermark_key, output_id, metadata,
+               getattr(self, "_raw_preview_match", None))
         entry = cache.get(kind)
         if entry is not None and entry[0] is image and entry[1] == key:
             return entry[2]
@@ -166,7 +170,8 @@ class WipeCompareMixin:
             annotations_baked=baked, icc_profile=profile,
         )
         disp_prof = display_profile_for(self) if getattr(self, "enable_ui_icc_preview", True) else b""
-        eff_icc = profile if getattr(self, "enable_ui_icc_preview", True) else b""
+        from core.raw_look import shown_profile
+        eff_icc = shown_profile(profile, getattr(self, "enable_ui_icc_preview", True))
         pyramid = _wipe_array_pyramid(
             image, metadata, labels=labels, scale_cfg=scale_cfg, watermark_cfg=watermark_cfg,
             icc_profile=eff_icc, display_profile=disp_prof,
@@ -360,7 +365,8 @@ class WipeCompareMixin:
             profile = profiles[left_idx] if metadata is None and left_idx < len(profiles) else b""
             left_pix, left_native = wipe_fit_pixmap(self, frame.image, metadata, icc_profile=profile)
             disp_prof = display_profile_for(self) if getattr(self, "enable_ui_icc_preview", True) else b""
-            eff_icc = profile if getattr(self, "enable_ui_icc_preview", True) else b""
+            from core.raw_look import shown_profile
+            eff_icc = shown_profile(profile, getattr(self, "enable_ui_icc_preview", True))
             left_pyramid = _wipe_array_pyramid(frame.image, metadata, icc_profile=eff_icc, display_profile=disp_prof)
             self._wipe_source_cache = (frame.image, metadata, left_pix, left_native, left_pyramid)
         right_pix = self._wipe_pixmap("right", self._wipe_right_index(), right_image)

@@ -508,6 +508,12 @@ class WatermarkDialog(QDialog):
             trans.t("watermark_frame_label").format(index=index + 1, total=len(frames)),
         )
 
+    def _preview_look(self, key, image):
+        from ui.frame_pixels import window_look
+        if key[0] == "output":
+            return window_look(self._window, image, self._preview_record())
+        return window_look(self._window, image, index=key[1], registered=key[0] == "registered")
+
     def _fit_pixels(self, key, image, metadata):
         self._pixel_key = key
         if self._pixel_worker is not None and self._pixel_worker.key != key:
@@ -520,11 +526,15 @@ class WatermarkDialog(QDialog):
             if metadata is not None:
                 from utils.linear_dng import develop_linear
                 image = develop_linear(image, metadata)
+            else:
+                from core.raw_look import finish_raw_look
+                image = finish_raw_look(image, self._preview_look(key, image))
             pixels = to_display_uint8(image)
             self._preview_cache = (key, pixels, None)
             return pixels
         if self._pixel_worker is None:
-            self._pixel_worker = worker = BoundedPreviewWorker(image, metadata, key, preserve_alpha=True)
+            self._pixel_worker = worker = BoundedPreviewWorker(
+                image, metadata, key, preserve_alpha=True, icc_profile=self._preview_look(key, image))
             worker.finished.connect(self._fit_finished)
             worker.start()
         return None
@@ -564,7 +574,8 @@ class WatermarkDialog(QDialog):
         from ui.source_preview_workers import SourceRegionWorker
 
         _, image, metadata, cfg = self._region_source
-        self._region_worker = worker = SourceRegionWorker(image, key, metadata=metadata, watermark_cfg=cfg)
+        self._region_worker = worker = SourceRegionWorker(
+            image, key, metadata=metadata, watermark_cfg=cfg, icc_profile=self._preview_look(key, image))
         worker.ready.connect(self._region_ready)
         worker.failed.connect(self._region_failed)
         worker.finished.connect(self._region_finished)

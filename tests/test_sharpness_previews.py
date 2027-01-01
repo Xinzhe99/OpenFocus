@@ -244,7 +244,9 @@ def test_source_drop_remaps_navigation_and_in_flight_previews(
     window.stack_slider.setValue(0)
     assert view.currentRow() == window.current_display_index == 0
     assert window.lbl_stack_info.text() == '1 / 3'
-    assert window.lbl_source_img._base_pixmap is None
+    # The previous frame stays up, without a loading message, until this one is ready.
+    assert window.lbl_source_img.source_key()[1] == id(frames[1])
+    assert window.lbl_source_img.text() == ''
 
     # The obsolete index is still in range and now belongs to a different frame.
     previous_icon = view.item(3).icon().cacheKey()
@@ -427,10 +429,11 @@ def test_late_selected_preview_cannot_repaint_a_stale_selection(
         window.file_list.setCurrentRow(1)
         window.file_list.setCurrentRow(0)
     newest_key = window._source_display_key
-    assert window.lbl_source_img._base_pixmap is None and first.cancelled
+    held = window.lbl_source_img.source_key()
+    assert (held is None if exclude else held[1] == id(window.raw_images[1])) and first.cancelled
     object.__setattr__(pending_frame, 'preview', pixels)
     first.ready.emit(first.request, 0, id(pending_frame), pixels)
-    assert window._source_display_key == newest_key and window.lbl_source_img._base_pixmap is None
+    assert window._source_display_key == newest_key and window.lbl_source_img.source_key() == held
     first.finished.emit()
     if exclude:
         assert window.current_display_index == -1

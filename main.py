@@ -1047,6 +1047,8 @@ class OpenFocus(
         for k, attr in _STACK_LIST_ATTRS:
             if k in state or attr not in ("image_source_exifs", "image_icc_profiles", "source_transforms"):
                 setattr(self, attr, list(state.get(k, [])))
+        from core.raw_look import current_profiles
+        self.image_icc_profiles = current_profiles(self.raw_images, self.image_icc_profiles)
         self.linear_dng_metadata = state.get("linear_dng_metadata")
         if "folder" in state:
             self.current_folder_path = state["folder"]

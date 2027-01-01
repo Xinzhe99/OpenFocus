@@ -938,7 +938,8 @@ _BRADFORD_M = np.asarray(
 _BRADFORD_INV = np.linalg.inv(_BRADFORD_M)
 _D50_XYZ = np.asarray([0.9642029, 1.0000000, 0.8249054], dtype=np.float64)
 
-def _build_matrix_icc_profile(name: str, rgb_to_xyz: Sequence[Sequence[float]], gamma: float) -> bytes:
+def _build_matrix_icc_profile(name: str, rgb_to_xyz: Sequence[Sequence[float]], gamma) -> bytes:
+    """Build a matrix profile; ``gamma`` is a number, or an array that tabulates the curve to linear light."""
     mat = np.asarray(rgb_to_xyz, dtype=np.float64)
     if not np.allclose(src_wp := mat.sum(axis=1), _D50_XYZ, atol=2e-3):
         mat = (_BRADFORD_INV @ np.diag((_BRADFORD_M @ _D50_XYZ) / (_BRADFORD_M @ src_wp)) @ _BRADFORD_M) @ mat
@@ -949,7 +950,11 @@ def _build_matrix_icc_profile(name: str, rgb_to_xyz: Sequence[Sequence[float]], 
     def xyz_tag(v):
         return struct.pack(">4sIiii", b"XYZ ", 0, *(s15(x) for x in v[:3]))
 
-    trc = struct.pack(">4sIIH2x", b"curv", 0, 1, max(1, int(round(float(gamma) * 256.0))))
+    if np.ndim(gamma):
+        table = np.rint(np.clip(gamma, 0, 1) * 65535).astype(">u2")
+        trc = struct.pack(">4sII", b"curv", 0, len(table)) + table.tobytes()
+    else:
+        trc = struct.pack(">4sIIH2x", b"curv", 0, 1, max(1, int(round(float(gamma) * 256.0))))
     desc_raw = name.encode("ascii", "replace") + b"\x00"
     tags = [
         (b"cprt", struct.pack(">4sI", b"text", 0) + b"OpenFocus RAW Develop\x00"),

@@ -79,6 +79,7 @@ class LabelPreview(QLabel):
         self._loupe_hold_timer.setSingleShot(True)
         self._loupe_hold_timer.setInterval(QApplication.startDragTime())
         self._loupe_hold_timer.timeout.connect(self._show_loupe)
+        self._icc_profile = b""
         self._status = self.substituted_font = self._fit_error = self._native_error = ""
         self._index = self._generation = self._native_batch = self._native_serial = 0
         self._zoom_mode, self._target = "fit", "input"
@@ -152,7 +153,8 @@ class LabelPreview(QLabel):
         if self._fit_worker is not None:
             self._fit_worker.requestInterruption()
 
-    def set_preview(self, frame, config, index, *, linear_dng_metadata=None, labels=None, target="input"):
+    def set_preview(self, frame, config, index, *, linear_dng_metadata=None, labels=None, target="input", icc_profile=b""):
+        from core.raw_look import finish_raw_look, preview_profile
         from core.source_frames import PREVIEW_EDGE, SourceFrame
 
         self._closed, self._generation = False, self._generation + 1
@@ -168,6 +170,7 @@ class LabelPreview(QLabel):
         self._source, self._source_shape, self._labels, self._target = frame, shape, labels, target
         self._adder.config.update_config(config)
         self._index, self._linear_dng_metadata = max(0, int(index)), linear_dng_metadata
+        self._icc_profile = icc_profile if linear_dng_metadata is None else b""
         if not same:
             self._reset_fit_state()
             self._fit_zoom, self._fit_pan = 1.0, QPointF(0, 0)
@@ -176,7 +179,7 @@ class LabelPreview(QLabel):
                 None if isinstance(frame, SourceFrame) else frame
             )
             if isinstance(pixels, np.ndarray) and pixels.size and max(pixels.shape[:2]) <= PREVIEW_EDGE:
-                self._frame = pixels
+                self._frame = finish_raw_look(pixels, preview_profile(frame, self._icc_profile))
             self._fit_loading = frame is not None and self._frame is None
             if self._fit_loading:
                 self._start_fit()
@@ -189,6 +192,7 @@ class LabelPreview(QLabel):
             return
         worker = self._fit_worker = BoundedPreviewWorker(
             self._source, self._linear_dng_metadata, self._source_key, edge=PREVIEW_EDGE,
+            icc_profile=self._icc_profile,
         )
         self._track_worker(worker)
         worker.finished.connect(self._fit_finished)
@@ -299,6 +303,7 @@ class LabelPreview(QLabel):
                 self._source, (self._generation, self._native_batch),
                 labels=self._labels if self._labels is not None else _DraftLabels(self._adder.config),
                 target=self._target, index=self._index, metadata=self._linear_dng_metadata,
+                icc_profile=self._icc_profile,
             )
             self._track_worker(worker)
             worker.ready.connect(self._native_ready)

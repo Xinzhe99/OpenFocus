@@ -17,6 +17,7 @@ from ui._main_hooks import (
 )
 from ui._qt_builders import add_actions
 from ui.algorithm_combo import desktop_alignment_lock_reason
+from ui.source_preview import match_raw_preview
 
 
 def reset_show_aligned_label(host) -> None:
@@ -273,8 +274,11 @@ class RoiAlignmentMixin:
             return
         from ui.workers import ROIFramePreviewWorker
         frame = self.roi_aligned_images[key[3]]
+        from core.raw_look import pixel_look
+        profiles = getattr(self, "image_icc_profiles", ()) or ()
         worker = workers[slot] = ROIFramePreviewWorker(
-            frame, key, request, metadata=getattr(frame, "linear_metadata", None) or self.linear_dng_metadata)
+            frame, key, request, metadata=getattr(frame, "linear_metadata", None) or self.linear_dng_metadata,
+            icc_profile=pixel_look(frame, profiles[key[3]] if key[3] < len(profiles) else b""))
 
         def accept(decoded_key, completed_request, image, rect):
             if (decoded_key != getattr(self, "_roi_display_key", None) or image is None
@@ -567,7 +571,8 @@ class RoiAlignmentMixin:
         apply_icc = getattr(self, "enable_ui_icc_preview", True)
         profiles = getattr(self, "image_icc_profiles", ())
         profile = profiles[index] if getattr(self, "linear_dng_metadata", None) is None and 0 <= index < len(profiles) else b""
-        icc_kw = dict(icc_profile=profile, apply_icc=apply_icc,
+        from core.raw_look import preview_profile
+        icc_kw = dict(icc_profile=preview_profile(self.raw_images[index], profile), apply_icc=apply_icc,
                       display_profile=display_profile_for(self) if apply_icc else b"")
 
         if self._has_matching_cached_alignment(included) and index in included:
@@ -587,7 +592,7 @@ class RoiAlignmentMixin:
                 if isinstance(frame, np.ndarray):
                     preview_img = display_image(_small(frame, PREVIEW_EDGE))
             if preview_img is not None:
-                pix = pixmaps[pkey] = cv2_to_pixmap(preview_img, **icc_kw)
+                pix = pixmaps[pkey] = cv2_to_pixmap(match_raw_preview(self, frame, preview_img), **icc_kw)
                 return pix
 
         key, cache = self._aligned_preview_key(), getattr(self, "_aligned_preview_cache", None)
@@ -597,6 +602,6 @@ class RoiAlignmentMixin:
                 pkey = ("proxy", key, index)
                 if (cached_pix := pixmaps.get(pkey)) is not None:
                     return cached_pix
-                pix = pixmaps[pkey] = cv2_to_pixmap(frames[pos], **icc_kw)
+                pix = pixmaps[pkey] = cv2_to_pixmap(match_raw_preview(self, self.raw_images[index], frames[pos]), **icc_kw)
                 return pix
         return None

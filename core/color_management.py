@@ -253,6 +253,11 @@ def convert_bgr_for_display(image, source_profile=b'', display_profile=b'', *, e
     source, target = (b'' if source == srgb else source), (b'' if target == srgb else target)
     if source == target:
         return image
+    from core.raw_look import finish_raw_look, is_raw_look
+    if is_raw_look(source):
+        # The same math as saving, so the screen and the file agree.
+        finished = finish_raw_look(image, source)
+        return convert_bgr_for_display(finished, b'', target) if target else to_display_uint8(finished)
     backend = _hooks.get_display_color_backend()
     use_backend = bool(backend is not None and backend[0]())
     transform = _display_transform(source, target, use_backend)

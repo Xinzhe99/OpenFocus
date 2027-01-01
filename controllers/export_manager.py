@@ -12,6 +12,7 @@ from PyQt6.QtWidgets import QInputDialog, QMessageBox, QProgressDialog
 
 from controllers._export_helpers import (
     _SelectedFrameLabels,
+    _finished_stack_frames,
     _match_registered_record,
     _read_image_any,
     _read_layered_exif,
@@ -22,6 +23,7 @@ from controllers._export_helpers import (
 
 def _elapsed_ms(started):
     return round((monotonic() - started) * 1000) if started is not None else None
+from core.raw_look import finish, finish_frame, finish_layers, finished_profile, pixel_look
 from locales import trans
 from ui import styles as ui_styles
 from ui.progress import show_waiting
@@ -178,6 +180,8 @@ class LayeredTiffWorker(QThread):
             sources_to_protect = _protect_sources(self.path, self.source_paths, self.context)
             _preflight_structure(self.image, self.context, self.icc_profile, cancelled)
             metadata = getattr(self.context, "linear_dng_metadata", None)
+            if metadata is None:
+                self.image, self.context, self.icc_profile = finish_layers(self.image, self.context, self.icc_profile)
             sources = [self.image, *(frame.image for frame in self.context.frames)]
             from core.resource_policy import ResourceLimitError, probe_resources, ram_ceiling, require_memory
 
@@ -268,6 +272,9 @@ class LayeredPsdWorker(QThread):
             context = self.context
             if metadata is not None:
                 image, context, profile = _develop_linear_image_and_frames(image, context, metadata, cancelled, materialize_lazy=False)
+            else:
+                image, context, profile = finish_layers(image, context, profile)
+                image = _resolve_lazy("resolve_frame")(image, should_cancel=cancelled)
 
             def prepare_result(pixels):
                 if self.annotations["labels"]:
@@ -1011,7 +1018,7 @@ class ExportManager:
                 render_context = getattr(window, "last_render_context", None)
             strip_exif = bool(getattr(window, "strip_exif_on_export", False))
             source_exif = b"" if strip_exif else (getattr(render_context, "source_exif", b"") if render_context is not None else getattr(record, "source_exif", b"") if record is not None else b"")
-            profile = getattr(render_context, "icc_profile", b"") if render_context is not None else b""
+            profile = getattr(render_context, "icc_profile", b"") or getattr(record, "icc_profile", b"")
             float32_tiff = selected_filter == tiff32_filter
             wm_exif_meta = watermark.context_exif_meta(window, target="output", record=record) if wm_cfg else None
             progress = PixelProgress()
@@ -1023,6 +1030,8 @@ class ExportManager:
                     from utils.image_utils import srgb_icc_profile
                     from utils.linear_dng import develop_linear
                     image, icc = develop_linear(image, metadata, should_cancel=lambda: progress.cancelled), srgb_icc_profile()
+                elif not baked:
+                    image, icc = finish(image, icc, lambda: progress.cancelled)
                 ext = os.path.splitext(file_path)[1].lower()
                 if image.ndim == 3 and image.shape[2] == 4 and ext != ".png":
                     raise ValueError(trans.t("transparent_desktop_unsupported").format(path=file_path))
@@ -1225,6 +1234,9 @@ class ExportManager:
                         if metadata is not None and not baked:
                             from utils.linear_dng import develop_linear
                             image = develop_linear(image, metadata, should_cancel=should_cancel)
+                        frame_profile = stored_frame_icc[index] if index < len(stored_frame_icc) else b""
+                        if metadata is None and not baked:
+                            image, frame_profile = finish(image, frame_profile, should_cancel)
                         if image.ndim == 3 and image.shape[2] == 4 and write_ext != "png":
                             raise ValueError(trans.t("transparent_desktop_unsupported").format(path=path))
                         if labels is not None:
@@ -1234,7 +1246,6 @@ class ExportManager:
                                 image, wm_cfg, exif_meta=wm_metas.get(index), value=index + 1, should_cancel=should_cancel,
                             )
                         frame_exif = b""
-                        frame_profile = stored_frame_icc[index] if index < len(stored_frame_icc) else b""
                         if metadata is not None and not baked:
                             from utils.image_utils import srgb_icc_profile
                             frame_profile = srgb_icc_profile()
@@ -1323,6 +1334,7 @@ class ExportManager:
             images, label_target, record = tuple(window.raw_images), "input", None
         checked_indices = _stack_checked_indices(window, images, label_target, record)
         metadata = getattr(record, "linear_dng_metadata", None) if record is not None else getattr(window, "linear_dng_metadata", None)
+        images = _finished_stack_frames(window, record, label_target, images, metadata)
         return images, label_target, record, checked_indices, metadata
 
     def _prompt_guarded_dest(self, title: str, default_name: str, filters: str, worker_attr: str,
@@ -1567,7 +1579,7 @@ class ExportManager:
             )
             page_metadata = tuple(
                 ((frame_exif[idx] or b"") if idx < len(frame_exif) else source_exif if idx == 0 else b"",
-                 profile if metadata is not None or idx >= len(frame_icc) else frame_icc[idx] or b"")
+                 finished_profile(profile if metadata is not None or idx >= len(frame_icc) else frame_icc[idx] or b""))
                 for idx in (range(source_count) if checked_indices is None else checked_indices)
             )
             strip_exif = bool(getattr(window, "strip_exif_on_export", False))
@@ -1633,6 +1645,7 @@ class ExportManager:
             reg_checked = _stack_checked_indices(window, reg_frames, "registered", record)
             if reg_checked != ():
                 checked_by_source["registered"] = reg_checked
+                reg_frames = _finished_stack_frames(window, record, "registered", reg_frames, getattr(record, "linear_dng_metadata", None) if record is not None else metadata)
                 r_frames = tuple(reg_frames[i] for i in reg_checked) if reg_checked is not None else reg_frames
                 r_names = tuple(reg_names[i] if i < len(reg_names) else "" for i in reg_checked) if reg_checked is not None else reg_names
                 sources["registered"] = (r_frames, r_names, getattr(record, "linear_dng_metadata", None) if record is not None else metadata)
@@ -1640,6 +1653,7 @@ class ExportManager:
             raw_checked = _stack_checked_indices(window, raw_frames, "input")
             if raw_checked != ():
                 checked_by_source["input"] = raw_checked
+                raw_frames = _finished_stack_frames(window, None, "input", raw_frames, metadata)
                 i_frames = tuple(raw_frames[i] for i in raw_checked) if raw_checked is not None else raw_frames
                 i_names = tuple(names[i] if i < len(names) else "" for i in raw_checked) if raw_checked is not None else tuple(names or ())
                 sources["input"] = (i_frames, i_names, metadata)
@@ -1679,6 +1693,9 @@ class ExportManager:
             else getattr(fused_img, "linear_metadata", None)
         )
         fused_ann = build_fused_html_annotations(window, fused_img) if options.include_fused_frame and fused_img is not None else None
+        if fused_img is not None and fused_meta is None and not getattr(fused_rec, "annotations_baked", False):
+            fused_ctx = getattr(getattr(window, "render_manager", None), "_render_context", None) or {}
+            fused_img = finish_frame(fused_img, pixel_look(fused_img, getattr(fused_rec, "icc_profile", b"") if fused_rec is not None else fused_ctx.get("icc_profile", b"")))
         self.html_anim_worker = HtmlAnimationWorker(
             file_path, frames, names, fused_img if options.include_fused_frame else None, options,
             linear_dng_metadata=metadata, annotations=ann, fused_annotations=fused_ann,

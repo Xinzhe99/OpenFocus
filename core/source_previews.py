@@ -87,7 +87,8 @@ def _develop_thumb(image, frame):
             and getattr(frame, 'preview_is_available', True)):
         from utils.linear_dng import develop_linear
         thumb = develop_linear(thumb, frame.linear_metadata)
-    return to_display_uint8(thumb)
+    from core.raw_look import finish_preview
+    return to_display_uint8(finish_preview(frame, thumb))
 
 
 def _make_thumbnail(frame, cancelled):

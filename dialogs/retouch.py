@@ -56,9 +56,11 @@ _FILMSTRIP_SIZE_STEP = 16
 
 
 def _decode_region_preview(image, edge: int, cancelled, metadata, *,
-                           use_preview_queue: bool = False):
+                           use_preview_queue: bool = False, icc_profile: bytes = b""):
     """Extract a bounded registered display preview from a raw/processed frame."""
     from core.aligned_previews import can_preview, registered_preview
+    from core.raw_look import finish_raw_look
+    from core.raw_preview_match import embedded_raw_source
     from core.render_context import _SourceRegion, _sample_source_region
     from core.source_frames import ProcessedFrame, SourceFrame, _decode_raw_preview, ensure_preview
     from core.source_previews import (_acquire_preview_turn, _priority_preview_request,
@@ -74,7 +76,9 @@ def _decode_region_preview(image, edge: int, cancelled, metadata, *,
             preview = registered_preview(image, should_cancel=cancelled, captured_only=False, edge=edge)
         except (OSError, ValueError):
             preview = replay()
+    embedded = embedded_raw_source(image) is not None
     if preview is None:
+        embedded = False
         root = image
         while isinstance(root, ProcessedFrame):
             root = root.source
@@ -90,8 +94,9 @@ def _decode_region_preview(image, edge: int, cancelled, metadata, *,
                     return None
                 try:
                     pixels = ensure_preview(root, should_cancel=cancelled)
-                    is_display = root.preview_is_display
+                    is_display, embedded = root.preview_is_display, root._preview_is_embedded
                     if not root.preview_is_available or not can_preview(image, is_display=is_display):
+                        embedded = False
                         pixels = _decode_raw_preview(root, cancelled, develop=False)
                         is_display = root.linear_metadata is None
                 finally:
@@ -114,6 +119,8 @@ def _decode_region_preview(image, edge: int, cancelled, metadata, *,
     if not is_display and metadata is not None:
         from utils.linear_dng import develop_linear
         pixels = develop_linear(pixels, metadata, should_cancel=cancelled)
+    elif metadata is None and not embedded:
+        pixels = finish_raw_look(pixels, icc_profile)
     return None if cancelled() else to_display_uint8(pixels)
 
 
@@ -385,7 +392,7 @@ class RetouchDialog(
     def _display_image(self, image, metadata=...):
         if metadata is ...:
             metadata = getattr(self.record.context, 'linear_dng_metadata', None)
-        return _display_retouch_image(image, metadata)
+        return _display_retouch_image(image, metadata, icc_profile=getattr(self.record.context, 'icc_profile', b""))
 
     @staticmethod
     def _proxy_entry_bytes(entry) -> int:
@@ -433,7 +440,8 @@ class RetouchDialog(
             frame, index, request, metadata, self.doc.prepared_source(index),
             self._source_develop_threads(metadata),
             navigation_edge=(0 if self._navigation_preview(index) is not None else self._display_preview_edge()),
-            proxy_only=large_lazy or (reduced and frame.coverage is not None), display_edge=display_edge)
+            proxy_only=large_lazy or (reduced and frame.coverage is not None), display_edge=display_edge,
+            icc_profile=getattr(self.record.context, 'icc_profile', b""))
         self._source_worker, self._source_loading = worker, True
         self._update_controls()
         _SOURCE_WORKERS.add(worker)

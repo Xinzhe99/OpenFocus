@@ -734,6 +734,7 @@ def test_exif_orientation_applied_and_reset(tmp_path):
 
 def test_raw_development_uses_srgb_and_embeds_profile(tmp_path):
     rawpy = pytest.importorskip('rawpy')
+    from core.raw_look import finish_raw_look, is_raw_look
     from utils.image_utils import srgb_icc_profile
     from utils.linear_dng import LinearDNGMetadata, write_linear_dng
 
@@ -752,10 +753,11 @@ def test_raw_development_uses_srgb_and_embeds_profile(tmp_path):
     loaded = converter.image_loader._read_raw(str(source))
     np.testing.assert_array_equal(loaded, expected[..., ::-1])
     result = converter.convert_one(str(source), str(tmp_path), '.png')
-    np.testing.assert_array_equal(_imread_unchanged(result), expected[..., ::-1])
+    look = converter.image_loader.common_icc_profile([str(source)])
+    assert is_raw_look(look)
+    np.testing.assert_array_equal(_imread_unchanged(result), finish_raw_look(loaded, look))
     with Image.open(result) as output:
         assert output.info['icc_profile'] == srgb_icc_profile()
-    assert converter.image_loader.common_icc_profile([str(source)]) == srgb_icc_profile()
 
 
 def _libraw_unsupported_raw(tmp_path, *, with_preview=True, name='unsupported.cr2'):

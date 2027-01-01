@@ -747,7 +747,9 @@ fusion runs at full depth and results can be saved back as 16-bit PNG/TIFF
 Camera RAW files are developed to 16-bit (camera white balance and the sRGB color space and transfer curve)
 with auto-brightening disabled, so every frame of a stack gets the same
 exposure mapping; per-frame auto exposure would make brightness flicker
-between frames. When prompted, choose **Standard color image** for normal
+between frames. Previews, results and exports then get one standard tone curve
+and color correction, close to a camera's own JPEG; it is left out with automatic
+brightening or a wide RAW color space. When prompted, choose **Standard color image** for normal
 fusion and JPEG/PNG/TIFF export. Save as TIFF or PNG to keep the 16-bit data.
 
 For a camera-linear workflow, open a folder or files containing only camera
@@ -1986,7 +1988,7 @@ using a temporary disk buffer. If a file fails, its row shows the codec or
 filesystem error. After freeing the indicated memory or disk space, you can
 convert just the affected files.
 
-For ordinary image output, camera RAW is developed with LibRaw using camera white balance and without automatic brightening. Available RAW support depends on the installed LibRaw version. Multipage TIFF is exported as separately numbered images. JPEG is lossy, and JPEG, BMP and WebP reduce 16-bit pixels to 8-bit; PNG and TIFF retain 16-bit pixels. Transparent images require PNG. LZW TIFF pages with alpha, unsupported TIFF color layouts and sample types are reported as errors. Existing files and inputs are never replaced: name conflicts receive numbered suffixes. Every image still requires enough free memory and disk space for its decoder and encoder. Safe camera EXIF and compatible RGB profiles are retained where supported; some formats or pages cannot carry all metadata.
+For ordinary image output, camera RAW is developed with LibRaw using camera white balance and without automatic brightening, then given the same standard contrast and color as in the desktop app. Available RAW support depends on the installed LibRaw version. Multipage TIFF is exported as separately numbered images. JPEG is lossy, and JPEG, BMP and WebP reduce 16-bit pixels to 8-bit; PNG and TIFF retain 16-bit pixels. Transparent images require PNG. LZW TIFF pages with alpha, unsupported TIFF color layouts and sample types are reported as errors. Existing files and inputs are never replaced: name conflicts receive numbered suffixes. Every image still requires enough free memory and disk space for its decoder and encoder. Safe camera EXIF and compatible RGB profiles are retained where supported; some formats or pages cannot carry all metadata.
 
 RAW conversions to ordinary image formats use the sRGB transfer curve and embed an sRGB profile where
 the output format supports it. For a multi-page TIFF, the converter preserves
@@ -2490,7 +2492,9 @@ processing, with their original pixel values and bit depth. Loading reconstructs
 the recorded frame offsets and alignment behavior and verifies the base, ordered
 frames and validity masks; incompatible pixels, geometry or masks are rejected.
 Each path must contain one image. Output must be PNG or TIFF and preserves the
-base bit depth. The checkpoint and input images cannot be used as the output.
+base bit depth. A result stacked from camera RAW files is saved with its standard
+contrast and color already applied, so its saved file is rejected as the base;
+load that checkpoint in the retouch workspace instead. The checkpoint and input images cannot be used as the output.
 
 Exit codes: `0` success, `1` processing error, `2` usage error. Running
 `python main.py --help` prints all options; launching with a plain path

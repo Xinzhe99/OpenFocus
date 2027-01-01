@@ -122,9 +122,11 @@ class BatchWorker(_BaseWorker):
             try:
                 from utils.image_utils import imwrite_auto
                 should_cancel = lambda: self.is_cancelled
-                image = _burn_frame_annotations(resolve_frame(image), scale_cfg=scale_cfg, watermark_cfg=watermark_cfg, should_cancel=should_cancel)
                 is_dng = ext == 'dng'
                 profile = b'' if is_dng else (self._source_icc_profile if icc_profile is None else icc_profile)
+                from core.raw_look import finish_raw_look, finished_profile
+                image, profile = finish_raw_look(resolve_frame(image), profile, should_cancel=should_cancel), finished_profile(profile)
+                image = _burn_frame_annotations(image, scale_cfg=scale_cfg, watermark_cfg=watermark_cfg, should_cancel=should_cancel)
                 def write_image(staging):
                     return imwrite_auto(
                         staging, image, params, exif=exif, icc_profile=profile, strip_exif=self._strip_exif, should_cancel=should_cancel,

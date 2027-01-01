@@ -374,23 +374,6 @@ def _exif_len(exif) -> int:
     return len(exif.tobytes()) if exif is not None else 0
 
 
-def _validate_jpeg_metadata(meta, profile: bytes) -> tuple[bytes, int]:
-    exif_bytes = meta.tobytes() if meta is not None else b""
-    if len(exif_bytes) + 2 > 65535:
-        raise ImageWriteError(
-            'exif_too_large',
-            f'EXIF is too large for JPEG ({len(exif_bytes)} bytes; max 65533). '
-            'Use PNG/TIFF or remove the metadata.')
-    segment_size = 65519
-    count = (len(profile) + segment_size - 1) // segment_size if profile else 0
-    if count > 255:
-        raise ImageWriteError(
-            'icc_too_large',
-            f'ICC profile is too large for JPEG ({len(profile)} bytes; {count} segments; '
-            'max 255). Use PNG/TIFF or remove the profile.')
-    return exif_bytes, count
-
-
 def set_source_exif(exif: bytes) -> None:
     global SOURCE_EXIF
     SOURCE_EXIF = exif or b""
@@ -577,7 +560,7 @@ def _write_encoded_jpeg(handle, encoded, exif, profile, should_cancel):
     pixels = memoryview(encoded).cast('B')
     if bytes(pixels[:2]) != b'\xff\xd8':
         raise ValueError('Invalid encoded JPEG')
-    exif_bytes, count = _validate_jpeg_metadata(exif, profile)
+    exif_bytes, count = _export_guards.validate_jpeg_metadata(exif, profile)
     segment_size = 65519
     _check_write_cancelled(should_cancel)
     handle.write(pixels[:2])
@@ -1330,6 +1313,9 @@ def imwrite_auto(
     _export_guards.validate_export_dimensions(path, image.shape if image is not None else None)
     if stream_tiff and ext not in ('.tif', '.tiff'):
         raise ValueError('Streaming export requires TIFF')
+    if ext != '.dng':
+        from core.raw_look import finish_file
+        image, pages, page_specs, page_metadata, icc_profile = finish_file(image, pages, page_specs, page_metadata, icc_profile, should_cancel)
     embed = b"" if strip_exif else (SOURCE_EXIF if exif is None else exif)
     jpeg_exts = ('.jpg', '.jpeg', '.jpe', '.jfif')
     metadata_exts = ('.png', '.tif', '.tiff', '.webp', '.jp2') + jpeg_exts
@@ -1365,7 +1351,7 @@ def imwrite_auto(
             return False
     profile = icc_profile if (icc_profile and image.ndim == 3 and image.shape[2] in (3, 4)) else b''
     if ext in jpeg_exts:
-        _validate_jpeg_metadata(meta, profile)
+        _export_guards.validate_jpeg_metadata(meta, profile)
     bounded = image.nbytes >= _BOUNDED_WRITE_THRESHOLD or should_cancel is not None
     if ext in ('.tif', '.tiff') and (bounded or stream_tiff or meta is not None or profile
                                      or image.dtype == np.float32 or float32_output):

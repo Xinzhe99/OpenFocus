@@ -22,6 +22,7 @@ import cv2
 import numpy as np
 
 from constants import RETOUCH_UNDO_DEFAULT_MIB, RETOUCH_UNDO_DEFAULT_STROKES, RESOURCE_PREFERENCE_DEFAULT
+from core.raw_look import display_capture
 from core.render_context import RenderContext, SourceFrame
 from core.source_frames import ProcessedFrame, SourceFrame as LazySourceFrame, resolve_frame
 from utils.image_utils import _as_bgr
@@ -71,13 +72,7 @@ def _strip_fallback(image, edge=_STRIP_EDGE):
         return None, is_display
     return _small(source, edge), is_display
 
-def _display_capture(pixels, is_display, metadata):
-    from utils.image_utils import to_display_uint8
-    if not is_display and metadata is not None:
-        from utils.linear_dng import develop_linear
-        pixels = develop_linear(pixels, metadata)
-    return to_display_uint8(pixels)
-def retouch_filmstrip_preview(image, metadata, edge, *, cancelled=None):
+def retouch_filmstrip_preview(image, metadata, edge, *, cancelled=None, icc_profile=b""):
     """Use the render's captured pixels for a larger visible strip thumbnail."""
     from core.aligned_previews import registered_preview
     from core.frame_storage import frame_region
@@ -89,7 +84,7 @@ def retouch_filmstrip_preview(image, metadata, edge, *, cancelled=None):
         captured, is_display = _strip_fallback(pixels, edge) if preview is None else preview
         if captured is None:
             return None
-        display = thumbnail_bgr(_display_capture(captured, is_display, metadata), edge)
+        display = thumbnail_bgr(display_capture(captured, is_display, metadata, pixels, icc_profile), edge)
         source = _preview_source(pixels)
         if isinstance(source, np.ndarray) and np.shares_memory(display, source):
             display = display.copy()
@@ -116,10 +111,10 @@ def prepare_retouch_document(base_image, context, *, cancelled=None, restoring=F
             if preview is None:
                 strip, is_display = _strip_fallback(pixels)
                 if strip is not None:
-                    strip = _display_capture(strip, is_display, context.linear_dng_metadata)
+                    strip = display_capture(strip, is_display, context.linear_dng_metadata, pixels, context.icc_profile)
             else:
                 image, is_display = preview
-                image = _display_capture(image, is_display, context.linear_dng_metadata)
+                image = display_capture(image, is_display, context.linear_dng_metadata, pixels, context.icc_profile)
                 source = _preview_source(pixels)
                 if isinstance(source, np.ndarray) and np.shares_memory(image, source):
                     image = image.copy()

@@ -622,6 +622,7 @@ class SourceFrame(_FrameViewMixin):
     _raw_kind: str = ""
     _raw_develop_dirty: bool = False
     _raw_develop_override: object = None
+    _preview_is_embedded: bool = False
 
     def __post_init__(self):
         weakref.finalize(self, _release_source_lifetime, _register_source_lifetime(self.path))
@@ -637,7 +638,8 @@ class SourceFrame(_FrameViewMixin):
     def _set_raw_develop_preview(self, stored):
         available = stored is not None
         for attr, val in (('preview_is_display', available), ('preview_is_available', available),
-                          ('_raw_develop_dirty', not available), ('preview', stored)):
+                          ('_raw_develop_dirty', not available), ('_preview_is_embedded', False),
+                          ('preview', stored)):
             object.__setattr__(self, attr, val)
 
     def validate_source(self):

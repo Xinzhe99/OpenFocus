@@ -15,6 +15,7 @@ from PyQt6.QtWidgets import (
 )
 
 from core.algorithms import get_fusion, get_fusion_or_none
+from core.raw_look import current_profiles
 from locales import trans
 from ui._main_hooks import peek_lazy_attr
 from ui.ui_utils import show_message_box, show_warning_box
@@ -343,7 +344,7 @@ class SourceManager(QObject):
         window.image_filenames = list(baseline["filenames"])
         window.image_source_paths = list(baseline["paths"])
         window.image_source_exifs = list(baseline.get("exifs", ()))
-        window.image_icc_profiles = list(baseline["profiles"])
+        window.image_icc_profiles = current_profiles(window.raw_images, baseline["profiles"])
         window.current_folder_path = baseline["folder"]
         window.current_scale_factor = window.base_scale_factor = baseline["scale"]
         window.source_px_um = baseline["source_px_um"]
@@ -1539,7 +1540,7 @@ class SourceManager(QObject):
             profile_map = getattr(getattr(window, "image_loader", None), "source_icc_profiles", ())
 
         n_working, n_raw = len(options.working_images), len(window.raw_images or [])
-        profiles = _pad_seq(profile_map, n_working)
+        profiles = current_profiles(options.working_images, _pad_seq(profile_map, n_working))
         exifs = _pad_seq(getattr(options, "source_exifs", ()), n_working)
         previous_profiles = _pad_seq(getattr(window, "image_icc_profiles", ()), n_raw)
         previous_exifs = _pad_seq(getattr(window, "image_source_exifs", ()), n_raw)

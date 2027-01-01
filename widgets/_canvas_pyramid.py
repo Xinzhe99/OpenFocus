@@ -101,7 +101,8 @@ def compare_array_pyramid(
     min_pixels: int = DEFAULT_MIN_PIXELS,
 ):
     """Build a bounded ``DisplayPyramid`` for an unmanaged in-memory compare image."""
-    if metadata is not None or (apply_icc and (icc_profile or display_profile)):
+    from core.raw_look import is_raw_look
+    if metadata is not None or is_raw_look(icc_profile) or (apply_icc and (icc_profile or display_profile)):
         return None
     return array_to_pyramid(frame, min_pixels=min_pixels)
 

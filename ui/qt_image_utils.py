@@ -33,6 +33,9 @@ def cv2_to_pixmap(
 ) -> QPixmap:
     """Make a raster pixmap, optionally rendering directly to the monitor ICC space."""
     try:
+        if not apply_icc:
+            from core.raw_look import finish_raw_look
+            cv2_img = finish_raw_look(cv2_img, icc_profile)
         if apply_icc and (icc_profile or display_profile):
             import ui.qt_color_management  # noqa: F401 - registers Qt display backend
             from core.color_management import _qimage_for_display_pixels, convert_bgr_for_display
@@ -96,5 +99,7 @@ def create_thumbnails(images: List, thumb_size: int = 40) -> List[QPixmap]:
         if not preview_ready(img):
             thumbnails.append(QPixmap())
         else:
-            thumbnails.append(cv_to_pixmap(to_display_uint8(_prepare_display_img(img, (thumb_size, thumb_size))), (thumb_size, thumb_size)))
+            from core.raw_look import finish_preview
+            small = to_display_uint8(finish_preview(img, _prepare_display_img(img, (thumb_size, thumb_size))))
+            thumbnails.append(cv_to_pixmap(small, (thumb_size, thumb_size)))
     return thumbnails

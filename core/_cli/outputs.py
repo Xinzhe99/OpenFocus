@@ -381,7 +381,9 @@ def _save_background_extras(args, fused_out, stacked, result, scale_cfg, icc_pro
         overlay = _extra_out_path(args.missing_data_map, fused_out, "_missing", ".png")
         os.makedirs(os.path.dirname(os.path.abspath(overlay)), exist_ok=True)
         stem = overlay[:-4]
-        outputs = [(overlay, missing_data_overlay(result.image, result.missing))]
+        from core.raw_look import finish_raw_look, finished_profile
+        shown, icc_profile = finish_raw_look(result.image, icc_profile), finished_profile(icc_profile)
+        outputs = [(overlay, missing_data_overlay(shown, result.missing))]
         outputs += [(f"{stem}-{name}.png", layer) for name, layer, _c in result.missing.layers()]
         for path, image in outputs:
             if not imwrite_auto(path, image, icc_profile=icc_profile if path == overlay else b""):
@@ -407,6 +409,8 @@ def _save(path: str, fused, scale_cfg=None, icc_profile=b"", exif=None,
                 raise ValueError("Scale bars are not supported on transparent output")
         out_dir = os.path.dirname(os.path.abspath(path))
         os.makedirs(out_dir, exist_ok=True)
+        from core.raw_look import finish_raw_look, finished_profile
+        fused, icc_profile = finish_raw_look(fused, icc_profile), finished_profile(icc_profile)
         if scale_cfg:
             from utils import scalebar
             fused = scalebar.burn(fused, scale_cfg, strict=True)

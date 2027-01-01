@@ -362,6 +362,7 @@ class _DepthMapExportMixin:
             "opacity": float(self.opacity_spin.value()),
             "overlay": self._matching_texture() if self.overlay_chk.isChecked() else None,
             "overlay_metadata": self._matching_texture_metadata(),
+            "overlay_profile": self._matching_texture_profile(),
         }
 
     def _start_image_export(self, path, kind, options):
