@@ -300,3 +300,32 @@ def test_canceling_drops_the_tiles_already_begun(pictures, monkeypatch):
     with pytest.raises(RegistrationCancelled):
         edges.add_edge_detail(blurry.copy(), other, workers=2)
     assert len(begun) == 24 and len(worked) <= 2         # those that the two threads had already taken
+
+
+@pytest.mark.parametrize('room, most', [(2.5, 2), (.5, 1)])
+def test_short_memory_means_fewer_tiles_at_once(pictures, monkeypatch, room, most):
+    import threading
+    import time
+    from core import multi_focus_fusion
+    _, blurry, other = pictures
+    blurry, other = (np.tile(picture, (3, 1, 1)) for picture in (blurry, other))
+    monkeypatch.setattr(edges.os, 'cpu_count', lambda: 8)
+    monkeypatch.setattr(multi_focus_fusion, 'memory_budget_bytes', lambda: 1 << 40)
+    expected = edges.add_edge_detail(blurry.copy(), other)
+    added, lock, running, seen = edges._added, threading.Lock(), [0], []
+
+    def counted(*args):
+        with lock:
+            running[0] += 1
+            seen.append(running[0])
+        try:
+            time.sleep(.01)
+            return added(*args)
+        finally:
+            with lock:
+                running[0] -= 1
+
+    monkeypatch.setattr(edges, '_added', counted)
+    monkeypatch.setattr(multi_focus_fusion, 'memory_budget_bytes', lambda: int(room * edges._tile_bytes(*blurry.shape[:2])))
+    np.testing.assert_array_equal(edges.add_edge_detail(blurry.copy(), other), expected)
+    assert max(seen) == most
