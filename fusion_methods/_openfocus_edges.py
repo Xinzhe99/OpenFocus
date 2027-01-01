@@ -134,9 +134,14 @@ def _tile_bytes(height, width):
     return min(side, height) * min(side, width) * _TILE_BYTES
 
 
+def _held_bytes(height, width):
+    """Bytes of the rows of tiles that are worked out and not written yet."""
+    return 2 * min(_TILE, height) * width * 3 * 4
+
+
 def estimate(height, width):
-    """Bytes that the tiles in work need, besides the two pictures. With less memory fewer tiles are in work."""
-    return _workers((height, width)) * _tile_bytes(height, width)
+    """Bytes that the tiles need, besides the two pictures. With less memory fewer tiles are in work."""
+    return _workers((height, width)) * _tile_bytes(height, width) + _held_bytes(height, width)
 
 
 def add_edge_detail(output, sharp, tones=None, cancel=lambda: None, workers=None):
@@ -159,7 +164,8 @@ def add_edge_detail(output, sharp, tones=None, cancel=lambda: None, workers=None
 
     from core.multi_focus_fusion import memory_budget_bytes
     height, width = output.shape[:2]
-    workers = max(1, min(_workers(output.shape, workers), memory_budget_bytes() // _tile_bytes(height, width)))
+    room = memory_budget_bytes() - _held_bytes(height, width)
+    workers = max(1, min(_workers(output.shape, workers), room // _tile_bytes(height, width)))
     with ThreadPoolExecutor(workers, thread_name_prefix='of_b_edges') as pool:
         limits = _noise_limits(lambda where: seen(sharp, where), output.shape, cancel, pool.map)
 
@@ -170,10 +176,10 @@ def add_edge_detail(output, sharp, tones=None, cancel=lambda: None, workers=None
             added = _added(before, seen(sharp, outer), limits)
             if added is None or not (added := added[inner]).any():
                 return None
-            if tones is not None:
-                before = before[inner]
-                added = tones.stored(before + added) - tones.stored(before)
-            return place, added
+            if tones is None:
+                return place, added.copy()      # without its surroundings
+            before = before[inner]
+            return place, tones.stored(before + added) - tones.stored(before)
 
         # Tiles read their surroundings, so a row is written once the row below it is worked out.
         rows = [[(top, left) for left in range(0, width, _TILE)] for top in range(0, height, _TILE)]
