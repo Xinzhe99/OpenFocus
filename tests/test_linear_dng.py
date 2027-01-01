@@ -366,18 +366,19 @@ def test_rgb_proxy_stops_undoing_the_balance_when_cancelled(tmp_path, monkeypatc
     from core.source_frames import scan_source
 
     module, name = _native.load_native(), 'of_raw_undo_linear_balance_u16'
-    if native and module is None:
-        pytest.skip('native extension unavailable')
+    kernel = getattr(module, name, None)        # a build from before this step was moved lacks it
+    if native and kernel is None:
+        pytest.skip('native kernel unavailable')
     path = tmp_path / 'tall.dng'
     _gray_edges_dng(path, (2049, 1024))
     frame = scan_source(path, linear=True, header_only=True)[0]
-    bands, step = [], getattr(module, name) if native else cv2.transform
+    bands, step = [], kernel if native else cv2.transform
 
     def counted(*args):
         bands.append(1)
         return step(*args)
 
-    if module is not None:
+    if kernel is not None:
         monkeypatch.setattr(module, name, counted if native else None)
     if not native:
         monkeypatch.setattr(raw_develop.cv2, 'transform', counted)
