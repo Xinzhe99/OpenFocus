@@ -38,6 +38,7 @@ CORE_SOURCES = (
     "cpp/native_session_tones.cpp",
     "cpp/native_tiff_io.cpp",
     "cpp/openfocus_ab.cpp",
+    "cpp/openfocus_b_background.cpp",
     "cpp/openfocus_b_depth.cpp",
     "cpp/openfocus_c.cpp",
     "cpp/openfocus_c_api.cpp",

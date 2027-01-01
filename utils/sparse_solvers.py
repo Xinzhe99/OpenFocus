@@ -192,7 +192,7 @@ def lsqr(A, b, *, damp: float = 0.0, atol: float = 1e-8, btol: float = 1e-8,
     w = v.copy()
 
     rhobar, phibar = alfa, beta
-    anorm = acond = ddnorm = xnorm = xxnorm = z = 0.0
+    anorm = acond = ddnorm = xnorm = xxnorm = z = res2 = 0.0
     cs2, sn2 = -1.0, 0.0
     rnorm = arnorm = alfa * beta
     if arnorm == 0.0:
@@ -245,7 +245,7 @@ def lsqr(A, b, *, damp: float = 0.0, atol: float = 1e-8, btol: float = 1e-8,
 
         acond = anorm * math.sqrt(ddnorm)
         res1 = phibar * phibar
-        res2 = psi * psi
+        res2 += psi * psi       # the part of the residual that damping took out, over all steps
         rnorm = math.sqrt(res1 + res2)
         arnorm = alfa * abs(tau)
 

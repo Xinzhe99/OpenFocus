@@ -126,20 +126,38 @@ def _lsqr_case(case):
 def test_lsqr_native_matches_fallback(monkeypatch, case):
     _require_native_lsqr()
     A, b, damp = _lsqr_case(case)
-    native = lsqr(A, b, damp=damp, atol=1e-12, btol=1e-12)
+    tol = 1e-9      # far from what the last two steps reach, so rounding cannot add a step
+    native = lsqr(A, b, damp=damp, atol=tol, btol=tol)
     with monkeypatch.context() as mp:
         mp.setattr(_native, "misc_kernel", lambda name: None)
-        fallback = lsqr(A, b, damp=damp, atol=1e-12, btol=1e-12)
+        fallback = lsqr(A, b, damp=damp, atol=tol, btol=tol)
     assert native[1] == fallback[1]
     assert native[2] == fallback[2]
     np.testing.assert_allclose(native[0], fallback[0], rtol=1e-10, atol=1e-10)
-    np.testing.assert_allclose((native[3], native[4], native[7], native[8]),
-                               (fallback[3], fallback[4], fallback[7], fallback[8]),
+    np.testing.assert_allclose((native[3], native[4], native[8]),
+                               (fallback[3], fallback[4], fallback[8]),
                                rtol=1e-10, atol=1e-11)
+    # Below the stop limit, arnorm is only rounding and differs from one processor to the next.
+    np.testing.assert_allclose(native[7], fallback[7], rtol=1e-10,
+                               atol=max(1e-11, tol * fallback[5] * fallback[4]))
     est_rtol = 5e-2 if damp > 0 else 1e-10
     np.testing.assert_allclose((native[5], native[6]), (fallback[5], fallback[6]),
                                rtol=est_rtol, atol=1e-12)
     np.testing.assert_allclose(native[9], fallback[9], atol=0.0)
+
+
+@pytest.mark.parametrize("native", [True, False])
+@pytest.mark.parametrize("case", ["overdetermined", "underdetermined", "damped"])
+def test_lsqr_reports_the_residuals_of_its_solution(monkeypatch, case, native):
+    if native:
+        _require_native_lsqr()
+    else:
+        monkeypatch.setattr(_native, "misc_kernel", lambda name: None)
+    A, b, damp = _lsqr_case(case)
+    result = lsqr(A, b, damp=damp, atol=1e-12, btol=1e-12)
+    residual, size = np.linalg.norm(b - A @ result[0]), np.linalg.norm(result[0])
+    np.testing.assert_allclose((result[3], result[4], result[8]),
+                               (residual, np.hypot(residual, damp * size), size), rtol=1e-9, atol=1e-9)
 
 
 def test_sparse_lsqr_native_rejects_out_of_bounds_indices():
