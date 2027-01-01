@@ -91,3 +91,9 @@ def test_reading_only_the_cells_around_a_photo_changes_nothing():
     expected = _merge(photos, codes, 'whole')
     np.testing.assert_allclose(_merge(photos, codes), expected, atol=.01)
     np.testing.assert_array_equal(_merge(photos, codes, order=[2, 0, 3, 1]), _merge(photos, codes))
+
+
+def test_a_gray_photo_gives_the_same_with_and_without_a_color_axis():
+    photos, codes = _photos(4, ()), _seam()
+    codes[200:260, 100:180], codes[40:70, 500:560] = 2 * STEP, 3 * STEP - 900
+    np.testing.assert_array_equal(_merge(photos, codes), _merge([photo[..., None] for photo in photos], codes)[..., 0])

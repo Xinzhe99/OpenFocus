@@ -150,7 +150,10 @@ does not need focus positions and does not change the depth map. Pictures withou
 blurry areas, small pictures and stacks of two photos skip the step.
 
 CPU, GPU and tiled renders share both steps. They keep about 9.5 MB of
-measurements per 20-megapixel photo under the shared frame-memory limit. The live
+measurements per 20-megapixel photo under the shared frame-memory limit. Blending a
+20-megapixel color stack needs about 110 MB more for each photo it works on at once. When
+memory is short, B blends fewer photos at once, reads fewer ahead and keeps the sums of
+the blend in scratch storage, which takes longer and gives the same picture. The live
 preview and the standalone C++ renderer have neither step, so a preview can show a
 notch or a ring that the finished render does not.
 

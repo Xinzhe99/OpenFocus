@@ -688,6 +688,8 @@ def openfocus_b_impl(input_source, img_resize=None, kernel_size: int = 17, threa
 
     def merge_sources(resident_flag, result, depth):
         nonlocal gpu, merge_progress
+        if plan is not None:
+            plan.reset()
         host_budget = min(memory_budget_bytes(), resource_policy.ram_ceiling(resource_policy.probe_memory()))
         samples = prod(shape)
         if resident_flag and device_ingest is not None and device_ingest.passthrough and img_resize is None:
@@ -700,15 +702,16 @@ def openfocus_b_impl(input_source, img_resize=None, kernel_size: int = 17, threa
                 for f in frames)
         if resident_flag:
             fixed_host = per_slot * (2 if getattr(gpu, '_merge_ping_pong', False) else 1) + getattr(gpu, '_merge_unified_bytes', 0) + (result.nbytes if result is not None else 0)
-            slots = _frame_prefetch.prefetch_window(host_budget, fixed_host, per_slot, count, thread_count=thread_count)
+            most = {}
         else:
             fixed_host = per_slot + (result.nbytes if result is not None else 0) + (depth.nbytes if depth is not None else 0) + (tiles.nbytes if tiles is not None else 0)
-            slots = _frame_prefetch.prefetch_window(host_budget, fixed_host, per_slot, count, max_slots=3 if per_slot <= 1024 ** 3 else 2, thread_count=thread_count)
+            most = {'max_slots': 3 if per_slot <= 1024 ** 3 else 2}
+        window = lambda used=0: _frame_prefetch.prefetch_window(  # noqa: E731
+            host_budget, fixed_host + used, per_slot, count, thread_count=thread_count, **most)
+        slots = window() if plan is None else plan.admit(host_budget - fixed_host, shape[2:], window)
         if slots and gpu is None and _frame_prefetch._row_parallel_warp(frames):
             slots = 0
         prepare_for_pass = lambda i, s, c: prepare_and_blend(i, s, c, resident_flag=resident_flag)
-        if plan is not None:
-            plan.reset()
         prepared_iter = _iter_active_merge_sources(frames, active, slots, prepare_for_pass, thread_count, should_cancel)
         try:
             for index, prepared in prepared_iter:
