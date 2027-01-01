@@ -269,6 +269,7 @@ def test_short_memory_means_fewer_tiles_at_once(pictures, monkeypatch, room, mos
     monkeypatch.setattr(edges.os, 'cpu_count', lambda: 8)
     monkeypatch.setattr(multi_focus_fusion, 'memory_budget_bytes', lambda: 1 << 40)
     expected = edges.add_edge_detail(blurry.copy(), other)
+    size = blurry.shape[:2]
     added, lock, running, seen = edges._added, threading.Lock(), [0], []
 
     def counted(*args):
@@ -283,6 +284,6 @@ def test_short_memory_means_fewer_tiles_at_once(pictures, monkeypatch, room, mos
                 running[0] -= 1
 
     monkeypatch.setattr(edges, '_added', counted)
-    monkeypatch.setattr(multi_focus_fusion, 'memory_budget_bytes', lambda: int(room * edges._tile_bytes(*blurry.shape[:2])))
+    monkeypatch.setattr(multi_focus_fusion, 'memory_budget_bytes', lambda: int(room * edges._tile_bytes(*size)) + edges._held_bytes(*size))
     np.testing.assert_array_equal(edges.add_edge_detail(blurry.copy(), other), expected)
     assert max(seen) == most
