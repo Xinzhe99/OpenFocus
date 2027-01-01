@@ -616,7 +616,7 @@ def load_linear_raw(path, scale_factor=1.0, *, before_decode=None, develop_setti
     try:
         # Inside a render, alignment may already have unpacked this file.
         with open_unpacked_raw(path, fallback_cfg, rawpy_module=rawpy, should_cancel=should_cancel) as (
-                raw, opened_path, unpacked, _retain):
+                raw, opened_path, unpacked, retain):
             from core.resource_policy import raw_decode_bytes, raw_sensor_shape
             sizes = raw.sizes
             rawpy_orientation = ((1, 2, 4, 3, 5, 8, 6, 7)[int(sizes.flip)]
@@ -667,13 +667,34 @@ def load_linear_raw(path, scale_factor=1.0, *, before_decode=None, develop_setti
                        if pattern is not None and raw.num_colors == 3 else None)
             decode_kwargs = (post_kwargs if balance is None
                              else balanced_linear_kwargs(post_kwargs, balance, rawpy_module=rawpy))
-            from core.raw_native_demosaic import develop_linear_ahd
+            from core.raw_native_demosaic import _wide_black_pattern, develop_linear_ahd
             _check_develop_cancel(should_cancel)
-            rgb = develop_linear_ahd(
-                raw, opened_path, post_kwargs, lambda: raw.postprocess(**decode_kwargs), balance=balance,
-                camera=(metadata.camera_make, metadata.camera_model), is_dng=dng_metadata is not None,
-                rawpy_module=rawpy, admit_check=lambda extra: require_memory((0 if half_size else decode_bytes) + extra),
-            )
+
+            def develop():
+                return develop_linear_ahd(
+                    raw, opened_path, post_kwargs, lambda: raw.postprocess(**decode_kwargs), balance=balance,
+                    camera=(metadata.camera_make, metadata.camera_model), is_dng=dng_metadata is not None,
+                    rawpy_module=rawpy, admit_check=lambda extra: require_memory((0 if half_size else decode_bytes) + extra),
+                )
+
+            def sensor_codes(rgb, is_bgr):
+                if balance is not None:         # the balanced develop already spans the sensor range
+                    return undo_linear_balance(rgb, balance, bgr=True, should_cancel=should_cancel), True
+                if white != 65535:
+                    return _apply_lut_bands(rgb, _build_linear_lut(0.0, white), is_bgr, should_cancel)
+                return rgb, is_bgr
+
+            developed = None
+            if pattern is not None and opened_path == path and not (is_dng and _wide_black_pattern(path)):
+                from core.raw_gpu_develop import develop_linear
+
+                def libraw_bgr():
+                    codes, is_bgr = sensor_codes(develop(), False)
+                    return codes if is_bgr else _to_bgr_u16(codes)
+
+                developed = develop_linear(raw, path, post_kwargs, balance, white, libraw_bgr, retain,
+                                           rawpy_module=rawpy, should_cancel=should_cancel)
+            rgb = develop() if developed is None else developed
     except rawpy.LibRawError as exc:
         if is_dng:
             fallback_metadata, fallback_bgr, _, _ = _decode_linear_dng_direct(
@@ -699,12 +720,9 @@ def load_linear_raw(path, scale_factor=1.0, *, before_decode=None, develop_setti
     if not (rgb.flags.c_contiguous and rgb.flags.writeable):
         post_scratch = max(post_scratch, rgb.nbytes + resize_bytes + 65536 * 10)
     require_memory(post_scratch)
-    is_bgr = mono_bgr
-    if balance is not None:
-        # The balanced develop already spans the sensor range.
-        rgb, is_bgr = undo_linear_balance(rgb, balance, bgr=True, should_cancel=should_cancel), True
-    elif white != 65535:
-        rgb, is_bgr = _apply_lut_bands(rgb, _build_linear_lut(0.0, white), is_bgr, should_cancel)
+    is_bgr = mono_bgr or developed is not None
+    if developed is None:
+        rgb, is_bgr = sensor_codes(rgb, is_bgr)
     _check_develop_cancel(should_cancel)
     if opcode_context is not None and opcode_context.gain_maps:
         orientation = (opcode_context.orientation

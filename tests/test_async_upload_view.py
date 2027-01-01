@@ -16,6 +16,7 @@ ROOT = Path(__file__).resolve().parents[1]
 RAM_DOWNLOADS = {
     ('fusion_methods/_openfocus_background.py', 'host'),
     ('core/_perspective_gpu.py', 'dst_band'),
+    ('core/_raw_develop_gpu.py', 'out'),
     ('fusion_methods/_openfocus_gpu_gfg.py', 'host_acc'),
     ('fusion_methods/_openfocus_gpu_gff.py', 'dst_arr'),
     ('fusion_methods/_openfocus_gpu_gff.py', 'wins'),
