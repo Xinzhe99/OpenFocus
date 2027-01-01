@@ -979,3 +979,64 @@ def test_mapped_perspective_gpu_partial_result_cannot_escape(tmp_path, monkeypat
                 assert calls == [warp.method]
     finally:
         registration._deferred_ecc_gpu.reset(token)
+
+
+@pytest.mark.parametrize('roi,features', [(None, (480, 640)), ((140, 0, 320, 576), (576, 320))])
+def test_raw_homography_counts_the_memory_of_feature_extraction(tmp_path, monkeypatch, roi, features):
+    from core import resource_policy
+    from tests.test_raw_pipeline_perf import _write_bayer_dng_stack
+    _paths, frames = _write_bayer_dng_stack(
+        tmp_path, count=8, height=576, width=768, shifts=[(1.5 * i, -i, 0.0) for i in range(8)])
+    monkeypatch.setattr(registration.os, 'cpu_count', lambda: 20)
+    bounded_map, pools, sizes = registration._bounded_registration_map, [], set()
+
+    def record_pool(function, values, workers, *args, **kwargs):
+        pools.append(workers)
+        return bounded_map(function, values, workers, *args, **kwargs)
+
+    class Sift:
+        def __init__(self, **_options):
+            self.sift = registration._ORIGINAL_SIFT_CREATE(nfeatures=4000)
+
+        def detectAndCompute(self, gray, mask):
+            sizes.add(gray.shape)
+            return self.sift.detectAndCompute(gray, mask)
+
+    monkeypatch.setattr(registration, '_bounded_registration_map', record_pool)
+    monkeypatch.setattr(cv2, 'SIFT_create', Sift)
+    # SIFT doubles the photo and keeps 11 float32 images an octave: 235 bytes a pixel.
+    pyramids = features[0] * features[1] * 235
+    stages = []
+    for room in (100, 5, 1, 0):
+        ceiling = room * (pyramids + (16 << 20))
+        monkeypatch.setattr(resource_policy, 'ram_ceiling', lambda _snapshot, ceiling=ceiling: ceiling)
+        registration._align_homography_impl(
+            frames, downscale_width=640, thread_count=8, defer_warps=True, alignment_roi=roi,
+            plan_callback=stages.append)
+        assert pools[-1] == 1 or pools[-1] * pyramids <= ceiling
+    assert sizes == {features}
+    assert pools[0] == 8 and 5 <= pools[1] < 8 and pools[2:] == [1, 1]
+    for stage in stages[1:]:
+        np.testing.assert_array_equal(stage.matrices, stages[0].matrices)
+
+
+@pytest.mark.parametrize('roi,solved,workers', [
+    (None, (225, 300), 10), ((0, 0, 768, 576), (225, 300), 10),
+    ((140, 0, 320, 576), (540, 300), 6), ((140, 0, 200, 300), (300, 200), 10)])
+def test_ecc_budget_follows_the_aligned_region(tmp_path, monkeypatch, roi, solved, workers):
+    from core import resource_policy
+    from tests.test_raw_pipeline_perf import _write_bayer_dng_stack
+    budget = 126 << 20
+    snapshot = resource_policy.ResourceSnapshot(
+        available_ram=8 << 30, total_ram=16 << 30, logical_cpus=20, physical_cores=20)
+    monkeypatch.setattr(registration.os, 'cpu_count', lambda: 20)
+    monkeypatch.setattr(resource_policy, 'probe_resources', lambda *_args: snapshot)
+    monkeypatch.setattr(resource_policy, 'require_memory', lambda *_args, **_options: budget)
+    _paths, photos = _write_bayer_dng_stack(tmp_path, count=1, height=576, width=768)
+    plan = registration._plan_deferred_ecc(photos * 12, 300, True, 'balanced', 10, None, alignment_roi=roi)
+    pixels = solved[0] * solved[1]
+    assert plan.solve_bytes == registration._ecc_solve_bytes(pixels)
+    assert plan.workers == workers
+    assert plan.task_bytes == budget - (workers + 1) * 6 * pixels
+    # A photo is decoded in full, whatever the size of the region.
+    assert plan.prepare_bytes >= photos[0].nbytes
