@@ -230,6 +230,48 @@ def test_short_camera_linear_stacks_are_judged_as_they_look(linear_photos):
                                   _codes(_shown(photos), _background=True))
 
 
+def test_gray_codes_past_either_end_are_shown_as_black_or_white():
+    """A photo with NaN pixels can give large negative codes, and resizing can round past white."""
+    from fusion_methods._openfocus_pixels import seen_codes
+    look = np.arange(65535, -1, -1, dtype=np.uint16)
+    codes = np.array([[np.iinfo(np.int32).min, -8388608, -1, 0, 65535, 65536, np.iinfo(np.int32).max]], np.int32)
+    np.testing.assert_array_equal(seen_codes(codes, look, None), [[65535, 65535, 65535, 65535, 0, 0, 0]])
+    plain = np.array([[-5, 70000]], np.int32)
+    np.testing.assert_array_equal(seen_codes(plain.copy(), None, None), plain)
+
+
+@pytest.mark.parametrize('route', ['cpu', 'gpu'])
+def test_white_camera_linear_photos_stay_white_when_resized(linear_photos, route):
+    """Averaging white pixels can round to 65536, which is past the end of the brightness table."""
+    from utils._linear_tones import linear_stack
+    options = dict(use_gpu=False)
+    if route == 'gpu':
+        from fusion_methods._openfocus_gpu import GpuError, Merge
+        try:
+            options = dict(use_gpu=True, _gpu=Merge(WIDTH, 1))
+        except GpuError:
+            pytest.skip('no OpenCL GPU')
+
+    def codes(white):
+        photos = [np.repeat(np.repeat(photo[..., 1], 2, axis=0), 2, axis=1) for photo in linear_photos]
+        photos[2][:480] = white
+        with linear_stack(_linear_metadata()):
+            return np.asarray(depth_map(photos, (20, 15), 17, 6, None, return_codes=True, _background=True, **options))
+
+    # One step below white no average rounds past the end, and the two look the same.
+    np.testing.assert_allclose(codes(65535), codes(65534), rtol=0, atol=STEP / 100)
+
+
+@pytest.mark.parametrize('threads', [1, 4])
+def test_an_8_bit_photo_in_a_camera_linear_stack_is_scaled_once(linear_photos, threads):
+    mixed = list(linear_photos)
+    mixed[3] = (mixed[3] >> 8).astype(np.uint8)
+    widened = mixed[:3] + [mixed[3].astype(np.uint16) * 256] + mixed[4:]
+    metadata = _linear_metadata()
+    np.testing.assert_array_equal(_codes(_from_files(mixed, metadata), _background=True, thread_count=threads),
+                                  _codes(_from_files(widened, metadata), _background=True, thread_count=threads))
+
+
 def test_a_bright_subject_leaves_no_light_band_in_camera_linear_photos():
     """Where the subject's blur reaches widest, its light once counted for more than the dark background's own detail."""
     from utils._linear_tones import gray_look
@@ -375,10 +417,13 @@ def test_long_strips_need_enough_of_the_short_side(shape, measured):
         pick.measure(0, np.zeros(shape, np.uint16))
 
 
-def test_float_photos_with_nan_do_not_stop_a_render(stack):
+@pytest.mark.parametrize('linear', [False, True])
+def test_float_photos_with_nan_do_not_stop_a_render(stack, linear):
+    from utils._linear_tones import linear_stack
     frames = [frame.astype(np.float32) for frame in stack]
     frames[2][100:110, 100:110] = np.nan
-    codes = _codes(frames, _background=True, half_resolution=False, preserve_detail=False)
+    with linear_stack(_linear_metadata() if linear else None):
+        codes = _codes(frames, _background=True, half_resolution=False, preserve_detail=False)
     assert codes.max() <= STEP * (COUNT - 1)
 
 

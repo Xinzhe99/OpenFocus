@@ -1183,7 +1183,7 @@ class _GpuB:
         if passthrough:
             from fusion_methods._gpu_ingest_helper import prepare_depth_passthrough_raw
             return prepare_depth_passthrough_raw(frame, height, width, cancelled)
-        from fusion_methods._openfocus_pixels import frame_gray_codes
+        from fusion_methods._openfocus_pixels import bounded_codes, frame_gray_codes
         from core.source_frames import direct_rgb_tiff_gray16, resolve_frame, without_source_cache_growth, without_storing_resolved_frames
         if (self.img_resize is None and not getattr(self.gpu.device_ingest, 'passthrough', False)
                 and getattr(frame, 'dtype', None) in (np.uint8, np.uint16)
@@ -1201,7 +1201,7 @@ class _GpuB:
                 is_u8 = pixels.dtype == np.uint8
                 del pixels
                 return ('raw_rev' if bgr_rev else True), source, channels, is_u8
-        gray = frame_gray_codes(pixels, self.img_resize, cancelled, depth_color=True)
+        gray = bounded_codes(frame_gray_codes(pixels, self.img_resize, cancelled, depth_color=True))
         del pixels
         if gray.shape != (height, width):
             raise ValueError("OpenFocus depth requires frames with matching shapes")

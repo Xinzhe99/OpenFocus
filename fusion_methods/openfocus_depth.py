@@ -256,8 +256,8 @@ def _fast_depth_map_half_native(
                 raise ValueError('OpenFocus depth requires frames with matching shapes')
             if pixels.dtype not in (np.uint8, np.uint16) or pixels.ndim not in (2, 3):
                 raise TypeError('Unsupported pixel format for native fast depth')
-            src_scale = 256 if pixels.dtype == np.uint8 else 1
             pixels = seen(pixels, cancelled)
+            src_scale = 256 if pixels.dtype == np.uint8 else 1
             h_out = np.empty((hh, hw), dtype=np.uint16)
             d_out = np.empty((hh, hw), dtype=np.uint16) if preserve_detail else None
             with frame_region(pixels) as source:
@@ -306,8 +306,8 @@ def _fast_depth_map_half_native(
                 raise ValueError('OpenFocus depth requires frames with matching shapes')
             if pixels.dtype not in (np.uint8, np.uint16) or pixels.ndim not in (2, 3):
                 raise TypeError('Unsupported pixel format for native fast depth')
-            src_scale = 256 if pixels.dtype == np.uint8 else 1
             pixels = seen(pixels, should_cancel)
+            src_scale = 256 if pixels.dtype == np.uint8 else 1
             with frame_region(pixels) as source:
                 native.of_b_prepare_half_and_detail(
                     _as_nd(source), half_buf, det_target, *v_half, *h_half, int(src_scale), n_threads)
