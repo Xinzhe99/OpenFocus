@@ -150,11 +150,14 @@ The step has to know which end of the stack is near. When the files do not recor
 focus position, the first photo is taken to be the nearest; if that is wrong, almost
 nothing is added. It reads and aligns the photos a second time, so it cannot use the
 single-pass GPU pipeline that aligns and merges together, and a render takes roughly
-two to five times as long. It needs about 35 bytes per pixel more memory, or 60 in pictures
-under 10 megapixels, and another 12 for camera-linear RAW photos, plus up to 1 GiB of
-photos, or three photos if those are larger. When more memory is free, it also keeps up to
-8 GiB of photos, because it needs most of them twice and decoding and aligning them again
-takes longer than the step's own work. The exported depth map does not change. The live
+two to five times as long. It needs at least about 40 bytes of memory per pixel, or 65 in
+pictures under 10 megapixels, and another 12 for camera-linear RAW photos, plus three
+photos. A render that cannot have this much stops before it merges. With more free memory
+the step uses more threads, at about 60 MB each, searches up to eight photos together, up
+to 1 GiB of them, and reads several ahead. It then also keeps up to 8 GiB of photos, because
+it needs most of them twice and decoding and aligning them again takes longer than the
+step's own work. Neither memory nor the thread setting, which it keeps to throughout,
+changes the result. The exported depth map does not change. The live
 preview and the standalone C++ renderer do not have this step.
 
 With GPU acceleration enabled, OpenFocus A, OpenFocus C, Guided Filter,

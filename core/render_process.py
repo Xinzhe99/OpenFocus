@@ -46,7 +46,7 @@ _ERROR_STATE_FIELDS = (
     'alignment_report_provenance', 'performance_report',
 )
 _SUCCESS_STATE_FIELDS = (
-    *_ERROR_STATE_FIELDS, 'prepared_cache', 'rendered_depth', 'fusion_details',
+    *_ERROR_STATE_FIELDS, 'prepared_cache', 'rendered_depth', 'source_exclusions', 'fusion_details',
     'registration_details', 'defect_repair', 'render_timings', 'cache_aligned_images',
 )
 _RENDER_STAGES = ('prepare', 'align', 'fuse', 'mask', 'finish', 'finalize', 'publish')
@@ -394,7 +394,7 @@ def _run_decoded_render_job(connection, cancel_event, relay, request, budget, di
                     sig.disconnect()
                 except TypeError:
                     pass
-            for attr in ('raw_images', 'aligned_images', 'prepared_cache', 'rendered_depth', 'live_preview_sink'):
+            for attr in ('raw_images', 'aligned_images', 'prepared_cache', 'rendered_depth', 'source_exclusions', 'live_preview_sink'):
                 if hasattr(worker, attr):
                     setattr(worker, attr, None)
         results.clear()

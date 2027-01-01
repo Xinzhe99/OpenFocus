@@ -164,15 +164,17 @@ def test_only_some_blocks_are_kept(scene, codes, results, monkeypatch):  # noqa:
 
 def test_the_whole_picture_keeps_to_the_memory_that_is_left(scene, codes, results, monkeypatch):  # noqa: F811
     from fusion_methods._openfocus_recover import DetailRecovery
+    from fusion_methods._openfocus_recover_photos import needs
     from utils import _retouch_hidden
     limits = []
-    monkeypatch.setattr(DetailRecovery, 'apply', lambda self, *_: limits.append((self.readers, self.room)))
+    monkeypatch.setattr(DetailRecovery, 'apply', lambda self, *_: limits.append((self._workers, self.readers, self.room)))
     monkeypatch.setattr('os.cpu_count', lambda: 24)
     needed = _retouch_hidden._working_bytes(_document(results[0], scene[0], codes))
-    for free in (0, needed + 2 * scene[0][0].nbytes, 1 << 40):
+    spare = 7 * needs((HEIGHT, WIDTH))[1] + 7 * (scene[0][0].nbytes + needs((HEIGHT, WIDTH))[2])
+    for free in (0, needed, needed + spare + 2 * scene[0][0].nbytes, 1 << 40):
         monkeypatch.setattr(_retouch_hidden, '_free_memory', lambda left=free: left)
         assert _document(results[0], scene[0], codes).recover_everywhere() == 'empty'
-    assert limits == [(1, 0), (1, scene[0][0].nbytes), (6, 8 << 30)]
+    assert limits == [(1, 0, 0), (1, 0, 0), (8, 0, scene[0][0].nbytes), (8, 6, 8 << 30)]
 
 
 @pytest.mark.parametrize('reverse', [False, True])

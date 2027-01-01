@@ -293,6 +293,7 @@ class PreviewWorker(_CancellableWorker):
         self.region = tuple(region) if region is not None else None
         self.roi_only, self._materialized_images = bool(roi_only), None
         self.rendered_depth, self.aligned, self.fusion_details, self.defect_repair = {}, aligned, {}, defect_repair
+        self.source_exclusions = {}
         self.linear_metadata = linear_metadata
 
     def _settings(self, method):
@@ -401,9 +402,11 @@ class PreviewWorker(_CancellableWorker):
         inputs, cropped = self._prepare_inputs(
             method, context, width, height, get_fusion(method).streaming_sources, bool(source_masks))
         if source_masks:
-            from core.fusion_masks import mask_regions
+            from core.fusion_masks import mask_regions, source_exclusions
             params['mask_regions'] = mask_regions(self.images if context == (0, 0, width, height) else cropped,
                                                   source_masks, self._should_cancel)
+            if not self.roi_only:
+                self.source_exclusions[method] = source_exclusions(params['mask_regions'], (height, width))
         geometry = inputs
         if (color := self.shared.get('fusion_color')) is not None:
             inputs = color.apply(inputs)

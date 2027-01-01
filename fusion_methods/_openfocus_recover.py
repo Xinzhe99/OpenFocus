@@ -17,15 +17,16 @@ weights on half-size pictures, so the cost follows the area of the bands.
 """
 from __future__ import annotations
 
-from concurrent.futures import ThreadPoolExecutor
+from contextlib import nullcontext
 from itertools import product
-import os
+from math import prod
 
 import cv2
 import numpy as np
 
 from core.frame_storage import create_transient_frame, frame_region
-from fusion_methods._openfocus_recover_photos import AT_ONCE, HELD_BYTES, KEPT_BYTES, PhotosTwice, readers_for, reading_scope
+from fusion_methods._openfocus_execution import _current, native_execution_scope
+from fusion_methods._openfocus_recover_photos import AtOnce, admit
 from utils.logging_setup import get_logger
 
 logger = get_logger(__name__)
@@ -69,6 +70,7 @@ _TILE = 512
 _BLOCK = 128                # the same where the near photos are put together; few of them reach into one block
 _PAD = 40                   # pixels around a tile that its weights depend on
 _RIM_PAD = 104              # the same for the steps along a rim
+_STRIP = 64                 # rows of cells that are worked out together
 _UNIT = 32                  # whole-number unit of the correction
 
 
@@ -109,7 +111,7 @@ def cell_size(height, width):
     return 2 * max(1, round(max(height, width) / 2 / _WORKING_EXTENT))
 
 
-class DetailRecovery:
+class DetailRecovery(AtOnce):
     """Adds hidden background detail to one merged picture.
 
     ``codes`` is the depth the picture was merged from and ``photo(index)`` returns a photo's
@@ -119,7 +121,6 @@ class DetailRecovery:
     """
 
     _judged = None
-    room = 0                    # bytes of photos that may be kept until they are needed again
     keeps_setting = False       # whether what was found out about the area is kept for a second look
     setting = None
 
@@ -129,35 +130,32 @@ class DetailRecovery:
         self.cell = cell_size(*(whole or self.shape))
         # The last cells also stand for the few pixels left over at the edge of the picture.
         self.grid_shape = tuple(-(-side // self.cell) for side in self.shape)
-        self._workers = max(1, min(8, (os.cpu_count() or 1) // 2))
-        self.readers = min(3, max(2, self._workers))        # photos read at the same time
+        super().__init__()
 
     @classmethod
     def for_stack(cls, codes, step, count, near_last=False):
         """Return a recovery, or ``None`` when the stack is too small to judge."""
-        small = count < _MIN_FRAMES or min(codes.shape[:2]) // 2 < _MIN_SIDE
-        return None if small else cls(codes, step, count, near_last)
-
-    def keep_photos(self, free, frames, output, threads=None):
-        """Keep photos between the two times they are needed, in half of what the step leaves of ``free`` bytes, and read several at once in the rest."""
-        free -= self.estimate(*self.shape, max(min(frame.dtype.itemsize, 2) for frame in frames))
-        self.room, self.readers = min(KEPT_BYTES, max(0, free) // 2), readers_for(frames, output, free, threads)
+        return cls(codes, step, count, near_last) if cls.can_judge(count, codes.shape) else None
 
     @staticmethod
-    def estimate(height, width, sample=1):
-        """Bytes held for a color picture, with the photos searched together, of ``sample`` bytes per value, and their cell grids."""
-        pixels, photo = height * width, height * width * 3 * sample
-        return pixels * 25 + AT_ONCE * 16 * pixels // cell_size(height, width) ** 2 + max(3 * photo, min(HELD_BYTES, (AT_ONCE + 2) * photo))
+    def can_judge(count, shape):
+        return count >= _MIN_FRAMES and min(shape[:2]) // 2 >= _MIN_SIDE
 
     # -- grids ---------------------------------------------------------------------------------
 
     def _cells(self, picture):
         """Mean of every cell."""
-        rows, columns = self.grid_shape
-        short = [size * self.cell - side for size, side in zip(self.grid_shape, picture.shape)]
-        if any(short):
-            picture = cv2.copyMakeBorder(np.asarray(picture), 0, short[0], 0, short[1], cv2.BORDER_REPLICATE)
-        return cv2.resize(np.asarray(picture), (columns, rows), interpolation=cv2.INTER_AREA)
+        picture, (rows, columns), size = np.asarray(picture), self.grid_shape, self.cell
+        short = [count * size - side for count, side in zip(self.grid_shape, picture.shape)]
+        if not any(short):
+            return cv2.resize(picture, (columns, rows), interpolation=cv2.INTER_AREA)
+        cells = np.empty((rows, columns, *picture.shape[2:]), picture.dtype)
+        for first in range(0, rows, _STRIP):        # a larger copy of the whole picture would take much memory
+            strip = cells[first:first + _STRIP]
+            part = picture[first * size:(first + _STRIP) * size]
+            part = cv2.copyMakeBorder(part, 0, len(strip) * size - len(part), 0, short[1], cv2.BORDER_REPLICATE)
+            strip[...] = cv2.resize(part, (columns, len(strip)), interpolation=cv2.INTER_AREA).reshape(strip.shape)
+        return cells
 
     def _enlarge(self, grid, area, size=None):
         """Values of a cell grid at the pixels of ``area``, or at pixels of ``cell / size`` of a cell."""
@@ -172,16 +170,6 @@ class DetailRecovery:
     def _part(self, grid, area):
         """Cells that the pixels of ``area`` take their values from."""
         return grid[tuple(slice(max(0, side.start // self.cell - 1), side.stop // self.cell + 2) for side in area)]
-
-    def _each(self, function, items, done=None):
-        """Results of ``function`` for all items; ``done(count)`` is told how many are finished."""
-        with ThreadPoolExecutor(self._workers) as pool:
-            results = []
-            for result in pool.map(function, items):
-                results.append(result)
-                if done is not None:
-                    done(len(results))
-            return results
 
     def _around(self, area, pad):
         """``area`` with ``pad`` more pixels around it, and where the area lies in that. Sides stay even."""
@@ -247,6 +235,9 @@ class DetailRecovery:
                   for tile, wide in zip(tiles, self._each(lambda tile: self._enlarge(near, tile), tiles))
                   for corner in product(*(range(0, side, _BLOCK) for side in wide.shape))]
         spans, sums = [(int(np.floor(part.min())), int(np.ceil(part.max()))) for part in (self._part(near, area) for area, _ in blocks)], {}
+        needed = sorted({index for low, high in spans for index in range(low, high + 1)})
+        most = max((sum(wide.size for (low, high), (_, wide) in zip(spans, blocks) if low <= index < high) for index in needed), default=0)
+        store = create_transient_frame(shown.shape, np.float32) if most * self._channels * 4 > self._spare else None
 
         def add(index, held, done):
             def some(places):
@@ -258,6 +249,9 @@ class DetailRecovery:
                             part = _times(part, np.maximum(1 - np.abs(wide - np.float32(index)), 0))
                             part += sums.pop(place, 0)
                             if index < high:
+                                if store is not None:
+                                    store[area] = part
+                                    part = store[area]
                                 sums[place] = part
                                 continue
                         shown[area] = np.clip(np.rint(part, out=part), 0, 255, out=part)
@@ -266,7 +260,6 @@ class DetailRecovery:
             self._each(some, [places[start::self._workers] for start in range(self._workers)])
             progress(done / len(needed))
 
-        needed = sorted({index for low, high in spans for index in range(low, high + 1)})
         photos.in_turn(needed, cancel, add)
         # Tiles have even sides, so an odd last row or column is still missing.
         if self.shape[0] % 2:
@@ -302,11 +295,6 @@ class DetailRecovery:
         cancel()
         self.add(output, correction, share, setting)
         return output
-
-    def photos(self, photo, start=0):
-        """Reads the photos that ``photo(index)`` gives, counted from the near end; from ``start`` on they are needed twice."""
-        scope = reading_scope(self.readers)
-        return PhotosTwice(lambda index: scope.copy().run(photo, self.from_near(index)), self.count, self.readers, self.room, start)
 
     def from_near(self, index):
         """A photo's number counted from the near end, or back."""
@@ -612,8 +600,10 @@ class DetailRecovery:
             if size < 4:
                 continue
             area = slice(max(0, y - 14), y + height + 14), slice(max(0, x - 14), x + width + 14)
-            piece = labels[area] == index
-            peak = np.percentile(np.abs(correction[area][piece].astype(np.float32)).max(axis=1) / _UNIT, 95)
+            # A piece can go through the whole picture, so this is done in strips.
+            strips = [slice(top, min(top + _TILE, area[0].stop)) for top in range(area[0].start, area[0].stop, _TILE)]
+            most = [np.abs(correction[rows, area[1]][labels[rows, area[1]] == index]).max(axis=1) for rows in strips]
+            peak = np.percentile(np.concatenate(most).astype(np.float32) / _UNIT, 95)
             drop = float(_ramp(np.float32(peak), _LONE))
             if drop <= 0:
                 continue
@@ -622,9 +612,18 @@ class DetailRecovery:
             drop *= 1 - float(_ramp(self._enlarge(filled, area)[piece].mean(), _FILLED))
             if drop <= 0:
                 continue
-            near = cv2.dilate(piece.astype(np.float32), np.ones((13, 13), np.uint8))
-            keep = 1 - np.float32(drop) * np.clip(_blur(near, 2.), 0, 1)
-            correction[area] = np.rint(_times(correction[area].astype(np.float32), keep))
+            for top in range(0, len(piece), _TILE):
+                above = min(top, 16)            # rows that the next ones depend on
+                near = cv2.dilate(piece[top - above:top + _TILE + 16].astype(np.float32), np.ones((13, 13), np.uint8))
+                keep = 1 - np.float32(drop) * np.clip(_blur(near, 2.)[above:above + _TILE], 0, 1)
+                part = correction[area][top:top + _TILE]
+                part[...] = np.rint(_times(part.astype(np.float32), keep))
+
+
+def check_memory(frames, shape):
+    """Raise an error before a merge when this step will not have the memory that it needs after it."""
+    if DetailRecovery.can_judge(len(frames), shape):
+        admit(frames, shape, prod(shape) * 10)      # the result, as it is stored and as it is seen, and its depth
 
 
 def recover_detail(output, codes, frames, photo, cancel=lambda: None, progress=None, threads=None):
@@ -635,7 +634,6 @@ def recover_detail(output, codes, frames, photo, cancel=lambda: None, progress=N
     if codes.dtype != np.uint16:            # a depth that was handed in
         codes = np.clip(codes, 0, 65535).astype(np.uint16)
     from core.focus_order import frames_near_last
-    from core.resource_policy import probe_memory, ram_budget
     from utils._linear_tones import LinearTones, linear_metadata
 
     def stopped():
@@ -654,7 +652,8 @@ def recover_detail(output, codes, frames, photo, cancel=lambda: None, progress=N
     if recovery is None:
         return output
     metadata = linear_metadata(frames[0]) if output.dtype != np.uint8 and output.ndim == 3 else None
-    recovery.keep_photos(ram_budget(probe_memory()) - (0 if metadata is None else output.size * 4), frames, output, threads)
+    recovery.fit(*admit(frames, output.shape, 0 if metadata is None else output.nbytes), 1 if output.ndim == 2 else 3,
+                 threads or getattr(_current.get(), 'thread_count', None))
     if near_last is None:
         logger.info('Detail recovery: the files do not tell which end of the stack is near, so the first photo is taken to be the nearest')
     more = () if progress is None else (progress,)
@@ -696,4 +695,5 @@ def recover_tiled(output, codes, frames, photo, should_cancel, threads=None):
         with without_source_cache_growth(), without_storing_resolved_frames():
             return _source_codes(photo(index), None, should_cancel)
 
-    return recover_detail(output, codes, frames, photo_codes, lambda: _check_cancel(should_cancel), threads=threads)
+    with native_execution_scope() if threads else nullcontext():        # without a limit, OpenCV may use all processors
+        return recover_detail(output, codes, frames, photo_codes, lambda: _check_cancel(should_cancel), threads=threads)

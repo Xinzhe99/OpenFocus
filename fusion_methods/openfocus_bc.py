@@ -552,6 +552,8 @@ def openfocus_b_impl(input_source, img_resize=None, kernel_size: int = 17, threa
     recover_steps = count if recover_detail else 0
     total = activity_steps + count + recover_steps + 1
     if recover_detail:
+        from fusion_methods._openfocus_recover import check_memory
+        check_memory(frames, shape)
         device_epilogue = None      # sharpening and base correction come after the added detail
         if getattr(device_ingest, 'is_streaming', False):
             raise GpuError('Detail recovery reads the photos twice, which streaming cannot do')

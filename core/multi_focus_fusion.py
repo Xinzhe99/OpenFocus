@@ -1311,10 +1311,11 @@ class MultiFocusFusion:
             return frame if prepared is frame else store_frame(prepared)
         global_depth = None
         if algorithm == 'openfocus_b':
+            from fusion_methods._openfocus_recover import check_memory, recover_tiled
+            check_memory((imgs or ()) if kwargs.get('recover_detail') else (), (h, w, channels)[:2 + (channels > 1)])
             imgs, global_depth = self._compute_tiled_b_depth(
-                imgs, img_dir, h, w, channels, normalize_16bit, exposure_gains, deferred_exposure,
-                prepare_tile_frame, thread_count, should_cancel, kwargs)
-        optimal_threads = self._plan_tiled_workers(descriptor, algorithm, imgs, h, w, channels, num_images, block_size, src_dtype, tile_coords, thread_count, kwargs)
+                imgs, img_dir, h, w, channels, normalize_16bit, exposure_gains, deferred_exposure, prepare_tile_frame, thread_count, should_cancel, kwargs)
+        optimal_threads = self._plan_tiled_workers(descriptor, algorithm, imgs, h, w, channels, num_images, block_size, src_dtype, tile_coords, thread_count, {**kwargs, 'recover_detail': False})
         acc, weight, focus_sum = self._alloc_tile_accumulators(h, w, channels, global_depth is None and focus_callback is not None, False, should_cancel)
         focus_complete = focus_sum is not None
         logger.debug("Tiled fusion: %d parallel workers (memory-optimized)", optimal_threads)
@@ -1423,7 +1424,6 @@ class MultiFocusFusion:
                                                     focus=focus_sum if focus_complete else None, native_tile=native_tile, channels=channels)
         _check_cancel(should_cancel)
         if global_depth is not None and kwargs.get('recover_detail'):
-            from fusion_methods._openfocus_recover import recover_tiled
             fused = recover_tiled(fused, global_depth, imgs, lambda i: prepare_tile_frame(imgs[i], exposure_gains[i] if deferred_exposure and exposure_gains is not None else None), should_cancel, thread_count)
         if focus_callback is not None:
             if global_depth is not None:

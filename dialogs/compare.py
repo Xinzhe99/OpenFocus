@@ -1678,12 +1678,12 @@ class CompareDialog(QDialog):
             label = f"{_method_label(method)} · {trans.t('compare_output_suffix')}"
             alignment = self.align_combo.currentData()
             frames = self._aligned_frames or self._raw_frames
-            depth, reused = entry.get("rendered_depth"), entry.get("record")
+            depth, excluded, reused = entry.get("rendered_depth"), entry.get("source_exclusions"), entry.get("record")
             already_converted = self._working_inputs
             calibration = dict(self._calibration)
             if reused is not None:
                 source = reused.context
-                frames = [frame.image for frame in source.frames]
+                frames, excluded = [frame.image for frame in source.frames], source.source_exclusions
                 calibration["frame_icc_profiles"] = source.frame_icc_profiles
                 already_converted = self._fusion_color is not None
                 if (retained := source.rendered_depth) is not None:
@@ -1704,7 +1704,7 @@ class CompareDialog(QDialog):
                     **{k: v for k, v in self._shared.items() if k != "method_options"},
                     **self._shared["method_options"][method], "fusion_parameters": self._method_params[method],
                 },
-                fusion_details=entry.get("fusion_details"), rendered_depth=depth,
+                fusion_details=entry.get("fusion_details"), rendered_depth=depth, source_exclusions=excluded,
                 fusion_color=None if already_converted else self._fusion_color, **calibration,
             )
             record = OutputRecord.create(
@@ -1736,7 +1736,7 @@ class CompareDialog(QDialog):
         entry = {
             "key": key, "image": image, "bounds": tuple(bounds), "full": is_full,
             "display": previous.get("display") if same_fusion else None,
-            "fusion_details": self._worker.fusion_details.get(method),
+            "fusion_details": self._worker.fusion_details.get(method), "source_exclusions": self._worker.source_exclusions.get(method),
             "rendered_depth": self._worker.rendered_depth.get(method) if is_full else None,
         }
         self._results[method] = entry

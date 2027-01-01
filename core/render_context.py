@@ -418,6 +418,8 @@ class RenderContext:
     rendered_depth: Optional[RenderedDepth] = None
     fusion_details: Optional[FusionDetails] = None
     registration_details: Optional[RegistrationDetails] = None
+    #: Where masks kept which photos out (``fusion_masks.SourceExclusions``), in pixels of the frames.
+    source_exclusions: object = None
 
     @property
     def alignment(self) -> str:
@@ -533,6 +535,7 @@ def build_render_context(
     rendered_depth: Optional[dict] = None,
     fusion_details: Optional[FusionDetails] = None,
     registration_details: Optional[RegistrationDetails] = None,
+    source_exclusions=None,
     fusion_color=None,
     should_cancel=None,
 ) -> Optional[RenderContext]:
@@ -613,4 +616,5 @@ def build_render_context(
         linear_dng_metadata=linear_dng_metadata,
         source_paths=tuple(str(p) if p else "" for p in (source_paths or ())),
         rendered_depth=depth, fusion_details=fusion_details, registration_details=registration_details,
+        source_exclusions=source_exclusions,
     )

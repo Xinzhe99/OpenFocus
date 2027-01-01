@@ -20,7 +20,8 @@ Format based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   have it.
 - **Detail Brush in Retouch**: adds only the detail that a photo shows and the
   picture lacks, without copying the photo's blur or brightness. OpenFocus can
-  choose the photos, or recover hidden detail in the whole picture at once.
+  choose the photos, or recover hidden detail in the whole picture at once. Where
+  a fusion mask left photos out of the stack, neither takes detail from them.
   **Show changes** tints what retouching changed, and saved retouch projects
   keep the depth map that recovering hidden detail needs.
 - **Sharp source photos in Retouch**: a large photo first appears as a quick

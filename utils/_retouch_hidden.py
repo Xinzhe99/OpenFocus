@@ -52,6 +52,7 @@ class _Block:
     added: list = field(default_factory=list)       # what each step adds, with the margin
     recovery: object = None                         # what the second step needs from the first
     recovered: object = None
+    masked: dict = field(default_factory=dict)      # the same from fewer photos, where masks left the others out
 
 
 def _stopped(cancelled):
@@ -175,12 +176,12 @@ class HiddenDetail:
     # -- working them out -------------------------------------------------------------------------
 
     @staticmethod
-    def has_recovery(document):
+    def has_recovery(document, photos=None):
         """Whether the first step can be used: it needs the depth that OpenFocus B merged the photos by."""
         from fusion_methods._openfocus_recover import DetailRecovery
         depth = getattr(document.context, 'rendered_depth', None)
-        return (depth is not None and document.context.algorithm == 'openfocus_b' and document.frame_count > 1
-                and DetailRecovery.for_stack(depth.index, 1, document.frame_count) is not None)
+        return (depth is not None and document.context.algorithm == 'openfocus_b'
+                and DetailRecovery.can_judge(document.frame_count if photos is None else photos, depth.index.shape))
 
     def near_last(self, document, cancelled=None):
         """Whether the last photo has the nearest focus. Where the files do not tell, it is the end that the merge began with."""
@@ -194,16 +195,21 @@ class HiddenDetail:
         """Take over what was found before the document was saved; its photos may not tell any more."""
         self._near_last = value
 
-    def _recovery(self, document, rows, columns, cancelled=None):
-        """The first step for one area, and the photos that it needs."""
+    def _recovery(self, document, rows, columns, cancelled=None, allowed=None):
+        """The first step for one area, and the photos that it needs; ``allowed`` are the only ones it may use."""
         from fusion_methods._openfocus_recover import DetailRecovery
         depth, count, first = document.context.rendered_depth, document.frame_count, document.frames[0]
         near_last = self.near_last(document, cancelled)
         left, top, width, height = depth.valid_rect
         inside = np.ix_(np.clip(np.arange(rows.start, rows.stop) - first.offset_y, top, top + height - 1),
                         np.clip(np.arange(columns.start, columns.stop) - first.offset_x, left, left + width - 1))
-        share, step = np.clip(np.asarray(depth.index[inside], np.float32), 0, 1), 65535 // (count - 1)
-        codes = np.rint((1 - share if depth.reverse_order else share) * (count - 1) * step).astype(np.uint16)
+        share = np.clip(np.asarray(depth.index[inside], np.float32), 0, 1)
+        place = (1 - share if depth.reverse_order else share) * (count - 1)
+        if allowed is not None:         # places between two photos that it may use, as the masked part was merged
+            count = len(allowed)
+            place = np.interp(place, allowed, np.arange(count, dtype=np.float32)).astype(np.float32)
+        step = 65535 // (count - 1)
+        codes = np.rint(place * step).astype(np.uint16)
         used = codes // step
         needed = range(min(count, int(used.max()) + 2)) if near_last else range(max(0, int(used.min()) - 1), count)
         return DetailRecovery(codes, step, count, near_last, (document.height, document.width)), needed
@@ -220,7 +226,8 @@ class HiddenDetail:
                 if self.ready(step, [block]):
                     self._blocks.move_to_end(block)
                     continue
-            made = self._worked_out(document, step, *block, cancelled, progress, together)
+            made = self._worked_out(document, step, *block, cancelled, progress, together, self._blocks.get(block))
+            self._leave_out(document, step, block, made, cancelled, progress, together)
             _stopped(cancelled)         # a search that was given up must not push out what the next one needs
             with self._lock:
                 self._blocks[block] = made
@@ -228,7 +235,17 @@ class HiddenDetail:
                 while len(self._blocks) > max(_KEPT_BLOCKS, len(blocks)):
                     self._blocks.popitem(last=False)
 
-    def _worked_out(self, document, step, row, column, cancelled, progress, together):
+    def _leave_out(self, document, step, place, made, cancelled, progress, together):
+        """Where masks kept photos out of the result, take only what the others add there."""
+        rows, columns = (slice(start, start + side) for start, side in zip((made.top, made.left), made.added[0].shape))
+        for allowed, where in left_out(document, rows, columns):
+            fewer = made.masked[allowed] = (None if len(allowed) < 2 else self._worked_out(
+                document, step, *place, cancelled, progress, together, made.masked.get(allowed), allowed))
+            for added, part in zip(made.added, made.added if fewer is None else fewer.added):
+                added[where] = 0 if fewer is None else part[where]
+
+    def _worked_out(self, document, step, row, column, cancelled, progress, together, block=None, allowed=None):
+        """One block, from what it has of the steps before; ``allowed`` are the only photos that it may use."""
         from fusion_methods._openfocus_recover import cell_size
         coarse, cell = coarsest(document.height, document.width), cell_size(document.height, document.width)
         pad = max(_PAD, reach(coarse))
@@ -239,10 +256,11 @@ class HiddenDetail:
         areas.measure(document, cancelled)
         tones = areas.tones(document)
         picture = _levels(np.array(document.base[rows, columns]), None, tones)
+        which = range(document.frame_count) if allowed is None else allowed
 
         def load(photos):
             """Read the photos that are needed, as many as can be kept; this takes most of the time."""
-            photos = photos[:areas.holds(document, rows, columns)]
+            photos = [which[index] for index in photos[:areas.holds(document, rows, columns)]]
 
             def one(index):
                 if cancelled is None or not cancelled():
@@ -259,12 +277,14 @@ class HiddenDetail:
             _stopped(cancelled)
 
         def photo(index):
+            index = which[index]
             part = _photo_levels(document.frames[index], _AreaReader(document, index), _known(document.frames[index]),
                                  rows, columns, picture, tones)
             return picture if part is None else part
 
         def photo_and_worth(index):
             """A photo, and where it counts: away from the places that alignment left empty."""
+            index = which[index]
             frame = document.frames[index]
             valid = _known(frame)
             part = _photo_levels(frame, _AreaReader(document, index), valid, rows, columns, picture, tones)
@@ -272,31 +292,30 @@ class HiddenDetail:
                 return None, None
             return part, _counts(frame, valid, rows, columns, coarse)
 
-        block = self._blocks.get((row, column))
         if block is None:
             block = _Block(max(0, row * _BLOCK - _MARGIN), max(0, column * _BLOCK - _MARGIN))
             block.recovered = np.zeros_like(picture)
-            if self.has_recovery(document):
-                block.recovery, needed = self._recovery(document, rows, columns, cancelled)
+            if self.has_recovery(document, len(which)):
+                block.recovery, needed = self._recovery(document, rows, columns, cancelled, allowed)
                 load(needed)
                 block.recovery.keeps_setting = True
                 full = block.recovery.apply(picture.copy(), lambda index: (photo(index), 256), lambda: _stopped(cancelled))
                 block.recovered = full - picture
-                if (counts := _reached(document, needed, rows, columns, coarse)) is not None:
+                if (counts := _reached(document, [which[index] for index in needed], rows, columns, coarse)) is not None:
                     block.recovered *= counts[..., None]
             block.added = [self._kept(block, block.recovered, rows, columns)]
         else:
-            block = _Block(block.top, block.left, list(block.added), block.recovery, block.recovered)
+            block = _Block(block.top, block.left, list(block.added), block.recovery, block.recovered, dict(block.masked))
         if step == CLEAREST:
-            load(range(document.frame_count))
+            load(range(len(which)))
             start, softer, doubt = picture + block.recovered, 0, lambda *_: 0
             if block.recovery is not None:
                 from fusion_methods._openfocus_recover_soft import add_softer, doubtful
                 softer = add_softer(block.recovery, start.copy(), picture, lambda index: (photo(index), 256), lambda: _stopped(cancelled)) - start
-                if (counts := _reached(document, range(document.frame_count), rows, columns, coarse)) is not None:
+                if (counts := _reached(document, which, rows, columns, coarse)) is not None:
                     softer *= counts[..., None]
                 start, doubt = start + softer, partial(doubtful, block.recovery)
-            more = _clearest(start, photo_and_worth, document.frame_count, coarse, doubt, cancelled)
+            more = _clearest(start, photo_and_worth, len(which), coarse, doubt, cancelled)
             block.added.append(self._kept(block, more + softer, rows, columns))
             block.recovery = block.recovered = None
         return block
@@ -330,6 +349,15 @@ class _Known:
 def _known(frame):
     """Where alignment left the photo pixels; ``None`` when that is everywhere or not known."""
     return None if frame.coverage is None else _Known(frame.coverage)
+
+
+def left_out(document, rows, columns):
+    """``(photos that may be used, where)`` for the places of an area from which masks kept photos out."""
+    if (excluded := document.context.source_exclusions) is None:
+        return []
+    first = document.frames[0]
+    return [(tuple(index for index in range(document.frame_count) if index not in photos), where) for photos, where in excluded.within(
+        slice(rows.start - first.offset_y, rows.stop - first.offset_y), slice(columns.start - first.offset_x, columns.stop - first.offset_x))]
 
 
 def _reached(document, photos, rows, columns, coarse):
@@ -457,7 +485,7 @@ def _recovered_everywhere(document, cancelled, progress):
     tones, own_scale = areas.tones(document), 1 if document.base.dtype == np.uint16 else 256
     strips = [slice(top, min(height, top + _BLOCK)) for top in range(0, height, _BLOCK)]
     recovery, needed = document.hidden_detail._recovery(document, *everything, cancelled)
-    recovery.keep_photos(_free_memory() - document.height * document.width * 18, [frame.image for frame in document.frames], document.base)
+    recovery.fit(_free_memory() - height * width * 18, *_photo_bytes(document), 1 if document.base.ndim == 2 else 3)
 
     def seen(rows):
         return _levels(np.array(document.base[rows]), None, tones)
@@ -488,14 +516,43 @@ def _recovered_everywhere(document, cancelled, progress):
         added[rows] = picture[rows] - seen(rows)
     if (counts := _reached(document, needed, *everything, coarsest(height, width))) is not None:
         added *= counts[..., None]
+    _leave_out_everywhere(document, added, cancelled, progress)
     return added if added.any() else None
 
 
+def _leave_out_everywhere(document, added, cancelled, progress):
+    """Where masks kept photos out of the result, take only what the others add there, as a stroke would."""
+    if document.context.source_exclusions is None:
+        return
+    hidden = document.hidden_detail
+    blocks = [(row, column) for row in range(ceil(document.height / _BLOCK)) for column in range(ceil(document.width / _BLOCK))]
+    areas = [tuple(slice(place * _BLOCK, min(limit, (place + 1) * _BLOCK)) for place, limit in zip(block, added.shape)) for block in blocks]
+    masked = [(block, area) for block, area in zip(blocks, areas) if left_out(document, *area)]
+    for done, (block, area) in enumerate(masked, 1):
+        for allowed, where in left_out(document, *area):
+            _stopped(cancelled)
+            part = np.zeros(added.shape[2:], added.dtype)
+            if hidden.has_recovery(document, len(allowed)):
+                made = hidden._worked_out(document, RECOVERED, *block, cancelled, None, [other[0] for other in masked], None, allowed)
+                part = made.added[0][area[0].start - made.top:, area[1].start - made.left:][:where.shape[0], :where.shape[1]][where]
+            added[area][where] = part
+        if progress is not None:
+            progress(done / len(masked))
+
+
+def _photo_bytes(document):
+    """Memory that one photo takes, which is always a copy, and that reading it takes."""
+    from fusion_methods._openfocus_recover_photos import photo_bytes
+    held, read = photo_bytes([frame.image for frame in document.frames], document.base.shape)
+    held = max(held, document.base.nbytes)
+    return held, read + 2 * held            # it may be made as bright as the others
+
+
 def _working_bytes(document):
-    """Memory that the first step takes in the whole picture, besides the photos."""
-    from fusion_methods._openfocus_recover import DetailRecovery
-    height, width = document.height, document.width
-    return DetailRecovery.estimate(height, width, min(document.base.dtype.itemsize, 2)) + height * width * 18
+    """Least memory that the first step takes in the whole picture."""
+    from fusion_methods._openfocus_recover_photos import needs
+    (held, read), shape = _photo_bytes(document), document.base.shape
+    return needs(shape, 1 if len(shape) == 2 else 3)[0] + 2 * held + read + document.height * document.width * 18
 
 
 def recover_everywhere(document, cancelled=None, progress=None):
@@ -539,13 +596,16 @@ def recover_everywhere(document, cancelled=None, progress=None):
 
 def _main_photo(document, rows, columns, fine, spot):
     """The photo whose detail is most like what is added."""
-    tones, best = document.photo_areas.tones(document), (0., document.frame_index)
+    tones, best, masked = document.photo_areas.tones(document), (0., document.frame_index), left_out(document, rows, columns)
     for index in range(document.frame_count):
+        counts = spot * ~np.logical_or.reduce([where & (index not in allowed) for allowed, where in masked]) if masked else spot
+        if masked and not counts.any():
+            continue
         frame = document.frames[index]
         inside = (slice(rows.start - frame.offset_y, rows.stop - frame.offset_y),
                   slice(columns.start - frame.offset_x, columns.stop - frame.offset_x))
         if document.photo_areas.has(index, *inside):
             seen = _fine(_levels(document.photo_areas.read(document, index, *inside), fine.shape[2], tones))
-            like = float((_dot(seen, fine) * spot).sum()) / (float((_dot(seen, seen) * spot).sum()) + _FAINT) ** .5
+            like = float((_dot(seen, fine) * counts).sum()) / (float((_dot(seen, seen) * counts).sum()) + _FAINT) ** .5
             best = max(best, (like, index))
     return best[1]

@@ -283,3 +283,6 @@ def test_preview_says_that_it_does_not_show_recovered_detail(tmp_path, capsys):
                                  "--output", str(output), "--json"]) == 0
     said = capsys.readouterr()
     assert "recover_detail" in said.err and json.loads(said.out)["parameters"]["recover_detail"] is False
+    for method, wrong in (("openfocus_a", "true"), ("openfocus_a", "false"), ("openfocus_b", '"false"'), ("openfocus_b", "42")):
+        assert _run_preview_command([*paths, "--method", method, "--param", f"recover_detail={wrong}", "--cpu",
+                                     "--output", str(output)]) == 2

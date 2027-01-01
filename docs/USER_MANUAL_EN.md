@@ -1426,6 +1426,8 @@ before you started retouching do not change.
   shapes, which the Detail Brush does not add.
 - The Detail Brush keeps its own **Hardness**. It starts at 85%, because a soft edge
   would leave a blurry seam.
+- Where a fusion mask left photos out of the stack, **Recover Whole Picture** and the
+  automatic choice use only the other photos.
 - Turn the automatic choice off to add only the detail of the photo selected in the
   filmstrip.
 - Raise **Detail strength** for faint detail. High values also show more noise.

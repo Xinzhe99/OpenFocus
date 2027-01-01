@@ -48,6 +48,15 @@ def codes():
     return codes
 
 
+@pytest.fixture
+def machine(monkeypatch):
+    """A computer with enough processors and memory, whatever the tests run on."""
+    from core import resource_policy
+    monkeypatch.setattr('os.cpu_count', lambda: 24)
+    monkeypatch.setattr(resource_policy, 'probe_memory', lambda *_args, **_options: resource_policy.ResourceSnapshot(
+        available_ram=48 << 30, total_ram=64 << 30, logical_cpus=24, physical_cores=12))
+
+
 def _merged(frames, codes, **options):
     return np.array(openfocus_bc.openfocus_b_impl(list(frames), depth_override=codes, _depth_override_is_codes=True,
                                                   use_gpu=False, **options))
@@ -425,48 +434,67 @@ def test_photos_of_one_group_are_gone_before_the_next_is_read():
     assert len(most) == 5 * AT_ONCE and max(most) <= AT_ONCE + 2
 
 
-def test_a_render_reads_no_more_photos_at_once_than_its_limits_allow(scene, codes, monkeypatch):
-    from types import SimpleNamespace
-    from core import resource_policy
-    from fusion_methods import _openfocus_execution, _openfocus_recover_photos as photos
-    frames, busy, most, lock = scene[0], [0], [0], Lock()
+def test_as_many_photos_are_read_at_once_as_memory_and_threads_allow(monkeypatch):
+    from fusion_methods import _openfocus_recover_photos as photos
     monkeypatch.setattr(photos.os, 'cpu_count', lambda: 24)
-    each = 2 * frames[0].nbytes
-    assert [photos.readers_for(frames, frames[0], free) for free in (-1, 4 * each, 12 * each, 1 << 40)] == [1, 1, 3, photos.AHEAD]
-    token = _openfocus_execution._current.set(SimpleNamespace(thread_count=1))
-    try:
-        assert photos.readers_for(frames, frames[0], 1 << 40) == 1
-    finally:
-        _openfocus_execution._current.reset(token)
-    assert photos.readers_for(frames, frames[0], 1 << 40, 2) == 2
+    each = 1000, 1000
+    assert [photos.readers_for(free, *each) for free in (0, 1999, 2000, 16_000, 24_000, 1 << 40)] == [0, 0, 1, 2, 3, photos.AHEAD]
+    assert [photos.readers_for(1 << 40, *each, threads) for threads in (1, 2, 64)] == [0, 2, photos.AHEAD]
     for processors, readers, at_first in ((None, 2, 2), (1, 2, 2), (2, 2, 2), (4, 2, 2), (8, 3, 3), (20, 5, 3), (64, photos.AHEAD, 3)):
         monkeypatch.setattr(photos.os, 'cpu_count', lambda count=processors: count)
-        assert photos.readers_for(frames, frames[0], 1 << 40) == readers
-        assert recovery.DetailRecovery(codes, STEP, len(frames)).readers == at_first
-    monkeypatch.setattr(photos.os, 'cpu_count', lambda: 24)
+        assert photos.readers_for(1 << 40, *each) == readers
+        assert recovery.DetailRecovery(np.zeros((400, 400), np.uint16), STEP, COUNT).readers == at_first
 
-    def photo(index):
-        with lock:
-            busy[0] += 1
-            most[0] = max(most[0], busy[0])
-        sleep(.01)
-        with lock:
-            busy[0] -= 1
-        return frames[index], 256
 
-    # The limit on threads also holds after a merge in tiles, which has no thread setting of its own at that point.
-    recovery.recover_tiled(_merged(frames, codes), codes, frames, lambda index: photo(index)[0], None, 1)
-    assert most == [1]
-    monkeypatch.setattr(resource_policy, 'ram_budget', lambda _snapshot: 0)
-    recovery.recover_detail(_merged(frames, codes), codes, frames, photo)
-    assert most == [1]
+@pytest.mark.parametrize('tiled', [False, True])
+@pytest.mark.parametrize('limit', [1, 2])
+def test_no_more_works_at_once_than_the_limit_on_threads_allows(scene, codes, monkeypatch, machine, limit, tiled):
+    """Reading photos and working on them counts together, and with one thread nothing leaves the caller's."""
+    from threading import get_ident
+    from types import SimpleNamespace
+    from fusion_methods import _openfocus_execution
+    frames, busy, most, lock, threads = scene[0], [0], [0], Lock(), set()
+
+    def counted(function):
+        def one(*args):
+            with lock:
+                busy[0] += 1
+                most[0] = max(most[0], busy[0])
+                threads.add(get_ident())
+            try:
+                sleep(.002)
+                assert cv2.getNumThreads() == 1
+                return function(*args)
+            finally:
+                with lock:
+                    busy[0] -= 1
+        return one
+
+    each, output, wanted = recovery.DetailRecovery._each, _merged(frames, codes), _merged(frames, codes)
+    with _openfocus_execution.native_execution_scope():
+        recovery.recover_detail(wanted, codes, frames, lambda index: (frames[index], 256))
+    monkeypatch.setattr(recovery.DetailRecovery, '_each', lambda self, function, *args: each(self, counted(function), *args))
+    if tiled:       # after a merge in tiles there is no execution that tells the limit
+        recovery.recover_tiled(output, codes, frames, counted(lambda index: frames[index]), None, limit)
+    else:
+        token = _openfocus_execution._current.set(SimpleNamespace(thread_count=limit))
+        try:
+            with _openfocus_execution.native_execution_scope():
+                recovery.recover_detail(output, codes, frames, counted(lambda index: (frames[index], 256)))
+        finally:
+            _openfocus_execution._current.reset(token)
+    assert most == [limit] and (limit > 1 or threads == {get_ident()})
+    np.testing.assert_array_equal(output, wanted)
 
 
 def test_photos_read_at_once_unpack_with_few_threads_each():
     from core.source_frames import _tiff_workers, source_tiff_workers
     from fusion_methods._openfocus_recover_photos import reading_scope
     with source_tiff_workers(7):
-        assert reading_scope(1).run(_tiff_workers.get) == 7 and reading_scope(4).run(_tiff_workers.get) in (1, 2)
+        assert reading_scope(1)[0].run(_tiff_workers.get) == 7 and reading_scope(4)[0].run(_tiff_workers.get) in (1, 2)
+        for readers, threads, each in ((1, 3, 3), (2, 4, 2), (4, 4, 1), (0, 1, 1)):
+            scope, taken = reading_scope(readers, threads)
+            assert scope.run(_tiff_workers.get) == taken == each
         assert _tiff_workers.get() == 7
 
 
@@ -475,14 +503,15 @@ def test_the_visible_copy_of_a_camera_linear_picture_counts(scene, codes, monkey
     from utils import _linear_tones
     from utils.linear_dng import LinearDNGMetadata
     metadata = LinearDNGMetadata(color_matrix=((0.9, -0.2, -0.1), (-0.4, 1.2, 0.2), (0., 0.2, 0.6)), as_shot_neutral=(0.5, 1., 0.7))
-    frames, free, output = scene[0], [], _merged(scene[0], codes).astype(np.float32)
-    monkeypatch.setattr(resource_policy, 'ram_budget', lambda _snapshot: 1 << 40)
-    monkeypatch.setattr(recovery.DetailRecovery, 'keep_photos', lambda self, left, *_: free.append(left))
+    frames, free, output, admit = scene[0], [], _merged(scene[0], codes).astype(np.float32), recovery.admit
+    monkeypatch.setattr(resource_policy, 'require_memory', lambda needed, *_args, **_options: needed)
+    monkeypatch.setattr(resource_policy, 'frame_ram_budget', lambda _snapshot: 1 << 40)
+    monkeypatch.setattr(recovery, 'admit', lambda *args: (free.append(args[2:]), admit(*args))[1])
     monkeypatch.setattr(recovery.DetailRecovery, 'apply', lambda self, picture, *_: picture)
     recovery.recover_detail(output.copy(), codes, frames, None)
     monkeypatch.setattr(_linear_tones, 'linear_metadata', lambda _frame: metadata)
     recovery.recover_detail(output.copy(), codes, frames, None)
-    assert free == [1 << 40, (1 << 40) - output.nbytes]
+    assert free == [(0,), (output.nbytes,)]
 
 
 def test_photos_in_temporary_files_are_kept_in_memory(tmp_path):
@@ -507,20 +536,81 @@ def test_kept_photos_leave_the_shared_frame_memory_free():
     assert len(photos.kept) == 4 and frame_storage._ram_live_bytes == before
 
 
-def test_kept_photos_leave_memory_for_the_rest():
-    codes = np.zeros((3888, 5184), np.uint16)
-    step = recovery.DetailRecovery(codes, STEP, 50)
-    picture = np.broadcast_to(np.uint8(0), (3888, 5184, 3))
-    for dtype, held in ((np.uint8, 10 * picture.size), (np.uint16, 1 << 30)):
-        photos, rooms = [picture.astype(dtype)] * 2, []
-        needed = step.estimate(3888, 5184, photos[0].itemsize)
-        assert needed - step.estimate(3888, 5184, 0) == held
-        for free in (0, needed, needed + (2 << 30), 1 << 40):
-            step.keep_photos(free, photos, picture)
-            rooms.append(step.room)
-        assert rooms == [0, 0, 1 << 30, recovery.KEPT_BYTES]
-    # Three photos are always held, also when they are larger than the limit.
-    assert step.estimate(9000, 12000, 2) - step.estimate(9000, 12000, 0) == 3 * 9000 * 12000 * 6
+def test_spare_memory_goes_to_threads_before_photos(monkeypatch):
+    from fusion_methods._openfocus_recover_photos import AT_ONCE, KEPT_BYTES, needs
+    monkeypatch.setattr('os.cpu_count', lambda: 24)
+    shape, photo = (3888, 5184), 3888 * 5184 * 3
+    least, worker, view = needs(shape)
+    least, view, found = least + 3 * photo, view + photo, []
+    for free in (0, least, least + 2 * worker, least + 7 * worker + 3 * view, least + 7 * worker + 7 * view + (2 << 30), 1 << 40):
+        step = recovery.DetailRecovery(np.zeros(shape, np.uint16), STEP, 50)
+        step.fit(free, photo, photo)
+        found.append((step._workers, step.together, step.readers, step.room))
+    assert found == [(1, 1, 0, 0), (1, 1, 0, 0), (3, 1, 0, 0), (8, 4, 0, 0), (8, AT_ONCE, 4, 1 << 30), (8, AT_ONCE, 6, KEPT_BYTES)]
+
+
+def _photos_like(scene, kind, bits, count):
+    photos = scene[0] if count == COUNT else [scene[0][index] for index in (0, NEAR, 9, FAR)]
+    photos = [photo[..., 1].copy() if kind == 'gray' else photo for photo in photos]
+    return [photo.astype(np.uint16) * 257 for photo in photos] if bits == 16 else photos
+
+
+@pytest.mark.parametrize('kind, bits, count', [('gray', 8, 4), ('gray', 16, COUNT), ('color', 8, COUNT), ('color', 16, 4)])
+def test_the_step_keeps_to_the_memory_it_was_given(scene, monkeypatch, machine, kind, bits, count):
+    """The least it asks for is enough, with the same picture as with plenty; with less it is refused before it starts."""
+    import tracemalloc
+    from core import resource_policy
+    photos, step = _photos_like(scene, kind, bits, count), 65535 // (count - 1)
+    codes = np.full((HEIGHT, WIDTH), (count - 1) * step, np.uint16)
+    codes[:, 344:456] = NEAR * step
+    merged, asked, pictures = _merged(photos, codes), [], []
+    real, frame_ram = resource_policy.require_memory, 4 << 20
+    monkeypatch.setattr(resource_policy, 'require_memory', lambda needed, *args, **kwargs: (asked.append(needed), real(needed, *args, **kwargs))[1])
+
+    def run(memory):
+        output = merged.copy()
+        with resource_policy.process_budget(resource_policy.ProcessBudget(memory, memory, frame_ram)):
+            tracemalloc.start()
+            try:
+                recovery.recover_detail(output, codes, photos, lambda index: (photos[index], 256 if bits == 8 else 1))
+                return output, tracemalloc.get_traced_memory()[1]
+            finally:
+                tracemalloc.stop()
+
+    pictures.append(run(8 << 30)[0])
+    least = asked[0]
+    for memory in (least, least + (40 << 20), 3 * least):
+        output, peak = run(memory)
+        assert peak <= memory
+        pictures.append(output)
+    for picture in pictures[1:]:
+        np.testing.assert_array_equal(picture, pictures[0])
+    assert (pictures[0] != merged).any()
+    with pytest.raises(resource_policy.ResourceLimitError):
+        run(least - 1)
+
+
+@pytest.mark.parametrize('tiled', [False, True])
+def test_a_render_that_cannot_have_the_step_stops_before_it_merges(scene, monkeypatch, machine, tiled):
+    from core import resource_policy
+    from core.multi_focus_fusion import MultiFocusFusion
+    monkeypatch.setattr(openfocus_bc, '_depth', lambda *_args, **_options: pytest.fail('The merge has begun'))
+    monkeypatch.setattr(MultiFocusFusion, '_compute_tiled_b_depth', lambda *_args, **_options: pytest.fail('The merge has begun'))
+    fusion = MultiFocusFusion('openfocus_b', use_gpu=False, exposure_match=False, fusion_parameters={'recover_detail': True},
+                              tile_enabled=tiled, tile_threshold=600, tile_block_size=512)
+    with resource_policy.process_budget(resource_policy.ProcessBudget(40 << 20, 40 << 20, 4 << 20)):
+        with pytest.raises(resource_policy.ResourceLimitError):
+            fusion.fuse(list(scene[0]), thread_count=1)
+
+
+def test_the_plan_of_a_render_covers_the_step():
+    from core.algorithm_adapters import openfocus_b_resources
+    from fusion_methods._openfocus_recover_photos import needs
+    for height, width in ((640, 800), (3888, 5184)):
+        plain = openfocus_b_resources(height, width, {}, 30)
+        fixed, more = openfocus_b_resources(height, width, {'recover_detail': True}, 30)
+        assert fixed >= max(plain[0], needs((height, width))[0]) and more >= height * width * (18 + 8)
+        assert openfocus_b_resources(height, width, {'recover_detail': True}, 2) == openfocus_b_resources(height, width, {}, 2)
 
 
 def test_looking_up_the_near_end_can_be_canceled(scene, codes, monkeypatch):

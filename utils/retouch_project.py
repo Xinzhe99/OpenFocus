@@ -13,6 +13,7 @@ import numpy as np
 
 from core.frame_storage import (create_transient_frame, require_disk_space, scratch_directory,
                                 storage_directory)
+from core.fusion_masks import SourceExclusions
 from core.render_context import RenderContext, RenderedDepth, SourceFrame, new_context_id
 from core.source_coverage import SourceCoverage
 from core.source_frames import (ProcessedFrame, SourceFrame as LazySourceFrame, _admit_source_decode,
@@ -27,7 +28,7 @@ from utils._retouch_exposure import merge_matching, valid_saved_matching
 from utils.retouch_checkpoint import _fingerprint, _load_project_snapshot, _save_project_snapshot, pixel_blocks
 
 _ASSET = re.compile(r"generation-[a-z0-9_]{8}/(?:base\.bin|stacked\.bin|frame-\d+\.bin|history\.ofretouch"
-                    r"|depth\.bin|depth-mask\.bin)")
+                    r"|depth\.bin|depth-mask\.bin|exclusions\.bin)")
 _SHA256 = re.compile(r"[0-9a-f]{64}")
 _FILE_CHUNK = 1024 * 1024
 _SPEC_KEYS = ("shape", "dtype", "sha256")
@@ -326,6 +327,34 @@ def _load_depth(project, depth, cancelled):
                          depth["parameters"], mask)
 
 
+def _save_exclusions(doc, write_pixels):
+    """Where masks kept photos out of the result, so that the Detail Brush does not bring them back."""
+    if (excluded := doc.context.source_exclusions) is None:
+        return None
+    return {"labels": write_pixels("exclusions.bin", excluded.labels), "sets": [list(photos) for photos in excluded.sets]}
+
+
+def _validate_exclusions(session, photo_shape, count, register_asset):
+    if (excluded := session.get("exclusions")) is None:
+        return
+    shape, dtype = _pixel_spec(excluded["labels"])
+    sets = excluded["sets"]
+    if (shape != photo_shape[:2] or dtype.kind != "u" or not isinstance(sets, list) or not sets
+            or any(not isinstance(photos, list) or not photos or any(type(index) is not int for index in photos)
+                   or photos != sorted(set(photos)) or photos[0] < 0 or photos[-1] >= count for photos in sets)):
+        raise ValueError("Invalid retouch project exclusions")
+    register_asset(excluded["labels"], "exclusions.bin")
+
+
+def _load_exclusions(project, excluded, cancelled):
+    if excluded is None:
+        return None
+    labels = _read_pixels(project, excluded["labels"], cancelled)
+    if labels.max() > len(excluded["sets"]):
+        raise ValueError("Invalid retouch project exclusions")
+    return SourceExclusions(labels, tuple(map(tuple, excluded["sets"])))
+
+
 def save_retouch_project(doc, record, path, *, protected_paths=(), cancelled=None):
     """Publish an entire sidecar generation by replacing the project manifest last."""
     if doc.stroke_active:
@@ -374,7 +403,7 @@ def save_retouch_project(doc, record, path, *, protected_paths=(), cancelled=Non
             base = write_pixels("base.bin", doc.base)
             stacked = write_pixels("stacked.bin", doc.stacked_image) if doc.stacked_image is not None else None
             required = set(created)
-            depth = _save_depth(doc, write_pixels, cancelled)
+            extra = {"depth": _save_depth(doc, write_pixels, cancelled), "exclusions": _save_exclusions(doc, write_pixels)}
             optional = created - required
             sources, frame_order, source_indices, digests = [], [], {}, []
             original = record.context
@@ -432,8 +461,8 @@ def save_retouch_project(doc, record, path, *, protected_paths=(), cancelled=Non
                 "brightness_match": doc.photo_gains.saved_matching(),
             },
         }
-        if depth is not None:           # listed apart, so that versions that do not know it still open the project
-            state["retouch_session"]["depth"] = depth
+        if optional:            # listed apart, so that versions that do not know them still open the project
+            state["retouch_session"].update({key: value for key, value in extra.items() if value is not None})
             state["optional_sidecars"] = sorted(os.path.relpath(p, root).replace(os.sep, "/") for p in optional)
         if record.display_name:
             state['retouch_session']['display_name'] = record.display_name
@@ -536,6 +565,7 @@ def validate_retouch_project_state(path, state):
             raise ValueError("Invalid retouch project brightness matching")
         required, optional = set(assets), state.get("optional_sidecars", [])
         _validate_depth(session, _pixel_spec(frames[0])[0], register_asset)
+        _validate_exclusions(session, _pixel_spec(frames[0])[0], len(frames), register_asset)
         if (len(required) != len(owned) or required != set(owned) or not isinstance(optional, list)
                 or len(optional) != len(assets - required) or set(optional) != assets - required
                 or len({a.split("/", 1)[0] for a in assets}) != 1):
@@ -579,7 +609,8 @@ def load_retouch_project(path, state, *, cancelled=None):
                 reference_frames.append(replace(frame, image=reference) if reference is not None else frame)
             context = RenderContext(context_id=new_context_id(), width=base.shape[1], height=base.shape[0],
                                     dtype=base.dtype, frames=tuple(frames), **metadata,
-                                    rendered_depth=_load_depth(project, session.get("depth"), cancelled))
+                                    rendered_depth=_load_depth(project, session.get("depth"), cancelled),
+                                    source_exclusions=_load_exclusions(project, session.get("exclusions"), cancelled))
             doc = prepare_retouch_document(base, context, cancelled=cancelled, restoring=True)
             if session.get("depth") is not None:
                 doc.hidden_detail.restore_near_last(session["depth"]["near_last"])
