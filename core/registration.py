@@ -565,7 +565,7 @@ def _crop_proxy_roi(proxy, roi, w_orig, h_orig):
 def _resolve_with_identity(source, should_cancel, *, large_stack, area_gpu=None,
                            clamp_threads=False, need_pixels=True, want_identity=True,
                            compute_digest=True):
-    from core._alignment_fingerprint import _build_descriptor_source_fingerprint
+    from core._alignment_fingerprint import _build_descriptor_source_fingerprint, _unrepaired
     from core.openfocus_alignment import _can_use_file_digest
     from core.source_frames import (
         resolve_frame, source_area_resizer, without_source_cache_growth,
@@ -574,7 +574,9 @@ def _resolve_with_identity(source, should_cancel, *, large_stack, area_gpu=None,
 
     identity = None
     if want_identity:
-        if _can_use_file_digest(source):
+        # Without its pixels, a repaired photo is known by the file and the repair, which the context names.
+        photo = source if need_pixels else _unrepaired(source)
+        if _can_use_file_digest(photo) or (photo is not source and not compute_digest):
             identity = (
                 _perspective_source_file(source, should_cancel)
                 if compute_digest else _build_descriptor_source_fingerprint(source)

@@ -40,10 +40,12 @@ Format based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   before. The GPU also does most of the work of blending blurry areas, where the
   last digits of 16-bit pixels can differ from earlier versions.
 - **Faster renders with automatic defect repair, and of RAW stacks on a GPU**: ECC
-  alignment measures repaired photos on the same reduced copies as unrepaired ones,
-  so the repair no longer changes the alignment or decodes every photo in full for
-  it. The two searches for bad pixels read their sample photos once, on more
-  processor cores. RAW photos whose exposure is matched are aligned on the GPU on
+  alignment measures repaired photos on the same reduced copies of JPEG and RAW files
+  as unrepaired ones. Where such a copy is used, the repair no longer changes the
+  alignment or decodes every photo in full for it. JPEG photos with an alignment
+  region are still decoded in full and measured after the repair. The two searches
+  for bad pixels use more processor cores and read their sample photos only once,
+  both as far as memory allows. RAW photos whose exposure is matched are aligned on the GPU on
   their way into the merge; the gain is measured on a reduced copy, and single
   pixels in blurry areas can differ from earlier versions. "Keep detail at edges"
   works on several rows of tiles at once. The render details now name the GPU when

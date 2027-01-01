@@ -208,8 +208,8 @@ def samples_decoded(frames, should_cancel):
     picks = [i * (len(frames) - 1) // (count - 1) for i in range(count)]
     picks = [index for index in picks if frame_resolution_bytes(frames[index])]
     height, width = frames[0].shape[:2]
-    if not picks or (sum(frames[index].nbytes for index in picks) + 7 * height * width
-                     > frame_ram_budget(probe_memory())):
+    size = sum(frames[index].nbytes for index in picks)
+    if not picks or size + 7 * height * width > frame_ram_budget(probe_memory()):
         yield frames
         return
     opened, lock = ExitStack(), Lock()
@@ -223,7 +223,8 @@ def samples_decoded(frames, should_cancel):
 
     with opened:
         shared = list(frames)
-        for index, image in _map_sample_indices(picks, frames, decode, should_cancel, 'openfocus-defects'):
+        workers = _defect_sample_workers([frames[index] for index in picks], len(picks), held=size)
+        for index, image in _map_sample_indices(picks, frames, decode, should_cancel, 'openfocus-defects', workers):
             shared[index] = image
         yield shared
 
@@ -244,10 +245,12 @@ def find_fixed_marks(frames, should_cancel=None):
     channels = min(_sensor_channels(frame) for frame in samples)
     need = -(-3 * count // 4)
     survey_bytes = height * width * (2 * channels + 1)
-    require_memory(survey_bytes + _defect_sample_workers(samples, count) * 16 * channels * _BAND * width)
+    band_bytes = 16 * channels * _BAND * width
+    require_memory(survey_bytes + band_bytes)       # enough for one worker; more only where they fit
+    held, held_lock, photo_bytes = {}, Lock(), sum(frame.nbytes for frame in samples)
+    hold = survey_bytes + photo_bytes <= frame_ram_budget(probe_memory())
+    workers = _defect_sample_workers(samples, count, survey_bytes + hold * photo_bytes, band_bytes)
     survey = _Survey(height, width, channels)
-    held, held_lock = {}, Lock()
-    hold = survey_bytes + sum(frame.nbytes for frame in samples) <= frame_ram_budget(probe_memory())
 
     @contextmanager
     def photo(index):
@@ -291,7 +294,7 @@ def find_fixed_marks(frames, should_cancel=None):
 
     kept, covers = [], []
     with ExitStack() as opened:
-        for _done in _map_sample_indices(range(count), samples, measure, should_cancel, 'openfocus-marks'):
+        for _done in _map_sample_indices(range(count), samples, measure, should_cancel, 'openfocus-marks', workers):
             pass
         centres = survey.candidates(count, should_cancel)
         survey.total = None
@@ -306,8 +309,9 @@ def find_fixed_marks(frames, should_cancel=None):
         for first in range(0, len(centres), step):
             part = centres[first:first + step]
             require_memory(len(part) * size + min(len(part), batch) * judging)
+            readers = min(workers, _defect_sample_workers(samples, count, len(part) * size))
             patches = np.empty((count, len(part), _GRID.shape[1], channels), np.uint8)
-            for _done in _map_sample_indices(range(count), samples, look, should_cancel, 'openfocus-marks'):
+            for _done in _map_sample_indices(range(count), samples, look, should_cancel, 'openfocus-marks', readers):
                 pass
             if first + step >= len(centres):        # the photos are needed no more
                 held.clear()
