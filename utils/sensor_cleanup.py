@@ -1165,7 +1165,7 @@ def _repair_persistent_sites(image, *, isolated_sites=None, cluster_sites=None,
 def repair_persistent_defects(frames, should_cancel=None, *, return_report=False):
     """Repair recurring defects, optionally returning the sites actually used."""
     from core.resource_policy import require_memory
-    from core.source_frames import process_frame
+    from core.source_frames import note_no_defects, process_frame
     from utils.fixed_marks import add_marks, find_fixed_marks, samples_decoded
     with samples_decoded(frames, should_cancel) as samples:
         found = _find_persistent_defects(samples, should_cancel)
@@ -1173,7 +1173,7 @@ def repair_persistent_defects(frames, should_cancel=None, *, return_report=False
         del samples
     height, width = frames[0].shape[:2] if len(frames) else (0, 0)
     if found is None and marks is None:
-        return (frames, DefectRepairReport(width, height, 0)) if return_report else frames
+        return (note_no_defects(frames), DefectRepairReport(width, height, 0)) if return_report else note_no_defects(frames)
     all_mask, all_sites, count, workspace, repair = None, None, 0, 0, None
     if found is not None and isinstance(found[0], SensorDefectMask):
         all_mask, clu_mask, count = found

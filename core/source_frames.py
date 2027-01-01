@@ -629,6 +629,7 @@ class SourceFrame(_FrameViewMixin):
     _raw_kind: str = ""
     _raw_develop_dirty: bool = False
     _raw_develop_override: object = None
+    _without_defects: tuple | None = None      # see note_no_defects
 
     def __post_init__(self):
         weakref.finalize(self, _release_source_lifetime, _register_source_lifetime(self.path))
@@ -1311,6 +1312,28 @@ def _original_source(frame):
     while isinstance(frame, ProcessedFrame):
         frame = frame.original if isinstance(frame, PreparedFrame) else frame.source
     return frame
+
+
+def _searched_stack(frames):
+    """What a search for hot pixels depends on, or ``None`` unless the photos come straight from their files."""
+    if not all(isinstance(frame, SourceFrame) for frame in frames):
+        return None
+    return (*vars(_active_raw_develop_settings()).items(), *(frame._source_cache_key() for frame in frames))
+
+
+def note_no_defects(frames):
+    """The same photos, which remember, also in other processes, that a search of this very stack found nothing."""
+    if (stack := _searched_stack(frames)) is not None:
+        for frame in frames:
+            object.__setattr__(frame, '_without_defects', stack)
+    return frames
+
+
+def known_without_defects(frames):
+    """Whether a search of these photos, in this or the opposite order, found nothing."""
+    found = getattr(frames[0], '_without_defects', None) if frames else None
+    return (found is not None and all(getattr(frame, '_without_defects', None) is found for frame in frames)
+            and found in (_searched_stack(frames), _searched_stack(frames[::-1])))
 
 
 def validate_frame_source(source):

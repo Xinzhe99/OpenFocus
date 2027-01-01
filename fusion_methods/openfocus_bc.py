@@ -549,7 +549,7 @@ def _add_edge_detail(output, frames, img_resize, should_cancel, progress_callbac
     progress = None
     if progress_callback is not None:
         def progress(index, count):
-            progress_callback(done + index * len(frames) // max(1, count), total)
+            progress_callback(done + index * (total - done - 1) // max(1, count), total)     # the last step adds the detail
     # C would show every photo's shifted copy of a hot pixel, a row of dots; B shows at most a few of them.
     frames = repaired_photos(frames, should_cancel) if repairs is None else repairs.result()
     if prepare is not None:
@@ -561,16 +561,20 @@ def _add_edge_detail(output, frames, img_resize, should_cancel, progress_callbac
     return add_edge_detail(output, sharp, None if metadata is None else LinearTones(metadata),
                            lambda: _check_cancel(should_cancel), _row_workers())
 
-def finish_tiled(output, frames, prepare, should_cancel, use_gpu, blend=None, edge_detail=True):
+def finish_tiled(output, frames, prepare, should_cancel, use_gpu, blend=None, edge_detail=True,
+                 progress_callback=None, done=0, total=0):
     """The steps after a merge in tiles, which always work on the whole picture: blending, then the edge detail.
 
-    ``prepare(index, frame)`` gives a photo with its exposure matched.
+    ``prepare(index, frame)`` gives a photo with its exposure matched. Of the ``total`` steps, ``done`` are over.
     """
     if blend is not None:
         output = blend.finish(output, lambda index: prepare(index, frames[index]), should_cancel)
     if not edge_detail:
         return output
-    return _add_edge_detail(output, frames, None, should_cancel, prepare=prepare, use_gpu=use_gpu)
+    output = _add_edge_detail(output, frames, None, should_cancel, progress_callback, done, total, prepare=prepare, use_gpu=use_gpu)
+    if progress_callback is not None:
+        progress_callback(total, total)
+    return output
 
 @execution_job
 @_with_background
@@ -597,6 +601,7 @@ def openfocus_b_impl(input_source, img_resize=None, kernel_size: int = 17, threa
         device_epilogue = None      # sharpening and base correction come after the added detail
         if getattr(device_ingest, 'is_streaming', False):
             raise GpuError('Adding detail after the merge reads the photos twice, which streaming cannot do')
+    progress_callback = monotonic_progress(progress_callback)       # a pass that fails on the GPU runs again
     if progress_callback is not None:
         progress_callback(0, total)
     _check_cancel(should_cancel)
@@ -845,7 +850,7 @@ def openfocus_b_impl(input_source, img_resize=None, kernel_size: int = 17, threa
                         emitted = live_preview.show_rgb(sample, index, count) if sample is not None else False
                     if not emitted:
                         live_preview.show_blend(depth, index, count)
-                current = activity_steps + (index + 1) * (1 if edge_pass is None else 2)
+                current = activity_steps + (index + 1) * (2 if edge_pass is not None and edge_pass.running else 1)
                 if progress_callback is not None and current > merge_progress:
                     progress_callback(current, total)
                     merge_progress = current
