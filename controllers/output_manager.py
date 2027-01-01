@@ -22,7 +22,7 @@ from controllers._manager_common import (
 from controllers.export_manager import _elapsed_ms, _window_unavailable, get_imwrite_params, image_write_error_text
 from core.algorithms import ALIGN_CROP_ALIGNMENT, CROP_ONLY_ALIGNMENT, STACK_CROP_ALIGNMENTS, get_fusion, get_registration
 from ui.display_profiles import display_profile_for
-from core.raw_look import finish, preview_profile, shown_profile
+from core.raw_look import current_profiles, finish, preview_profile, shown_profile
 from locales import trans
 from ui.progress import show_waiting
 from utils import settings_store
@@ -505,6 +505,18 @@ class OutputManager:
             return b""
         frame_iccs = getattr(record, "frame_icc_profiles", ()) or ()
         return (frame_iccs[index] if 0 <= index < len(frame_iccs) else b"") or getattr(record, "icc_profile", b"") or b""
+
+    def refresh_raw_profiles(self, settings) -> None:
+        """Cropped RAW stacks read their photos anew, so they follow a change of the RAW settings."""
+        window = self.window
+        for _, item, record in self._iter_rows():
+            if record is not None and record.aligned_frames and record.frame_icc_profiles:
+                profiles = tuple(current_profiles(record.aligned_frames, record.frame_icc_profiles, settings))
+                if profiles != tuple(record.frame_icc_profiles):
+                    record.frame_icc_profiles, record.icc_profile = profiles, _image_loader.common_profile_values(profiles)
+                    self._forget_registration_previews(record)
+                    if window.fusion_result is None and item is window.output_list.currentItem():
+                        self.show_registration_result(window.current_result_index)
 
     @staticmethod
     def _clear_result_panel(window) -> None:
@@ -1818,10 +1830,11 @@ class OutputManager:
             has_decorations = bool((not baked and window.label_manager._labels.any_enabled("output")) or (sc_cfg and not baked) or wm_cfg)
             preserve_depth = bool(need_linear or (raw_display.dtype != np.uint8 and (has_decorations or (apply_icc and (profile or dsp)))))
             image = self._bounded_result_preview(fusion_image, raw_display, preserve_depth=preserve_depth) if use_region_worker else raw_display
+            shown = profile  # Regions read the original pixels, which keep their own profile.
             if need_linear:
                 image = _develop_linear_fast(image, metadata)
             elif has_decorations:
-                image, profile = finish(image, profile)
+                image, shown = finish(image, profile)
             if image.ndim == 3 and image.shape[2] == 4 and has_decorations and apply_icc and (profile or dsp):
                 bgra = np.array(image, copy=True)
                 bgra[..., :3] = window.label_manager.display_bgr_image(
@@ -1836,7 +1849,7 @@ class OutputManager:
                     "output", image, 0, output_id=record.output_id if record else None,
                     scale_cfg=sc_cfg, source_shape=source_shape, watermark_cfg=wm_cfg, watermark_canvas=source_shape, annotations_baked=baked,
                 )
-            pixmap = cv2_to_pixmap(image, icc_profile=profile, apply_icc=apply_icc, display_profile=dsp)
+            pixmap = cv2_to_pixmap(image, icc_profile=shown, apply_icc=apply_icc, display_profile=dsp)
             if use_region_worker:
                 self._connect_region_signals(view)
                 self._registration_preview_generation = getattr(self, "_registration_preview_generation", 0) + 1
@@ -2185,11 +2198,11 @@ class OutputManager:
         height, width = cropped[0].shape[:2]
         n_raw, label_key = len(window.raw_images), ("output_align_crop_stack" if is_align else "output_center_crop_stack")
         exifs = restored.exifs if restored is not None else slice_by_indices(window.image_source_exifs, indices, n_raw)
-        profiles = restored.profiles if restored is not None else slice_by_indices(window.image_icc_profiles, indices, n_raw)
+        profiles = current_profiles(frames, restored.profiles if restored is not None else slice_by_indices(window.image_icc_profiles, indices, n_raw))
         record = publish_aligned_stack(
             window, cropped, filenames=names, label=trans.t(label_key).format(n=len(cropped), width=width, height=height),
             frame_ids=() if restored is not None else slice_by_indices(window.label_manager.frame_ids("input"), indices, n_raw),
-            icc_profile=_image_loader.common_profile_values(profiles) if restored is not None else _image_loader.stack_icc_profile(window, indices),
+            icc_profile=_image_loader.common_profile_values(profiles),
             linear_dng_metadata=restored.linear_metadata if restored is not None else window.linear_dng_metadata,
             alignment_options=(alignment_code,), source_frames=frames, source_indices=indices,
             source_revision=-1 if restored is not None else window.source_revision,

@@ -248,7 +248,7 @@ def _readable_frame_signature(images, filenames, loader) -> str:
         digest.update(f"{norm_path}|{page}|{name}|{fingerprint}\n".encode("utf-8"))
     return digest.hexdigest()
 
-def _watch_stream_eligible(config: WatchFolderConfig, frames, steps) -> bool:
+def _watch_stream_eligible(config: WatchFolderConfig, frames, steps, fusion_color=None) -> bool:
     """True when this stack may skip the registration pass for single-pass streaming fusion."""
     from core.stream_align_fuse import check_streaming_eligibility
     return bool(check_streaming_eligibility(
@@ -260,7 +260,7 @@ def _watch_stream_eligible(config: WatchFolderConfig, frames, steps) -> bool:
         defect_mask_path=config.defect_mask_path,
         exposure_match=bool(config.exposure_match),
         exposure_match_rgb=bool(config.exposure_match_rgb),
-        allow_exposure_match_rgb=False,
+        allow_exposure_match_rgb=False, fusion_color=fusion_color,
         exposure_reference_index=config.exposure_reference_index))
 
 
@@ -282,10 +282,9 @@ def _render_stack_body(
     from core import frame_resolution_cache
     from core.focus_order import order_by_focus
     from core.frame_storage import scratch_directory
-    from core.image_loader import RAW_FORMATS
+    from core.fusion_color import plan_fusion_colors
+    from core.image_loader import is_raw_source
     from core.multi_focus_fusion import MultiFocusFusion
-    from core.raw_develop import RawDevelopSettings
-    from core.raw_look import raw_source_profile
     from core.registration import ImageRegistration, RegistrationCancelled
     from core.source_frames import match_align_only_exposure, process_frame, resolve_frame
     from core.storage_preflight import defers_warps, stream_without_snapshots
@@ -371,7 +370,11 @@ def _render_stack_body(
                         img, defect_mask_path=mask, cancel_callback=should_cancel),
                         should_cancel=should_cancel) for frame in processed]
                 steps = alignment_steps(config.alignment_method)
-                stream_fast = bool(steps and need_fusion) and _watch_stream_eligible(config, processed, steps)
+                # RAW photos beside ordinary ones are developed before fusion, so the look reaches no other photo.
+                profiles = loader.source_icc_profiles
+                color = (plan_fusion_colors(processed, profiles) if need_fusion and ext != "dng"
+                         and any(map(is_raw_source, loader.image_paths)) else None)
+                stream_fast = bool(steps and need_fusion) and _watch_stream_eligible(config, processed, steps, color)
                 if steps and not stream_fast:
                     reverse_reg = _ordered_openfocus_registration(steps, config.fusion_method, config.sort_mode)
                     reg = ImageRegistration(
@@ -400,7 +403,8 @@ def _render_stack_body(
                         exposure_match_rgb=config.exposure_match_rgb, tile_enabled=config.tile_enabled,
                         tile_block_size=config.tile_block_size, tile_overlap=config.tile_overlap,
                         tile_threshold=config.tile_threshold, ai_batch_size=config.ai_batch_size)
-                    fusion_input, is_16bit = prepare_fusion_input(processed, should_cancel)
+                    fusion_input, is_16bit = prepare_fusion_input(
+                        processed if color is None else color.apply(processed), should_cancel)
                     if stream_fast:
                         from core.stream_align_fuse import stream_align_and_fuse
                         fused, _plan = stream_align_and_fuse(
@@ -429,10 +433,7 @@ def _render_stack_body(
                     return _publish_aligned_stack(config.output_dir, stem, ext, processed, filenames, loader, should_cancel)
                 target = os.path.join(config.output_dir, f"{stem}.{ext}")
                 exif = getattr(loader, "source_exif", b"") or b""
-                icc = b"" if ext == "dng" else (getattr(loader, "source_icc_profile", b"") or b"")
-                develop = RawDevelopSettings.from_dict(config.raw_develop) if config.raw_develop else None
-                if ext != "dng" and develop is not None and any(os.path.splitext(p)[1].lower() in RAW_FORMATS for p in candidate.file_paths):
-                    icc = raw_source_profile(develop)
+                icc = b"" if ext == "dng" else color.output_profile if color is not None else (getattr(loader, "source_icc_profile", b"") or b"")
                 linear_meta = getattr(loader, "linear_dng_metadata", None) if ext == "dng" else None
                 linear_px = getattr(loader, "px_size_um", None) if ext == "dng" else None
                 written_path = publish_unique(target, lambda s: imwrite_auto(

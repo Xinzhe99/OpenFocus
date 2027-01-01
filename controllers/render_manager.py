@@ -919,9 +919,10 @@ class RenderManager(
         linear_metadata = stack_outputs["linear_dng_metadata"] if is_stack_outputs else getattr(window, "linear_dng_metadata", None)
         if restored is not None:
             frame_profiles, linear_metadata = restored.profiles[span], restored.linear_metadata
-            if queue_options.get("raw_develop") and linear_metadata is None:
-                raw_profile = _lazy("core.raw_look", "raw_source_profile")(_lazy("core.raw_develop", "RawDevelopSettings").from_dict(queue_options["raw_develop"]))
-                frame_profiles = tuple(raw_profile if f._raw_kind else p for f, p in zip(stack_images, frame_profiles))
+        queued_develop = queue_options.get("raw_develop") if linear_metadata is None and not is_stack_outputs else None
+        if queued_develop:
+            develop = _lazy("core.raw_develop", "RawDevelopSettings").from_dict(queued_develop)
+            frame_profiles = tuple(_lazy("core.raw_look", "current_profiles")(stack_images, frame_profiles, develop))
         fusion_color = _lazy("core.fusion_color", "plan_fusion_colors")(stack_images, frame_profiles) if need_fusion and linear_metadata is None else None
         reverse_order = queue_options.get("reverse_order", False) if queue_item is not None else getattr(window, "stack_reverse_order", False)
         reverse_registration = not is_stack_outputs and _ordered_openfocus_registration(alignment_method, method, "desc" if reverse_order else "asc")
@@ -951,7 +952,7 @@ class RenderManager(
             "full_filenames": () if independent_stack else list(window.image_filenames),
             "icc_profile": (
                 fusion_color.output_profile if fusion_color is not None else stack_outputs["icc_profile"] if is_stack_outputs
-                else _lazy("core.image_loader", "common_profile_values")(frame_profiles) if restored is not None else _lazy("core.image_loader", "stack_icc_profile")(window, included_idx)
+                else _lazy("core.image_loader", "common_profile_values")(frame_profiles) if restored is not None or queued_develop else _lazy("core.image_loader", "stack_icc_profile")(window, included_idx)
             ),
             "linear_dng_metadata": deepcopy(linear_metadata),
             "source_paths": restored.paths[span] if restored is not None else () if is_stack_outputs else tuple(

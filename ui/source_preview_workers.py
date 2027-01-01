@@ -267,6 +267,7 @@ class SourceRegionWorker(QThread):
         if labels_active:
             tile, _ = self.labels._draw_for(tile, self.target, self.index, source_rect=rect)
         if self.scale_cfg:
+            from core.raw_look import is_raw_look
             from utils import scalebar
 
             def region_mean(sample):
@@ -283,7 +284,8 @@ class SourceRegionWorker(QThread):
                             raise InterruptedError('Source display cancelled')
                         subrect = (col, row, min(1024, right - col), min(128, bottom - row))
                         pixels, sampled = _sp.render_source_region(
-                            image, subrect, (1024, 128), self.metadata, should_cancel=lambda: self.cancelled)
+                            image, subrect, (1024, 128), self.metadata, should_cancel=lambda: self.cancelled,
+                            icc_profile=self.icc_profile if is_raw_look(self.icc_profile) else b'')
                         if labels_active:
                             pixels, _ = self.labels._draw_for(
                                 _sp._to_bgr_if_needed(pixels, self.target), self.target, self.index, source_rect=sampled)
@@ -397,10 +399,15 @@ class SourceRegionWorker(QThread):
                             icc_profile=b'' if icc_after else self.icc_profile,
                             display_profile=b'' if icc_after else self.display_profile,
                             should_cancel=cancelled)
+                        profile = self.icc_profile
+                        if icc_after:
+                            # Annotations go on the finished picture, as in the fitted view and in saved files.
+                            from core.raw_look import finish
+                            tile, profile = finish(tile, profile)
                         tile = self._decorate(tile, sampled, image)
                         if icc_after and tile is not None:
                             from core.color_management import convert_bgr_for_display
-                            tile = convert_bgr_for_display(tile, self.icc_profile, self.display_profile)
+                            tile = convert_bgr_for_display(tile, profile, self.display_profile)
                         if tile is not None and tile.dtype != np.uint8:
                             tile = np.array(to_display_uint8(tile), copy=True, order='C')
                         if keep_alpha and tile is not None:

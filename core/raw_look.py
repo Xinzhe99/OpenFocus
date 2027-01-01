@@ -117,19 +117,35 @@ def finish_file(image, pages, page_specs, page_metadata, profile, should_cancel=
     return image, pages, page_specs, page_metadata, finished_profile(profile)
 
 
-def frame_look(frame) -> bytes:
-    """The look that a RAW frame's full pixels still need, or nothing for any other picture."""
+def _developed_photo(frame):
+    """The RAW photo that is developed whenever this frame's pixels are read, or None for any other frame."""
     from core.fusion_color import FusionColorTransform
     from core.image_loader import is_raw_source
     from core.source_frames import ProcessedFrame, SourceFrame
     while isinstance(frame, ProcessedFrame):
         if isinstance(frame.processor, (FusionColorTransform, RawLook)):
-            return b""
+            return None
         frame = frame.source
-    if not isinstance(frame, SourceFrame) or frame.linear_metadata is not None or not is_raw_source(frame.path):
-        return b""
-    profile = raw_source_profile(frame._raw_develop_override)
+    raw = isinstance(frame, SourceFrame) and frame.linear_metadata is None and is_raw_source(frame.path)
+    return frame if raw else None
+
+
+def frame_look(frame) -> bytes:
+    """The look that a RAW frame's full pixels still need, or nothing for any other picture."""
+    photo = _developed_photo(frame)
+    profile = b"" if photo is None else raw_source_profile(photo._raw_develop_override)
     return profile if is_raw_look(profile) else b""
+
+
+def current_profiles(frames, profiles, settings=None) -> list[bytes]:
+    """Saved profiles of a stack, renewed for RAW photos: their pixels follow the RAW settings
+    of now, or those pinned to the frame, and not the ones from when the list was made."""
+    profiles, photos = list(profiles), [_developed_photo(frame) for frame in frames]
+    if len(photos) != len(profiles) or not any(photo is not None for photo in photos):
+        return profiles
+    common = raw_source_profile(settings)
+    return [old if photo is None else raw_source_profile(photo._raw_develop_override) if photo._raw_develop_override else common
+            for photo, old in zip(photos, profiles)]
 
 
 @dataclass(frozen=True)

@@ -819,13 +819,20 @@ QLabel#rawStatusBadge[state="idle"] {{ background-color: {t['surfaceSunken']}; c
                         developed = None
                     cursor._set_raw_develop_preview(None if developed is None else store_preview(developed))
 
+        # Photos that only a reset or an undo brings back would return with a preview of the old settings.
+        baseline = getattr(getattr(window, "source_manager", None), "_stack_baseline", None) or {}
+        history = (*(getattr(window, "_undo_stack", None) or ()), *(getattr(window, "_redo_stack", None) or ()))
+        for item in (*baseline.get("images", ()), *(frame for state in history for frame in state.get("raw", ()))):
+            if (cursor := _unwrap_raw_frame(item)) is not None and id(cursor) not in seen_frames:
+                seen_frames.add(id(cursor))
+                cursor._set_raw_develop_preview(None)
+
         profiles = getattr(window, "image_icc_profiles", None)
-        if isinstance(profiles, (list, tuple)) and isinstance(raw_images, (list, tuple)) and len(profiles) == len(raw_images):
-            from core.raw_look import raw_source_profile
-            profile = raw_source_profile(saved)
-            window.image_icc_profiles = [
-                profile if (raw := _unwrap_raw_frame(item)) is not None and raw.linear_metadata is None else old
-                for item, old in zip(raw_images, profiles)]
+        if isinstance(profiles, (list, tuple)) and isinstance(raw_images, (list, tuple)):
+            from core.raw_look import current_profiles
+            window.image_icc_profiles = current_profiles(raw_images, profiles, saved)
+        if callable(refresh := getattr(getattr(window, "output_manager", None), "refresh_raw_profiles", None)):
+            refresh(saved)
         for cache_attr in ("_bounded_source_previews", "_bounded_source_scores"):
             if isinstance(cache_obj := getattr(window, cache_attr, None), dict):
                 cache_obj.clear()
