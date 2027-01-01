@@ -137,10 +137,18 @@ def frame_look(frame) -> bytes:
     return profile if is_raw_look(profile) else b""
 
 
+def _keeps_pixels(frame):
+    """Whether a frame's pixels come from a developed photo that was kept, whatever the RAW settings are now."""
+    from core.source_frames import ProcessedFrame, RetainedFrame
+    while isinstance(frame, ProcessedFrame) and not isinstance(frame, RetainedFrame):
+        frame = frame.source
+    return isinstance(frame, RetainedFrame)
+
+
 def current_profiles(frames, profiles, settings=None) -> list[bytes]:
     """Saved profiles of a stack, renewed for RAW photos: their pixels follow the RAW settings
     of now, or those pinned to the frame, and not the ones from when the list was made."""
-    profiles, photos = list(profiles), [_developed_photo(frame) for frame in frames]
+    profiles, photos = list(profiles), [None if _keeps_pixels(frame) else _developed_photo(frame) for frame in frames]
     if len(photos) != len(profiles) or not any(photo is not None for photo in photos):
         return profiles
     common = raw_source_profile(settings)
@@ -179,8 +187,8 @@ def finish_layers(image, context, profile):
 
 
 def pixel_look(frame, profile) -> bytes:
-    """The look a frame still needs; pixels held in memory rely on the profile kept beside them."""
-    if isinstance(frame, np.ndarray):
+    """The look a frame still needs; pixels that are kept rely on the profile beside them."""
+    if isinstance(frame, np.ndarray) or (_keeps_pixels(frame) and _developed_photo(frame) is not None):
         return profile if is_raw_look(profile) else b""
     return frame_look(frame)
 

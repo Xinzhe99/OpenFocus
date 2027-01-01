@@ -209,6 +209,39 @@ def test_cropped_stacks_keep_profiles_that_fit_their_pixels(window, tmp_path):
         assert is_raw_look(record.icc_profile) is not auto and is_raw_look(queued.icc_profile)
 
 
+@pytest.mark.parametrize("before", [False, True])
+def test_aligned_photos_that_were_kept_keep_their_look(window, tmp_path, before):
+    """An alignment after a fusion takes over its aligned photos; their pixels do not follow the RAW settings."""
+    from PyQt6.QtWidgets import QApplication
+    from core.raw_look import pixel_look
+    from core.source_frames import RetainedFrame, resolve_frame
+    from tests._support import wait_until
+
+    def render(method):
+        manager, count = window.render_manager, window.output_list.count()
+        window.set_fusion_method(method)
+        assert manager.start_render(interactive=False, confirmed=True)
+        assert wait_until(lambda: window.output_list.count() > count and not (manager.worker and manager.worker.isRunning()),
+                          timeout=60, qapp=QApplication.instance())
+        return window.output_manager.record_for_item(window.output_list.currentItem())
+
+    _develop(window, auto_bright=before)
+    scene = cv2.resize(_texture(), (512, 512), interpolation=cv2.INTER_CUBIC)
+    _load(window, [_dng(tmp_path / f"{i}.dng", np.roll(scene, (2 * i, 3 * i), (0, 1))) for i in range(2)])
+    window.set_alignment_method("openfocus")
+    render("openfocus_b")
+    record = render("none")
+    assert any(isinstance(getattr(frame, "source", frame), RetainedFrame) or isinstance(frame, RetainedFrame) for frame in record.aligned_frames)
+    pixels = [np.array(resolve_frame(frame)) for frame in record.aligned_frames]
+    looks = [pixel_look(frame, profile) for frame, profile in zip(record.aligned_frames, record.frame_icc_profiles, strict=True)]
+    assert [is_raw_look(look) for look in looks] == [not before] * 2
+    _develop(window, auto_bright=not before)
+    for frame, profile, was, look in zip(record.aligned_frames, record.frame_icc_profiles, pixels, looks, strict=True):
+        np.testing.assert_array_equal(resolve_frame(frame), was)
+        assert pixel_look(frame, profile) == look and is_raw_look(profile) is not before
+    assert is_raw_look(record.icc_profile) is not before
+
+
 def test_settings_changed_while_a_stack_loads_reach_its_profiles(window, tmp_path):
     from PyQt6.QtWidgets import QApplication
     from tests._support import wait_until
