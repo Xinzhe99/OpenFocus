@@ -8,7 +8,7 @@ in Advanced Settings or `--experimental` in the CLI. StackMFF V1/V2/V3 require
 | Method | Approach | Main controls |
 |---|---|---|
 | A | Uses the Burt-pyramid focus response and blends low-detail backgrounds. | Radius and smoothing |
-| B | Blends neighboring frames according to a smoothed depth map. | Radius and smoothing (`feather` defaults to 3 in CLI and recipes) |
+| B | Blends neighboring frames according to a smoothed depth map. | Radius, smoothing and detail at edges (`feather` defaults to 3 in CLI and recipes) |
 | C | Combines focus information across image pyramid levels. | Smoothing; no radius control |
 
 The defaults are R8/S4 for A, R8/S4/F3 for B and S4 for C. Set these on the
@@ -122,12 +122,73 @@ finds fewer blurry areas, so it can still show blobs that the finished render do
 not. The step needs at least three photos of 192 pixels on the short side. The
 standalone C++ renderer does not have it.
 
+B then corrects near surfaces that a farther photo shows through
+(`fusion_methods/_openfocus_surfaces.py`). The blurred edge of a near surface can
+have less contrast than a bright edge far behind it, which leaves a notch or a
+ghost in the near surface. B looks for the nearest photo with a clear contrast
+peak at each spot and compares every photo's contrast inside the shapes of that
+near picture. An area moves to its near photo only when the evidence is strong and
+at least half of its fine detail stays. An area that would lose more than a fifth of
+its fine detail, and every area in a small picture, needs stronger evidence.
+This step has to know which end of the stack is near, so it runs only when every
+file records its focus position. The exported depth map includes it.
+
+Last, B blends out-of-focus areas over a wider distance
+(`fusion_methods/_openfocus_blend.py`). Merging changes from photo to photo within
+a few pixels, and where nothing is in focus the photos differ in brightness and
+blur, so each change can show as a line, a ring or a halo. B finds the blurry
+areas where photos far apart in the stack meet, averages the smooth part of those
+photos over a wider distance there, and adds the difference to the merged picture.
+Everywhere else, coarse structure changes from photo to photo over a longer distance
+than fine structure (`fusion_methods/_openfocus_scales.py`), which hides thin lines
+across the subject. The result stays within what the photos show at each place, so
+dark surroundings get no darker rim. Beside a strong edge that hides the change, such
+as the rim of an object in front, the quick change stays and the rim keeps its
+sharpness, unless that change draws a line that no photo shows. Then the longer
+distance is used there too. Grain and fine detail stay as merged. This step
+does not need focus positions and does not change the depth map. Pictures without
+blurry areas, small pictures and stacks of two photos skip the step.
+
+CPU, GPU and tiled renders share both steps. They keep about 9.5 MB of
+measurements per 20-megapixel photo under the shared frame-memory limit. Blending a
+20-megapixel color stack needs about 110 MB more for each photo it works on at once. When
+memory is short, B blends fewer photos at once, reads fewer ahead and keeps the sums of
+the blend in scratch storage, which takes longer and gives the same picture. The live
+preview and the standalone C++ renderer have neither step, so a preview can show a
+notch or a ring that the finished render does not.
+
 With GPU acceleration enabled, B can run depth resampling, filtering, activity
 and selection, guided smoothing and ordered merging on an OpenCL GPU. Full GPU
 depth processing requires sufficient host and verified device memory; otherwise
 bounded GPU activity and merging can still run. A compatible GPU driver and
 compiler are required. Unavailable devices and device failures fall back to CPU.
 See [GPU support](GPU_SUPPORT.md).
+
+**Keep detail at edges** (`--param edge_detail=false` turns it off) is on by default. B
+shows one photo at each place. Beside a near object that is the near photo, so the
+background there is blurry, and tips and hairs that fall between two photos are lost. C
+chooses the photos separately for fine and coarse structure and keeps that detail, but it
+can add gray halos and lose contrast. With the setting on, B also merges the photos as C
+does and takes from that picture only the detail finer than about 6 pixels, and only where
+it is clearly stronger than B's (`fusion_methods/_openfocus_edges.py`). Two rules keep C's
+faults out: C has to show more at two neighboring scales, which a halo (coarse) and grain
+(fine) do not, and detail is weakened where C is much brighter than B. Color, brightness
+and smooth backgrounds stay as B merged them.
+
+C would also show a hot pixel of the camera once for every photo, as a row of dots, because
+alignment moves it. The photos for this second merge therefore get the automatic defect
+repair, even when that option is off (`utils/_repaired_photos.py`). Hot pixels that B itself
+shows stay unless the option is on.
+
+It does not remove the soft color of a halo, and beside very bright objects on a dark
+background it can add faint streaks. It merges the photos a second time, so a render takes
+longer and cannot use the single-pass GPU pipeline that aligns and merges together. The
+two pipelines match the brightness of the photos differently, so the whole picture can be
+slightly brighter or darker than with the setting off. The
+exported depth map does not change. The live preview and the standalone C++ renderer do
+not have this step. Projects, templates and queued jobs saved before the setting existed
+keep it off.
+
 With GPU acceleration enabled, OpenFocus A, OpenFocus C, Guided Filter,
 GFG-FGF, DCT and DTCWT can run full-image fusion on a compatible OpenCL GPU.
 Insufficient memory, an unavailable device or a device failure can cause CPU

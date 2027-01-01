@@ -11,7 +11,7 @@ from constants import (
     RESOURCE_PREFERENCE_DEFAULT, TILE_THRESHOLD,
 )
 from core import frame_resolution_cache as _frc, frame_storage as _fs, render_context, source_frames, workers as _w
-from core.algorithms import alignment_steps, desktop_registration_parameters, get_fusion, resolve_fusion_parameters
+from core.algorithms import alignment_steps, depth_parameters, desktop_registration_parameters, get_fusion, resolve_fusion_parameters
 from core.frame_storage import estimate_fusion_space, is_mapped_frame, scratch_directory, store_frame
 from core.fusion_diagnostics import log_effective_fusion
 from core.registration import RegistrationCancelled, deferred_alignment_timer
@@ -592,7 +592,7 @@ class _RenderPipelineMixin:
                         self.rendered_depth = {
                             'index': depth[0], 'valid_rect': depth[1], 'frame_count': len(images),
                             'reverse_order': fusion.descriptor.sort_frames and fusion.sort_mode == 'desc',
-                            'parameters': dict(self.fusion_parameters),
+                            'parameters': depth_parameters(self.algorithm, self.fusion_parameters),
                         }
                 callbacks['focus_callback'] = capture
             if self.fusion_masks:

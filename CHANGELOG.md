@@ -6,6 +6,14 @@ Format based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 ## [Unreleased]
 
 ### Added
+- **Keep detail at edges in OpenFocus B**, on by default: fine detail now reaches
+  right up to the edge of near objects, where B alone left a blurry band. The
+  detail comes from an OpenFocus C merge of the same photos, without its halos and
+  with the camera's hot pixels repaired first.
+  Renders with OpenFocus B take longer; the setting can be turned off in the
+  method's parameters or with `--param edge_detail=false`. Projects, templates and
+  queued jobs from earlier versions keep it off. The live preview and the
+  standalone C++ renderer do not have it.
 - **Focus-ordered stacks everywhere**: the desktop app, batch processing and the
   watch folder now sort newly opened stacks from near to far when every file
   records its focus position and the near end is known, as folder input on the
@@ -15,6 +23,33 @@ Format based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   not follow the focus steps.
 
 ### Changed
+- **Faster renders of RAW stacks on a GPU**: OpenFocus A, B and C develop Bayer
+  RAW photos on the OpenCL device instead of the processor and keep the unpacked
+  photos between the passes of a render. The first photo of each camera is
+  developed by LibRaw as well, and LibRaw stays in charge unless both pictures
+  agree. Single pixels can differ by a trace from earlier versions.
+  With plenty of free memory, developed photos stay there for the next pass too.
+  `OPENFOCUS_GPU_RAW=0` turns it off. Aligning photos on the GPU is faster too,
+  and RAW stacks open faster on processors with many cores.
+- **Faster OpenFocus B renders with "Keep detail at edges"**: the merge with
+  OpenFocus C for the edges now runs in the same pass over the photos as the merge
+  with B, and the search for hot pixels runs while the depth is worked out. RAW
+  photos are aligned on more processor cores and checked against LibRaw once per
+  camera even if their black levels vary a little. The pictures are the same.
+  Renders need more memory; when it is short, the steps run one after the other as
+  before. The GPU also does most of the work of blending blurry areas, where the
+  last digits of 16-bit pixels can differ from earlier versions.
+- **Faster renders with automatic defect repair, and of RAW stacks on a GPU**: ECC
+  alignment measures repaired photos on the same reduced copies of JPEG and RAW files
+  as unrepaired ones. Where such a copy is used, the repair no longer changes the
+  alignment or decodes every photo in full for it. JPEG photos with an alignment
+  region are still decoded in full and measured after the repair. The two searches
+  for bad pixels use more processor cores and read their sample photos only once,
+  both as far as memory allows. RAW photos whose exposure is matched are aligned on the GPU on
+  their way into the merge; the gain is measured on a reduced copy, and single
+  pixels in blurry areas can differ from earlier versions. "Keep detail at edges"
+  works on several rows of tiles at once. The render details now name the GPU when
+  it aligned the photos this way.
 - **Quitting after an export no longer warns about unsaved work.** Exporting a
   result now counts as saving that stack, unless you changed its frames, masks or
   labels afterwards. Without a named project, OpenFocus now also asks about a stack
@@ -24,10 +59,20 @@ Format based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - **"A job is still running" appears only for work that quitting would lose.** The
   decoder of the photo on screen stays ready while idle and counted as a job, so
   quitting and restarting for an update could warn although nothing was running.
+- **Smoother blurry areas in OpenFocus B.** Where distant photos meet in an
+  out-of-focus area, they now blend over a wider distance, and coarse structure
+  changes photo over a longer distance than fine structure, so contour lines and
+  rings become weaker or go away. Near surfaces that a farther photo shows through
+  return to their near photo when the files record their focus positions. Rendering
+  takes longer and needs more memory; when memory is short, it works on fewer photos
+  at once. The live preview does not show these steps.
 - **Automatic defect repair also finds soft marks** in stacks of five or more
   frames. A camera's JPEG processing spreads a hot pixel into a small soft mark,
   and alignment turned these marks into rows of dots. The option remains off by
   default.
+- **RAW stacks align faster on processors with more than eight cores.** Alignment
+  prepared at most four RAW photos at once; now it uses half of the cores if there
+  is enough memory. The result is the same.
 
 ### Fixed
 - **OpenFocus B judges large JPEG stacks from the full-size photos.** It used
@@ -38,6 +83,11 @@ Format based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   repaired stacks already used full-size photos. Depth maps exported with
   OpenFocus C change in the same way. Rendering can take a few seconds more CPU
   time and slightly more memory.
+- **OpenFocus B judges RAW stacks from the full-size photos once they are aligned.**
+  When alignment ran as its own step, as it does with **Keep detail at edges**, B
+  used half-size copies. Aligning them softens every photo except the reference
+  photo, which then showed in blurry backgrounds and left patches and hard edges.
+  Such renders take longer, because every photo is decoded in full twice.
 - **Folder choosers work again on Linux desktops with a strict portal.** Current
   versions of xdg-desktop-portal refused the request ("Expected type 'b' for
   option 'modal', got 'v'"). The reply was also misread, so choosing a folder

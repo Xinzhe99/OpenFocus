@@ -1,4 +1,5 @@
 """Bounded OpenFocus B depth fusion and C weighted-pyramid fusion."""
+from contextlib import ExitStack
 import functools
 from math import prod
 import os
@@ -34,14 +35,15 @@ def _inputs(input_source, img_resize, should_cancel):
 def _depth(frames, shape, img_resize, kernel_size, smoothing, should_cancel,
            depth_override, thread_count, progress_callback=None, *, return_codes=False,
            half_resolution=False, preserve_detail=False, feather=0, use_gpu=True, gpu=None,
-           live_preview=None, depth_override_is_codes=False, files=None):
+           live_preview=None, depth_override_is_codes=False, files=None, blend=None):
     if depth_override is None:
         return depth_map(frames, img_resize, kernel_size, smoothing, should_cancel,
                          progress_callback=progress_callback, thread_count=thread_count,
                          return_codes=return_codes, half_resolution=half_resolution,
                          preserve_detail=preserve_detail, feather=feather, use_gpu=use_gpu,
                          _gpu=gpu, _live_preview=live_preview,
-                         **({} if files is None else {'_background': True, '_files': files}))
+                         **({} if files is None else {'_background': True, '_files': files}),
+                         **({} if blend is None else {'_blend': blend}))
     depth = np.asarray(depth_override)
     if depth.shape != shape[:2]:
         raise ValueError("depth_override must match the source height and width")
@@ -382,6 +384,9 @@ def _depth_proxy_frames(frames, shape, should_cancel, thread_count=None):
     chains = [unwrap_raw_geometry_chain(frame) for frame in frames]
     if any(chain is None for chain in chains):
         return None
+    # Aligning a half-size copy softens it. The reference photo is not moved, stays sharper and would win in smooth areas.
+    if any(kind not in ('exposure', 'crop') for _root, ops in chains for kind, _payload, _shape in ops):
+        return None
 
     half_h, half_w = max(1, shape[0] // 2), max(1, shape[1] // 2)
     dummy, inner_frames = np.empty((0,), dtype=np.uint16), []
@@ -512,12 +517,72 @@ def _iter_active_merge_sources(frames, active, max_slots: int, prepare_fn, threa
             should_cancel=should_cancel, timing_pipeline=timing_pipeline, on_yield=hint_next, use_native_limit=False,
         )
 
+def _with_background(function):
+    """Give ``function`` a ``_background`` stack; what it holds is stopped when the render ends in any way."""
+    @functools.wraps(function)
+    def run(*args, **kwargs):
+        with ExitStack() as background:
+            return function(*args, _background=background, **kwargs)
+    return run
+
+def _search_repairs(frames, background, should_cancel):
+    """Look for hot pixels while the depth is worked out, if memory is plentiful; else ``None``."""
+    from core import resource_policy
+    from core.source_frames import frame_resolution_bytes
+    from utils._repaired_photos import RepairSearch
+    # The search holds nine photos and its working planes, and decodes four at once.
+    needed = max(10 * frame.nbytes + 4 * frame_resolution_bytes(frame) for frame in frames)
+    if 2 * needed > resource_policy.ram_budget(resource_policy.probe_memory()):
+        return None
+    return background.enter_context(RepairSearch(frames, should_cancel))
+
+_EDGE_SMOOTHING = 2.4       # Method C's usual blend smoothing
+
+def _add_edge_detail(output, frames, img_resize, should_cancel, progress_callback=None, done=0, total=0, *, prepare=None,
+                     repairs=None, sharp=None, **options):
+    """Add the detail beside near objects that OpenFocus C keeps and B loses."""
+    from fusion_methods._openfocus_edges import add_edge_detail
+    from fusion_methods.openfocus_ab import _check_cancel
+    from utils._linear_tones import LinearTones, linear_metadata
+    from utils._repaired_photos import repaired_photos
+
+    progress = None
+    if progress_callback is not None:
+        def progress(index, count):
+            progress_callback(done + index * (total - done - 1) // max(1, count), total)     # the last step adds the detail
+    # C would show every photo's shifted copy of a hot pixel, a row of dots; B shows at most a few of them.
+    frames = repaired_photos(frames, should_cancel) if repairs is None else repairs.result()
+    if prepare is not None:
+        frames = [prepare(index, frame) for index, frame in enumerate(frames)]
+    if sharp is None:
+        sharp = openfocus_c_impl(frames, img_resize, blend_smoothing=_EDGE_SMOOTHING, should_cancel=should_cancel,
+                                 progress_callback=progress, **options)
+    metadata = linear_metadata(frames[0]) if output.ndim == 3 and output.dtype != np.uint8 else None
+    return add_edge_detail(output, sharp, None if metadata is None else LinearTones(metadata),
+                           lambda: _check_cancel(should_cancel), _row_workers())
+
+def finish_tiled(output, frames, prepare, should_cancel, use_gpu, blend=None, edge_detail=True,
+                 progress_callback=None, done=0, total=0):
+    """The steps after a merge in tiles, which always work on the whole picture: blending, then the edge detail.
+
+    ``prepare(index, frame)`` gives a photo with its exposure matched. Of the ``total`` steps, ``done`` are over.
+    """
+    if blend is not None:
+        output = blend.finish(output, lambda index: prepare(index, frames[index]), should_cancel)
+    if not edge_detail:
+        return output
+    output = _add_edge_detail(output, frames, None, should_cancel, progress_callback, done, total, prepare=prepare, use_gpu=use_gpu)
+    if progress_callback is not None:
+        progress_callback(total, total)
+    return output
+
 @execution_job
+@_with_background
 def openfocus_b_impl(input_source, img_resize=None, kernel_size: int = 17, thread_count: int = None,
                      depth_smoothing: float = 1.44, should_cancel=None, depth_override=None, progress_callback=None,
                      *, feather: int = 0, use_gpu: bool = True, device_callback=None, focus_callback=None,
                      live_preview=None, _depth_override_is_codes=False,
-                     device_ingest=None, device_epilogue=None):
+                     edge_detail: bool = False, device_ingest=None, device_epilogue=None, _background=None):
     """Fuse source codes, optionally accelerating ordered merge on an OpenCL GPU."""
     _validate_feather(feather)
     from core import resource_policy, source_frames
@@ -530,7 +595,13 @@ def openfocus_b_impl(input_source, img_resize=None, kernel_size: int = 17, threa
     configure_rows(frames, img_resize, 'openfocus_b', thread_count, should_cancel)
     smoothing, count = (1.44 if depth_smoothing is None else float(depth_smoothing)), len(frames)
     activity_steps = count if depth_override is None else 0
-    total = activity_steps + count + 1
+    edge_steps = count if edge_detail else 0
+    total = activity_steps + count + edge_steps + 1
+    if edge_detail:
+        device_epilogue = None      # sharpening and base correction come after the added detail
+        if getattr(device_ingest, 'is_streaming', False):
+            raise GpuError('Adding detail after the merge reads the photos twice, which streaming cannot do')
+    progress_callback = monotonic_progress(progress_callback)       # a pass that fails on the GPU runs again
     if progress_callback is not None:
         progress_callback(0, total)
     _check_cancel(should_cancel)
@@ -551,10 +622,12 @@ def openfocus_b_impl(input_source, img_resize=None, kernel_size: int = 17, threa
     from fusion_methods._gpu_ingest_helper import require_streaming_device_path
     require_streaming_device_path(device_ingest, gpu is not None, 'OpenFocus B')
     gpu_state = gpu
+    repairs = _search_repairs(frames, _background, should_cancel) if edge_detail else None
     depth_progress = (lambda idx, _tot: progress_callback(idx + 1, total)) if progress_callback is not None else None
     depth_proxies = (None if getattr(device_ingest, 'is_streaming', False) else
                      _depth_proxy_frames(frames, shape, should_cancel, thread_count=thread_count)
                      if (depth_override is None and img_resize is None) else None)
+    blend_grids, plan, true_depth = [], None, None
     if depth_proxies is not None:
         from fusion_methods._openfocus_resample import expand_depth
         try:
@@ -563,7 +636,7 @@ def openfocus_b_impl(input_source, img_resize=None, kernel_size: int = 17, threa
                                 should_cancel, None, thread_count, depth_progress, return_codes=True,
                                 half_resolution=False, preserve_detail=False, feather=feather,
                                 use_gpu=use_gpu, gpu=None, live_preview=live_preview, depth_override_is_codes=False,
-                                files=frames)
+                                files=frames, blend=blend_grids)
             depth = expand_depth(half_depth, shape[:2], should_cancel)
             del half_depth
         finally:
@@ -577,9 +650,20 @@ def openfocus_b_impl(input_source, img_resize=None, kernel_size: int = 17, threa
                        return_codes=True, half_resolution=use_half_depth,
                        preserve_detail=use_half_depth,
                        feather=feather, use_gpu=use_gpu, gpu=gpu, live_preview=live_preview,
-                       depth_override_is_codes=_depth_override_is_codes, files=frames)
+                       depth_override_is_codes=_depth_override_is_codes, files=frames, blend=blend_grids)
     if gpu is not None and gpu.failed:
         gpu = None
+    if blend_grids and blend_grids[0] is not None:
+        plan = blend_grids[0].plan(depth, 65535 // (count - 1), lambda: _check_cancel(should_cancel))
+        if plan is not None:
+            true_depth, depth = depth, plan.codes
+            if focus_callback is None:
+                true_depth = None
+            # The correction is added to the merged picture, before the sharpening and base correction.
+            device_epilogue = None
+            if gpu is not None:
+                gpu.device_epilogue = None
+    blend_grids.clear()
     is_8bit = all(frame.dtype == np.uint8 for frame in frames)
     active = tiles = result = output = None
     spans = None
@@ -658,8 +742,38 @@ def openfocus_b_impl(input_source, img_resize=None, kernel_size: int = 17, threa
             raise ValueError('OpenFocus B requires frames with matching shapes')
         return frame, source_scale, None
 
-    def merge_sources(resident_flag, result, depth):
+    def prepare_and_blend(index, source, cancelled, *, resident_flag):
+        prepared = prepare_merge_source(index, source, cancelled, resident_flag=resident_flag)
+        if prepared is not None and plan is not None:
+            pixels, source_scale, band = prepared
+            raw = resident_flag and device_ingest is not None and device_ingest.passthrough
+            with frame_region(pixels) as view:
+                if raw:
+                    from fusion_methods._openfocus_blend import raw_cells
+                    plan.add(index, view, source_scale, first_row=band[2] if band else 0, warp=raw_cells(
+                        device_ingest, index, (band[3], view.shape[1]) if band else view.shape[:2]))
+                else:
+                    plan.add(index, view, source_scale, first_row=band[0] if band else 0)
+                del view
+        return prepared
+
+    def start_edge_pass():
+        """Method C for the edge detail in the same pass over the photos, or ``None`` to let it run later."""
+        if repairs is None or img_resize is not None:
+            return None
+        from fusion_methods._openfocus_gpu_c import SteppedC
+        try:
+            return _background.enter_context(SteppedC(
+                repairs.result(), shape, _EDGE_SMOOTHING * (5.0 / 3.0), should_cancel, device_ingest))
+        except GpuError as exc:
+            SteppedC.note_separate(exc.__cause__ or exc)
+            return None
+
+    def merge_sources(resident_flag, result, depth, edge_pass=None):
+        from fusion_methods._openfocus_scales_gpu import BlendGpuError
         nonlocal gpu, merge_progress
+        if plan is not None:
+            plan.reset(use_gpu=resident_flag)
         host_budget = min(memory_budget_bytes(), resource_policy.ram_ceiling(resource_policy.probe_memory()))
         samples = prod(shape)
         if resident_flag and device_ingest is not None and device_ingest.passthrough and img_resize is None:
@@ -670,19 +784,36 @@ def openfocus_b_impl(input_source, img_resize=None, kernel_size: int = 17, threa
                 source_frames.frame_resolution_bytes(f, metadata_only=True)
                 + (2 * f.nbytes if img_resize is None and f.dtype in (np.uint8, np.uint16) else 8 * (f.size + samples))
                 for f in frames)
+        if edge_pass is not None:       # the photo is decoded once, so only the finished second copy adds to it
+            per_slot = max(per_slot, edge_pass.item_bytes) + max(frame.nbytes for frame in frames)
         if resident_flag:
             fixed_host = per_slot * (2 if getattr(gpu, '_merge_ping_pong', False) else 1) + getattr(gpu, '_merge_unified_bytes', 0) + (result.nbytes if result is not None else 0)
-            slots = _frame_prefetch.prefetch_window(host_budget, fixed_host, per_slot, count, thread_count=thread_count)
+            most = {}
         else:
             fixed_host = per_slot + (result.nbytes if result is not None else 0) + (depth.nbytes if depth is not None else 0) + (tiles.nbytes if tiles is not None else 0)
-            slots = _frame_prefetch.prefetch_window(host_budget, fixed_host, per_slot, count, max_slots=3 if per_slot <= 1024 ** 3 else 2, thread_count=thread_count)
+            most = {'max_slots': 3 if per_slot <= 1024 ** 3 else 2}
+        window = lambda used=0: _frame_prefetch.prefetch_window(  # noqa: E731
+            host_budget, fixed_host + used, per_slot, count, thread_count=thread_count, **most)
+        slots = window() if plan is None else plan.admit(host_budget - fixed_host, shape[2:], window)
         if slots and gpu is None and _frame_prefetch._row_parallel_warp(frames):
             slots = 0
-        prepare_for_pass = lambda i, s, c: prepare_merge_source(i, s, c, resident_flag=resident_flag)
-        prepared_iter = _iter_active_merge_sources(frames, active, slots, prepare_for_pass, thread_count, should_cancel)
+        prepare_for_pass = lambda i, s, c: prepare_and_blend(i, s, c, resident_flag=resident_flag)
+        needed = active
+        if edge_pass is not None:
+            needed = np.ones_like(active)
+
+            def prepare_for_pass(index, source, cancelled):
+                with source_frames.decoding_each_source_once():
+                    item = edge_pass.prepare(index, cancelled)
+                    return prepare_and_blend(index, source, cancelled, resident_flag=resident_flag), item
+        prepared_iter = _iter_active_merge_sources(frames, needed, slots, prepare_for_pass, thread_count, should_cancel)
         try:
             for index, prepared in prepared_iter:
                 _check_cancel(should_cancel)
+                if edge_pass is not None:
+                    prepared, item = prepared
+                    edge_pass.take(index, item)
+                    del item
                 if prepared is not None:
                     frame, source_scale, band = prepared
                     try:
@@ -722,15 +853,23 @@ def openfocus_b_impl(input_source, img_resize=None, kernel_size: int = 17, threa
                         emitted = live_preview.show_rgb(sample, index, count) if sample is not None else False
                     if not emitted:
                         live_preview.show_blend(depth, index, count)
-                current = activity_steps + index + 1
+                current = activity_steps + (index + 1) * (2 if edge_pass is not None and edge_pass.running else 1)
                 if progress_callback is not None and current > merge_progress:
                     progress_callback(current, total)
                     merge_progress = current
+            if plan is not None:
+                plan.collect()
+        except BlendGpuError as exc:
+            return exc
         finally:
-            prepared_iter.close()
+            try:
+                prepared_iter.close()       # waits for the photos in work
+            finally:
+                if plan is not None:
+                    plan.close()
         return None
 
-    resident, failure = False, None
+    resident, failure, sharp = False, None, None
     if gpu is not None:
         try:
             resident = gpu.begin_merge(depth, shape, should_cancel)
@@ -741,6 +880,7 @@ def openfocus_b_impl(input_source, img_resize=None, kernel_size: int = 17, threa
             log_fallback(exc)
             gpu = None
     if resident:
+        edge_pass = None
         try:
             from fusion_methods._openfocus_gpu import Merge as _GpuMerge
             active = _active_sources(depth, count, should_cancel)
@@ -755,6 +895,8 @@ def openfocus_b_impl(input_source, img_resize=None, kernel_size: int = 17, threa
             )
             if can_gpu_band:
                 spans = _active_row_spans(depth, count, should_cancel)
+            if plan is not None:
+                plan.widen(active, spans)
             source_frames.SOURCE_CACHE.clear()
             direct_u8 = is_8bit and hasattr(gpu, 'finish_merge_u8')
             device_epi = (
@@ -765,7 +907,10 @@ def openfocus_b_impl(input_source, img_resize=None, kernel_size: int = 17, threa
             )
             if not direct_u8 and not device_epi:
                 result = create_frame(shape, np.uint16)
-            if (failure := merge_sources(True, result, depth)) is None:
+            edge_pass = start_edge_pass() if edge_detail else None
+            if (failure := merge_sources(True, result, depth, edge_pass)) is None:
+                if edge_pass is not None:
+                    sharp = edge_pass.finish()
                 try:
                     if device_epi:
                         output = create_frame(shape, np.dtype(device_epilogue.out_dtype))
@@ -778,6 +923,8 @@ def openfocus_b_impl(input_source, img_resize=None, kernel_size: int = 17, threa
                 except GpuError as exc:
                     output, failure = None, exc
         finally:
+            if edge_pass is not None:
+                edge_pass.close()
             gpu.end_merge()
         if failure is not None:
             if getattr(device_ingest, 'is_streaming', False):
@@ -796,18 +943,26 @@ def openfocus_b_impl(input_source, img_resize=None, kernel_size: int = 17, threa
             spans = _tile_row_spans(tiles, int(depth.shape[0]))
         else:
             spans = _active_row_spans(depth, count, should_cancel)
+        if plan is not None:
+            plan.widen(active, spans, tiles, _MERGE_TILE)
         source_frames.SOURCE_CACHE.clear()
         if result is None:
             result = create_frame(shape, np.uint16)
         merge_sources(False, result, depth)
     if focus_callback is not None:
-        focus_callback(depth, (65535 // (count - 1)) * (count - 1))
-    del depth
+        focus_callback(depth if true_depth is None else true_depth, (65535 // (count - 1)) * (count - 1))
+    del depth, true_depth
     source_frames.SOURCE_CACHE.clear()
     _check_cancel(should_cancel)
     if output is None:
         output = _output_codes(result, frames, should_cancel)
     del result
+    if plan is not None:
+        output = plan.apply(output, 256 if is_8bit else 257, lambda: _check_cancel(should_cancel))
+    if edge_detail:
+        output = _add_edge_detail(output, frames, img_resize, should_cancel, progress_callback, activity_steps + count,
+                                  total, repairs=repairs, sharp=sharp, thread_count=thread_count, use_gpu=use_gpu,
+                                  device_ingest=device_ingest)
     if progress_callback is not None:
         progress_callback(total, total)
     _check_cancel(should_cancel)

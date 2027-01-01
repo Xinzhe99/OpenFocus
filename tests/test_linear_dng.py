@@ -1092,3 +1092,14 @@ def test_raw_calibration_cache_matches_pixel_resolution(tmp_path, calibration_re
     monkeypatch.setattr(linear_dng, 'load_linear_raw', decode)
     np.testing.assert_array_equal(source_frames.resolve_frame(reopened), pixels)
     assert calibration_reads == [path, path]
+
+
+def test_reading_a_raw_stack_counts_the_unpacked_photos(tmp_path, camera_metadata, monkeypatch):
+    from core import image_loader, resource_policy
+
+    paths = [_calibrated_frame(tmp_path, f'frame-{i}.dng', camera_metadata, 0.5) for i in range(2)]
+    asked, plan = [], resource_policy.plan_execution
+    monkeypatch.setattr(resource_policy, 'plan_execution', lambda work, **options: asked.append(work) or plan(work, **options))
+    assert image_loader.ImageStackLoader().load_linear_raw_stack(paths)[0]
+    work = next(work for work in asked if work.algorithm == 'source_manifest')
+    assert work.per_worker_bytes >= (64 << 20) + 8 * max(map(os.path.getsize, paths))

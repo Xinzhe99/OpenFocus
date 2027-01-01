@@ -618,7 +618,7 @@ def test_openfocus_b_half_proxy_depth_skips_snapshot_and_pp(tmp_path: Path, monk
             exposure_match=True,
             tile_enabled=False,
             base_frame="none",
-        ).fuse(frames, smoothing=3, thread_count=2)
+        ).fuse(frames, smoothing=3, edge_detail=False, thread_count=2)
         assert fused.shape == frames[0].shape
         assert snap_stages == []
         full_pp = [call for call in pp_calls if not call.get("half_size")]
@@ -918,6 +918,29 @@ def test_depth_proxy_frames_and_raw_prefetch_respect_process_budget(tmp_path: Pa
         assert fusion_prefetcher is None
 
 
+@pytest.mark.parametrize("aligned", [False, True])
+def test_aligned_raw_photos_are_judged_at_full_size(tmp_path: Path, aligned: bool) -> None:
+    """Aligning half-size copies softens all but the reference photo, which would then win in smooth areas."""
+    import functools
+    from core import openfocus_alignment as oa
+    from fusion_methods import openfocus_bc as bc
+
+    meta = linear_dng.LinearDNGMetadata(_MATRIX, (0.5, 1.0, 2.0 / 3.0), "Nikon", "Nikon Synthetic")
+    rng, frames = np.random.default_rng(3), []
+    for index in range(3):
+        path = tmp_path / f"photo_{index}.dng"
+        linear_dng.write_linear_dng(path, rng.integers(2000, 9000, (512, 768, 3), dtype=np.uint16), meta)
+        frame = source_frames.scan_source(str(path), linear=True, header_only=True)[0]
+        if aligned and index:
+            f8 = (384.4, 256.7, 384., 256., .1, 1.002, 1.002, 1.)
+            fingerprint = oa._build_source_fingerprint(frame, frame.full_resolution(), None)
+            frame = source_frames.process_frame(frame, functools.partial(
+                oa.apply_alignment, transform=oa.AlignmentTransform(1, f8, f8, fingerprint, 0, 1, "")))
+        frames.append(frame)
+    source_frames.SOURCE_CACHE.clear()
+    assert (bc._depth_proxy_frames(frames, frames[0].shape, None, thread_count=1) is None) == aligned
+
+
 def test_linear_raw_proxy_preserves_fractional_black_and_white_levels(tmp_path: Path) -> None:
     import tifffile
 
@@ -940,6 +963,19 @@ def test_linear_raw_proxy_preserves_fractional_black_and_white_levels(tmp_path: 
     fusion = MultiFocusFusion(algorithm="dct", exposure_match=True, base_frame="first", use_gpu=False)
     gains = fusion._exposure_gains_for_source(frames, thread_count=1)
     assert gains == [1.0, 7.65625]
+
+
+@pytest.mark.parametrize('cores,limit', [(None, 4), (2, 4), (4, 4), (8, 8), (20, 20)])
+def test_raw_alignment_uses_all_cores_but_no_more_than_memory_allows(monkeypatch, cores, limit):
+    from core import registration, resource_policy
+    monkeypatch.setattr(registration.os, 'cpu_count', lambda: cores)
+    photos = [SimpleNamespace(raw_sensor_shape=(3000, 4000))] * 12
+    assert registration._cap_raw_workers(photos, 32, 1024, None, is_luma=True) == limit
+    assert registration._cap_raw_workers(photos, 2, 1024, None, is_luma=True) == 2
+    monkeypatch.setattr(raw_proxy, 'is_raw_proxy_candidate', lambda _photo: True)
+    monkeypatch.setattr(raw_proxy, 'estimate_raw_proxy_decode_bytes', lambda *_args, **_options: 100)
+    monkeypatch.setattr(resource_policy, 'ram_ceiling', lambda _snapshot: 350)
+    assert registration._cap_raw_workers(photos, 32, 1024, None, is_luma=True) == 3
 
 
 def test_exposure_workers_respect_process_budget_for_raw_proxies(

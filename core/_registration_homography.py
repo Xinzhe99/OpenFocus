@@ -20,6 +20,16 @@ def _create_sift():
     return cv2.SIFT_create(nfeatures=4000) if cv2.SIFT_create is _reg._ORIGINAL_SIFT_CREATE else cv2.SIFT_create()
 
 
+def _sift_bytes(shape, downscale_width):
+    """Peak memory of SIFT on a photo or region of ``shape`` at the working width."""
+    from core import registration as _reg
+    h, w, _scale = _reg._ecc_resize_geometry(shape, downscale_width)
+    # SIFT doubles the image (4x the pixels) and keeps 6 blurred and 5 difference float32
+    # images an octave: 4 * 4 * 11 * 4/3 = 235 bytes a pixel, 232-242 when measured.
+    # The rest covers the photo itself, its descriptors and the allocator.
+    return 256 * max(1, h) * max(1, w) + 8 * 1024 * 1024
+
+
 def _align_homography_impl(
     input_source, output_path=None, img_filenames=None, downscale_width=1600,
     thread_count: int = 4, should_cancel=None, failure_policy='continue', *,
@@ -91,7 +101,7 @@ def _align_homography_impl(
             maximum = float(np.max(img_small))
             float_divisor = maximum if maximum > 255.0 else (1.0 if maximum <= 1.0 else 255.0)
         gray = _reg._registration_gray(img_small)
-        del img_small
+        del img, img_small          # SIFT needs much memory of its own
         if gray.dtype != np.uint8:
             divisor = 65535.0 if gray.dtype == np.uint16 else (float_divisor if float_divisor is not None else 1.0)
             gray = (gray.astype(np.float32) / divisor * 255.0).round().clip(0, 255).astype(np.uint8)

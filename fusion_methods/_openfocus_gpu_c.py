@@ -22,6 +22,7 @@ from fusion_methods._openfocus_gpu_base import (
 )
 from fusion_methods.openfocus_ab import _check_cancel
 from fusion_methods.openfocus_bc import _pyramid_levels, _source_codes
+from utils.logging_setup import get_logger
 
 _KERNEL_NAMES = (
     'c_norm', 'c_down_packed', 'c_down_2d',
@@ -488,6 +489,81 @@ _invalidate_program_cache = _CACHE.invalidate
 _UP_TILE = (32, 8)
 
 
+_LOG = get_logger(__name__)
+
+
+class SteppedC:
+    """Method C on photos that another pass reads anyway, handed over one at a time.
+
+    For a caller that holds the device already. A failure here never stops the caller: it
+    ends this fusion, ``finish`` gives ``None``, and Method C can still run on its own.
+    """
+
+    def __init__(self, frames, shape, smoothing, should_cancel=None, device_ingest=None):
+        self._frames, self._gpu = frames, GpuC()
+        self._steps = self._gpu._fuse_steps(frames, shape, None, smoothing, should_cancel, None, device_ingest=device_ingest)
+        try:
+            self._prepare, _slots, self.item_bytes = next(self._steps)
+        except (self._gpu.cl.Error, MemoryError) as exc:
+            raise GpuError('OpenCL GPU C execution failed') from exc
+
+    @property
+    def running(self):
+        return self._steps is not None
+
+    def prepare(self, index, should_cancel):
+        """The photo ready for :meth:`take`; runs on any thread."""
+        from core.resource_policy import ResourceLimitError
+        if self._steps is None:
+            return None
+        try:
+            return self._prepare(index, self._frames[index], should_cancel)
+        except (ResourceLimitError, MemoryError) as exc:
+            return exc
+
+    def take(self, index, item):
+        if self._steps is None:
+            return
+        if isinstance(item, Exception):
+            self._fail(item)
+            return
+        try:
+            self._steps.send((index, item))
+        except (GpuError, self._gpu.cl.Error, MemoryError) as exc:
+            self._fail(exc)
+
+    def finish(self):
+        if self._steps is None:
+            return None
+        try:
+            self._steps.send(None)
+        except StopIteration as done:
+            self._steps = None
+            return done.value
+        except (GpuError, self._gpu.cl.Error, MemoryError) as exc:
+            self._fail(exc)
+        return None
+
+    @staticmethod
+    def note_separate(reason):
+        _LOG.warning('OpenFocus C could not run beside the merge and runs after it: %s', reason)
+
+    def _fail(self, reason):
+        self.note_separate(reason)
+        self.close()
+
+    def close(self):
+        steps, self._steps = self._steps, None
+        if steps is not None:
+            steps.close()
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *_exc):
+        self.close()
+
+
 class GpuC(GpuBase):
     """Device-resident C pyramid fusion with bounded, in-order scratch reuse."""
 
@@ -540,8 +616,39 @@ class GpuC(GpuBase):
         return self._execute_locked(should_cancel, body, 'OpenCL GPU C')
 
     def _fuse_locked(self, frames, shape, img_resize, smoothing,
-                     should_cancel, progress_callback, focus_callback=None, *,
-                     live_preview=None, device_ingest=None, device_epilogue=None):
+                     should_cancel, progress_callback, focus_callback=None, **options):
+        steps = self._fuse_steps(frames, shape, img_resize, smoothing,
+                                 should_cancel, progress_callback, focus_callback, **options)
+        prepared_iter = None
+        try:
+            prepare_frame, prefetch_slots, item_bytes = next(steps)
+            prepared_iter = _frame_prefetch._iter_prefetched(
+                frames, prepare_frame, enabled=prefetch_slots > 0,
+                should_cancel=should_cancel, max_in_flight=max(1, prefetch_slots),
+                item_bytes=item_bytes,
+            )
+            for entry in prepared_iter:
+                steps.send(entry)
+                del entry
+            try:
+                steps.send(None)
+            except StopIteration as done:
+                return done.value
+            raise GpuError('OpenFocus C did not finish')
+        finally:
+            if prepared_iter is not None:
+                prepared_iter.close()
+            steps.close()
+
+    def _fuse_steps(self, frames, shape, img_resize, smoothing,
+                    should_cancel, progress_callback, focus_callback=None, *,
+                    live_preview=None, device_ingest=None, device_epilogue=None):
+        """Fuse photos that the caller hands over one at a time.
+
+        First gives ``(prepare, prefetch_slots, item_bytes)``. Then takes ``(index,
+        prepare(index, frame, should_cancel))`` for every photo in order, and ``None`` at
+        the end, when it returns the picture. The caller holds the device.
+        """
         from dataclasses import replace
         from core import resource_policy
         from core.source_frames import (
@@ -693,7 +800,7 @@ class GpuC(GpuBase):
 
         accumulators = maxima = guided_w = coarsest = coarsest_w = rolling = weight = winner = filter_scratch = dst = None
         device_work = device_codes = base_small = out_dev = None
-        srcs, reader, prepared_iter, uploader, in_flight = (), None, None, None, False
+        srcs, reader, uploader, in_flight = (), None, None, False
         try:
             accumulators = [self._f32(size, channels) for size in detail_sizes]
             maxima = [self._u16(size) if lv == 0 else self._f32(size, 1) for lv, size in enumerate(detail_sizes)]
@@ -753,13 +860,14 @@ class GpuC(GpuBase):
                 del pixels
                 return codes, scale, pix_u8, bgr_rev
 
-            prepared_iter = _frame_prefetch._iter_prefetched(
-                frames, prepare_frame, enabled=prefetch_slots > 0,
-                should_cancel=should_cancel, max_in_flight=max(1, prefetch_slots),
-                item_bytes=source_peak,
-            )
             ring = _SlotRing(self.cl, self.q, srcs, ping_pong, uploader, lambda: _check_cancel(should_cancel))
-            for index, item in prepared_iter:
+            entry = yield prepare_frame, prefetch_slots, source_peak
+            while True:
+                if entry is None:
+                    entry = yield
+                    if entry is None:
+                        break
+                (index, item), entry = entry, None
                 _check_cancel(should_cancel)
                 if item is None:
                     if progress_callback is not None:
@@ -931,7 +1039,7 @@ class GpuC(GpuBase):
                 self._drain_queue()
             raise
         finally:
-            for obj in (uploader, prepared_iter, reader):
+            for obj in (uploader, reader):
                 if obj is not None:
                     obj.close()
             _release_buffers(accumulators, maxima, guided_w, coarsest, coarsest_w, rolling, weight,

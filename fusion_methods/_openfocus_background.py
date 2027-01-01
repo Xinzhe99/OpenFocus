@@ -52,6 +52,26 @@ def _native_kernel(name):
     return getattr(native, name, None) if native is not None else None
 
 
+def worker_count(limit, most=8, each=0):
+    """Threads for one step: up to ``most`` or half the cores, within the render's ``limit`` and the RAM left at ``each`` bytes a thread."""
+    count = max(1, min(most, (os.cpu_count() or 1) // 2))
+    if limit is not None and limit > 0:
+        count = min(count, int(limit))
+    if each and count > 1:
+        from core.multi_focus_fusion import memory_budget_bytes
+        count = max(1, min(count, memory_budget_bytes() // each))
+    return count
+
+
+def run_each(function, items, threads):
+    """Results of ``function`` for every item, in order; one thread means the caller's own."""
+    if threads <= 1:
+        yield from map(function, items)
+        return
+    with ThreadPoolExecutor(threads) as pool:
+        yield from pool.map(function, items)
+
+
 def _blur(image, sigma):
     return cv2.GaussianBlur(image, (0, 0), max(0.3, float(sigma)), borderType=cv2.BORDER_REFLECT_101)
 
@@ -101,6 +121,7 @@ class BackgroundPick:
         self._fine = self._medium = self._gray = None
         self._pool, self._pending = None, deque()
         self._evidence = {}
+        self.surfaces = self.blend = None       # other grids measured from the same planes
         self.look = None        # for camera-linear photos: how bright each 16-bit value of a plane looks
 
     @classmethod
@@ -120,9 +141,14 @@ class BackgroundPick:
         return cls.for_stack(count, plane_shape, scale=min(1.0, max(plane_shape[:2]) / max(1.0, working)))
 
     @property
+    def companions(self):
+        return tuple(grids for grids in (self.surfaces, self.blend) if grids is not None)
+
+    @property
     def nbytes(self):
         """Bytes held in RAM for the whole stack; past the shared cap the grids move to scratch storage."""
-        return min(6 * self.count * self.grid_shape[0] * self.grid_shape[1], FRAME_RAM_BUDGET_BYTES)
+        return min(6 * self.count * self.grid_shape[0] * self.grid_shape[1]
+                   + sum(companion.nbytes for companion in self.companions), FRAME_RAM_BUDGET_BYTES)
 
     @property
     def arrays(self):
@@ -132,12 +158,12 @@ class BackgroundPick:
     @property
     def measure_bytes(self):
         """Temporary bytes of one ``measure`` call."""
-        return 12 * self.plane_shape[0] * self.plane_shape[1]
+        return (12 + 8 * len(self.companions)) * self.plane_shape[0] * self.plane_shape[1]
 
     @property
     def host_bytes(self):
         """Peak host bytes when the planes are read back from a GPU."""
-        return self.nbytes + (self._reader_count() * 14 + 4) * self.plane_shape[0] * self.plane_shape[1]
+        return self.nbytes + (self._reader_count() * (14 + 8 * len(self.companions)) + 4) * self.plane_shape[0] * self.plane_shape[1]
 
     @staticmethod
     def _reader_count():
@@ -157,6 +183,8 @@ class BackgroundPick:
     def begin(self):
         """Prepare storage; call before measuring from several threads."""
         self._allocate()
+        for companion in self.companions:
+            companion.begin()
         self._evidence.clear()
 
     def measure(self, index, plane):
@@ -170,7 +198,8 @@ class BackgroundPick:
         reduce = self._reduce
         rh = rows // reduce if reduce > 0 else 0
         rw = columns // reduce if reduce > 0 else 0
-        if (reduce > 0 and rows % reduce == 0 and columns % reduce == 0
+        # The C++ kernel keeps the planes that the companions measure to itself.
+        if (not self.companions and reduce > 0 and rows % reduce == 0 and columns % reduce == 0
                 and rh % grid_h == 0 and rw % grid_w == 0
                 and rh // grid_h == rw // grid_w and rh // grid_h > 0):
             cell = rh // grid_h
@@ -214,6 +243,14 @@ class BackgroundPick:
         fine = _blur(plane, 1.0)
         np.subtract(plane, fine, out=fine)
         np.multiply(fine, fine, out=fine)
+        if self.companions:
+            # They cover the plane to the last even working pixel, which can lie past the grid measured here.
+            height, width = (side // (2 * reduce) * 2 for side in self.plane_shape)
+            if reduced.shape[0] < height or reduced.shape[1] < width:
+                reduced = cv2.resize(plane[:height * reduce, :width * reduce], (width, height), interpolation=cv2.INTER_AREA)
+                wide = _blur(reduced, 3.0 * self._scale)
+            for companion in self.companions:
+                companion.measure(index, plane, fine, reduced, wide)
         del plane, reduced, wide
         fine = cv2.resize(fine[:rows, :columns], grid, interpolation=cv2.INTER_AREA)
         self._fine[index] = np.sqrt(_blur(fine, self._sigma(_FINE_WINDOW)))

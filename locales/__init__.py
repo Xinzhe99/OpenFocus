@@ -187,6 +187,7 @@ _KEYED_FEATURE_PACKS = (
     "advanced_settings",
     "batch_frame_range",
     "multi_instance",
+    "edge_detail",
 )
 
 

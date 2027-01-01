@@ -70,7 +70,8 @@ def _plan_alignment_workers(sources, est_h, est_w, decode_peak, needed, host_bud
     fast_prepare = use_jpeg_proxy or use_proxy_dims or (not compute_digest and all(
         getattr(f, '_direct_tiff_hint', None) is not None or getattr(f, '_rgb_tiff_offset', None) is not None
         for f in sources))
-    prefetch_cap = 8 if use_jpeg_proxy else (4 if fast_prepare else 16)
+    many_cores = int(getattr(snapshot, 'logical_cpus', 0) or 0) >= 20
+    prefetch_cap = 8 if use_jpeg_proxy else ((6 if use_raw_proxy and many_cores else 4) if fast_prepare else 16)
     prefetch_workers = max(0, min(prefetch_cap, len(sources) - 1,
                                   max(1, align_workers // 2 if align_workers <= 4 else (align_workers * 3) // 4),
                                   (host_budget - needed - cache_growth) // per_prefetch))
@@ -399,11 +400,13 @@ class SourceFingerprint:
     def _validate_file_descriptor(self, source, should_cancel):
         from core.openfocus_alignment import _can_use_file_digest
         # The context records the load scale, so it and the file bytes identify a downsampled frame.
-        if (not _can_use_file_digest(source, allow_mapped_tiff=True, allow_scaled=bool(self.context))
+        # It also records an automatic defect repair, whose pixels follow from it and the same bytes.
+        file_source = _unrepaired(source) if self.context else source
+        if (not _can_use_file_digest(file_source, allow_mapped_tiff=True, allow_scaled=bool(self.context))
                 or not self._matches_descriptor(source)):
             raise ValueError('Alignment source identity changed')
-        source.validate_source()
-        self._validate_file_digest(should_cancel, source)
+        file_source.validate_source()
+        self._validate_file_digest(should_cancel, file_source)
 
     def validate_direct_source(self, source_frame, should_cancel=None):
         """Validate a direct-mapped RGB TIFF source via render-scope digest if cached."""
@@ -616,12 +619,14 @@ def _plan_jpeg_ecc(source, downscale_width, *, metadata_only=False):
     return _JpegEccPreparation((width, height), scale, selected_flag, encoded, workspace)
 
 
-def _decode_jpeg_ecc(source, plan, should_cancel, *, want_identity=True, compute_digest=True):
+def _decode_jpeg_ecc(source, plan, should_cancel, *, want_identity=True, compute_digest=True, photo=None):
+    """Reduced gray pixels of ``source`` and the identity of ``photo``, which may be its repaired version."""
     import cv2
     import hashlib
     from core.registration import _check_cancel, _perspective_source_file
     from core.source_frames import _admit_source_decode, _orient
 
+    photo = source if photo is None else photo
     source.validate_source()
     with _admit_source_decode(plan.workspace_bytes, should_cancel):
         with open(source.path, 'rb') as stream:
@@ -630,8 +635,8 @@ def _decode_jpeg_ecc(source, plan, should_cancel, *, want_identity=True, compute
             raise OSError(f'Source changed since it was opened; reopen the stack: {source.path}')
         _check_cancel(should_cancel)
         identity = (
-            (_perspective_source_file(source, should_cancel, sha256=hashlib.sha256(encoded).hexdigest())
-             if compute_digest else _build_descriptor_source_fingerprint(source))
+            (_perspective_source_file(photo, should_cancel, sha256=hashlib.sha256(encoded).hexdigest())
+             if compute_digest else _build_descriptor_source_fingerprint(photo))
             if want_identity else None
         )
         _check_cancel(should_cancel)
