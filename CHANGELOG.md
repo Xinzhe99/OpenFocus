@@ -21,6 +21,12 @@ Format based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   you never exported when no setting was changed; before, it was lost silently.
   The questions say what would be lost, and the buttons say what they do, such as
   **Quit without exporting** and **Don't quit** instead of **Continue**.
+- **Faster renders with automatic defect repair**: ECC alignment measures repaired
+  photos on the same reduced copies of JPEG and RAW files as unrepaired ones. Where
+  such a copy is used, the repair no longer changes the alignment or decodes every
+  photo in full for it. JPEG photos with an alignment region are still decoded in
+  full and measured after the repair. The two searches for bad pixels use more
+  processor cores and read their sample photos only once, both as far as memory allows.
 - **"A job is still running" appears only for work that quitting would lose.** The
   decoder of the photo on screen stays ready while idle and counted as a job, so
   quitting and restarting for an update could warn although nothing was running.
