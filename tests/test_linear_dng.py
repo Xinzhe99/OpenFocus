@@ -359,21 +359,29 @@ def test_rgb_proxy_matches_the_balanced_decode(tmp_path, ramp):
     np.testing.assert_array_equal(proxy, linear_dng.load_linear_raw(path)[0])
 
 
-def test_rgb_proxy_stops_undoing_the_balance_when_cancelled(tmp_path, monkeypatch):
-    from core import raw_develop, raw_proxy
+@pytest.mark.parametrize('native', (True, False))
+def test_rgb_proxy_stops_undoing_the_balance_when_cancelled(tmp_path, monkeypatch, native):
+    from core import _native, raw_develop, raw_proxy
     from core.registration import RegistrationCancelled
     from core.source_frames import scan_source
 
+    module, name = _native.load_native(), 'of_raw_undo_linear_balance_u16'
+    kernel = getattr(module, name, None)        # a build from before this step was moved lacks it
+    if native and kernel is None:
+        pytest.skip('native kernel unavailable')
     path = tmp_path / 'tall.dng'
     _gray_edges_dng(path, (2049, 1024))
     frame = scan_source(path, linear=True, header_only=True)[0]
-    bands, transform = [], cv2.transform
+    bands, step = [], kernel if native else cv2.transform
 
     def counted(*args):
         bands.append(1)
-        return transform(*args)
+        return step(*args)
 
-    monkeypatch.setattr(raw_develop.cv2, 'transform', counted)
+    if kernel is not None:
+        monkeypatch.setattr(module, name, counted if native else None)
+    if not native:
+        monkeypatch.setattr(raw_develop.cv2, 'transform', counted)
     with pytest.raises(RegistrationCancelled):
         raw_proxy.decode_raw_rgb_proxy(frame, 1024, should_cancel=lambda: bool(bands))
     assert len(bands) == 1
