@@ -106,10 +106,21 @@ def test_persisted_session_restores_without_blocking(qapp, tmp_path, monkeypatch
     from utils.settings_store import automatic_reports_allowed, get_settings
 
     TokenStore(path=tmp_path / "account-session").save({**_SESSION, "terms": {"accepted_at": 1, "version": "2026-11-11"}})
-    with _window_ctx(qapp, tmp_path, monkeypatch, hide=True) as window:
-        assert window._require_account() is True
-        assert window._account_client.current_user()["id"] == "synthetic-test-user"
+    load, may_load = TokenStore.load, Event()
+
+    def slow_load(store):
+        assert may_load.wait(10)
+        return load(store)
+
+    monkeypatch.setattr(TokenStore, "load", slow_load)
+    with _window_ctx(qapp, tmp_path, monkeypatch, hide=True, wait_for_account=False) as window:
+        try:
+            assert window._require_account() is True
+            assert window._account_load_job is not None     # slow storage does not hold up the start
+        finally:
+            may_load.set()
         _wait(lambda: window._account_load_job is None)
+        assert window._account_client.current_user()["id"] == "synthetic-test-user"
         assert automatic_reports_allowed(get_settings())
         assert get_settings().value("reports/auto_send_choice") == "account_default"
 
