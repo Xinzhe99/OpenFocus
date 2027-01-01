@@ -170,7 +170,9 @@ def test_stacks_too_small_to_judge_are_unchanged(stack, count, shape):
 @pytest.mark.parametrize('levels', ((17, 88, 201), (201, 88, 17), (17, 201, 88)))
 def test_flat_photos_keep_their_picks(levels, native, monkeypatch):
     """Without any contrast the photos differ only by the rounding of the blurs."""
-    if not native:
+    if native:
+        _background_native_or_skip()
+    else:
         monkeypatch.setattr(background, '_native_kernel', lambda name: None)
     grids = background.BackgroundPick.for_stack(3, (513, 515))
     grids.begin()
