@@ -14,7 +14,7 @@ import weakref
 import cv2
 import numpy as np
 from PyQt6.QtCore import (QEvent, QPointF, QRect, QRectF, QSize, Qt, QTimer, pyqtSignal)
-from PyQt6.QtGui import (QBrush, QColor, QIcon, QImage, QPainter, QPainterPath, QPen, QPixmap)
+from PyQt6.QtGui import (QBrush, QColor, QFont, QFontMetrics, QIcon, QImage, QPainter, QPainterPath, QPen, QPixmap)
 from PyQt6.QtWidgets import (
     QCheckBox, QLabel, QPushButton, QRadioButton, QSizePolicy,
     QSlider, QSpinBox, QStyle, QStyledItemDelegate, QStyleOptionButton,
@@ -256,7 +256,7 @@ class _FilmstripDelegate(QStyledItemDelegate):
                 self._store(row, self._base[row], 1.0, False)
         icon, _, complete = self._icons[row]
         self._icons.move_to_end(row)
-        if needs_detail and not complete and len(self._wanted) < self._BATCH_SIZE:
+        if (needs_detail or self._base[row] is None) and not complete and len(self._wanted) < self._BATCH_SIZE:
             self._wanted.add(row)
             if self._worker is None and not self._timer.isActive():
                 self._timer.start()
@@ -296,7 +296,10 @@ class _FilmstripDelegate(QStyledItemDelegate):
                      if view.visualItemRect(view.item(row)).intersects(visible)
                      and (row not in self._icons or not self._icons[row][2]))
         self._wanted.clear()
-        if not rows or not view.isVisible() or view.iconSize().width() * self._dpr <= _STRIP_EDGE:
+        if view.iconSize().width() * self._dpr <= _STRIP_EDGE:
+            rows = tuple(row for row in rows if self._base[row] is None)
+        if not rows or not view.isVisible():
+            view.viewport().update()        # what is visible by now asks for its picture again
             return
         edge = min(PREVIEW_EDGE, ceil(_FILMSTRIP_SIZE_MAX * self._dpr))
         from dialogs._retouch_workers import _FilmstripPreviewWorker
@@ -304,21 +307,26 @@ class _FilmstripDelegate(QStyledItemDelegate):
                                          self._metadata, edge, self._dpr)
         self._worker = worker
         _FILMSTRIP_WORKERS.add(worker)
+        worker.loaded.connect(self._image_loaded)
         worker.finished.connect(self._load_finished)
         worker.finished.connect(lambda w=worker: _FILMSTRIP_WORKERS.discard(w))
         worker.finished.connect(worker.deleteLater)
         worker.start()
 
-    def _load_finished(self):
+    def _image_loaded(self, row):
         worker = self.sender()
-        if worker is not self._worker:
+        if worker is not self._worker or worker.dpr != self._dpr:
             return
-        self._worker = None
-        if worker.dpr == self._dpr:
-            for row, image in worker.images.items():
-                self._store(row, self._base[row] if image is None else image,
-                            1.0 if image is None else worker.dpr, True)
+        image = worker.images.pop(row, None)
+        self._store(row, self._base[row] if image is None else image, 1.0 if image is None else worker.dpr, True)
         self._view.viewport().update()
+
+    def _load_finished(self):
+        if self.sender() is self._worker:
+            self._worker = None
+            if self._wanted:
+                self._timer.start()
+            self._view.viewport().update()
 
     def stop(self):
         self._timer.stop()
@@ -448,6 +456,12 @@ class _RetouchIconButton(QPushButton):
                 p.setBrush(fg)
                 poly((r.left() + 1.0, r.bottom() - 0.5), (r.left() + 2.0, r.bottom() - 5.2),
                      (r.left() + 5.6, r.bottom() - 1.8))
+            elif k == "detail":
+                lines((r.left() + 2.0, r.bottom() - 2.0, cx + 1.0, cy - 1.0))
+                p.setBrush(fg)
+                mx, my = r.right() - 5.0, r.top() + 5.0
+                poly((mx, my - 5.0), (mx + 1.4, my - 1.4), (mx + 5.0, my), (mx + 1.4, my + 1.4),
+                     (mx, my + 5.0), (mx - 1.4, my + 1.4), (mx - 5.0, my), (mx - 1.4, my - 1.4))
             elif k == "restore":
                 poly((r.left() + 4.5, r.top() + 2.0), (r.right() - 1.5, r.top() + 2.0),
                      (r.right() - 4.5, r.bottom() - 2.0), (r.left() + 1.5, r.bottom() - 2.0))
@@ -649,11 +663,18 @@ class _RetouchCanvas(QWidget):
                 self.width() / 2.0 - self.dlg.view.center.x() * s + offset_x * s,
                 self.height() / 2.0 - self.dlg.view.center.y() * s + offset_y * s)
 
+    def _hud_layout(self):
+        """Font, text and size of the on-canvas message; a text that is too long for the canvas is shortened."""
+        font = QFont(self.font())
+        font.setBold(True)
+        fm = QFontMetrics(font)
+        text = fm.elidedText(self._hud_text, Qt.TextElideMode.ElideRight, max(40, self.width() - 50))
+        return font, text, fm.horizontalAdvance(text) + 34, max(28, fm.height() + 12)
+
     def hud_rect(self) -> QRect:
         if not self._hud_text or self._hud_opacity <= 0.0:
             return QRect()
-        fm = self.fontMetrics()
-        pill_w, pill_h = fm.horizontalAdvance(self._hud_text) + 34, max(28, fm.height() + 12)
+        _font, _text, pill_w, pill_h = self._hud_layout()
         return QRect(max(8, int((self.width() - pill_w) / 2)) - 2, 10,
                      pill_w + 4, pill_h + 4).intersected(self.rect())
 
@@ -815,20 +836,18 @@ class _RetouchCanvas(QWidget):
     def _paint_hud_pill(self, painter: QPainter) -> None:
         if not self._hud_text or self._hud_opacity <= 0.0:
             return
-        fm = painter.fontMetrics()
-        pill_w, pill_h = fm.horizontalAdvance(self._hud_text) + 34, max(28, fm.height() + 12)
-        x, y = max(8.0, (self.width() - pill_w) / 2.0), 12.0
         painter.save()
+        font, text, pill_w, pill_h = self._hud_layout()
+        painter.setFont(font)
+        fm = painter.fontMetrics()
+        x, y = max(8.0, (self.width() - pill_w) / 2.0), 12.0
         painter.setOpacity(self._hud_opacity)
         t = self._begin_pill(painter, QRectF(x, y, pill_w, pill_h), pill_h / 2.0, 232)
         painter.setPen(Qt.PenStyle.NoPen)
         painter.setBrush(QColor(t["accent"]))
         painter.drawEllipse(QPointF(x + 13.0, y + pill_h / 2.0), 3.5, 3.5)
-        font = painter.font()
-        font.setBold(True)
-        painter.setFont(font)
         painter.setPen(QColor(t["text"]))
-        painter.drawText(int(x + 22), int(y + (pill_h + fm.ascent() - fm.descent()) / 2.0), self._hud_text)
+        painter.drawText(int(x + 22), int(y + (pill_h + fm.ascent() - fm.descent()) / 2.0), text)
         painter.restore()
 
     def _paint_clone_crosshair(self, painter: QPainter) -> None:

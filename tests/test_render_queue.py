@@ -223,6 +223,11 @@ def test_label_formatting_includes_params_and_frames():
     assert "r=8" in label and "s=4" in label and "92" in label
 
 
+def test_label_names_an_optional_step_only_when_it_is_on():
+    assert "detail" not in format_queue_job_label("openfocus_b", {"radius": 8, "recover_detail": False})
+    assert "detail=True" in format_queue_job_label("openfocus_b", {"radius": 8, "recover_detail": True})
+
+
 @pytest.mark.parametrize("transition", ["compare_cancel", "compare_stale", "preflight_cancel", "preflight_stale", "pending_start_cancel"])
 def test_abort_retries_pending_queue(qapp, monkeypatch, transition):
     from controllers.render_manager import RenderManager

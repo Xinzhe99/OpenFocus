@@ -122,7 +122,7 @@ class _RenderCompletionMixin:
 
                 kwargs = self._render_context_kwargs(ctx, False, effective_registration)
                 kwargs["algorithm"] = ctx.get("algorithm", "unknown")
-                for k in ("roi_rect", "roi_mode", "pixel_size_um", "source_px_um", "source_scale_factor", "rendered_depth"):
+                for k in ("roi_rect", "roi_mode", "pixel_size_um", "source_px_um", "source_scale_factor", "rendered_depth", "source_exclusions"):
                     kwargs.pop(k, None)
                 preview_context = _lazy("core.render_context", "build_render_context")(processed_images, fusion_result, **kwargs)
                 if preview_context is not None:
@@ -502,6 +502,7 @@ class _RenderCompletionMixin:
             fusion_color=ctx.get("fusion_color"), source_exif=(ctx.get("frame_exif") or (b"",))[0],
             frame_exif=ctx.get("frame_exif"), frame_icc_profiles=ctx.get("frame_icc_profiles"),
             rendered_depth=getattr(self.worker, "rendered_depth", None), fusion_details=getattr(self.worker, "fusion_details", None),
+            source_exclusions=getattr(self.worker, "source_exclusions", None),
             registration_details=ctx.get("registration_details"), linear_dng_metadata=ctx.get("linear_dng_metadata"), source_paths=ctx.get("source_paths"),
         )
 

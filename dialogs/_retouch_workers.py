@@ -340,6 +340,10 @@ def _depth_legend_pixmap(bar_w: int, bar_h: int, palette_id: str) -> QPixmap:
 
 
 class _FilmstripPreviewWorker(QThread):
+    """Loads strip pictures; a photo that has no preview yet, such as after a quick render, gets one."""
+
+    loaded = pyqtSignal(int)
+
     def __init__(self, requests, metadata, edge, dpr):
         super().__init__()
         configure_native_worker_stack(self)
@@ -353,11 +357,17 @@ class _FilmstripPreviewWorker(QThread):
             try:
                 preview = retouch_filmstrip_preview(
                     image, self.metadata, self.edge, cancelled=self.isInterruptionRequested)
+                if preview is None:
+                    preview = _decode_region_preview(
+                        image, self.edge, self.isInterruptionRequested, self.metadata, use_preview_queue=True)
             except InterruptedError:
                 return
-            except (OSError, MemoryError, cv2.error):
+            except (OSError, MemoryError, ValueError, RuntimeError, cv2.error):
                 preview = None
+            if self.isInterruptionRequested():
+                return
             self.images[row] = preview
+            self.loaded.emit(row)
 
 
 class _SharpnessWorker(QThread):

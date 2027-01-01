@@ -81,6 +81,7 @@ _ORPHAN_POOL_SPECS = (
     ("dialogs.retouch", "_SHARPNESS_WORKERS", "requestInterruption", True),
     ("dialogs.retouch", "_DEPTH_MAP_WORKERS", "requestInterruption", True),
     ("dialogs.retouch", "_SOURCE_WORKERS", "requestInterruption", True),
+    ("dialogs.retouch", "_DETAIL_WORKERS", "requestInterruption", True),
     ("dialogs.roi", "_ROI_PREVIEW_WORKERS", "request_cancel", False),
     ("dialogs._batch_range_worker", "_ORPHAN_RANGE_WORKERS", "stop", False),
 )
@@ -251,7 +252,8 @@ class WindowShutdownMixin:
                 if (op := getattr(dialog, name, None)) is not None:
                     op.reject()
                     dialog_busy = True
-            for name in ("_sharpness_worker", "_depth_map_worker", "_source_worker", "_gain_worker"):
+            for name in ("_sharpness_worker", "_depth_map_worker", "_source_worker", "_sharp_worker",
+                         "_detail_worker", "_gain_worker"):
                 if (w := getattr(dialog, name, None)) is not None and w.isRunning():
                     w.requestInterruption()
                     dialog_busy = True

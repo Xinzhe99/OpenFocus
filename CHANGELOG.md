@@ -13,6 +13,19 @@ Format based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   Saved projects and file selections keep their order; a restored folder is
   sorted like a new one. The command line warns when explicitly listed files do
   not follow the focus steps.
+- **Recover hidden detail in OpenFocus B**: an option that brings back background
+  detail beside a near object, where the blur of that object hides it in the
+  merged picture. It is off by default, reads the photos a second time and makes
+  renders take longer. The live preview and the standalone C++ renderer do not
+  have it.
+- **Detail Brush in Retouch**: adds only the detail that a photo shows and the
+  picture lacks, without copying the photo's blur or brightness. OpenFocus can
+  choose the photos, or recover hidden detail in the whole picture at once. Where
+  a fusion mask left photos out of the stack, neither takes detail from them.
+  **Show changes** tints what retouching changed, and saved retouch projects
+  keep the depth map that recovering hidden detail needs.
+- **Sharp source photos in Retouch**: a large photo first appears as a quick
+  preview and becomes sharp when it stays selected for a moment.
 
 ### Changed
 - **Quitting after an export no longer warns about unsaved work.** Exporting a
@@ -38,6 +51,11 @@ Format based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   repaired stacks already used full-size photos. Depth maps exported with
   OpenFocus C change in the same way. Rendering can take a few seconds more CPU
   time and slightly more memory.
+- **OpenFocus B judges RAW stacks from the full-size photos once they are aligned.**
+  When alignment ran as its own step, as it does with **Recover hidden detail**, B
+  used half-size copies. Aligning them softens every photo except the reference
+  photo, which then showed in blurry backgrounds and left patches and hard edges.
+  Such renders take longer, because every photo is decoded in full twice.
 - **Folder choosers work again on Linux desktops with a strict portal.** Current
   versions of xdg-desktop-portal refused the request ("Expected type 'b' for
   option 'modal', got 'v'"). The reply was also misread, so choosing a folder

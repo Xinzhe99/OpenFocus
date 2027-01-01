@@ -227,8 +227,13 @@
     ],
     "retouch_tools": [
       "Retouch Tools (Brushes & Stamp)",
-      "Switch between painting pixels from any source frame, restoring original fusion pixels, dodging/burning exposure locally, or cloning texture.",
-      "• Source Brush (B): Paint sharp detail from the currently selected slice.|• Restore Brush (E): Revert brushed areas back to the unretouched result.|• Exposure Brush: Lighten or darken halos locally.|• Clone Stamp (S): Sample nearby clean texture (Alt+Click origin) to heal dust or stray hairs."
+      "Switch between painting pixels from any source frame, adding only the fine detail of a photo, restoring original fusion pixels, dodging/burning exposure locally, or cloning texture.",
+      "• Source Brush (B): Paint sharp detail from the currently selected slice.|• Detail Brush (D): Add a photo's fine detail to a blurry place without changing its color.|• Restore Brush (E): Revert brushed areas back to the unretouched result.|• Exposure Brush: Lighten or darken halos locally.|• Clone Stamp (S): Sample nearby clean texture (Alt+Click origin) to heal dust or stray hairs."
+    ],
+    "retouch_detail_options": [
+      "Detail Brush Strength & Photo",
+      "Adds the fine detail that a photo shows and the result lacks, for example in the blurry band beside a near object. Color and brightness stay as they are, and places that are already sharp do not change.",
+      "• Start the stroke on the blurry place: the photo that can add the most detail there is chosen for the whole stroke.|• Paint the same place again to add detail from another photo.|• Lower the strength, or undo the stroke, if small bits look out of place.|• Turn the automatic choice off to use the photo selected in the filmstrip."
     ],
     "retouch_brush_params": [
       "Brush Diameter, Hardness & Opacity",
@@ -708,9 +713,14 @@
       "• 请把项目文件与旁边的 .sources 文件夹放在一起。|• 项目引用的源图像需要保留在保存时的位置。"
     ],
     "retouch_tools": [
-      "修图工具栏（四种核心画笔）",
-      "通过顶部图标切换画笔：源帧画笔（用单张清晰原片修补鬼影）、还原画笔（擦除修补还原融合原图）、曝光画笔（局部提亮压暗）、仿制图章（Alt 取样修补瑕疵）。",
-      "• 源帧画笔 (B)：修重影与错位最常用。|• 还原画笔 (E)：修过头时擦回融合结果。|• 曝光画笔：修正细微暗影或过亮反光。|• 仿制图章 (S)：先 Alt+左键取样，再涂抹清理杂物。"
+      "修图工具栏（五种核心画笔）",
+      "通过顶部图标切换画笔：源帧画笔（用单张清晰原片修补鬼影）、细节画笔（只加入照片的精细细节）、还原画笔（擦除修补还原融合原图）、曝光画笔（局部提亮压暗）、仿制图章（Alt 取样修补瑕疵）。",
+      "• 源帧画笔 (B)：修重影与错位最常用。|• 细节画笔 (D)：为模糊处补充细节，不改变颜色。|• 还原画笔 (E)：修过头时擦回融合结果。|• 曝光画笔：修正细微暗影或过亮反光。|• 仿制图章 (S)：先 Alt+左键取样，再涂抹清理杂物。"
+    ],
+    "retouch_detail_options": [
+      "细节画笔的强度与照片",
+      "加入照片中有而结果中缺少的精细细节，例如近处物体旁边的模糊带。颜色和亮度保持不变，已经清晰的地方也不会改变。",
+      "• 请从模糊处起笔：整笔都会使用在该处能补充最多细节的照片。|• 在同一处再次涂抹，可从另一张照片补充细节。|• 如果细小碎片显得不协调，请降低强度或撤销该笔。|• 关闭自动选择后，使用胶片条中选中的照片。"
     ],
     "retouch_brush_params": [
       "画笔直径、硬度与不透明度",

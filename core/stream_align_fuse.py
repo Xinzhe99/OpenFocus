@@ -75,7 +75,7 @@ def check_streaming_eligibility(steps, algorithm, use_gpu, frames, *,
                                 manual_cleanup=False, reverse_registration=False,
                                 alignment_report=None, allow_uint16=True,
                                 allow_exposure_match_rgb=True, allow_alignment_roi=True,
-                                ) -> StreamingEligibility:
+                                fusion_parameters=None) -> StreamingEligibility:
     """Classify a stack for the single-pass streaming path.
 
     Guards run in a deterministic order and the first failure becomes the
@@ -108,6 +108,8 @@ def check_streaming_eligibility(steps, algorithm, use_gpu, frames, *,
         return StreamingEligibility(False, 'exposure_reference_non_zero')
     if mask_regions:
         return StreamingEligibility(False, 'mask_regions')
+    if (fusion_parameters or {}).get('recover_detail'):
+        return StreamingEligibility(False, 'recover_detail')    # it reads the photos a second time
     if img_resize is not None:
         return StreamingEligibility(False, 'img_resize')
     if save_aligned:

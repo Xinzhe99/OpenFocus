@@ -286,9 +286,13 @@ def test_parameter_cards_stack_headers_and_wrap(dialog, qapp):
         assert title.font().bold()
         assert title.geometry().bottom() < panel.geometry().top()
         assert title.width() >= title.fontMetrics().horizontalAdvance(title.text())
-        editors = list(panel.editors.values())
+        editors = [editor for key, editor in panel.editors.items() if key != 'recover_detail']
         numeric_count = sum(1 for spec in panel._specs if not spec.choices)
         for key, editor in panel.editors.items():
+            if key == 'recover_detail':     # a checkbox has its label in itself
+                assert key not in panel._labels and editor.text()
+                assert editor.width() >= editor.sizeHint().width()
+                continue
             label = panel._labels[key]
             assert label.text()
             assert editor.accessibleName().rstrip(':： ').strip() == label.text().rstrip(':： ').strip()
@@ -1668,6 +1672,32 @@ def test_reused_workspace_output_enables_adopt_output_in_full_mode_only(qapp, mo
             assert retained.parameters == saved.context.rendered_depth.parameters
         else:
             assert retained is None
+
+
+@pytest.mark.parametrize('reused', [False, True])
+def test_an_adopted_output_still_knows_which_photos_masks_left_out(qapp, reused):
+    from core.fusion_masks import mask_regions, source_exclusions
+    method = 'openfocus_b'
+    host = _make_workspace_host(fusion_method=method, experimental=False, exposure_match=True)
+    host.fusion_masks = {0: ((False, .05, .15, ((.5, .5),)),)}
+    wanted = source_exclusions(mask_regions(host.raw_images, host.fusion_masks), (160, 560))
+    if reused:
+        saved = _add_workspace_fusion(host, method, 'Saved', np.full((160, 560, 3), 210, dtype=np.uint8), alignment_options=())
+        saved.context.source_exclusions = wanted
+        saved.context.parameters.update(fusion_masks=dict(host.fusion_masks), exposure_reference_index=0)
+    records = []
+    host.output_manager.publish_compare_output = records.append
+    with _open_compare(qapp, host, stop_timer=False) as dialog:
+        dialog.view_combo.setCurrentIndex(dialog.view_combo.findData("full"))
+        dialog.run_comparison()
+        _until(qapp, lambda: _finished(dialog) and dialog._canvases[method].can_show_full())
+        if dialog._selected_method != method:
+            dialog._select_method(method)
+        assert (dialog._results[method].get('record') is not None) == reused
+        dialog._adopt_output()
+        excluded = records[0].context.source_exclusions
+        assert excluded.sets == ((0,),) and (excluded is wanted) == reused
+        np.testing.assert_array_equal(excluded.labels, wanted.labels)
 
 
 def test_checkbox_toggle_back_preserves_workspace_reuse_and_combo_width(qapp, monkeypatch):

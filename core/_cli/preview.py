@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import argparse
 import datetime
+from dataclasses import replace
 import os
 import sys
 from typing import Any, List, Optional, Tuple
@@ -128,7 +129,7 @@ def _run_preview_command(argv: List[str]) -> int:
                     raise ValueError(f"{flag} is not available for method '{args.method}'")
                 params[key] = val
         params.update(_parameter_assignments(args.param))
-
+        asked_to_recover = bool(params.get("recover_detail"))
         req = LivePreviewRequest(
             method=args.method,
             parameters=params,
@@ -137,6 +138,10 @@ def _run_preview_command(argv: List[str]) -> int:
             draft=bool(args.draft),
             sensor_denoise=bool(args.sensor_denoise),
         )
+        if "recover_detail" in declared:        # only now, so that a wrong value was refused
+            if asked_to_recover:
+                facade()._say("warning: recover_detail needs a full render; the preview does not show it", file=sys.stderr)
+            req = replace(req, parameters={**req.parameters, "recover_detail": False})
 
         with LivePreviewSession(frames, size=args.size, align_method=args.align) as session:
             result = session.render(req)

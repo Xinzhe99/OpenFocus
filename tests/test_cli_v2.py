@@ -270,3 +270,19 @@ def test_describe_auto_generates_options_from_spec_and_cli_import_is_lazy(capsys
     )
     assert probe.returncode == 0, probe.stderr
     assert "LAZY_OK" in probe.stdout
+
+
+def test_preview_says_that_it_does_not_show_recovered_detail(tmp_path, capsys):
+    from core._cli.preview import _run_preview_command
+    paths = []
+    for index in range(3):
+        paths.append(str(tmp_path / f"{index}.png"))
+        assert cv2.imwrite(paths[-1], np.random.default_rng(index).integers(0, 255, (64, 64, 3), np.uint8))
+    output = tmp_path / "preview.jpg"
+    assert _run_preview_command([*paths, "--method", "openfocus_b", "--param", "recover_detail=true", "--cpu",
+                                 "--output", str(output), "--json"]) == 0
+    said = capsys.readouterr()
+    assert "recover_detail" in said.err and json.loads(said.out)["parameters"]["recover_detail"] is False
+    for method, wrong in (("openfocus_a", "true"), ("openfocus_a", "false"), ("openfocus_b", '"false"'), ("openfocus_b", "42")):
+        assert _run_preview_command([*paths, "--method", method, "--param", f"recover_detail={wrong}", "--cpu",
+                                     "--output", str(output)]) == 2

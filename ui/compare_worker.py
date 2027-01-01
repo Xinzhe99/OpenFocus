@@ -12,7 +12,7 @@ import numpy as np
 from PyQt6.QtCore import QThread, pyqtSignal
 
 from core import frame_resolution_cache
-from core.algorithms import get_fusion, resolve_fusion_parameters, resolve_runner
+from core.algorithms import depth_parameters, get_fusion, resolve_fusion_parameters, resolve_runner
 from core.frame_storage import scratch_directory, store_frame
 from core.registration import RegistrationCancelled
 from core.resource_policy import heavy_job
@@ -293,6 +293,7 @@ class PreviewWorker(_CancellableWorker):
         self.region = tuple(region) if region is not None else None
         self.roi_only, self._materialized_images = bool(roi_only), None
         self.rendered_depth, self.aligned, self.fusion_details, self.defect_repair = {}, aligned, {}, defect_repair
+        self.source_exclusions = {}
         self.linear_metadata = linear_metadata
 
     def _settings(self, method):
@@ -401,9 +402,11 @@ class PreviewWorker(_CancellableWorker):
         inputs, cropped = self._prepare_inputs(
             method, context, width, height, get_fusion(method).streaming_sources, bool(source_masks))
         if source_masks:
-            from core.fusion_masks import mask_regions
+            from core.fusion_masks import mask_regions, source_exclusions
             params['mask_regions'] = mask_regions(self.images if context == (0, 0, width, height) else cropped,
                                                   source_masks, self._should_cancel)
+            if not self.roi_only:
+                self.source_exclusions[method] = source_exclusions(params['mask_regions'], (height, width))
         geometry = inputs
         if (color := self.shared.get('fusion_color')) is not None:
             inputs = color.apply(inputs)
@@ -432,7 +435,7 @@ class PreviewWorker(_CancellableWorker):
                     stored[0].flags.writeable = False
                     depth = {'index': stored[0], 'valid_rect': stored[1], 'frame_count': len(inputs),
                              'reverse_order': fusion.descriptor.sort_frames and fusion.sort_mode == 'desc',
-                             'parameters': dict(constructor['fusion_parameters']), 'method': method, 'roi_rect': None}
+                             'parameters': depth_parameters(method, constructor['fusion_parameters']), 'method': method, 'roi_rect': None}
 
             params['focus_callback'] = capture
             if self.aligned:

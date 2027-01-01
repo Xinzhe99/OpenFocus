@@ -479,8 +479,9 @@ to `openfocus gui`. On macOS, OpenFocus also handles files sent to its Dock icon
 
 To continue editing a result later, choose **Save Resumable Project…** from the
 retouch workspace. The `.ofproj` stores the selected fused result, its ordered
-retouch sources and the undo/redo history. Keep its adjacent `.sources` folder
-with the project and keep referenced originals accessible. **File → Open Project**
+retouch sources, the undo/redo history and the depth map of the stack, so
+**Recover Whole Picture** still works after reopening. Keep its adjacent `.sources`
+folder with the project and keep referenced originals accessible. **File → Open Project**
 or opening the `.ofproj` directly restores the retouch workspace at the saved
 edit state.
 
@@ -1147,6 +1148,7 @@ Each neural tile uses every frame. Source frames and alignment scratch can be di
 - **OpenFocus A**: uses a multiscale focus response and blends low-detail backgrounds; ties keep the first frame, and 16-bit precision is preserved.
 - **OpenFocus B**: blends neighboring frames guided by a smoothed depth map. It keeps a large blurry area on one frame where switching between frames would show; the live preview shows this only in part.
 - **OpenFocus C**: combines source detail across a multilevel weighted pyramid.
+- **Recover hidden detail** (OpenFocus B, off by default): a near object's blur hides the background beside it. This setting adds back the background's fine detail from the photos that still show it through the blur. Try it when stems, needles or hairs stand in front of a detailed background and have a blurry band around them. It can help a lot with such blurry areas, but not in every stack. The render takes roughly two to five times as long, and small pieces of detail can show up where they look out of place, so compare the result with and without the setting. To add detail only where you want it, leave the setting off and use the **Detail Brush** in the retouch window. The color of the band stays, and detail that no photo shows cannot come back. If the files do not record the focus distance, load the stack with the nearest photo first. The live preview does not show the effect. CLI: `--param recover_detail=true`.
 - **Parameters**: A and B expose Radius and Smoothing; B also exposes Feather.
   The defaults are R8/S4 for A, R8/S4/F3 for B and S4 for C. A currently ignores
   Smoothing. B smooths its depth map and C smooths its multilevel fusion weights.
@@ -1348,7 +1350,8 @@ reference.
    fits, `1` shows 100 %.
 3. Pick a numbered frame, drag the frame slider, or press `,` / `.`. The
    selected source loads in the background; its thumbnail appears when it is
-   ready. You can navigate or close the workspace while it loads. Painting is
+   ready. A large photo first appears as a blurry preview and becomes sharp when it
+   stays selected for a moment. You can navigate or close the workspace while it loads. Painting is
    available once the selected frame is ready. A stroke is locked to that
    frame and the current brush settings until the stroke ends.
 4. Choose **Source Brush** (`B`) or **Restore Brush** (`E`). Diameter,
@@ -1356,6 +1359,8 @@ reference.
    adjusts the diameter. Hold `Ctrl` and scroll up to increase the diameter or
    down to decrease it; the wheel alone zooms. The restore brush returns pixels
    to the image you opened, not to an older output.
+   For a place that is only blurry, try the **Detail Brush** (`D`), described
+   below.
 5. Hold `Tab` to see the result before this session and `Alt` to peek at the
    source frame. The sharpness reference is optional, covers only the source
    canvas and uses one shared scale for every frame.
@@ -1388,6 +1393,48 @@ GIMP 3.2.6 on Windows imports the 8-bit and 16-bit layers, including their
 offsets and transparent registration fill. The result is visible and source
 layers are hidden; GIMP also adds a visible Background layer. Other editors
 have not been tested.
+
+The **Detail Brush** (`D`) helps where the result is blurry beside a near object.
+Copying a photo there with the Source Brush would also copy the blur of the near
+object. The Detail Brush adds only the photo's fine detail and keeps the color and
+brightness of the result, so a pale or dark haze stays. Places that were sharp
+before you started retouching do not change.
+
+- **Recover Whole Picture** adds the detail everywhere at once, the same as stacking with
+  **Recover hidden detail** on, as one step that can be undone. Then paint with the
+  Restore Brush where something looks out of place. This is quicker than painting when
+  most of the picture gains from it. It needs a result of OpenFocus B. A message then
+  says how much of the picture changed; `Ctrl+Z` and `Ctrl+Y` take the detail out and
+  put it back.
+- **Show changes** tints every place where retouching changed the result, with any tool.
+  Hold `Tab` to see the result as it was before.
+- Start the stroke on the blurry place or right beside it. With **Choose the photos
+  automatically** on, every place takes its detail from the photos that show it best.
+  In a result of OpenFocus B the first stroke adds what **Recover hidden detail** would
+  add there. A blurry place that this has nothing for gets the softer detail of a second
+  stroke right away. The first stroke in an area can take a few seconds to appear, longest with
+  large RAW stacks, because many photos have to be read. You can keep painting
+  meanwhile, and later strokes nearby appear sooner. `Esc` drops a stroke that is still
+  waiting.
+- Paint the same place again to add more. This finds detail that the first stroke
+  leaves out, but also more small pieces that look out of place. Beside near objects it
+  brings back softer and fainter detail, such as in dark places. Right at the edge of the
+  object little comes back, because its blur hides most of the background there. A message says when
+  no photo has fine detail to add.
+- If a photo on the left shows the place clearly, without the blur of the near
+  object, copy it with the Source Brush instead. That also brings back larger
+  shapes, which the Detail Brush does not add.
+- The Detail Brush keeps its own **Hardness**. It starts at 85%, because a soft edge
+  would leave a blurry seam.
+- Where a fusion mask left photos out of the stack, **Recover Whole Picture** and the
+  automatic choice use only the other photos.
+- Turn the automatic choice off to add only the detail of the photo selected in the
+  filmstrip.
+- Raise **Detail strength** for faint detail. High values also show more noise.
+
+Some of the added detail can look out of place, for example a short piece of a hair
+whose other parts are hidden in every photo. Undo that stroke, or paint over the
+piece with the Restore Brush. Detail that no photo shows cannot come back.
 
 For a local tonal correction, select **Exposure brush**, set its amount in
 hundredths of a stop (100 doubles the pixel values, -100 halves them), and

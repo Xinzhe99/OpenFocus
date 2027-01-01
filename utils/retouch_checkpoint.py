@@ -13,6 +13,7 @@ import zipfile
 
 import numpy as np
 
+from utils._retouch_detail import STRENGTH_RANGE
 from utils.file_modes import apply_destination_mode
 
 MAX_FILE_BYTES = 64 * 1024 * 1024
@@ -188,7 +189,8 @@ def _save_checkpoint(doc, path, cancelled, *, project_snapshot=False):
                     + 384 * len(doc._background_analyses)
                     + sum(512 + 6 * len(str(frame.frame_id)) for frame in doc.frames))
     snapshot = (project_snapshot or bool(doc._background_fills) or bool(doc._background_analyses)
-                or any(op.get('type') == 'auto_background' for op in doc._operations))
+                or any(op.get('type') in ('auto_background', 'recover_detail') or op.get('tool') == 'detail'
+                       for op in doc._operations))       # their pixels depend on more than the saved photos
     if snapshot:
         payload_count = (1 + sum(len(entry) for entry in doc.history._undo + doc.history._redo)
                          + 4 * len(doc._background_fills))
@@ -384,6 +386,8 @@ def _validate_and_apply_operation(doc, op, limit, points_count, *, replay=None, 
         has_auto_gain = 'auto_brightness_gain' in op
         if has_auto_gain:
             _number(op['auto_brightness_gain'], 0.5, 2.0)
+        detail_strength = _integer(op['detail_strength'], *STRENGTH_RANGE) if tool == 'detail' else None
+        detail_step = _integer(op.get('detail_step', 0), 0, 2)
         photo_gain = op.get('photo_gain', 1.0)
         _ensure(not isinstance(photo_gain, list) or len(photo_gain) == 3, 'Invalid photo brightness')
         _max_gain = float(np.finfo(np.float32).max)
@@ -420,6 +424,9 @@ def _validate_and_apply_operation(doc, op, limit, points_count, *, replay=None, 
             replay.set_color_tolerance(color_tol)
             replay.set_brush_brightness(brightness)
             replay.set_brush_auto_brightness(has_auto_gain)
+            if detail_strength is not None:
+                replay.set_detail_strength(detail_strength)
+                replay.detail_step = detail_step
             replay.photo_gains.replayed = {name: op[name] for name in ('photo_gain', 'auto_brightness_gain') if name in op}
             replay.set_source_offset(*source_offset) if source_offset is not None else replay.reset_source_offset()
             if clone_info is not None:
@@ -445,6 +452,12 @@ def _validate_and_apply_operation(doc, op, limit, points_count, *, replay=None, 
             _replay_background(replay, op, cancelled, 'committed')
         else:
             _validate_background_operation(op, len(doc.frames))
+    elif kind == 'recover_detail':
+        strength = _integer(op['strength'], *STRENGTH_RANGE)
+        if replay is not None:
+            replay.set_detail_strength(strength)
+            if replay.recover_everywhere(cancelled) != 'committed':
+                raise ValueError('Detail recovery could not be replayed')
     elif kind == 'restore_all':
         if replay is not None and not replay.restore_all():
             raise ValueError('Restore could not be replayed')

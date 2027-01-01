@@ -23,6 +23,36 @@ class MaskRegion:
     excluded: tuple[int, ...]
     pixels: np.ndarray
 
+@dataclass(frozen=True)
+class SourceExclusions:
+    """Photos that the masks of a render kept out of parts of its result; later steps must not bring them back."""
+    labels: np.ndarray                      # for every pixel 0, or 1 + the place of its photos in ``sets``
+    sets: tuple[tuple[int, ...], ...]       # numbers of the photos left out
+
+    def within(self, rows, columns):
+        """``(photos left out, where)`` for every set in an area, which may reach past the edges."""
+        found = np.zeros((rows.stop - rows.start, columns.stop - columns.start), self.labels.dtype)
+        height, width = self.labels.shape
+        top, left, bottom, right = max(0, rows.start), max(0, columns.start), min(height, rows.stop), min(width, columns.stop)
+        if top < bottom and left < right:
+            found[top - rows.start:bottom - rows.start, left - columns.start:right - columns.start] = self.labels[top:bottom, left:right]
+        return [(self.sets[label - 1], found == label) for label in np.unique(found).tolist() if label]
+
+def source_exclusions(regions, shape, left=0, top=0):
+    """What ``regions`` leave out of a picture of ``shape`` that begins at ``left``, ``top`` of their grid."""
+    from core.frame_storage import create_frame
+    if not regions:
+        return None
+    numbers = {excluded: place for place, excluded in enumerate(dict.fromkeys(region.excluded for region in regions), 1)}
+    labels = create_frame(tuple(shape), np.min_scalar_type(len(numbers)))
+    labels[...] = 0
+    for region in regions:
+        x, y = region.rect[0] - left, region.rect[1] - top
+        pixels = region.pixels[max(0, -y):max(0, shape[0] - y), max(0, -x):max(0, shape[1] - x)]
+        labels[max(0, y):, max(0, x):][:pixels.shape[0], :pixels.shape[1]][pixels] = numbers[region.excluded]
+    labels.flags.writeable = False
+    return SourceExclusions(labels, tuple(numbers))
+
 def validate_mask_strokes(value):
     """Return immutable strokes in normalized source edge coordinates."""
     def number(val):

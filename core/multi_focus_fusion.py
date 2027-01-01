@@ -226,7 +226,7 @@ class MultiFocusFusion:
             input_source, img_resize, kernel_size=2 * radius + 1, depth_smoothing=kwargs.get('smoothing', 4.) * .24,
             depth_override=kwargs.get('depth_override'), _depth_override_is_codes=kwargs.get('_depth_override_is_codes', False),
             feather=kwargs.get('feather', 3), focus_callback=kwargs.get('focus_callback'),
-            live_preview=kwargs.get('live_preview'), **self._classical_kwargs(kwargs))
+            live_preview=kwargs.get('live_preview'), recover_detail=kwargs.get('recover_detail', False), **self._classical_kwargs(kwargs))
 
     def _fuse_openfocus_c(self, input_source, img_resize=None, **kwargs):
         from fusion_methods.openfocus_bc import openfocus_c_impl
@@ -1311,10 +1311,11 @@ class MultiFocusFusion:
             return frame if prepared is frame else store_frame(prepared)
         global_depth = None
         if algorithm == 'openfocus_b':
+            from fusion_methods._openfocus_recover import check_memory, recover_tiled
+            check_memory((imgs or ()) if kwargs.get('recover_detail') else (), (h, w, channels)[:2 + (channels > 1)])
             imgs, global_depth = self._compute_tiled_b_depth(
-                imgs, img_dir, h, w, channels, normalize_16bit, exposure_gains, deferred_exposure,
-                prepare_tile_frame, thread_count, should_cancel, kwargs)
-        optimal_threads = self._plan_tiled_workers(descriptor, algorithm, imgs, h, w, channels, num_images, block_size, src_dtype, tile_coords, thread_count, kwargs)
+                imgs, img_dir, h, w, channels, normalize_16bit, exposure_gains, deferred_exposure, prepare_tile_frame, thread_count, should_cancel, kwargs)
+        optimal_threads = self._plan_tiled_workers(descriptor, algorithm, imgs, h, w, channels, num_images, block_size, src_dtype, tile_coords, thread_count, {**kwargs, 'recover_detail': False})
         acc, weight, focus_sum = self._alloc_tile_accumulators(h, w, channels, global_depth is None and focus_callback is not None, False, should_cancel)
         focus_complete = focus_sum is not None
         logger.debug("Tiled fusion: %d parallel workers (memory-optimized)", optimal_threads)
@@ -1325,13 +1326,10 @@ class MultiFocusFusion:
         def call_algo(crops, coords, capture_focus, tile_preview=None):
             algo_kwargs = {k: v for k, v in kwargs.items() if k not in ('should_cancel', 'progress_callback')}
             algo_kwargs.update(thread_count=1, should_cancel=should_cancel)
-            if capture_focus is not None:
-                algo_kwargs['focus_callback'] = capture_focus
-            if tile_preview is not None:
-                algo_kwargs['live_preview'] = tile_preview
+            algo_kwargs.update({k: v for k, v in (('focus_callback', capture_focus), ('live_preview', tile_preview)) if v is not None})
             if global_depth is not None:
                 x0, y0, x1, y1 = coords
-                algo_kwargs.update(depth_override=global_depth[y0:y1, x0:x1], _depth_override_is_codes=True)
+                algo_kwargs.update(depth_override=global_depth[y0:y1, x0:x1], _depth_override_is_codes=True, recover_detail=False)
             if descriptor.ordered_plan:
                 algo_kwargs['execution_plan'] = policy.ExecutionPlan(
                     workers=1, native_threads=1, max_in_flight=1, ram_budget=0, vram_budget=0, device_kind='CPU', reasons=('tiled child',))
@@ -1425,6 +1423,8 @@ class MultiFocusFusion:
             fused = self._finalize_tile_accumulator(acc, weight, out_dtype, should_cancel,
                                                     focus=focus_sum if focus_complete else None, native_tile=native_tile, channels=channels)
         _check_cancel(should_cancel)
+        if global_depth is not None and kwargs.get('recover_detail'):
+            fused = recover_tiled(fused, global_depth, imgs, lambda i: prepare_tile_frame(imgs[i], exposure_gains[i] if deferred_exposure and exposure_gains is not None else None), should_cancel, thread_count)
         if focus_callback is not None:
             if global_depth is not None:
                 focus_callback(global_depth, (65535 // (num_images - 1)) * (num_images - 1))

@@ -70,7 +70,7 @@ class PhotoGains:
         self.rendered = None
         details = context.fusion_details
         self._take_rendered(_settings(context).get("exposure_gains") if details is None else details.exposure_gains)
-        self._measured, self._lock = {}, Lock()
+        self._measured, self._all_measured, self._lock, self._all_lock = {}, False, Lock(), Lock()
         #: Replay paints with the gains saved in the stroke, by name, instead of new measurements.
         self.replayed = None
 
@@ -114,10 +114,20 @@ class PhotoGains:
 
     def _measure(self, index, cancelled):
         """Always together with the reference: a thumbnail and a whole photo give brightness on different scales."""
+        return self._gains_of([self._frames[i] for i in (self.matching[0], index)], 0, cancelled)[1]
+
+    def _gains_of(self, frames, reference, cancelled):
         from core.multi_focus_fusion import MultiFocusFusion
         fusion = MultiFocusFusion("openfocus_b", use_gpu=False, exposure_match_rgb=self.matching[1])
-        pair = [self._frames[i].image for i in (self.matching[0], index)]
-        return fusion._exposure_gains_for_source(pair, cancelled, normalize_uint16=True)[1]
+        return fusion._exposure_gains_for_source([frame.image for frame in frames], cancelled, normalize_uint16=True, reference_index=reference)
+
+    def measure_all(self, cancelled=None):
+        """Measure every photo together, as the merge did. A single one does not have to wait for this."""
+        if self.matching is not None and self.rendered is None:
+            with self._all_lock:
+                if not self._all_measured:
+                    self._measured.update(enumerate(self._gains_of(self._frames, self.matching[0], cancelled)))
+                    self._all_measured = True
 
     def gain(self, index, cancelled=None):
         """Brightness factor of a photo: a number, or one per color channel (B, G, R)."""
