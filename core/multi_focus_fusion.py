@@ -1315,8 +1315,7 @@ class MultiFocusFusion:
                 imgs, img_dir, h, w, channels, normalize_16bit, exposure_gains, deferred_exposure,
                 prepare_tile_frame, thread_count, should_cancel, kwargs)
         edge_detail = global_depth is not None and kwargs.pop('edge_detail', False)     # one step for the whole picture
-        optimal_threads = self._plan_tiled_workers(descriptor, algorithm, imgs, h, w, channels, num_images, block_size, src_dtype, tile_coords, thread_count,
-                                                   kwargs if global_depth is None else {**kwargs, 'depth_override': global_depth})
+        optimal_threads = self._plan_tiled_workers(descriptor, algorithm, imgs, h, w, channels, num_images, block_size, src_dtype, tile_coords, thread_count, kwargs if global_depth is None else {**kwargs, 'depth_override': global_depth})
         acc, weight, focus_sum = self._alloc_tile_accumulators(h, w, channels, global_depth is None and focus_callback is not None, False, should_cancel)
         focus_complete = focus_sum is not None
         logger.debug("Tiled fusion: %d parallel workers (memory-optimized)", optimal_threads)
