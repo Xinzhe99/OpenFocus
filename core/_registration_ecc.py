@@ -50,9 +50,12 @@ def _plan_deferred_ecc(images, downscale_width, accelerate_ecc, preference, thre
 
     max_pixels = prepare_bytes = prepare_bytes_cpu = 0
     jpeg_inputs = {}
+    # A region is cut from the decoded photo and then scaled to the working width by itself.
+    region = (None if alignment_roi is None
+              else _reg.normalize_alignment_roi(alignment_roi, images[0].shape)[2:][::-1])
     for frame in images:
         _reg._check_cancel(should_cancel)
-        h, w, scale = _ecc_resize_geometry(frame.shape, downscale_width)
+        h, w, scale = _ecc_resize_geometry(region or frame.shape, downscale_width)
         pixels = max(1, h) * max(1, w)
         max_pixels = max(max_pixels, pixels)
         jpeg = None if alignment_roi is not None else _reg._plan_jpeg_ecc(frame, downscale_width)
@@ -102,7 +105,7 @@ def _plan_deferred_ecc(images, downscale_width, accelerate_ecc, preference, thre
                          (ram - gray_bytes - prepare_bytes) // gray_bytes))
     if not jpeg_inputs and any(getattr(f, 'raw_sensor_shape', ()) or getattr(f, 'linear_metadata', None) is not None
                                for f in images):
-        workers = min(4, workers)
+        workers = min(_reg.raw_worker_limit(), workers)
     task_bytes = ram - (workers + 1) * gray_bytes
     log_action('registration_plan', method='ecc', frames=len(images), shape=images[0].shape,
                workers=workers, native_threads=1, ram_budget=ram, vram_budget=0,
