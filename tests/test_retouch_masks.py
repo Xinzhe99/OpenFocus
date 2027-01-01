@@ -148,6 +148,60 @@ def test_a_cancelled_second_step_leaves_the_first_one_usable(scene, renders, mon
     np.testing.assert_array_equal(*pictures)
 
 
+def _strips(renders, photos):
+    """Masks as of aligned photos: beside the stroke lie narrow strips from which fewer photos were left out."""
+    from dataclasses import replace
+    from core.fusion_masks import SourceExclusions
+    labels = np.zeros((HEIGHT, WIDTH), np.uint8)
+    labels[:, 440:500] = 1
+    labels[:, 436:440], labels[100:300, 500:503] = 2, 3
+    doc, _result, _masked = _document(renders, photos, ())
+    doc.context = replace(doc.context, source_exclusions=SourceExclusions(labels, (NEAR_HALF, NEAR_HALF[1:], NEAR_HALF[:-1])))
+    return doc, labels
+
+
+def test_only_the_places_of_a_mask_are_worked_out_again(scene, renders, monkeypatch):  # noqa: F811
+    """A narrow strip takes little work, and gets what working out its whole block gives it."""
+    found, sizes = [], []
+    for whole in (False, True):
+        doc, labels = _strips(renders, scene[0])
+        detail, work = doc.hidden_detail, doc.hidden_detail._worked_out
+
+        def worked_out(document, step, row, column, cancelled, progress, together, block=None, allowed=None, only=None):
+            if only is None:
+                return work(document, step, row, column, cancelled, progress, together, block, allowed)
+            if not whole:
+                made = work(document, step, row, column, cancelled, progress, together, block, allowed, only)
+                sizes.append(made.added[0].shape[:2])
+                return made
+            made = work(document, step, row, column, cancelled, progress, together, None, allowed)
+            inside = hidden._moved(only, -made.top, -made.left)
+            return hidden._Block(only[0].start, only[1].start, [part[inside] for part in made.added])
+
+        monkeypatch.setattr(detail, '_worked_out', worked_out)
+        detail.prepare(doc, hidden.CLEAREST, [(0, 0)])
+        block = detail._blocks[(0, 0)]
+        found.append([part[labels[block.top:, block.left:][:part.shape[0], :part.shape[1]] > 0] for part in block.added])
+    assert sorted(size[1] for size in sizes) == [3, 4, 60]
+    for narrow, wide in zip(*found):
+        assert np.abs(wide).max() > 1 and np.abs(narrow - wide).max() < .1
+
+
+def test_little_is_kept_for_masks_and_its_loss_changes_nothing(scene, renders, monkeypatch):  # noqa: F811
+    pictures = []
+    for most in (1 << 30, 0):
+        monkeypatch.setattr(hidden, '_KEPT_MASKED', most)
+        doc, _labels = _strips(renders, scene[0])
+        detail, block = doc.hidden_detail, (0, 0)
+        detail.prepare(doc, hidden.RECOVERED, [block])
+        assert (detail._blocks[block].masked_bytes() > 0) == bool(most)
+        detail.prepare(doc, hidden.CLEAREST, [block])
+        assert not detail._blocks[block].masked
+        pictures.append(detail._blocks[block].added)
+    for kept, again in zip(*pictures):
+        np.testing.assert_array_equal(kept, again)
+
+
 @pytest.mark.parametrize('algorithm', ['openfocus_b', 'openfocus_c'])
 def test_a_stroke_finds_nothing_where_one_photo_is_left(scene, algorithm):  # noqa: F811
     worker, result, masked = _rendered(scene[0], ALONE, algorithm=algorithm)

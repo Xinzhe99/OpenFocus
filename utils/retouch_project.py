@@ -461,7 +461,7 @@ def save_retouch_project(doc, record, path, *, protected_paths=(), cancelled=Non
                 "brightness_match": doc.photo_gains.saved_matching(),
             },
         }
-        if optional:            # listed apart, so that versions that do not know them still open the project
+        if optional:            # listed apart, so that versions that know none of them still open the project
             state["retouch_session"].update({key: value for key, value in extra.items() if value is not None})
             state["optional_sidecars"] = sorted(os.path.relpath(p, root).replace(os.sep, "/") for p in optional)
         if record.display_name:

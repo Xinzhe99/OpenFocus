@@ -33,6 +33,7 @@ _BLOCK = 512                # pixels; whole tiles of a stroke
 _PAD = 64                   # least number of pixels around a block that its detail depends on
 _MARGIN = 40                # pixels around a block that are kept with it
 _KEPT_BLOCKS = 32
+_KEPT_MASKED = 256 << 20    # bytes kept for the second step where masks left photos out
 _WIDER, _AGREE = 8.0, (0.2, 0.4)    # area over which neighboring photos have to agree as well, and the share of the detail
 _PEAK = 4                   # how strongly the photo with the clearest detail wins
 _VISIBLE = 1.0              # squared levels of fine detail at the start of a stroke that make the first step worth it
@@ -53,6 +54,15 @@ class _Block:
     recovery: object = None                         # what the second step needs from the first
     recovered: object = None
     masked: dict = field(default_factory=dict)      # the same from fewer photos, where masks left the others out
+
+    def masked_bytes(self):
+        """Memory that is kept for the second step where masks left photos out."""
+        def size(held):
+            if isinstance(held, dict):
+                return sum(map(size, held.values()))
+            return sum(map(size, held)) if isinstance(held, (list, tuple)) else getattr(held, 'nbytes', 0)
+        return sum(size([block.added, block.recovered, getattr(block.recovery, '__dict__', None)])
+                   for block in self.masked.values() if block is not None)
 
 
 def _stopped(cancelled):
@@ -234,23 +244,33 @@ class HiddenDetail:
                 self._blocks.move_to_end(block)
                 while len(self._blocks) > max(_KEPT_BLOCKS, len(blocks)):
                     self._blocks.popitem(last=False)
+                left = _KEPT_MASKED
+                for kept in reversed(self._blocks.values()):
+                    if (left := left - kept.masked_bytes()) < 0:
+                        kept.masked = {}        # worked out again if the second step is used there
 
     def _leave_out(self, document, step, place, made, cancelled, progress, together):
         """Where masks kept photos out of the result, take only what the others add there."""
         rows, columns = (slice(start, start + side) for start, side in zip((made.top, made.left), made.added[0].shape))
         for allowed, where in left_out(document, rows, columns):
+            inside = _bounds(where)
             fewer = made.masked[allowed] = (None if len(allowed) < 2 else self._worked_out(
-                document, step, *place, cancelled, progress, together, made.masked.get(allowed), allowed))
+                document, step, *place, cancelled, progress, together, made.masked.get(allowed), allowed, _moved(inside, made.top, made.left)))
             for added, part in zip(made.added, made.added if fewer is None else fewer.added):
-                added[where] = 0 if fewer is None else part[where]
+                added[inside][where[inside]] = 0 if fewer is None else part[where[inside]]
+        if step == CLEAREST:
+            made.masked = {}            # no later step needs it
 
-    def _worked_out(self, document, step, row, column, cancelled, progress, together, block=None, allowed=None):
-        """One block, from what it has of the steps before; ``allowed`` are the only photos that it may use."""
+    def _worked_out(self, document, step, row, column, cancelled, progress, together, block=None, allowed=None, only=None):
+        """One block, from what it has of the steps before, or the part ``only`` of it; ``allowed`` are the only photos that it may use."""
         from fusion_methods._openfocus_recover import cell_size
         coarse, cell = coarsest(document.height, document.width), cell_size(document.height, document.width)
         pad = max(_PAD, reach(coarse))
         rows, columns = (slice(max(0, place * _BLOCK - pad) // cell * cell, min(limit, (place + 1) * _BLOCK + pad))
                          for place, limit in ((row, document.height), (column, document.width)))
+        if only is not None:
+            rows, columns = (slice(max(side.start, (part.start - pad) // cell * cell), min(side.stop, part.stop + pad))
+                             for side, part in zip((rows, columns), only))
         soon = [slice(max(0, min(places) * _BLOCK - pad - cell), (max(places) + 1) * _BLOCK + pad) for places in zip(*together)]
         areas, scope = document.photo_areas, copy_context()
         areas.measure(document, cancelled)
@@ -293,7 +313,8 @@ class HiddenDetail:
             return part, _counts(frame, valid, rows, columns, coarse)
 
         if block is None:
-            block = _Block(max(0, row * _BLOCK - _MARGIN), max(0, column * _BLOCK - _MARGIN))
+            block = (_Block(max(0, row * _BLOCK - _MARGIN), max(0, column * _BLOCK - _MARGIN)) if only is None
+                     else _Block(only[0].start, only[1].start))
             block.recovered = np.zeros_like(picture)
             if self.has_recovery(document, len(which)):
                 block.recovery, needed = self._recovery(document, rows, columns, cancelled, allowed)
@@ -303,7 +324,7 @@ class HiddenDetail:
                 block.recovered = full - picture
                 if (counts := _reached(document, [which[index] for index in needed], rows, columns, coarse)) is not None:
                     block.recovered *= counts[..., None]
-            block.added = [self._kept(block, block.recovered, rows, columns)]
+            block.added = [self._kept(block, block.recovered, rows, columns, only)]
         else:
             block = _Block(block.top, block.left, list(block.added), block.recovery, block.recovered, dict(block.masked))
         if step == CLEAREST:
@@ -316,15 +337,15 @@ class HiddenDetail:
                     softer *= counts[..., None]
                 start, doubt = start + softer, partial(doubtful, block.recovery)
             more = _clearest(start, photo_and_worth, len(which), coarse, doubt, cancelled)
-            block.added.append(self._kept(block, more + softer, rows, columns))
+            block.added.append(self._kept(block, more + softer, rows, columns, only))
             block.recovery = block.recovered = None
         return block
 
     @staticmethod
-    def _kept(block, added, rows, columns):
-        size = _BLOCK + 2 * _MARGIN
+    def _kept(block, added, rows, columns, only=None):
+        height, width = (_BLOCK + 2 * _MARGIN,) * 2 if only is None else (side.stop - side.start for side in only)
         top, left = block.top - rows.start, block.left - columns.start
-        return added[top:top + size, left:left + size].astype(np.float16)
+        return added[top:top + height, left:left + width].astype(np.float16)
 
     # -- using them -------------------------------------------------------------------------------
 
@@ -358,6 +379,15 @@ def left_out(document, rows, columns):
     first = document.frames[0]
     return [(tuple(index for index in range(document.frame_count) if index not in photos), where) for photos, where in excluded.within(
         slice(rows.start - first.offset_y, rows.stop - first.offset_y), slice(columns.start - first.offset_x, columns.stop - first.offset_x))]
+
+
+def _bounds(where):
+    """The smallest area that holds every place ``where``."""
+    return tuple(slice(int(found[0]), int(found[-1]) + 1) for found in (np.flatnonzero(where.any(axis=axis)) for axis in (1, 0)))
+
+
+def _moved(area, top, left):
+    return tuple(slice(side.start + by, side.stop + by) for side, by in zip(area, (top, left)))
 
 
 def _reached(document, photos, rows, columns, coarse):
@@ -531,11 +561,11 @@ def _leave_out_everywhere(document, added, cancelled, progress):
     for done, (block, area) in enumerate(masked, 1):
         for allowed, where in left_out(document, *area):
             _stopped(cancelled)
-            part = np.zeros(added.shape[2:], added.dtype)
+            inside, part = _bounds(where), 0
             if hidden.has_recovery(document, len(allowed)):
-                made = hidden._worked_out(document, RECOVERED, *block, cancelled, None, [other[0] for other in masked], None, allowed)
-                part = made.added[0][area[0].start - made.top:, area[1].start - made.left:][:where.shape[0], :where.shape[1]][where]
-            added[area][where] = part
+                part = hidden._worked_out(document, RECOVERED, *block, cancelled, None, [other[0] for other in masked], None, allowed,
+                                          _moved(inside, area[0].start, area[1].start)).added[0][where[inside]]
+            added[area][inside][where[inside]] = part
         if progress is not None:
             progress(done / len(masked))
 
