@@ -89,6 +89,28 @@ def frame_gray_codes(source, img_resize, should_cancel, *, depth_color=False):
                       u8=frame.dtype == np.uint8, depth_color=depth_color)
 
 
+def bounded_codes(gray):
+    """Gray codes within 0 to 65535, changed in place: resizing can round past white, and NaN can give large negative codes."""
+    return gray if gray.dtype == np.uint16 else np.clip(gray, 0, 65535, out=gray)
+
+
+def seen_codes(gray, look, should_cancel):
+    """The gray codes of a camera-linear photo in the brightness in which they are seen, changed in place.
+
+    Without ``look`` the photo is developed already and nothing changes.
+    """
+    if look is not None:
+        from fusion_methods._openfocus_execution import run_bands
+        from fusion_methods.openfocus_ab import _check_cancel
+
+        def rows(start, stop):
+            _check_cancel(should_cancel)
+            gray[start:stop] = look[bounded_codes(gray[start:stop])]
+
+        run_bands(gray.shape[0], 128, rows)
+    return gray
+
+
 def output_codes(code, frames, should_cancel, *, e37=False):
     """Return u8 or the common float32 domain consumed by quantize_fuse_output."""
     import sys

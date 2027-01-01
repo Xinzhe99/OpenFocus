@@ -101,7 +101,6 @@ class BackgroundPick:
         self._fine = self._medium = self._gray = None
         self._pool, self._pending = None, deque()
         self._evidence = {}
-        self.look = None        # for camera-linear photos: how bright each 16-bit value of a plane looks
 
     @classmethod
     def for_stack(cls, count, plane_shape, *, scale=1.0):
@@ -179,13 +178,11 @@ class BackgroundPick:
                 is_u16 = source_type == np.uint16
                 source = (np.ascontiguousarray(plane) if is_u16 else
                           np.ascontiguousarray(plane, dtype=np.float32))
-                look = (None if self.look is None else
-                        np.ascontiguousarray(self.look, dtype=np.float32))
                 fine = np.empty(self.grid_shape, np.float32)
                 medium = np.empty(self.grid_shape, np.float32)
                 gray = np.empty(self.grid_shape, np.uint16)
                 threads = 1 if self._pool is not None else 0
-                kernel(source, is_u16, look, grid_h, grid_w,
+                kernel(source, is_u16, None, grid_h, grid_w,
                        reduce, cell, float(self._scale),
                        float(self._sigma(_FINE_WINDOW)),
                        float(self._sigma(_MEDIUM_WINDOW)), fine, medium, gray, threads)
@@ -193,15 +190,9 @@ class BackgroundPick:
                 self._fine[index] = fine
                 self._medium[index] = medium
                 return
-        if self.look is None:
-            plane = plane.astype(np.float32)
-            if source_type != np.uint16:        # NaN in a float photo becomes a huge code
-                np.clip(plane, 0, 65535, out=plane)
-        else:
-            # Linear values hold little contrast in dark places, so detail there would pass for noise.
-            if plane.dtype != np.uint16:
-                plane = np.rint(np.clip(plane, 0, 65535)).astype(np.uint16)
-            plane = self.look[plane]
+        plane = plane.astype(np.float32)
+        if source_type != np.uint16:        # NaN in a float photo becomes a huge code
+            np.clip(plane, 0, 65535, out=plane)
         rows, columns = self._covered
         grid, reduce = (self.grid_shape[1], self.grid_shape[0]), self._reduce
         reduced = plane if reduce == 1 else cv2.resize(
