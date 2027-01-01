@@ -554,6 +554,14 @@ class _RenderPipelineMixin:
         tiles.preparation, tiles.mask = (lambda done, total: _emit('prepare', True, done, total)), (lambda done, total: _emit('mask', None, done, total))
         return tiles
 
+    def _fusion_files(self, reverse):
+        """The file of each photo in the order of the merge, for previews and stored photos, which are bare pixels."""
+        from core.focus_order import source_paths
+        files = source_paths(self.raw_images)
+        if len(self.source_paths) == len(files):
+            files = [path or other for path, other in zip(files, self.source_paths)]
+        return files[::-1] if reverse else files
+
     def _run_fusion(self, images, should_cancel=None, progress_callback=None, depth_crop=None):
         self._deferred_alignment_time = 0.0
         started, spec, self.rendered_depth, domain_shape = time.monotonic(), get_fusion(self.algorithm), None, images[0].shape[:2]
@@ -603,8 +611,10 @@ class _RenderPipelineMixin:
                 from core.fusion_live_preview import LiveFusionPreview
                 callbacks['live_preview'] = LiveFusionPreview(self.live_preview_sink)
             fusion_started, warp_before_fusion = time.monotonic(), align_timer.elapsed
+            from core.focus_order import stack_files
             from utils._linear_tones import linear_stack
-            with profile.stage('fusion', resources=True), profile.stage('fuse'), linear_stack(self.linear_metadata):
+            files = self._fusion_files(fusion.descriptor.sort_frames and fusion.sort_mode == 'desc')
+            with profile.stage('fusion', resources=True), profile.stage('fuse'), linear_stack(self.linear_metadata), stack_files(files):
                 result = fusion.fuse(images, thread_count=self.thread_count, should_cancel=should_cancel,
                                      progress_callback=progress_callback, cpu_fallback_callback=self.cpu_fallback_signal.emit, **callbacks)
         preparation_wall = fusion_started - started

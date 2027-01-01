@@ -84,8 +84,17 @@ def _uses_fast_sliders(method: str, spec) -> bool:
     return _resolve_fast_live_preview_engine(method) is not None and all(
         p.key in ("radius", "smoothing", "feather") and not p.choices and p.minimum is not None
         and p.maximum is not None and not isinstance(p.default, bool) and isinstance(p.default, (int, float))
-        for p in spec.parameters
+        for p in spec.parameters if p.key not in _FAST_SWITCHES
     )
+
+
+_FAST_SWITCHES = ("smooth_background",)     # checkboxes shown below the sliders
+
+
+def _panel_parameters(method: str):
+    """The parameters that the panel below the sliders shows, all of them where there are no sliders."""
+    spec = get_fusion(method)
+    return tuple(p for p in spec.parameters if p.key in _FAST_SWITCHES) if _uses_fast_sliders(method, spec) else spec.parameters
 
 
 def _release_orphan_preview_worker(worker: QThread) -> None:
@@ -866,7 +875,7 @@ class LivePreviewDialog(QDialog):
         for row, key in ((self.row_radius, "label_of_radius"), (self.row_smoothing, "label_of_smoothing"), (self.row_feather, "label_of_feather")):
             row.set_label(trans.t(key))
         if self.generic_params_panel.isVisible():
-            self.generic_params_panel.set_parameters(get_fusion(self._method).parameters, self._method_params[self._method])
+            self._fill_parameter_panel()
         self.histogram_widget.set_empty_text(trans.t("live_preview_no_histogram"))
         self._update_substack_ui()
         self._update_stack_browser_ui()
@@ -881,6 +890,12 @@ class LivePreviewDialog(QDialog):
     def current_substack_range(self) -> tuple[int, int]:
         return self._substack_range
 
+    def _fill_parameter_panel(self) -> None:
+        if shown := _panel_parameters(self._method):
+            params = self._method_params[self._method]
+            self.generic_params_panel.set_parameters(shown, {p.key: params[p.key] for p in shown if p.key in params})
+        self.generic_params_panel.setVisible(bool(shown))
+
     def _sync_controls_to_state(self) -> None:
         if (rb := self.method_radios.get(self._method)) is not None:
             with QSignalBlocker(rb):
@@ -890,11 +905,9 @@ class LivePreviewDialog(QDialog):
         if not _uses_fast_sliders(self._method, spec):
             for row in (self.row_radius, self.row_smoothing, self.row_feather):
                 row.setVisible(False)
-            if spec.parameters:
-                self.generic_params_panel.set_parameters(spec.parameters, params)
-            self.generic_params_panel.setVisible(bool(spec.parameters))
+            self._fill_parameter_panel()
             return
-        self.generic_params_panel.setVisible(False)
+        self._fill_parameter_panel()
         for key, row, cast, allowed in (
             ("radius", self.row_radius, int, True),
             ("smoothing", self.row_smoothing, lambda v: int(round(v)), True),
@@ -1100,9 +1113,10 @@ class LivePreviewDialog(QDialog):
             self._schedule_render_after_edit()
 
     def _on_generic_params_changed(self, values: dict[str, Any]) -> None:
+        values = {**self._method_params.get(self._method, {}), **values}
         if self._method_params.get(self._method) == values:
             return
-        self._method_params[self._method] = dict(values)
+        self._method_params[self._method] = values
         if self._view_mode != "fused":
             self._view_mode = "fused"
             self._update_stack_browser_ui()

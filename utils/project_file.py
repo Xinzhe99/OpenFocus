@@ -219,8 +219,18 @@ def atomic_json_write(path, data, *, should_cancel=None, indent=2, suffix='.tmp'
         raise
 
 
+def without_unused(method, values):
+    """A missing optional step means off, so it is written only when it is on; older versions refuse the unknown name."""
+    return {key: value for key, value in values.items() if value or (method, key) != ("openfocus_b", "smooth_background")}
+
+
+def _leave_out_unused(settings):
+    settings["method_parameters"] = {name: without_unused(name, values) for name, values in settings["method_parameters"].items()}
+    return settings
+
+
 def save_template(window, path):
-    atomic_json_write(path, {"openfocus_template": TEMPLATE_VERSION, "settings": template_from_state(_collect_state(window))})
+    atomic_json_write(path, {"openfocus_template": TEMPLATE_VERSION, "settings": _leave_out_unused(template_from_state(_collect_state(window)))})
 
 
 def load_template(path):
@@ -361,6 +371,7 @@ def _collect_state(window, *, should_cancel=None) -> Dict[str, Any]:
     settings["method_parameters"] = {
         s.id: resolve_fusion_parameters(s.id, window.fusion_parameters_for(s.id)) for s in fusion_algorithms()
     }
+    _leave_out_unused(settings)
     reg_for, reg_mem = getattr(window, "registration_parameters_for", None), getattr(window, "_registration_parameters_by_method", {})
     settings["registration_parameters"] = {
         s.id: (reg_for(s.id) if callable(reg_for) else desktop_registration_parameters(s.id, reg_mem.get(s.id)))
@@ -1093,7 +1104,8 @@ def _apply_settings(window, state: Dict[str, Any]) -> None:
     state["openfocus_project"] = FORMAT_VERSION
     method = settings.get("fusion_method")
     for name, values in settings["method_parameters"].items():
-        window.set_fusion_parameters(name, {**window.fusion_parameters_for(name), **values})
+        left_out = {"smooth_background": False} if name == "openfocus_b" else {}    # see _leave_out_unused
+        window.set_fusion_parameters(name, {**window.fusion_parameters_for(name), **left_out, **values})
     for name, values in settings["registration_parameters"].items():
         window.set_registration_parameters(name, {**window.registration_parameters_for(name), **values})
     memory = dict(getattr(window, "_brightness_by_method", {}) or {})

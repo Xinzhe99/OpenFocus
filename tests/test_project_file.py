@@ -804,3 +804,28 @@ def test_project_file_defaults_omitted_thread_count_to_auto(tmp_path):
     project_file._validate_project_body(str(tmp_path / "demo.ofproj"), state, None, False, None)
     assert state["settings"]["thread_count"] == DEFAULT_THREAD_COUNT == 0
     assert dict((k, d) for k, d, _ in project_file._SIMPLE_SETTINGS)["thread_count"] == 0
+
+
+@pytest.mark.parametrize('document', ['project', 'template'])
+@pytest.mark.parametrize('saved_on', [False, True])
+def test_smoother_background_is_restored_over_the_open_settings(tmp_path, document, saved_on):
+    paths = _make_stack(str(tmp_path / 'sources'), n=1)
+    source, target = _window(paths, str(tmp_path)), _window(paths, str(tmp_path))
+    source.set_fusion_method('openfocus_b')
+    source.set_fusion_parameters('openfocus_b', {'radius': 9, 'smooth_background': saved_on})
+    target.set_fusion_parameters('openfocus_b', {'radius': 5, 'smooth_background': not saved_on})
+    path = tmp_path / ('b.ofproj' if document == 'project' else 'b.oftemplate')
+    if document == 'project':
+        assert project_file.save_project(source, str(path))[0]
+    else:
+        project_file.save_template(source, str(path))
+    saved = json.loads(path.read_text(encoding='utf-8'))['settings']['method_parameters']['openfocus_b']
+    assert ('smooth_background' in saved) is saved_on      # older versions refuse the unknown name
+    if document == 'project':
+        ok, error, state = project_file.validate_project(str(path))
+        assert ok, error
+        project_file._apply_after_load(target, state)
+    else:
+        project_file.apply_template(target, project_file.load_template(str(path)))
+    restored = target.fusion_parameters_for('openfocus_b')
+    assert restored['smooth_background'] is saved_on and restored['radius'] == 9

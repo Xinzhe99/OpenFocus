@@ -1147,10 +1147,12 @@ Each neural tile uses every frame. Source frames and alignment scratch can be di
 - **OpenFocus A**: uses a multiscale focus response and blends low-detail backgrounds; ties keep the first frame, and 16-bit precision is preserved.
 - **OpenFocus B**: blends neighboring frames guided by a smoothed depth map. It keeps a large blurry area on one frame where switching between frames would show; the live preview shows this only in part.
 - **OpenFocus C**: combines source detail across a multilevel weighted pyramid.
-- **Parameters**: A and B expose Radius and Smoothing; B also exposes Feather.
+- **Parameters**: A and B expose Radius and Smoothing; B also exposes Feather
+  and Smoother background.
   The defaults are R8/S4 for A, R8/S4/F3 for B and S4 for C. A currently ignores
   Smoothing. B smooths its depth map and C smooths its multilevel fusion weights.
   C has no Radius control.
+- **Smoother background** (OpenFocus B, off by default): shows blurry backgrounds softer by taking them from photos where they are more out of focus. Focused parts and shapes that stand out stay as they are, and so do places where the change would add an outline. Some stacks look better with it and others do not, so compare the result with and without the setting. A blurry edge of the subject that differs from the background mainly in color can become more blurred. The depth map changes too. The live preview shows the effect in part. If neither the files nor the background tell which end of the stack is farther away, nothing changes. CLI: `--param smooth_background=true`.
 - **Smoothing levels**: The desktop controls move one whole level per click. If
   a saved level is fractional, the field shows the nearest integer and its tooltip
   gives the exact value. Rendering and saving use that value until you edit Smoothing.

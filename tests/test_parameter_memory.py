@@ -258,7 +258,7 @@ def test_saved_openfocus_parameters_migrate_before_new_settings_are_written(clea
     window = _window()
     load_window_settings(window)
     b = window.fusion_parameters_for('openfocus_b')
-    assert b == {'radius': 7, 'smoothing': 10., 'feather': 0}
+    assert b == {'radius': 7, 'smoothing': 10., 'feather': 0, 'smooth_background': False}
     assert window.fusion_parameters_for('openfocus_c')['smoothing'] == pytest.approx(2.)
     save_window_settings(window)
     reset_settings_singleton()

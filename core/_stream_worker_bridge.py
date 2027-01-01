@@ -5,6 +5,7 @@ import time
 from dataclasses import replace
 
 from core.algorithms import get_fusion
+from core.focus_order import stack_files
 from core.frame_storage import is_mapped_frame, store_frame
 from core.fusion_diagnostics import log_effective_fusion
 from core.registration import RegistrationCancelled, apply_alignment_plan
@@ -93,7 +94,7 @@ def try_stream_render_align_fuse(worker, *, manual_cleanup: bool):
 
     worker.stage_signal.emit('fuse')
     started = time.monotonic()
-    with profile.stage('fusion', resources=True), profile.stage('fuse'), linear_stack(getattr(worker, 'linear_metadata', None)):
+    with profile.stage('fusion', resources=True), profile.stage('fuse'), linear_stack(getattr(worker, 'linear_metadata', None)), stack_files(worker._fusion_files(False)):
         result, plan = stream_align_and_fuse(
             images, fusion=fusion, reg_params=worker.registration_parameters,
             exposure_match=worker.exposure_match, thread_count=worker.thread_count,

@@ -40,6 +40,7 @@ _ISLAND_DETAIL = 3.0        # fine contrast over the typical photo that counts a
 _ISLAND_LOSS = 4.0          # fine contrast given up that noise alone never explains
 _ISLAND_GAIN = 1.2          # medium contrast the surrounding photo must add
 _MIN_ALPHA = 0.004
+_SURFACE_LEVEL, _SURFACE_RATIO = (0.35 * _LEVEL) ** 2, 5.0   # medium contrast, also over the typical photo, of a plain surface in focus
 _BAND = 64
 
 
@@ -101,6 +102,8 @@ class BackgroundPick:
         self._fine = self._medium = self._gray = None
         self._pool, self._pending = None, deque()
         self._evidence = {}
+        self.far_last = None    # whether the last photo has the farthest focus, when known
+        self.softer = False     # whether to show the background softer
         self.look = None        # for camera-linear photos: how bright each 16-bit value of a plane looks
 
     @classmethod
@@ -328,11 +331,12 @@ class BackgroundPick:
         near_sigma, far_sigma = self._sigma(_PICK_BLEND), self._sigma(_FILL_BLEND)
         near_trust, far_trust = _blur(trust, near_sigma), _blur(trust, far_sigma)
         share = near_trust / (near_trust + np.float32(.1) * far_trust + np.float32(1e-6))
+        surface = np.where((best > _SURFACE_LEVEL) & (best > _SURFACE_RATIO * (typical_medium + floor / 4)), winner, np.float32(-1))
         winner *= trust
         pick = share * (_blur(winner, near_sigma) / near_trust) + (1 - share) * (_blur(winner, far_sigma) / far_trust)
         if len(self._evidence) >= 4:
             self._evidence.pop(next(iter(self._evidence)))
-        self._evidence[key] = region, pick, top, contrast, best
+        self._evidence[key] = region, pick, top, contrast, best, surface
         return self._evidence[key]
 
     def _medium_at(self, picks, start, stop):
@@ -347,7 +351,7 @@ class BackgroundPick:
         """Return ``(weight, pick)`` grids for the picks ``current``, counted from ``start``."""
         from fusion_methods._openfocus_settle import settle
         stop = self.count if stop is None else stop
-        region, pick, top, contrast, best = self._gather(start, stop, cancel)
+        region, pick, top, contrast, best, surface = self._gather(start, stop, cancel)
         floor = np.float32(_MEDIUM_FLOOR)
         gain = (self._medium_at(pick, start, stop) + floor) / (self._medium_at(current, start, stop) + floor)
         # A shift of about one photo stays out unless it clearly gains contrast.
@@ -356,7 +360,11 @@ class BackgroundPick:
         weight, sigma = region + np.float32(1e-4), self._sigma(_FINAL_BLEND)
         target = np.clip(_blur(target * weight, sigma) / _blur(weight, sigma), 0, stop - start - 1)
         weight, target = self._fill_islands(current, region, target, top, contrast, start, stop, cancel)
-        return settle(self, current, weight, target, best, start, stop, cancel)
+        weight, target = settle(self, current, weight, target, best, start, stop, cancel)
+        if self.softer:
+            from fusion_methods._openfocus_soften import soften
+            target = soften(self, current, weight, target, contrast, surface, start, stop, cancel)
+        return weight, target
 
     def _fill_islands(self, current, region, target, top, contrast, start, stop, cancel):
         """Level small enclosed areas whose photo won by noise.
@@ -424,8 +432,9 @@ class BackgroundPick:
         target = np.where((filled > 0) | beside, level, target).astype(np.float32)
         return np.maximum(region, inside), target
 
-    def adjust(self, depth, start, stop, cancel=lambda: None):
+    def adjust(self, depth, start, stop, cancel=lambda: None, softer=False):
         """Return a preview depth plane, in photos from ``start``, with its background settled."""
+        self.softer = softer
         size = depth.shape[1], depth.shape[0]
         current = cv2.resize(depth, self.grid_shape[::-1], interpolation=cv2.INTER_AREA)
         weight, pick = self.decide(current, start, stop, cancel)

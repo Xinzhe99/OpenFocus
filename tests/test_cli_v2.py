@@ -270,3 +270,14 @@ def test_describe_auto_generates_options_from_spec_and_cli_import_is_lazy(capsys
     )
     assert probe.returncode == 0, probe.stderr
     assert "LAZY_OK" in probe.stdout
+
+
+def test_preview_shows_the_smoother_background(tmp_path, capsys):
+    from core._cli.preview import _run_preview_command
+    paths = []
+    for index in range(3):
+        paths.append(str(tmp_path / f"{index}.png"))
+        assert cv2.imwrite(paths[-1], np.random.default_rng(index).integers(0, 255, (64, 64, 3), np.uint8))
+    assert _run_preview_command([*paths, "--method", "openfocus_b", "--param", "smooth_background=true", "--cpu",
+                                 "--output", str(tmp_path / "preview.jpg"), "--json"]) == 0
+    assert json.loads(capsys.readouterr().out)["parameters"]["smooth_background"] is True

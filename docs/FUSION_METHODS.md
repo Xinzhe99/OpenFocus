@@ -122,6 +122,24 @@ finds fewer blurry areas, so it can still show blobs that the finished render do
 not. The step needs at least three photos of 192 pixels on the short side. The
 standalone C++ renderer does not have it.
 
+**Smoother background** (`--param smooth_background=true`) is off by default. B shows a
+blurry background in the photo that has it clearest. With the setting on, the background
+moves half the way to the photo that shows it most blurred and that no focused object's
+blur has reached (`fusion_methods/_openfocus_soften.py`). The change is held back wherever
+the merged picture would gain contrast at any of three sizes: at objects that only some
+photos show, and at outlines that a shape keeping its own photo would spread around
+itself. Places with clear contrast of their own keep their photo.
+
+Which look is better is a matter of taste and differs from stack to stack. The step only
+compares brightness, so a blurry edge of the subject that differs from the background
+mainly in color can become more blurred. It has to know which end of the stack is far away.
+When the files do not record their focus position, it is told from where the background is
+clearest; if that is not clear either, nothing changes. The setting changes the depth map,
+so depth exports change with it. It adds a few tenths of a second at most to a render and no
+second reading of the photos. The live preview shows the effect on its small picture, but it does
+not match the brightness of the photos, so the background can also look slightly brighter
+or darker there than in the render. The standalone C++ renderer does not have this step.
+
 With GPU acceleration enabled, B can run depth resampling, filtering, activity
 and selection, guided smoothing and ordered merging on an OpenCL GPU. Full GPU
 depth processing requires sufficient host and verified device memory; otherwise

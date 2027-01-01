@@ -46,6 +46,17 @@ def test_legacy_openfocus_recipe_restores_old_explicit_parameters(tmp_path):
     assert saved['version'] == 2 and saved['options']['fusion_parameters'] == recipe['options']['fusion_parameters']
 
 
+@pytest.mark.parametrize('on', [False, True])
+def test_a_recipe_names_the_smoother_background_only_when_it_is_on(tmp_path, on):
+    """Versions without the setting refuse its name."""
+    _stack(tmp_path / 'stack')
+    saved = capture_recipe(tmp_path / 'recipe.json', ['-i', str(tmp_path / 'stack'), '-o', str(tmp_path / 'result.png'), '-m', 'openfocus_b',
+                                                      *(['--param', 'smooth_background=true'] if on else [])])
+    assert load_recipe(tmp_path / 'recipe.json') == saved
+    values = saved['options']['fusion_parameters']
+    assert values == {'radius': 8, 'smoothing': values['smoothing'], 'feather': 3, **({'smooth_background': True} if on else {})}
+
+
 def test_capture_relocate_execute_and_watermark(tmp_path):
     original = tmp_path / "original"
     original.mkdir()

@@ -361,6 +361,26 @@ def test_method_switching_hides_inapplicable_controls_and_preserves_values(qapp)
         assert dlg.row_feather.value() == 6
 
 
+def test_smoother_background_is_a_checkbox_below_the_sliders(qapp):
+    frames = _stack(5)
+    session = _MockLiveSession(frames)
+    with _open_dialog(qapp, frames, session_factory=lambda _sz: session) as dlg:
+        assert _wait_until(qapp, lambda: dlg._fused_pixmap is not None)
+        panel = dlg.generic_params_panel
+        assert panel.isVisible() and list(panel.editors) == ["smooth_background"]
+        dlg.row_radius.slider.setValue(15)
+        before = dlg.current_parameters()
+        panel.editors["smooth_background"].click()
+        assert dlg.current_parameters() == {**before, "radius": 15, "smooth_background": True}
+
+        dlg.method_radios["openfocus_a"].click()
+        qapp.processEvents()
+        assert not panel.isVisible() and dlg.row_radius.isVisible()
+        dlg.method_radios["openfocus_b"].click()
+        qapp.processEvents()
+        assert panel.isVisible() and panel.editors["smooth_background"].isChecked() and dlg.row_radius.value() == 15
+
+
 def test_latest_wins_slider_coalescing(qapp):
     frames = _stack(5)
     session = _MockLiveSession(frames, render_delay_s=0.03)

@@ -225,7 +225,7 @@ class MultiFocusFusion:
         return openfocus_b_impl(
             input_source, img_resize, kernel_size=2 * radius + 1, depth_smoothing=kwargs.get('smoothing', 4.) * .24,
             depth_override=kwargs.get('depth_override'), _depth_override_is_codes=kwargs.get('_depth_override_is_codes', False),
-            feather=kwargs.get('feather', 3), focus_callback=kwargs.get('focus_callback'),
+            feather=kwargs.get('feather', 3), smooth_background=kwargs.get('smooth_background', False), focus_callback=kwargs.get('focus_callback'),
             live_preview=kwargs.get('live_preview'), **self._classical_kwargs(kwargs))
 
     def _fuse_openfocus_c(self, input_source, img_resize=None, **kwargs):
@@ -1233,7 +1233,7 @@ class MultiFocusFusion:
         return imgs, depth_map(
             depth_images, None, 2 * kwargs.get('radius', 8) + 1, kwargs.get('smoothing', 4.) * .24 * (5.0 / 1.2),
             should_cancel, thread_count=depth_threads, half_resolution=use_half, preserve_detail=use_half, _background=True, _files=imgs,
-            feather=kwargs.get('feather', 3), return_codes=True, use_gpu=self.use_gpu, device_callback=self._record_openfocus_device)
+            feather=kwargs.get('feather', 3), smooth_background=kwargs.get('smooth_background', False), return_codes=True, use_gpu=self.use_gpu, device_callback=self._record_openfocus_device)
 
     @staticmethod
     def _update_tile_preview(live_preview, canvas, shape, h, w, x0, y0, fh, fw, tile_gray, done, total):

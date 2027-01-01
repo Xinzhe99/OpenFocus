@@ -221,6 +221,8 @@ def test_loading_start_returns_to_pending_and_can_be_cancelled(qapp):
 def test_label_formatting_includes_params_and_frames():
     label = format_queue_job_label("openfocus_b", {"radius": 8, "smoothing": 4}, align_method="ecc", frame_count=92)
     assert "r=8" in label and "s=4" in label and "92" in label
+    assert "smoother" not in format_queue_job_label("openfocus_b", {"radius": 8, "smooth_background": False})
+    assert "smoother=True" in format_queue_job_label("openfocus_b", {"radius": 8, "smooth_background": True})
 
 
 @pytest.mark.parametrize("transition", ["compare_cancel", "compare_stale", "preflight_cancel", "preflight_stale", "pending_start_cancel"])

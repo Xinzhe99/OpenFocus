@@ -13,6 +13,9 @@ Format based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   Saved projects and file selections keep their order; a restored folder is
   sorted like a new one. The command line warns when explicitly listed files do
   not follow the focus steps.
+- **Smoother background in OpenFocus B**: an option, off by default, that shows
+  blurry backgrounds softer without adding outlines or changing focused parts.
+  The live preview shows it in part; the standalone C++ renderer does not have it.
 
 ### Changed
 - **Quitting after an export no longer warns about unsaved work.** Exporting a
