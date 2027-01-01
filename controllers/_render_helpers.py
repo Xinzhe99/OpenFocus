@@ -75,14 +75,10 @@ def _alignment_detail(entries, names, indices, *, status="failed"):
 def _raw_develop_key(frames, develop=None):
     """What identifies the development of a stack's RAW photos: the given settings, else the saved ones."""
     if develop is None:
-        def developed(frame):
-            while isinstance(frame, _lazy("core.source_frames", "ProcessedFrame")):
-                frame = frame.source
-            return bool(getattr(frame, "_raw_kind", ""))
-
-        if not any(map(developed, frames)):
+        raw_photo = _lazy("core.raw_develop", "raw_photo")
+        if all(raw_photo(frame) is None for frame in frames):
             return None
-        develop = _lazy("core.raw_develop", "load_raw_develop_settings")().to_dict()
+        develop = _lazy("core.raw_develop", "load_saved_raw_develop_settings")().to_dict()
     # Only the way to open a file that LibRaw cannot read; choosing another converter keeps the alignment.
     return tuple(sorted((name, value) for name, value in develop.items() if name != "external_dng_converter_path"))
 
