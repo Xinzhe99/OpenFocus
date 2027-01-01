@@ -436,3 +436,38 @@ def test_a_device_error_loses_neither_the_photo_nor_the_render(tmp_path, monkeyp
     assert gpu._failed is not None
     gc.collect()
     assert held and held[0]() is None       # the kept reason does not hold what the render used
+
+
+def test_the_cache_of_a_render_keeps_photos_from_the_gpu_apart(tmp_path, rounding):
+    from core.source_frames import SOURCE_CACHE, process_frame, resolve_frame
+    frames = _flipped(tmp_path)
+    turned = [process_frame(frame, np.flipud) for frame in frames]
+    exact = [resolve_frame(frame).copy() for frame in (*frames, *turned)]
+    SOURCE_CACHE.clear()
+    with render_scope([*frames, *turned]):
+        for _ in range(2):
+            with gpu.developing_for(frames):
+                for frame, expected in zip((*frames, *turned), exact):
+                    assert not np.array_equal(resolve_frame(frame), expected)
+        assert len(rounding) == len(frames)         # the second fusion reads what the first one stored
+        for frame, expected in zip((*frames, *turned), exact):
+            assert np.array_equal(resolve_frame(frame), expected)
+
+
+def test_background_photos_are_not_developed_again(tmp_path, rounding):
+    """Automatic background modes take over what the fusion read, also from the GPU; exact pixels stay apart."""
+    from core.frame_resolution_cache import capture_background_frames, retain_aligned_frames
+    from core.source_frames import SOURCE_CACHE, RetainedFrame, process_frame, resolve_frame
+    frames = [process_frame(frame, np.flipud) for frame in _flipped(tmp_path)]
+    exact = [resolve_frame(frame).copy() for frame in frames]
+    SOURCE_CACHE.clear()
+    with render_scope(frames):
+        with capture_background_frames(frames) as background, gpu.developing_for(frames):
+            seen = [resolve_frame(frame).copy() for frame in frames]
+        assert all(isinstance(frame, RetainedFrame) for frame in background)
+        for frame, pixels in zip(background, seen):
+            assert np.array_equal(resolve_frame(frame), pixels)
+        assert len(rounding) == len(frames)
+        assert retain_aligned_frames(frames) == frames          # a later alignment could measure these
+        for frame, expected in zip(frames, exact):
+            assert np.array_equal(resolve_frame(frame), expected)

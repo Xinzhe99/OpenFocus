@@ -53,8 +53,8 @@ def within_retention_limit(frames, limit_bytes=None):
     limit = _retained_frame_limit() if limit_bytes is None else limit_bytes
     return sum(frame.nbytes for frame in frames) <= limit
 
-def retain_aligned_frames(frames, should_cancel=None, *, limit_bytes=None):
-    """Keep existing mapped alignment results for a bounded stack."""
+def retain_aligned_frames(frames, should_cancel=None, *, limit_bytes=None, as_fused=False):
+    """Keep existing mapped alignment results for a bounded stack; ``as_fused`` also those of photos that the GPU developed."""
     from core.frame_storage import is_mapped_frame
     from core.source_frames import ProcessedFrame, RetainedFrame, without_retained_pixels
 
@@ -66,7 +66,7 @@ def retain_aligned_frames(frames, should_cancel=None, *, limit_bytes=None):
             retained.append(frame)
             continue
         try:
-            pixels = scope.get(frame, should_cancel=should_cancel)
+            pixels = scope.get(frame, should_cancel=should_cancel, as_fused=as_fused)
         except OSError as exc:
             logger.info('aligned frame not retained: %s', exc)
             pixels = None
@@ -132,7 +132,7 @@ def capture_background_frames(frames, should_cancel=None):
     result = list(frames)
     with observe_resolved_frames(lambda f, px: scope.put(f, px, should_cancel=should_cancel, retain=True) if id(f) in targets else None):
         yield result
-    result[:] = retain_aligned_frames(frames, should_cancel, limit_bytes=NATIVE_PREPARED_FRAME_LIMIT_BYTES)
+    result[:] = retain_aligned_frames(frames, should_cancel, limit_bytes=NATIVE_PREPARED_FRAME_LIMIT_BYTES, as_fused=True)
 
 @contextlib.contextmanager
 def active(scope):
@@ -468,7 +468,7 @@ class ScopedCache:
     def _check_cancel(self, should_cancel=None):
         _check_cancel(self._should_cancel, should_cancel)
 
-    def get(self, frame, *, should_cancel=None):
+    def get(self, frame, *, should_cancel=None, as_fused=False):
         self._check_cancel(should_cancel)
         if isinstance(frame, np.ndarray):
             return None
@@ -476,7 +476,7 @@ class ScopedCache:
         self._check_cancel(should_cancel)
         if cache is None:
             return None
-        gpu = self._gpu_key(frame)          # exact pixels are as good for a fusion that takes either
+        gpu = self._gpu_key(frame, as_fused)        # exact pixels are as good for a fusion that takes either
         return cache.get(frame, should_cancel=should_cancel, keys=(gpu, frame) if gpu else None)
 
     def put(self, frame, image, *, should_cancel=None, retain=False):
@@ -487,9 +487,9 @@ class ScopedCache:
         self._check_cancel(should_cancel)
         return None if cache is None else cache.put(frame, image, should_cancel=should_cancel, key=self._gpu_key(frame))
 
-    def _gpu_key(self, frame):
+    def _gpu_key(self, frame, as_fused=False):
         """Key for pixels that come from a RAW photo while the GPU may develop it, which exact alignments must not meet."""
-        if not self.develop_on_gpu:
+        if not (self.develop_on_gpu or as_fused):
             return None
         from core.image_loader import is_raw_source
         return ('gpu', frame) if any(map(is_raw_source, _source_paths([frame]))) else None
