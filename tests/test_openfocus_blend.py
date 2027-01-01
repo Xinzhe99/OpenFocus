@@ -350,6 +350,7 @@ def test_the_render_estimate_counts_the_blend_once():
         rest = openfocus_b_resources(height, width, {}, 2)
         fixed, other = openfocus_b_resources(height, width, {}, COUNT)
         assert fixed - rest[0] >= blending.photo_bytes(cells) == blending.least_bytes((height, width))
+        assert blending.least_bytes((height, width), 2) == 0       # two photos are not blended
         assert other >= 18 * height * width + blending.sums_bytes(cells)
         # A tile gets its depth and its blend from the whole picture.
         assert openfocus_b_resources(height, width, {'depth_override': True}, COUNT) == rest

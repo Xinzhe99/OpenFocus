@@ -1218,7 +1218,7 @@ class MultiFocusFusion:
                                deferred_exposure, prepare_tile_frame, thread_count, should_cancel, kwargs):
         from fusion_methods._openfocus_blend import depth_and_plan, least_bytes
         from fusion_methods.openfocus_ab import _collect_images
-        policy.require_memory(h * w * channels * 8 + min(h, 128) * w * 256 + 4 * 1024 * 1024 + least_bytes((h, w)), user_limit=memory_budget_bytes())
+        policy.require_memory(h * w * channels * 8 + min(h, 128) * w * 256 + 4 * 1024 * 1024 + least_bytes((h, w), *([] if imgs is None else [len(imgs)])), user_limit=memory_budget_bytes())
         directory_depth = imgs is None
         if directory_depth:
             imgs = _collect_images(img_dir, normalize=False, should_cancel=should_cancel)

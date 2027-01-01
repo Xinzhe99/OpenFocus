@@ -61,9 +61,9 @@ def photo_bytes(cells, channels=3):
     return cells * (22 * channels + 16) + 4 * 1024 * 1024
 
 
-def least_bytes(shape):
-    """RAM that blending a color picture of this ``shape`` cannot do without; everything else can go to scratch storage."""
-    blend = WideBlend.for_stack(_MIN_FRAMES, (shape[0] // 2, shape[1] // 2))
+def least_bytes(shape, count=_MIN_FRAMES):
+    """RAM that blending ``count`` color photos of this ``shape`` cannot do without; everything else can go to scratch storage."""
+    blend = WideBlend.for_stack(count, (shape[0] // 2, shape[1] // 2))
     return 0 if blend is None else photo_bytes(blend.cells)
 
 
