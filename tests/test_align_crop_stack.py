@@ -476,3 +476,36 @@ def test_align_crop_signals_that_arrive_after_the_window_is_gone_are_ignored(qap
     assert errors == []
     assert not manager._retiring_workers
     assert window.output_manager.center_crop_stack.called == (queued == "thread end")
+
+
+@pytest.mark.parametrize("late", ["window gone", "next worker"])
+def test_align_crop_progress_that_arrives_late_is_ignored(qapp, monkeypatch, late):
+    from unittest.mock import MagicMock
+
+    from PyQt6 import sip
+    from PyQt6.QtWidgets import QWidget
+
+    from controllers import _render_helpers
+
+    monkeypatch.setattr(_render_helpers._AlignCropWorker, "run", lambda self: self.progress_signal.emit(1, 2))
+    window = QWidget()
+    window.raw_images = frames = [np.zeros((4, 4, 3), np.uint8)] * 2
+    manager = MagicMock(window=window, worker=None)
+
+    def start():
+        _render_helpers.run_align_crop_render(manager, frames, ["a.png", "b.png"], [0, 1], None, None, False)
+        assert manager.worker.wait(10_000)
+        return manager.worker
+
+    worker = start()
+    qapp.processEvents()
+    manager.on_render_progress.assert_called_once_with(1, 2)
+    manager.on_render_progress.reset_mock()
+    worker = start()
+    if late == "window gone":
+        sip.delete(window)
+    else:
+        manager.worker = object()
+    qapp.processEvents()
+    manager.on_render_progress.assert_not_called()
+    assert worker.isFinished()

@@ -394,7 +394,11 @@ def run_align_crop_render(manager, stack_images, stack_filenames, included_idx, 
         if active_job is None:
             manager._notify_queue_idle()
 
-    worker.progress_signal.connect(manager.on_render_progress)
+    def _on_progress(done: int, total: int) -> None:
+        if worker is manager.worker and is_qobject_alive(window):
+            manager.on_render_progress(done, total)
+
+    worker.progress_signal.connect(_on_progress)
     worker.finished_signal.connect(_on_finished)
     worker.error_signal.connect(_on_error)
     manager.on_render_stage("align")
