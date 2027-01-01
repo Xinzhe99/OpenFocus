@@ -1220,9 +1220,9 @@ class MultiFocusFusion:
 
     def _compute_tiled_b_depth(self, imgs, img_dir, h, w, channels, normalize_16bit, exposure_gains,
                                deferred_exposure, prepare_tile_frame, thread_count, should_cancel, kwargs):
-        from fusion_methods._openfocus_blend import depth_and_plan
+        from fusion_methods._openfocus_blend import depth_and_plan, least_bytes
         from fusion_methods.openfocus_ab import _collect_images
-        policy.require_memory(h * w * channels * 8 + min(h, 128) * w * 256 + 4 * 1024 * 1024, user_limit=memory_budget_bytes())
+        policy.require_memory(h * w * channels * 8 + min(h, 128) * w * 256 + 4 * 1024 * 1024 + least_bytes((h, w)), user_limit=memory_budget_bytes())
         directory_depth = imgs is None
         if directory_depth:
             imgs = _collect_images(img_dir, normalize=False, should_cancel=should_cancel)
@@ -1315,7 +1315,8 @@ class MultiFocusFusion:
                 imgs, img_dir, h, w, channels, normalize_16bit, exposure_gains, deferred_exposure,
                 prepare_tile_frame, thread_count, should_cancel, kwargs)
         edge_detail = global_depth is not None and kwargs.pop('edge_detail', False)     # one step for the whole picture
-        optimal_threads = self._plan_tiled_workers(descriptor, algorithm, imgs, h, w, channels, num_images, block_size, src_dtype, tile_coords, thread_count, kwargs)
+        optimal_threads = self._plan_tiled_workers(descriptor, algorithm, imgs, h, w, channels, num_images, block_size, src_dtype, tile_coords, thread_count,
+                                                   kwargs if global_depth is None else {**kwargs, 'depth_override': global_depth})
         acc, weight, focus_sum = self._alloc_tile_accumulators(h, w, channels, global_depth is None and focus_callback is not None, False, should_cancel)
         focus_complete = focus_sum is not None
         logger.debug("Tiled fusion: %d parallel workers (memory-optimized)", optimal_threads)

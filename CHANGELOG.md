@@ -64,7 +64,8 @@ Format based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   changes photo over a longer distance than fine structure, so contour lines and
   rings become weaker or go away. Near surfaces that a farther photo shows through
   return to their near photo when the files record their focus positions. Rendering
-  takes longer and needs more memory. The live preview does not show these steps.
+  takes longer and needs more memory; when memory is short, it works on fewer photos
+  at once. The live preview does not show these steps.
 - **Automatic defect repair also finds soft marks** in stacks of five or more
   frames. A camera's JPEG processing spreads a hot pixel into a small soft mark,
   and alignment turned these marks into rows of dots. The option remains off by

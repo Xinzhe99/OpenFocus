@@ -52,6 +52,26 @@ def _native_kernel(name):
     return getattr(native, name, None) if native is not None else None
 
 
+def worker_count(limit, most=8, each=0):
+    """Threads for one step: up to ``most`` or half the cores, within the render's ``limit`` and the RAM left at ``each`` bytes a thread."""
+    count = max(1, min(most, (os.cpu_count() or 1) // 2))
+    if limit is not None and limit > 0:
+        count = min(count, int(limit))
+    if each and count > 1:
+        from core.multi_focus_fusion import memory_budget_bytes
+        count = max(1, min(count, memory_budget_bytes() // each))
+    return count
+
+
+def run_each(function, items, threads):
+    """Results of ``function`` for every item, in order; one thread means the caller's own."""
+    if threads <= 1:
+        yield from map(function, items)
+        return
+    with ThreadPoolExecutor(threads) as pool:
+        yield from pool.map(function, items)
+
+
 def _blur(image, sigma):
     return cv2.GaussianBlur(image, (0, 0), max(0.3, float(sigma)), borderType=cv2.BORDER_REFLECT_101)
 

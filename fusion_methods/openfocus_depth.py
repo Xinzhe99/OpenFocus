@@ -657,9 +657,9 @@ def depth_map(frames, img_resize, kernel_size, smoothing, should_cancel,
                 raise RegistrationCancelled() from exc
             background.surfaces = FrontSurfaces.for_stack(
                 len(frames), plane, near_last,
-                whole_extent(files) * max(plane) / max(files[0].shape[:2]))
+                whole_extent(files) * max(plane) / max(files[0].shape[:2]), thread_count)
             if _blend is not None:
-                background.blend = WideBlend.for_stack(len(frames), plane)
+                background.blend = WideBlend.for_stack(len(frames), plane, thread_count)
                 _blend.append(background.blend)
 
     if gpu is not None:

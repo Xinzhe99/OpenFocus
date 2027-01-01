@@ -1,5 +1,6 @@
 """OpenFocus B keeps near surfaces in front where a far photo has shown through."""
 import os
+import tracemalloc
 
 import cv2
 import numpy as np
@@ -191,9 +192,64 @@ def test_openfocus_b_uses_it_for_render_depth_map_and_tiles_only_when_the_direct
 
 def test_ranking_in_small_groups_changes_nothing(monkeypatch):
     stack = np.random.default_rng(3).normal(size=(40, 5000)).astype(np.float32)
-    whole = surfaces.FrontSurfaces._ranked(stack, 5)
+    front = surfaces.FrontSurfaces.for_stack(len(stack), (HEIGHT, WIDTH), False)
+    whole = front._ranked(stack, 5)
     np.testing.assert_array_equal(whole, np.sort(stack, axis=0)[5])
     monkeypatch.setattr(surfaces, '_at_once', lambda count: 700)
-    np.testing.assert_array_equal(surfaces.FrontSurfaces._ranked(stack, 5), whole)
+    np.testing.assert_array_equal(front._ranked(stack, 5), whole)
     monkeypatch.undo()
-    assert surfaces._at_once(50) == 65536 and surfaces._at_once(1000) * 1000 * 4 <= 2 ** 25
+    assert surfaces._at_once(50) == 65536 and surfaces._at_once(1000) * 1000 * 4 <= 2 ** 24
+
+
+def _filled(count, strength, threads=1):
+    front = surfaces.FrontSurfaces.for_stack(count, (HEIGHT, WIDTH), False, WHOLE)
+    front.threads = threads
+    front.begin()
+    for index in range(count):
+        front._strength[index] = strength[index]
+    return front
+
+
+def test_a_long_stack_in_scratch_storage_is_not_read_into_memory_at_once(monkeypatch):
+    from core.frame_storage import create_frame
+    monkeypatch.setattr(surfaces, 'create_transient_frame', create_frame)
+    monkeypatch.setattr(surfaces, '_at_once', lambda count: max(1, 2 ** 17 // count))
+    rng, used = np.random.default_rng(4), []
+    for count in (64, 128, 256):
+        front = _filled(count, rng.integers(0, 3000, (count, HEIGHT, WIDTH), np.uint16))
+        tracemalloc.start()
+        front._front()
+        used.append(tracemalloc.get_traced_memory()[1])
+        tracemalloc.stop()
+    assert max(used) < 1.1 * min(used)
+    assert max(used) < 256 * (HEIGHT // 2) * (WIDTH // 2) * 4 / 8       # an eighth of the longest stack's averages
+
+
+def test_the_first_photo_wins_a_tie_however_the_cells_are_grouped(monkeypatch):
+    """The same contrast in several photos, in groups of cells that end anywhere."""
+    rng = np.random.default_rng(6)
+    strength = np.repeat(np.repeat(rng.integers(0, 4, (COUNT, HEIGHT // 40, WIDTH // 40), np.uint16) * 1500, 40, axis=1), 40, axis=2)
+    strength[10:] = strength[2:COUNT - 8]
+    expected = _filled(COUNT, strength)._front()
+    for size, threads in ((7000, 1), (997, 3), (10 ** 6, 1)):
+        monkeypatch.setattr(surfaces, '_at_once', lambda count: size)  # noqa: B023
+        for found, known in zip(_filled(COUNT, strength, threads)._front(), expected):
+            np.testing.assert_array_equal(found, known)
+    flat = np.full((COUNT, HEIGHT, WIDTH), 400, np.uint16)
+    flat[[5, 11]] = 6000
+    assert np.abs(_filled(COUNT, flat)._front()[0] - 5).max() < .01
+
+
+@pytest.mark.parametrize('count', [COUNT, 3 * COUNT])
+def test_the_memory_estimate_covers_the_repair(planes, count):
+    front = _measured([planes[index * COUNT // count] for index in range(count)])
+    step = 65535 // (count - 1)
+    codes = (_codes() // STEP * (count // COUNT) * step).astype(np.uint16)
+    front.threads = 1
+    # The averages of all photos take less than the grids that are stored already, and share their RAM cap.
+    averages = count * (front.grid_shape[0] // 2) * (front.grid_shape[1] // 2) * 4
+    tracemalloc.start()
+    front.repair(codes, step)
+    used = tracemalloc.get_traced_memory()[1]
+    tracemalloc.stop()
+    assert front.report and averages < front.nbytes and used <= front.working_bytes + averages

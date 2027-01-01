@@ -1,4 +1,8 @@
 """OpenFocus B blends the photos of blurry areas over a wider distance."""
+from concurrent.futures import ThreadPoolExecutor
+import threading
+import time
+import tracemalloc
 from types import SimpleNamespace
 
 import cv2
@@ -385,3 +389,136 @@ def test_highlights_of_moved_photos_match_gain_and_clipping_per_pixel(cell, gain
     difference = (blending.raw_cells(ingest, 0, raw.shape[:2])(raw, 1, cell, box).astype(np.float32)
                   - blending.cell_means(aligned, 1, cell, box)) / 257
     assert abs(difference.mean()) < .2          # of 255; averaging first brightens by 1.3 to 9
+
+
+def _traced(function):
+    """Result of ``function`` and the most bytes it held beside what was there before."""
+    tracemalloc.start()
+    try:
+        return function(), tracemalloc.get_traced_memory()[1]
+    finally:
+        tracemalloc.stop()
+
+
+@pytest.mark.parametrize('moved', [False, True])
+@pytest.mark.parametrize('size', [1, 2])
+@pytest.mark.parametrize('kind', ['gray', 'color', 'gray sixteen', 'color sixteen'])
+def test_the_memory_estimate_covers_what_the_blend_uses(frames, kind, size, moved):
+    frames = [np.repeat(np.repeat(frame, size, axis=0), size, axis=1) for frame in frames]
+    if 'gray' in kind:
+        frames = [frame[..., 0].copy() for frame in frames]
+    scale = 1 if 'sixteen' in kind else 256
+    if scale == 1:
+        frames = [np.uint16(frame) * 257 for frame in frames]
+    codes = (np.add.outer(np.arange(HEIGHT * size) // 90, np.arange(WIDTH * size) // 120) % COUNT * STEP).astype(np.uint16)
+    plan = _grids(frames).plan(codes, STEP)
+    cells, channels = plan.grid_shape[0] * plan.grid_shape[1], frames[0].shape[2:]
+    matrix = np.array([[1.001, .001, 3.3], [-.001, 1.001, -2.6], [0, 0, 1]])
+    ingest = SimpleNamespace(matrix=lambda index: matrix, gain=lambda index: 1.1, border_replicate=False)
+    _, sums = _traced(lambda: (plan._prepare(channels), plan._scales._prepare(channels)))
+    assert sums - plan._shown.nbytes <= blending.sums_bytes(cells, *channels or (1,))
+    for index, frame in enumerate(frames):
+        rows, columns = plan._areas[index][2]
+        warp = blending.raw_cells(ingest, index, frame.shape[:2]) if moved else None
+        _, used = _traced(lambda: plan.add(index, frame, scale, warp=warp))  # noqa: B023
+        assert used <= blending.photo_bytes((rows.stop - rows.start) * (columns.stop - columns.start), *channels or (1,))
+    output = np.zeros(frames[0].shape, np.uint8)
+    assert _traced(lambda: plan.apply(output, 256))[1] <= blending.photo_bytes(cells, *channels or (1,))
+
+
+def test_the_render_estimate_counts_the_blend_once():
+    from core.algorithm_adapters import openfocus_b_resources
+    for height, width in (720, 960), (2160, 3840):
+        cells = blending.WideBlend.for_stack(COUNT, (height // 2, width // 2)).cells
+        rest = openfocus_b_resources(height, width, {}, 2)
+        fixed, other = openfocus_b_resources(height, width, {}, COUNT)
+        assert fixed - rest[0] >= blending.photo_bytes(cells) == blending.least_bytes((height, width))
+        assert other >= 18 * height * width + blending.sums_bytes(cells)
+        # A tile gets its depth and its blend from the whole picture.
+        assert openfocus_b_resources(height, width, {'depth_override': True}, COUNT) == rest
+
+
+def test_short_memory_means_fewer_photos_at_once_and_then_scratch_storage(frames, monkeypatch):
+    plan = _grids(frames).plan(_codes(), STEP)
+    output = _merged(frames, plan.codes)
+    photo = max(blending.photo_bytes((rows.stop - rows.start) * (columns.stop - columns.start)) for _, _, (rows, columns) in plan._areas.values())
+    held = blending.sums_bytes(plan.grid_shape[0] * plan.grid_shape[1]) + 2 * HEIGHT * WIDTH * 3
+    each, pictures, spilled = 10 ** 7, [], []
+    from core.frame_storage import create_frame
+    from fusion_methods import _openfocus_scales as scales
+    monkeypatch.setattr(scales, 'create_transient_frame', lambda *args: spilled.append(args) or create_frame(*args))
+    for room, turns, ahead in ((held + 4 * photo + 9 * each, 4, 9), (held + 2 * photo + 2 * each, 2, 2), (held + photo, 1, 0), (held, 1, 0), (0, 1, 0)):
+        plan.reset()
+        assert plan.admit(room, (3,), lambda used: max(0, room - used) // each) == ahead  # noqa: B023
+        assert plan._turns._value == turns and plan._scales.spill == (room < held + photo)
+        with ThreadPoolExecutor(4) as pool:
+            list(pool.map(lambda index: plan.add(index, frames[index], 256), range(COUNT)))
+        assert bool(spilled) == (room < held + photo)
+        pictures.append(plan.apply(output.copy(), 256))
+    for picture in pictures[1:]:
+        np.testing.assert_array_equal(picture, pictures[0])
+
+
+@pytest.mark.parametrize('tiled', [False, True])
+def test_a_render_stays_within_the_memory_it_may_use(frames, monkeypatch, tiled):
+    """The blend reaches over the whole picture here, and the limit follows what the render has allocated so far."""
+    from core import multi_focus_fusion as mff, resource_policy
+    from fusion_methods import openfocus_depth
+    codes = (np.add.outer(np.arange(HEIGHT) // 90, np.arange(WIDTH) // 120) % COUNT * STEP).astype(np.uint16)
+    real = openfocus_depth.depth_map
+    for module in openfocus_bc, openfocus_depth:
+        monkeypatch.setattr(module, 'depth_map', lambda *args, **kwargs: real(*args, **kwargs) is None or codes.copy())
+    snapshot = resource_policy.ResourceSnapshot(available_ram=8 << 30, total_ram=16 << 30, physical_cores=8, logical_cpus=16, device_kind='CPU')
+    monkeypatch.setattr('os.cpu_count', lambda: 16)
+    monkeypatch.setattr(resource_policy, 'probe_memory', lambda: snapshot)
+    monkeypatch.setattr(resource_policy, 'probe_resources', lambda *_args: snapshot)
+    tiles = dict(tile_enabled=True, tile_block_size=512, tile_threshold=600) if tiled else dict(tile_enabled=False)
+    render = lambda: np.array(mff.MultiFocusFusion('openfocus_b', use_gpu=False, exposure_match=False, **tiles).fuse(frames, edge_detail=False))  # noqa: E731
+    expected = render()
+    # In tiles the photos are added one after the other, which needs less than the merge of the tiles may use.
+    for limit, most in ((110, 55), (80, 55)) if tiled else ((110, 110), (70, 70)):
+        limit *= 10 ** 6
+        monkeypatch.setattr(resource_policy, '_detected_ram_ceiling', lambda _snapshot: max(0, limit - tracemalloc.get_traced_memory()[0]))  # noqa: B023
+        picture, used = _traced(render)
+        np.testing.assert_array_equal(picture, expected)
+        assert used < most * 10 ** 6
+
+
+@pytest.mark.parametrize('limit', [1, 2])
+def test_a_render_never_uses_more_threads_than_it_was_given(frames, monkeypatch, limit):
+    from core import focus_order
+    from fusion_methods import _openfocus_surfaces as surfaces
+    running, most, repaired, lock = {}, {}, [], threading.Lock()
+
+    def counted(name, function):
+        def run(*args, **kwargs):
+            with lock:
+                running[name] = running.get(name, 0) + 1
+                most[name] = max(most.get(name, 0), running[name])
+            try:
+                time.sleep(.001)
+                return function(*args, **kwargs)
+            finally:
+                with lock:
+                    running[name] -= 1
+        return run
+
+    submit, add, repair = ThreadPoolExecutor.submit, blending.BlendPlan._add, surfaces.FrontSurfaces.repair
+
+    def submitted(pool, function, *args, **kwargs):
+        if getattr(function, '__module__', None) in (blending.__name__, surfaces.__name__):
+            function = counted('steps', function)
+        return submit(pool, function, *args, **kwargs)
+
+    monkeypatch.setattr('os.cpu_count', lambda: 16)
+    monkeypatch.setattr(ThreadPoolExecutor, 'submit', submitted)
+    monkeypatch.setattr(blending.BlendPlan, '_add', counted('photos', add))
+    monkeypatch.setattr(surfaces.FrontSurfaces, 'repair', lambda self, *args: repaired.append(1) or repair(self, *args))
+    monkeypatch.setattr(focus_order, 'frames_near_last', lambda given, cancelled=None: False)
+    _depth(monkeypatch, _codes())
+    picture = openfocus_bc.openfocus_b_impl(frames, use_gpu=False, thread_count=limit)
+    assert repaired and 1 <= most['photos'] <= limit
+    assert most.get('steps', 0) == 0 if limit == 1 else 1 <= most['steps'] <= limit
+    monkeypatch.undo()
+    _depth(monkeypatch, _codes())
+    np.testing.assert_array_equal(openfocus_bc.openfocus_b_impl(frames, use_gpu=False), picture)

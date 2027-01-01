@@ -16,16 +16,14 @@ photo, so a small picture and a region of a large one are judged alike.
 """
 from __future__ import annotations
 
-from concurrent.futures import ThreadPoolExecutor
 from functools import lru_cache
-import os
 
 import cv2
 import numpy as np
 
 from core.frame_storage import create_transient_frame
 from fusion_methods._openfocus_background import (
-    _LEVEL, _MIN_FRAMES, _MIN_PLANE_SIDE, _WORKING_EXTENT, _blur, _close_dips)
+    _LEVEL, _MIN_FRAMES, _MIN_PLANE_SIDE, _WORKING_EXTENT, _blur, _close_dips, run_each, worker_count)
 
 _PEAK_SHARE, _PEAK_LEAST = 0.4, 1.0     # a clear peak: share of the strongest one, and contrast over the quiet photos
 _LOCAL, _WIDE = 3.9, 15.55  # Method B's two averaging radii for a 20-megapixel photo
@@ -68,21 +66,20 @@ def whole_extent(frames):
     return extent
 
 
-def _workers():
-    return max(1, min(8, (os.cpu_count() or 1) // 2))
-
-
 def _at_once(count):
-    """Cells to rank together, so that each thread holds about 32 MB however many photos there are."""
-    return max(1024, min(65536, 2 ** 23 // count))
+    """Cells to rank together, so that each thread reads about 16 MB however many photos there are."""
+    return max(1024, min(65536, 2 ** 22 // count))
 
 
 class FrontSurfaces:
-    """Contrast and brightness grids of one stack, and the depth repair derived from them."""
+    """Contrast and brightness grids of one stack, and the depth repair derived from them.
 
-    def __init__(self, count, plane_shape, near_last, extent=None):
+    ``threads`` is the most that a step may use.
+    """
+
+    def __init__(self, count, plane_shape, near_last, extent=None, threads=None):
         self.count, self.plane_shape = int(count), (int(plane_shape[0]), int(plane_shape[1]))
-        self.near_last = bool(near_last)
+        self.near_last, self.threads = bool(near_last), threads
         self._reduce = max(1, round(max(self.plane_shape) / _WORKING_EXTENT))
         # An even number of cells, so that blocks of 2x2 cells cover them all.
         self.grid_shape = tuple(side // (2 * self._reduce) * 2 for side in self.plane_shape)
@@ -96,18 +93,28 @@ class FrontSurfaces:
         self.report = None
 
     @classmethod
-    def for_stack(cls, count, plane_shape, near_last, extent=None):
+    def for_stack(cls, count, plane_shape, near_last, extent=None, threads=None):
         """Return a repair, or ``None`` when the near end is unknown or the stack is too small.
 
         ``extent`` is the long side of the whole photo, in pixels of the plane, when this is a region of it.
         """
         if near_last is None or count < _MIN_FRAMES or min(plane_shape[:2]) < _MIN_PLANE_SIDE:
             return None
-        return cls(count, plane_shape, near_last, extent)
+        return cls(count, plane_shape, near_last, extent, threads)
 
     @property
     def nbytes(self):
         return 6 * self.count * self.grid_shape[0] * self.grid_shape[1]
+
+    @property
+    def working_bytes(self):
+        """RAM for the repair on one thread, beside the stored grids."""
+        cells = self.grid_shape[0] * self.grid_shape[1]
+        return max(112 * cells, 48 * cells + self._columns_bytes(cells))
+
+    def _columns_bytes(self, cells):
+        """Most RAM that one thread needs to rank ``cells`` cells of all photos."""
+        return 12 * self.count * min(cells, _at_once(self.count))
 
     def begin(self):
         if self._gray is None:
@@ -146,20 +153,28 @@ class FrontSurfaces:
                                interpolation=cv2.INTER_AREA)
             strength[index] = _average(plane, _WIDE * self._unit / 2) / np.float32(_LEVEL)
 
-        self._each(average)
-        quiet = self._ranked(strength.reshape(count, -1), max(1, count // 8)).reshape(blocks)
-        winner, top = strength.argmax(axis=0), strength.max(axis=0)
-        need = np.maximum(np.float32(_PEAK_SHARE) * (top - quiet), np.float32(_PEAK_LEAST)) + quiet
-        front, open_ = winner.copy(), np.ones(blocks, bool)
-        reach = max(1, round(count / 18))
-        for index in range(count):
-            here = strength[index]
-            found = open_ & (index <= winner) & (here >= need)
-            if found.any():
-                found &= here >= strength[max(0, index - reach):index + reach + 1].max(axis=0)
-                front[found] = index
-                open_ &= ~found
-        front = _blur(cv2.medianBlur(front.astype(np.float32), 5), 2. * self._unit)
+        self._each(average, 16 * blocks[0] * blocks[1])
+        strength = strength.reshape(count, -1)
+        quiet = self._ranked(strength, max(1, count // 8))
+        front, reach = np.empty(strength.shape[1], np.float32), max(1, round(count / 18))
+
+        def first_peak(cells):
+            # The grid of all photos can be in scratch storage, so only these cells are read into RAM.
+            part = np.array(strength[:, cells])
+            winner, top = part.argmax(axis=0), part.max(axis=0)
+            need = np.maximum(np.float32(_PEAK_SHARE) * (top - quiet[cells]), np.float32(_PEAK_LEAST)) + quiet[cells]
+            picked, open_ = winner.copy(), np.ones(winner.shape, bool)
+            for index in range(count):
+                here = part[index]
+                found = open_ & (index <= winner) & (here >= need)
+                if found.any():
+                    found &= here >= part[max(0, index - reach):index + reach + 1].max(axis=0)
+                    picked[found] = index
+                    open_ &= ~found
+            front[cells] = picked
+
+        self._columns(first_peak, len(front))
+        front = _blur(cv2.medianBlur(front.reshape(blocks), 5), 2. * self._unit)
         # Level small enclosed areas that lie behind their surroundings.
         area = max(8, round(_FRONT_AREA * front.size))
         level = count - 1 - _close_dips(count - 1 - front, count, area)
@@ -170,22 +185,26 @@ class FrontSurfaces:
     def _length(self, cells):
         return max(1, round(cells * self._unit))
 
-    def _each(self, function):
-        with ThreadPoolExecutor(_workers()) as pool:
-            list(pool.map(function, range(self.count)))
+    def _each(self, function, needed):
+        """Call ``function`` for every photo; each call needs up to ``needed`` bytes."""
+        list(run_each(function, range(self.count), worker_count(self.threads, each=needed)))
 
-    @staticmethod
-    def _ranked(stack, rank):
+    def _columns(self, function, cells):
+        """Call ``function`` for slices that cover ``cells`` cells, each small enough to hold all photos in RAM."""
+        size = _at_once(self.count)
+        list(run_each(function, [slice(first, first + size) for first in range(0, cells, size)],
+                      worker_count(self.threads, each=self._columns_bytes(cells))))
+
+    def _ranked(self, stack, rank):
         """The ``rank``-th lowest value of every column."""
-        result, size = np.empty(stack.shape[1], np.float32), _at_once(len(stack))
+        result = np.empty(stack.shape[1], np.float32)
 
-        def some(first):
-            values = np.asarray(stack[:, first:first + size], np.float32).T.copy()
+        def some(cells):
+            values = np.asarray(stack[:, cells], np.float32).T.copy()
             values.partition(rank, axis=1)
-            result[first:first + size] = values[:, rank]
+            result[cells] = values[:, rank]
 
-        with ThreadPoolExecutor(_workers()) as pool:
-            list(pool.map(some, range(0, stack.shape[1], size)))
+        self._columns(some, stack.shape[1])
         return result
 
     def _mix(self, grids, picks):
@@ -220,7 +239,7 @@ class FrontSurfaces:
             smooth = mean(slope) * shapes + mean(offset)
             evidence[index] = np.maximum(smooth.ravel()[cells], 0)
 
-        self._each(average)
+        self._each(average, 48 * shapes.size)
         return evidence
 
     def repair(self, codes, step, cancel=lambda: None):
@@ -257,6 +276,7 @@ class FrontSurfaces:
         labels, take, scores = self._accept(candidates, ratio, over, steady, before, after)
         if not take.any():
             return codes
+        del front, near, wanted, candidates, ratio, over, steady
         moved = take[labels]
         target = np.where(moved, level, current)
         target, moved = self._level_islands(target, moved, before)
@@ -278,14 +298,16 @@ class FrontSurfaces:
     def _judge(self, evidence, near, level, current):
         """Front contrast over far contrast, over the quiet photos, and over its photo-to-photo change."""
         quiet = self._ranked(evidence, self.count // 8)
-        change, size = np.empty(evidence.shape[1], np.float32), _at_once(self.count)
+        change = np.empty(evidence.shape[1], np.float32)
 
-        def some(first):
-            values = np.asarray(evidence[:, first:first + size], np.float32)
-            change[first:first + size] = np.median(np.abs(values[2:] - 2 * values[1:-1] + values[:-2]), axis=0)
+        def some(cells):
+            values = np.asarray(evidence[:, cells], np.float32)
+            bend = values[2:] - 2 * values[1:-1]
+            bend += values[:-2]
+            del values
+            change[cells] = np.median(np.abs(bend, out=bend), axis=0, overwrite_input=True)
 
-        with ThreadPoolExecutor(_workers()) as pool:
-            list(pool.map(some, range(0, evidence.shape[1], size)))
+        self._columns(some, evidence.shape[1])
         cells = np.arange(evidence.shape[1])
         front, far = (np.asarray(evidence[np.clip(np.rint(picks[near]), 0, self.count - 1).astype(np.intp), cells],
                                  np.float32) - quiet for picks in (level, current))

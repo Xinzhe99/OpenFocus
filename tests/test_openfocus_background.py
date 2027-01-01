@@ -328,7 +328,8 @@ def test_memory_is_bounded_and_counted():
     pick.blend = _openfocus_blend.WideBlend.for_stack(12, (1944, 2592))
     pick.surfaces = _openfocus_surfaces.FrontSurfaces.for_stack(12, (1944, 2592), False)
     assert pick.nbytes < 12 * 10 * 1024 ** 2
-    assert fixed[1] - fixed[0] == pick.nbytes and fixed[2] - fixed[0] == FRAME_RAM_BUDGET_BYTES
+    assert fixed[1] - fixed[0] == pick.nbytes + pick.surfaces.working_bytes
+    assert fixed[2] - fixed[0] <= FRAME_RAM_BUDGET_BYTES + 200 * 1024 ** 2
 
 
 def _island(radius, fine_there, *, dip_to=4., sharp_at=4, sharp_radius=None, others=1., beyond=1.):

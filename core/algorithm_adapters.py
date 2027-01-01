@@ -70,14 +70,17 @@ def openfocus_b_resources(height, width, parameters, frames):
         from fusion_methods._openfocus_edges import estimate
         edges = height * width * 24 + max(sum(openfocus_c_resources(height, width, parameters, frames)), estimate(height, width))
     blending = 0
-    if background is not None:
-        from fusion_methods._openfocus_blend import WideBlend
+    if background is not None and parameters.get('depth_override') is None:
+        from fusion_methods._openfocus_blend import WideBlend, photo_bytes, sums_bytes
         from fusion_methods._openfocus_surfaces import FrontSurfaces
         background.surfaces = FrontSurfaces.for_stack(int(frames), (height // 2, width // 2), False)
         background.blend = WideBlend.for_stack(int(frames), (height // 2, width // 2))
-        # Result and depth, a second depth to merge with, and the smooth part that the merge shows.
-        blending = height * width * 18
-    return fixed + (0 if background is None else background.nbytes), max(height * width * 8, half_planes, edges, blending)
+        cells = background.blend.cells
+        # The grids are gone when the photos are merged and blended.
+        fixed += max(background.nbytes + background.surfaces.working_bytes, photo_bytes(cells))
+        # Result and depth, a second depth to merge with, the smooth part that the merge shows, and the sums of the blend.
+        blending = height * width * 18 + sums_bytes(cells)
+    return fixed, max(height * width * 8, half_planes, edges, blending)
 
 
 def openfocus_c_resources(height, width, parameters, frames):

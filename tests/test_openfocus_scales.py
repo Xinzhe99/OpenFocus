@@ -217,3 +217,9 @@ def test_the_gpu_makes_room_for_a_whole_photo_at_once(gpu, monkeypatch):
         sums.add(np.ones((rows, 160, 3), np.uint16), np.ones((rows, 160), np.float32), box, box)
     assert sums._held == before
     sums.close()
+
+
+def test_a_gray_photo_gives_the_same_with_and_without_a_color_axis():
+    photos, codes = _photos(4, ()), _seam()
+    codes[200:260, 100:180], codes[40:70, 500:560] = 2 * STEP, 3 * STEP - 900
+    np.testing.assert_array_equal(_merge(photos, codes), _merge([photo[..., None] for photo in photos], codes)[..., 0])
