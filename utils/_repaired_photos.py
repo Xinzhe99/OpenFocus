@@ -15,7 +15,7 @@ from threading import Event
 from core._registration_perspective import _DescriptorSource
 from core.openfocus_alignment import apply_alignment_region
 from core.source_frames import (
-    PreparedFrame, ProcessedFrame, RepairedFrame, RetainedFrame, SourceFrame, _match_alignment_processor,
+    PreparedFrame, ProcessedFrame, RepairedFrame, RetainedFrame, SourceFrame, _match_alignment_processor, known_without_defects,
 )
 from utils.logging_setup import get_logger
 
@@ -76,8 +76,9 @@ class RepairSearch:
 def repaired_photos(frames, should_cancel=None, *, strict=False):
     """The photos with their hot and dead pixels repaired before alignment and all other steps.
 
-    ``frames`` itself when there is nothing to repair, when that is done already, or when the
-    photos do not lead back to their files. Also when memory is short, unless ``strict``.
+    ``frames`` itself when there is nothing to repair, as an earlier search of the same photos
+    may have found, when that is done already, or when the photos do not lead back to their
+    files. Also when memory is short, unless ``strict``.
     """
     from core.resource_policy import ResourceLimitError
     from utils.fixed_marks import is_sensor_repair
@@ -98,7 +99,7 @@ def repaired_photos(frames, should_cancel=None, *, strict=False):
             return frames
         chains.append(chain)
         photos.append(frame)
-    if len({(photo.shape, photo.dtype) for photo in photos}) != 1:
+    if known_without_defects(photos) or len({(photo.shape, photo.dtype) for photo in photos}) != 1:
         return frames
     try:
         repaired = repair_persistent_defects(photos, should_cancel)

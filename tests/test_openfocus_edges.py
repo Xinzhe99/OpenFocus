@@ -191,6 +191,42 @@ def test_a_render_in_tiles_has_the_step_too(stack, monkeypatch):
     np.testing.assert_array_equal(np.rint(result), np.rint(whole))
 
 
+def _tiled(**parameters):
+    from core.multi_focus_fusion import MultiFocusFusion
+    return MultiFocusFusion('openfocus_b', use_gpu=False, tile_enabled=True, tile_block_size=512, tile_threshold=600,
+                            exposure_match=False, fusion_parameters=parameters)
+
+
+def test_progress_in_tiles_leaves_room_for_the_step(stack, monkeypatch):
+    steps, before, merge = [], [], openfocus_bc.openfocus_c_impl
+
+    def watched(*args, **options):
+        before.append(steps[-1])
+        return merge(*args, **options)
+    monkeypatch.setattr(openfocus_bc, 'openfocus_c_impl', watched)
+    _tiled().fuse(list(stack[0]), progress_callback=lambda done, total: steps.append((done, total)))
+    done, totals = zip(*steps)
+    (tiles, total), = before
+    assert set(totals) == {total} and tiles < total and list(done) == sorted(done)
+    assert done[-1] == total and done.count(total) == 1 and max(done[:-1]) > tiles      # the second merge reports too
+    steps.clear()
+    _tiled(edge_detail=False).fuse(list(stack[0]), progress_callback=lambda done, total: steps.append((done, total)))
+    assert steps == [(done, tiles) for done in range(1, tiles + 1)]
+
+
+@pytest.mark.parametrize('where', ['search', 'merge', 'detail'])
+def test_the_step_after_the_tiles_can_be_canceled(stack, monkeypatch, where):
+    from utils import _repaired_photos
+    module, name = {'search': (_repaired_photos, 'repaired_photos'), 'merge': (openfocus_bc, 'openfocus_c_impl'),
+                    'detail': (edges, 'add_edge_detail')}[where]
+    begun, real, steps = [], getattr(module, name), []
+    monkeypatch.setattr(module, name, lambda *args, **options: begun.append(1) or real(*args, **options))
+    with pytest.raises(RegistrationCancelled):
+        _tiled().fuse(list(stack[0]), should_cancel=lambda: bool(begun),
+                      progress_callback=lambda done, total: steps.append((done, total)))
+    assert begun and steps[-1][0] < steps[-1][1]
+
+
 def test_gray_photos_with_a_color_axis_get_the_step_in_tiles():
     """Merged in tiles, their picture has no color axis, but the second merge has one."""
     from core.multi_focus_fusion import MultiFocusFusion

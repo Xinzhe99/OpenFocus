@@ -285,3 +285,6 @@ def test_preview_says_that_it_does_not_show_detail_at_edges(tmp_path, capsys):
         said = capsys.readouterr()
         assert ("edge_detail" in said.err) is bool(asked)       # nothing to say about the default
         assert json.loads(said.out)["parameters"]["edge_detail"] is False
+    for method, wrong in (("openfocus_a", "false"), ("openfocus_b", '"false"')):
+        assert _run_preview_command([*paths, "--method", method, "--param", f"edge_detail={wrong}", "--cpu",
+                                     "--output", str(output)]) == 2

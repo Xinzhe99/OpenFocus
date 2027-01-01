@@ -88,8 +88,75 @@ def test_trouble_beside_the_merge_leaves_the_pass_for_later(photos, stepped, sep
         monkeypatch.setattr(stepped, 'take', lambda self, index, item: self._fail('lost') if index == 2 else take(self, index, item))
     else:
         monkeypatch.setattr(stepped, 'finish', lambda self: self._fail('lost'))
-    np.testing.assert_array_equal(_render(photos), separate)
+    steps = []
+    np.testing.assert_array_equal(_render(photos, progress_callback=lambda done, total: steps.append((done, total))), separate)
     assert len(later) == 1
+    done = [step for step, _total in steps]
+    assert done == sorted(done) and steps[-1] == (3 * COUNT + 1,) * 2
+    if trouble in ('prepare', 'take'):      # what is left shows while the second merge runs
+        assert set(range(2 * COUNT, 3 * COUNT + 1)) <= set(done)
+
+
+@pytest.mark.parametrize('lost', [1, COUNT - 1, None])
+def test_progress_never_goes_back_when_the_shared_pass_fails(photos, separate, monkeypatch, lost):
+    """Without a GPU: stand-ins for the merge on the device and for Method C beside it."""
+    from fusion_methods import _openfocus_gpu, _openfocus_gpu_c
+
+    class Merge:
+        failed = False
+
+        def __init__(self, *_args, **_options):
+            pass
+
+        def begin_merge(self, *_args):
+            return True
+
+        def resident_frame(self, *_args):
+            pass
+
+        def finish_merge(self, _result):
+            raise GpuError('lost')
+
+        def preview_sample(self):
+            return None
+
+        def end_merge(self):
+            pass
+
+    class Shared:
+        item_bytes, running = 0, True
+
+        def __init__(self, *_args):
+            pass
+
+        def prepare(self, _index, _cancel):
+            return None
+
+        def take(self, index, _item):
+            self.running = self.running and index != lost
+
+        def finish(self):
+            return None
+
+        def close(self):
+            pass
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *_exc):
+            self.close()
+    merge, steps = openfocus_bc.openfocus_c_impl, []
+    monkeypatch.setattr(_openfocus_gpu, 'Merge', Merge)
+    monkeypatch.setattr(_openfocus_gpu_c, 'SteppedC', Shared)
+    monkeypatch.setattr(openfocus_bc, '_depth', lambda frames, shape, *_args, **_options: np.zeros(shape[:2], np.uint16))
+    monkeypatch.setattr(openfocus_bc, '_depth_proxy_frames', lambda *_args, **_options: None)
+    monkeypatch.setattr(openfocus_bc, 'openfocus_c_impl', lambda *args, **options: merge(*args, **{**options, 'use_gpu': False}))
+    _render(photos, progress_callback=lambda done, total: steps.append((done, total)))
+    done, total = [step for step, _total in steps], 3 * COUNT + 1
+    assert done == sorted(done) and steps[-1] == (total, total)
+    if lost is not None:
+        assert max(done[:-1]) == total - 1 and len([step for step in done if step > COUNT + 2 * lost]) > COUNT - lost
 
 
 def test_canceling_leaves_nothing_behind(photos, stepped, monkeypatch):

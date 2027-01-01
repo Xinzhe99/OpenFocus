@@ -507,6 +507,10 @@ class SteppedC:
         except (self._gpu.cl.Error, MemoryError) as exc:
             raise GpuError('OpenCL GPU C execution failed') from exc
 
+    @property
+    def running(self):
+        return self._steps is not None
+
     def prepare(self, index, should_cancel):
         """The photo ready for :meth:`take`; runs on any thread."""
         from core.resource_policy import ResourceLimitError

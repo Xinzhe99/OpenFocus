@@ -11,6 +11,7 @@ from core._registration_perspective import _DescriptorSource
 from core.frame_transport import FrameDecoder, FrameEncoder
 from core.multi_focus_fusion import MultiFocusFusion
 from core.openfocus_alignment import apply_alignment_region
+from core.raw_develop import RawDevelopSettings, override_raw_develop_settings
 from core.registration import ImageRegistration
 from core.source_frames import (
     PreparedFrame, crop_frame, materialize_for_repeated_access, process_frame, resolve_frame, scan_source, transform_frame,
@@ -18,6 +19,7 @@ from core.source_frames import (
 from core.stack_align_crop import align_and_crop_stack
 from fusion_methods import openfocus_bc
 from tests.test_fixed_marks import HEIGHT, SPOTS, WIDTH, _stack
+from utils import sensor_cleanup
 from utils._repaired_photos import repaired_photos
 from utils.fixed_marks import find_fixed_marks, is_sensor_repair
 from utils.sensor_cleanup import repair_persistent_defects
@@ -180,3 +182,103 @@ def test_the_gpu_warps_repaired_pixels_and_no_shortcut_reads_the_file(photos):
         np.testing.assert_array_equal(raw_source_pixels(fixed), resolve_frame(wanted))
         assert (raw_source_pixels(fixed) != resolve_frame(photo)).any()
         assert _parse_frame_chain(fixed) is None and unwrap_raw_proxy_source(fixed) is None
+
+
+@pytest.fixture
+def searches(monkeypatch):
+    """The number of photos in every search for defects."""
+    counts, search = [], sensor_cleanup._find_persistent_defects
+
+    def watched(frames, should_cancel):
+        counts.append(len(frames))
+        return search(frames, should_cancel)
+    monkeypatch.setattr(sensor_cleanup, '_find_persistent_defects', watched)
+    return counts
+
+
+def _files(folder, spots=SPOTS):
+    folder.mkdir()
+    for index, photo in enumerate(_stack(COUNT, step=4, spots=spots)):
+        assert cv2.imwrite(str(folder / f'{index}.png'), photo)
+    return sorted(map(str, folder.iterdir()))
+
+
+def _render(folder, paths, out, route, repair):
+    """A render with OpenFocus B through one of the ways into the program."""
+    tiles = {'tile_enabled': route == 'tiles', 'tile_threshold': 100, 'tile_block_size': 128, 'tile_overlap': 16}
+    if route == 'command line':
+        from core.cli import run_cli
+        assert run_cli(['-i', *paths, '-m', 'openfocus_b', '-a', 'openfocus', '--cpu', '-o', str(out / 'result.png'),
+                        *(['--auto-defect-repair'] if repair else [])]) == 0
+    elif route == 'batch':
+        from ui.workers import BatchWorker
+        worker = BatchWorker([str(folder)], 'custom', str(out), {
+            'format': 'png', 'fusion_method': 'openfocus_b', 'fusion_params': {}, 'alignment': 'openfocus',
+            'auto_defect_repair': repair, 'runtime_settings': {'auto_defect_repair': repair}}, use_gpu=False)
+        worker.run()
+        assert len(worker.written_paths) == 1
+    elif route == 'watch folder':
+        from core.watch_folder import StackCandidate, WatchFolderConfig, _default_render_stack
+        config = WatchFolderConfig(watch_dir=str(folder), output_dir=str(out), alignment_method='openfocus', use_gpu=False,
+                                   fusion_method='openfocus_b', auto_defect_repair=repair)
+        assert _default_render_stack(StackCandidate('one', 'one', str(folder), tuple(paths), 'one'), config, lambda: False)
+    else:
+        from ui.workers import RenderWorker
+        worker = RenderWorker([scan_source(path)[0] for path in paths], algorithm='openfocus_b', alignment='openfocus',
+                              auto_defect_repair=repair, use_gpu=False, **tiles)
+        results, errors = [], []
+        worker.finished_signal.connect(lambda *values: results.append(values))
+        worker.error_signal.connect(errors.append)
+        worker.run()
+        assert not errors and len(results) == 1
+
+
+@pytest.mark.parametrize('spots', [SPOTS, ()], ids=['hot pixels', 'clean'])
+@pytest.mark.parametrize('route', ['whole', 'tiles', 'command line', 'batch', 'watch folder'])
+def test_a_render_looks_for_defects_once(qapp, tmp_path, searches, route, spots):
+    paths, out = _files(tmp_path / 'stack', spots), tmp_path / 'out'
+    out.mkdir()
+    for repair in (True, False):
+        searches.clear()
+        _render(tmp_path / 'stack', paths, out, route, repair)
+        assert searches == [COUNT]
+
+
+def test_a_search_that_found_nothing_goes_along_to_other_processes(tmp_path, searches):
+    photos = [scan_source(path)[0] for path in _files(tmp_path / 'stack', ())]
+    assert repair_persistent_defects(photos) is photos
+    with FrameEncoder() as encoder:
+        aligned = FrameDecoder().decode(encoder.encode(_aligned(photos, 'openfocus')))
+        assert repaired_photos(aligned) is aligned
+        assert repaired_photos(aligned[::-1]) == aligned[::-1]
+    assert searches == [COUNT]
+
+
+def test_other_photos_are_searched_again(tmp_path, searches):
+    paths = _files(tmp_path / 'stack', ())
+    photos = [scan_source(path)[0] for path in paths]
+    repair_persistent_defects(photos)
+
+    def looks_again(frames):
+        searches.clear()
+        repaired_photos(frames)
+        return searches == [len(frames)]
+    others = [scan_source(path)[0] for path in _files(tmp_path / 'others')]
+    repair_persistent_defects(others)
+    assert looks_again(photos[:-1]) and looks_again([*photos[:-1], others[-1]]) and looks_again(others)
+    assert looks_again([transform_frame(photo, 'flip', code=1) for photo in photos])
+    repair_persistent_defects(photos)
+    assert not looks_again(photos)
+    with override_raw_develop_settings(RawDevelopSettings(exposure_ev=1.)):
+        assert looks_again(photos)
+    for path, photo in zip(paths, _stack(COUNT, step=4)):       # now with hot pixels
+        assert cv2.imwrite(path, photo)
+    changed = [scan_source(path)[0] for path in paths]
+    assert looks_again(changed) and repaired_photos(changed) is not changed
+
+
+def test_a_search_of_aligned_photos_says_nothing_about_the_files(photos):
+    """Aligned photos opened as a stack of their own show a hot pixel in another place each."""
+    aligned = _aligned(photos, 'openfocus')
+    assert repair_persistent_defects(aligned[:4]) is not None
+    assert repaired_photos(aligned) is not aligned
