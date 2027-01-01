@@ -30,6 +30,9 @@ Format based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   default.
 
 ### Fixed
+- **Closing the window right after "Match Frame Sizes" can no longer crash.** The
+  window owned the thread that aligned the photos and could delete it before it had
+  ended.
 - **OpenFocus B judges large JPEG stacks from the full-size photos.** It used
   half-size decodes, which are noisier in smooth areas, so blurry backgrounds
   could show halos, dark lines and muddy patches. When alignment ran as its own

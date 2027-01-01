@@ -8,6 +8,7 @@ from PyQt6.QtWidgets import QApplication, QMessageBox, QWidget
 from controllers._manager_common import record_feature
 from core.algorithms import ALIGN_CROP_ALIGNMENT, default_base_frame
 from locales import trans
+from ui.frame_pixels import is_qobject_alive
 from ui.ui_utils import show_message_box
 from utils.logging_setup import get_logger
 from utils.sound_notify import play_completion_sound
@@ -153,9 +154,9 @@ class _AlignCropWorker(QThread):
     finished_signal = pyqtSignal(list, float)
     error_signal = pyqtSignal(str)
 
-    def __init__(self, frames, parent=None, *, exposure_match=False, exposure_match_rgb=False,
+    def __init__(self, frames, *, exposure_match=False, exposure_match_rgb=False,
                  exposure_reference_index=None):
-        super().__init__(parent)
+        super().__init__()      # no parent: a closing window must not delete a thread that is still ending
         self._frames = list(frames)
         self._exposure_match = bool(exposure_match)
         self._exposure_match_rgb = bool(exposure_match_rgb)
@@ -328,13 +329,12 @@ def run_align_crop_render(manager, stack_images, stack_filenames, included_idx, 
         manager._set_render_settings_enabled(False)
 
     worker = _AlignCropWorker(
-        stack_images, window if isinstance(window, QObject) else None,
-        exposure_match=exposure_match, exposure_match_rgb=exposure_match_rgb,
+        stack_images, exposure_match=exposure_match, exposure_match_rgb=exposure_match_rgb,
         exposure_reference_index=reference_index)
     manager.worker = worker
 
     def _on_error(error_message: str) -> None:
-        if worker is not manager.worker:
+        if worker is not manager.worker or not is_qobject_alive(window):
             return
         cancelled = worker.is_cancelled or error_message.startswith("CANCELLED")
         active_job, manager._active_queue_job = manager._active_queue_job, None
@@ -362,7 +362,7 @@ def run_align_crop_render(manager, stack_images, stack_filenames, included_idx, 
         manager._notify_queue_idle()
 
     def _on_finished(aligned_frames: list, elapsed: float) -> None:
-        if worker is not manager.worker:
+        if worker is not manager.worker or not is_qobject_alive(window):
             return
         if worker.is_cancelled:
             _on_error("CANCELLED: render cancelled")
@@ -394,7 +394,11 @@ def run_align_crop_render(manager, stack_images, stack_filenames, included_idx, 
         if active_job is None:
             manager._notify_queue_idle()
 
-    worker.progress_signal.connect(manager.on_render_progress)
+    def _on_progress(done: int, total: int) -> None:
+        if worker is manager.worker and is_qobject_alive(window):
+            manager.on_render_progress(done, total)
+
+    worker.progress_signal.connect(_on_progress)
     worker.finished_signal.connect(_on_finished)
     worker.error_signal.connect(_on_error)
     manager.on_render_stage("align")
