@@ -1040,3 +1040,30 @@ def test_ecc_budget_follows_the_aligned_region(tmp_path, monkeypatch, roi, solve
     assert plan.task_bytes == budget - (workers + 1) * 6 * pixels
     # A photo is decoded in full, whatever the size of the region.
     assert plan.prepare_bytes >= photos[0].nbytes
+
+
+def test_a_decoded_photo_is_gone_before_its_features_are_extracted(tmp_path, monkeypatch):
+    import weakref
+    from tests.test_raw_pipeline_perf import _write_bayer_dng_stack
+    _paths, frames = _write_bayer_dng_stack(tmp_path, count=2, height=576, width=768)
+    resolve, decoded, held = registration._resolve_with_identity, [], []
+
+    def remember(*args, **kwargs):
+        pixels, identity = resolve(*args, **kwargs)
+        pixels = pixels.copy()
+        decoded.append(weakref.ref(pixels))
+        return pixels, identity
+
+    class Sift:
+        def __init__(self, **_options):
+            self.sift = registration._ORIGINAL_SIFT_CREATE(nfeatures=4000)
+
+        def detectAndCompute(self, gray, mask):
+            held.append(any(pixels() is not None for pixels in decoded))
+            return self.sift.detectAndCompute(gray, mask)
+
+    monkeypatch.setattr(registration, '_resolve_with_identity', remember)
+    monkeypatch.setattr(cv2, 'SIFT_create', Sift)
+    registration._align_homography_impl(
+        frames, downscale_width=640, thread_count=1, defer_warps=True, alignment_roi=(140, 0, 320, 576))
+    assert held == [False, False]
